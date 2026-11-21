@@ -145,14 +145,21 @@ impl CronManager {
         // job pinned to a nonexistent directory would silently skip every
         // tick; canonicalize now so the job record carries a real path.
         if let Some(dir) = cwd.as_deref() {
-            match std::fs::canonicalize(dir) {
-                Ok(path) if path.is_dir() => {}
-                _ => {
-                    return Err(format!(
-                        "Invalid cwd '{}': directory does not exist or is unreadable.",
-                        dir
-                    ));
+            let mut resolved = None;
+            if let Ok(path) = tokio::fs::canonicalize(dir).await {
+                if tokio::fs::metadata(&path)
+                    .await
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
+                {
+                    resolved = Some(path);
                 }
+            }
+            if resolved.is_none() {
+                return Err(format!(
+                    "Invalid cwd '{}': directory does not exist or is unreadable.",
+                    dir
+                ));
             }
         };
 
@@ -184,7 +191,7 @@ impl CronManager {
         let _persist = self.persist_lock.lock().await;
         let mut persisted_jobs = self.jobs.lock().await.clone();
         persisted_jobs.push(job.clone());
-        self.save_jobs(&persisted_jobs)?;
+        self.save_jobs(&persisted_jobs).await?;
         self.jobs.lock().await.push(job.clone());
         Ok(job)
     }
@@ -203,7 +210,7 @@ impl CronManager {
             (removed, jobs.clone())
         };
         if removed {
-            if let Err(error) = self.save_jobs(&snapshot) {
+            if let Err(error) = self.save_jobs(&snapshot).await {
                 eprintln!("Cron: failed to persist removed job: {error}");
             }
         }
@@ -226,7 +233,7 @@ impl CronManager {
             (result, jobs.clone())
         };
         if result.is_some() {
-            if let Err(error) = self.save_jobs(&snapshot) {
+            if let Err(error) = self.save_jobs(&snapshot).await {
                 eprintln!("Cron: failed to persist toggled job: {error}");
             }
         }
@@ -255,7 +262,7 @@ impl CronManager {
             (updated, jobs.clone())
         };
         if updated {
-            if let Err(error) = self.save_jobs(&snapshot) {
+            if let Err(error) = self.save_jobs(&snapshot).await {
                 eprintln!("Cron: failed to persist job result: {error}");
             }
         }
@@ -283,16 +290,16 @@ impl CronManager {
         }
     }
 
-    fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), String> {
+    /// Persist the job snapshot. The disk I/O runs in `spawn_blocking` so no
+    /// async worker ever executes it inline (§3D); callers hold the persist
+    /// lock across the `.await`, which is the lock's documented sequencing
+    /// role — serializing snapshot→persist against the other mutators.
+    async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), String> {
         let json = serde_json::to_string_pretty(jobs).map_err(|error| {
             format!("Cannot save cron jobs because serialization failed: {error}")
         })?;
-        if let Some(parent) = self.config_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!("Cannot save cron jobs because directory creation failed: {error}")
-            })?;
-        }
-        atomic_write_json(&self.config_path, &json).map_err(|error| {
+        let path = self.config_path.clone();
+        atomic_write_json_async(path, json).await.map_err(|error| {
             format!("Cannot save cron jobs because the state file could not be written: {error}")
         })
     }
@@ -302,7 +309,7 @@ impl CronManager {
     pub async fn flush(&self) {
         let _persist = self.persist_lock.lock().await;
         let jobs = self.jobs.lock().await.clone();
-        if let Err(error) = self.save_jobs(&jobs) {
+        if let Err(error) = self.save_jobs(&jobs).await {
             eprintln!("[cron] flush failed: {error}");
         }
     }
@@ -399,9 +406,15 @@ impl CronManager {
                             self.update_job_result(&job.id, &error).await;
                             continue;
                         }
-                        Some(dir) => match std::fs::canonicalize(dir) {
-                            Ok(path) if path.is_dir() => {}
-                            _ => {
+                        Some(dir) => {
+                            let mut valid = false;
+                            if let Ok(path) = tokio::fs::canonicalize(dir).await {
+                                valid = tokio::fs::metadata(&path)
+                                    .await
+                                    .map(|m| m.is_dir())
+                                    .unwrap_or(false);
+                            }
+                            if !valid {
                                 last_check.insert(job.id.clone(), Instant::now());
                                 let error = format!(
                                     "Job '{}' working directory is missing or unreadable: {}",
@@ -411,7 +424,7 @@ impl CronManager {
                                 self.update_job_result(&job.id, &error).await;
                                 continue;
                             }
-                        },
+                        }
                     }
                 }
 
@@ -457,6 +470,15 @@ impl CronManager {
             }
         }
     }
+}
+
+/// Off-runtime wrapper so the async persist paths never execute the blocking
+/// write inline (§3D). The synchronous core stays a plain fn for the in-file
+/// unit tests.
+async fn atomic_write_json_async(path: PathBuf, content: String) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || atomic_write_json(&path, &content))
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)))
 }
 
 fn atomic_write_json(path: &Path, content: &str) -> std::io::Result<()> {

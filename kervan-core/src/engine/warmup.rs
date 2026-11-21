@@ -374,7 +374,9 @@ impl WarmupManager {
                     // Key by canonical path: `record_file_access` canonicalizes
                     // lookups, so a non-canonical key (macOS /var -> private/var)
                     // would never match and hits would never be attributed.
-                    let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    let canonical = tokio::fs::canonicalize(&path)
+                        .await
+                        .unwrap_or_else(|_| path.clone());
                     self.pending
                         .entry(canonical)
                         .or_default()
@@ -398,7 +400,9 @@ impl WarmupManager {
         // Count warmed files per rule — look up by canonical path, matching
         // the pending key (raw warmed paths may contain symlinked ancestors).
         for path in &result.warmed_files {
-            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let canonical = tokio::fs::canonicalize(path)
+                .await
+                .unwrap_or_else(|_| path.clone());
             if let Some(rule_ids) = self.pending.get(&canonical) {
                 for rid in rule_ids.clone() {
                     if let Some(s) = self.stats.rules.get_mut(&rid) {
@@ -411,7 +415,14 @@ impl WarmupManager {
         // Preload skills: interface reserved — actual loading is performed
         // by the host (CLI) which owns the skill registry.
 
-        if let Err(e) = self.stats.save_to(&self.stats_path) {
+        // §3D: the stats write is blocking disk I/O — snapshot (WarmupStats is
+        // Clone) and persist off the async runtime.
+        let stats_snapshot = self.stats.clone();
+        let stats_path = self.stats_path.clone();
+        let saved = tokio::task::spawn_blocking(move || stats_snapshot.save_to(&stats_path))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        if let Err(e) = saved {
             eprintln!(
                 "[warmup] WARNING: could not save stats to {}: {}",
                 self.stats_path.display(),
@@ -441,7 +452,7 @@ impl WarmupManager {
     /// Warm a single file into the cache. Returns true on success.
     async fn warm_file(&self, path: &Path) -> bool {
         // Skip huge files (>1 MB) — warming them is counterproductive.
-        if let Ok(meta) = std::fs::metadata(path) {
+        if let Ok(meta) = tokio::fs::metadata(path).await {
             if meta.len() > 1_048_576 {
                 return false;
             }
@@ -449,7 +460,7 @@ impl WarmupManager {
             return false;
         }
 
-        let content = match std::fs::read_to_string(path) {
+        let content = match tokio::fs::read_to_string(path).await {
             Ok(c) => c,
             Err(_) => return false,
         };
