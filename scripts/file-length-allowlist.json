@@ -48,8 +48,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1067,
-    "reason": "contain upsert and stream/event handlers per message, chunk-send failure sentinel, stay-up process handlers (#591)"
+    "max": 1071,
+    "reason": "chunk-loss sentinel delivery failure is logged, not swallowed (#591, #592)"
   },
   "gateways/whatsapp/src/media.ts": {
     "max": 339,
