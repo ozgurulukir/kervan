@@ -2,7 +2,7 @@
 name = "kervan-core"
 version = "2026.11.7"
 edition = "2021"
-rust-version = "1.96"
+rust-version = "1.97"
 default-run = "kervan-core"
 description = "Kervan — a personal AI coding agent daemon with persistent memory, team orchestration, and a Fleet Mesh, in Rust"
 repository  = "https://github.com/ozgurulukir/kervan"
@@ -50,7 +50,6 @@ atomic-write-file = "0.3.1"
 petgraph = "0.8.3"
 notify = "8.2.0"
 notify-debouncer-full = "0.7.0"
-globset = "0.4"
 tokio-util = { version = "0.7", features = ["time", "codec"] }
 crossterm = "0.29"
 ed25519-dalek = { version = "3.0", features = ["rand_core", "serde"] }

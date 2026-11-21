@@ -62,7 +62,7 @@ async fn script_execution_gate_forbids_metachars_and_permits_safe_commands() {
     let cell: SkillScriptDirs = Arc::new(RwLock::new(HashSet::from([script_dir.clone()])));
     let dirs = Some(&cell);
 
-    // 15 forbidden family members from SKILL_SCRIPT_FORBIDDEN
+    // 17 forbidden family members from SKILL_SCRIPT_FORBIDDEN
     let forbidden_samples = [
         (";", format!("sh {} ; echo 1", script_path.display())),
         ("|", format!("sh {} | cat", script_path.display())),
@@ -76,6 +76,8 @@ async fn script_execution_gate_forbids_metachars_and_permits_safe_commands() {
         ("<", format!("sh {} < in.txt", script_path.display())),
         ("{", format!("sh {} {{a,b}}", script_path.display())),
         ("}", format!("sh {} test}}", script_path.display())),
+        ("(", format!("( {} )", script_path.display())),
+        (")", format!("sh {} )", script_path.display())),
         (
             "\\",
             format!("sh {} line\\ continuation", script_path.display()),

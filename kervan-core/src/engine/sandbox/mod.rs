@@ -29,12 +29,6 @@ impl SandboxConfig {
         }
     }
 
-    /// Wrap a command for sandboxed execution.
-    /// Returns the full command string to execute (for display/logging).
-    pub fn wrap_command(&self, command: &str, cwd: &Path) -> String {
-        self.build_command_args(command, cwd).join(" ")
-    }
-
     /// Build the command as a proper argument vector for direct execution.
     /// Returns Vec<String> where [0] is the program and [1..] are arguments.
     /// This avoids shell-quoting issues that occur with string joining.
@@ -318,11 +312,6 @@ mod tests {
         // Default backend is None → build_command_args returns ["/bin/bash", "-c", "ls -la"]
         let args = config.build_command_args("ls -la", Path::new("/tmp"));
         assert_eq!(args, vec!["/bin/bash", "-c", "ls -la"]);
-        // wrap_command joins them for display
-        assert_eq!(
-            config.wrap_command("ls -la", Path::new("/tmp")),
-            "/bin/bash -c ls -la"
-        );
     }
 
     #[test]
@@ -347,10 +336,10 @@ mod tests {
             workdir: Some("/home/user/project".into()),
             ..SandboxConfig::default()
         };
-        let cmd = config.wrap_command("cargo test", Path::new("/home/user/project"));
-        assert!(cmd.starts_with("bwrap"));
-        assert!(cmd.contains("cargo test"));
-        assert!(cmd.contains("/home/user/project"));
+        let cmd = config.build_command_args("cargo test", Path::new("/home/user/project"));
+        assert!(cmd[0] == "bwrap");
+        assert!(cmd.contains(&"cargo test".to_string()));
+        assert!(cmd.contains(&"/home/user/project".to_string()));
     }
 
     /// #444: the bwrap argument vector must isolate namespaces and scrub
@@ -432,9 +421,9 @@ mod tests {
             workdir: Some("/workspace".into()),
             ..SandboxConfig::default()
         };
-        let cmd = config.wrap_command("cargo build", Path::new("/workspace"));
-        assert!(cmd.starts_with("docker run"));
-        assert!(cmd.contains("--network=none"));
-        assert!(cmd.contains("kervan:latest"));
+        let cmd = config.build_command_args("cargo build", Path::new("/workspace"));
+        assert!(cmd[0] == "docker");
+        assert!(cmd.contains(&"--network=none".to_string()));
+        assert!(cmd.contains(&"kervan:latest".to_string()));
     }
 }

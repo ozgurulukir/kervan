@@ -476,8 +476,8 @@
     "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1883,
-    "reason": "session store wiring and single-shot shutdown guard (#588)"
+    "max": 1885,
+    "reason": "shutdown-comment rewrite documents the signal-handler cleanup path accurately (#594)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,

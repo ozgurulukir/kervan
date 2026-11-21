@@ -71,15 +71,6 @@ impl WireScrubber {
 
         current
     }
-
-    /// Redacts secrets in byte buffers if valid UTF-8, otherwise returns original bytes.
-    pub fn scrub_bytes(&self, bytes: &[u8]) -> Vec<u8> {
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            self.scrub_text(text).into_bytes()
-        } else {
-            bytes.to_vec()
-        }
-    }
 }
 
 impl Default for WireScrubber {
