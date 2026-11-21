@@ -12,8 +12,11 @@ use tokio::sync::{oneshot, watch};
 use crate::ipc::protocol::{JsonRpcErrorResponse, JsonRpcMessage, JsonRpcResponse, RequestId};
 
 /// The client's in-flight request demux. std Mutex: never held across an
-/// await.
-pub(crate) type PendingMap = std::sync::Mutex<HashMap<RequestId, oneshot::Sender<JsonRpcMessage>>>;
+/// await. The `Err` half carries a fatal transport message so a poisoned
+/// stream can fail its waiters with a protocol error (#565) instead of
+/// leaving them to time out.
+pub(crate) type PendingMap =
+    std::sync::Mutex<HashMap<RequestId, oneshot::Sender<Result<JsonRpcMessage, String>>>>;
 
 /// Monotonic counter bumped on every `notifications/tools/list_changed`;
 /// the supervisor waits for the watch value to move past the value it last
@@ -27,6 +30,16 @@ impl ListChangedSignal {
     pub fn bump(&self, tx: &watch::Sender<u64>) {
         let n = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         tx.send_modify(|v| *v = n);
+    }
+}
+
+/// Fail every in-flight request with a fatal transport error (#565). Used
+/// when a standing SSE stream is poisoned and no per-request reply can ever
+/// arrive. The message is bounded by the caller before it reaches here.
+pub(crate) fn fail_all_pending(pending: &PendingMap, message: String) {
+    let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+    for (_, tx) in guard.drain() {
+        let _ = tx.send(Err(message.clone()));
     }
 }
 
@@ -55,7 +68,7 @@ pub(crate) fn route_inbound(
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&resp.id);
             if let Some(tx) = tx {
-                let _ = tx.send(JsonRpcMessage::Response(resp));
+                let _ = tx.send(Ok(JsonRpcMessage::Response(resp)));
             }
             None
         }
@@ -63,7 +76,7 @@ pub(crate) fn route_inbound(
             if let Some(id) = &err.id {
                 let tx = pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
                 if let Some(tx) = tx {
-                    let _ = tx.send(JsonRpcMessage::ErrorResponse(err));
+                    let _ = tx.send(Ok(JsonRpcMessage::ErrorResponse(err)));
                 }
             }
             None
@@ -130,8 +143,24 @@ mod tests {
             json!({"ok": true}),
         ));
         assert!(route(&fx, msg).is_none());
-        assert!(srx.try_recv().is_ok(), "waiter must be released");
+        assert!(
+            matches!(srx.try_recv(), Ok(Ok(JsonRpcMessage::Response(_)))),
+            "waiter must receive the response"
+        );
         assert!(fx.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fail_all_pending_releases_waiters_with_error() {
+        let fx = setup();
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, mut rx2) = oneshot::channel();
+        fx.pending.lock().unwrap().insert(RequestId::Number(1), tx1);
+        fx.pending.lock().unwrap().insert(RequestId::Number(2), tx2);
+        fail_all_pending(&fx.pending, "SSE stream poisoned".to_string());
+        assert!(fx.pending.lock().unwrap().is_empty());
+        assert_eq!(rx1.try_recv().unwrap().unwrap_err(), "SSE stream poisoned");
+        assert_eq!(rx2.try_recv().unwrap().unwrap_err(), "SSE stream poisoned");
     }
 
     #[test]

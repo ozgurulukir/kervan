@@ -32,6 +32,11 @@ pub(crate) struct SseParser {
     pending_bytes: Vec<u8>,
     /// Decoded text not yet forming a complete event (no blank line yet).
     buffer: String,
+    /// Set when an event exceeds `SSE_MAX_EVENT_BYTES`. A poisoned parser
+    /// discards all further input: the reply that event carried is gone, so
+    /// callers must fail the in-flight request instead of waiting for a
+    /// response that can never arrive (#565).
+    poisoned: bool,
 }
 
 fn push_normalized(buf: &mut String, text: &str) {
@@ -51,6 +56,9 @@ impl SseParser {
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {
+        if self.poisoned {
+            return;
+        }
         self.pending_bytes.extend_from_slice(chunk);
         match std::str::from_utf8(&self.pending_bytes) {
             Ok(text) => {
@@ -68,19 +76,32 @@ impl SseParser {
                 if self.pending_bytes.len() > SSE_MAX_PENDING_BYTES {
                     self.pending_bytes.clear();
                 }
-                return;
             }
         }
         if self.buffer.len() > SSE_MAX_EVENT_BYTES {
+            // Poison instead of silently dropping the event (#565): its reply
+            // is gone, so the in-flight request must be failed right away.
+            self.poisoned = true;
             self.buffer.clear();
+            self.pending_bytes.clear();
         }
     }
 
     /// Pop the next complete event, if the fed text contains one.
     pub fn next_event(&mut self) -> Option<SseEvent> {
+        if self.poisoned {
+            self.buffer.clear();
+            return None;
+        }
         let sep = self.buffer.find("\n\n")?;
         let block: String = self.buffer.drain(..sep + 2).collect();
         parse_event_block(&block)
+    }
+
+    /// Whether an oversized event poisoned this stream (#565). Callers must
+    /// fail pending requests rather than wait for a reply that cannot arrive.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned
     }
 }
 
@@ -231,5 +252,21 @@ mod cap_tests {
             "text buffer must be clamped, got {}",
             p.buffer.len()
         );
+    }
+
+    /// #565: an oversized event poisons the stream instead of being silently
+    /// cleared, so callers can fail the in-flight request immediately.
+    #[test]
+    fn overflow_poisons_parser() {
+        let mut p = SseParser::new();
+        assert!(!p.is_poisoned());
+        let line = format!("data: {}\n", "x".repeat(1024));
+        for _ in 0..(SSE_MAX_EVENT_BYTES / 1024) + 16 {
+            p.feed(line.as_bytes());
+        }
+        assert!(p.is_poisoned());
+        assert!(p.next_event().is_none());
+        p.feed(b"data: {\"jsonrpc\":\"2.0\"}\n\n");
+        assert!(p.next_event().is_none());
     }
 }

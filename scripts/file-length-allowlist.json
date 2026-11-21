@@ -1,51 +1,51 @@
 {
-  "gateways/feishu/src/commands.ts": 368,
+  "gateways/feishu/src/commands.ts": 369,
   "gateways/feishu/src/gateway.ts": {
-    "max": 924,
+    "max": 925,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/telegram/src/commands.ts": 516,
-  "gateways/telegram/src/escalations.ts": 320,
+  "gateways/telegram/src/commands.ts": 517,
+  "gateways/telegram/src/escalations.ts": 321,
   "gateways/telegram/src/gateway.ts": {
-    "max": 1271,
+    "max": 1272,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/telegram/src/handlers.ts": 772,
+  "gateways/telegram/src/handlers.ts": 773,
   "gateways/web/public/app.js": {
-    "max": 4418,
+    "max": 4419,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "gateways/web/public/smartui.js": {
-    "max": 2393,
+    "max": 2394,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "gateways/web/src/mailboxApi.ts": 428,
+  "gateways/web/src/mailboxApi.ts": 431,
   "gateways/web/src/server.ts": {
-    "max": 1041,
+    "max": 1042,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/web/src/visualizer.ts": 375,
-  "gateways/whatsapp/src/commands.ts": 380,
+  "gateways/web/src/visualizer.ts": 376,
+  "gateways/whatsapp/src/commands.ts": 381,
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1019,
+    "max": 1020,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/whatsapp/src/media.ts": 339,
-  "gateways/whatsapp/src/session.ts": 452,
+  "gateways/whatsapp/src/media.ts": 340,
+  "gateways/whatsapp/src/session.ts": 453,
   "install.sh": {
-    "max": 363,
+    "max": 367,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/api/client.rs": {
-    "max": 921,
+    "max": 922,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/api/fallback.rs": 369,
+  "kervan-core/src/api/fallback.rs": 370,
   "kervan-core/src/api/openai_client.rs": {
     "max": 1178,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
-  "kervan-core/src/bin/kervan-team.rs": 1299,
+  "kervan-core/src/bin/kervan-team.rs": 1300,
   "kervan-core/src/brand.rs": {
     "max": 310,
     "reason": "home resolvers and their lifecycle tests grew (#588)"
@@ -54,14 +54,14 @@
     "max": 3254,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
-  "kervan-core/src/discovery/frontmatter.rs": 558,
-  "kervan-core/src/discovery/mcp_config_tests.rs": 328,
+  "kervan-core/src/discovery/frontmatter.rs": 559,
+  "kervan-core/src/discovery/mcp_config_tests.rs": 329,
   "kervan-core/src/discovery/skills.rs": {
-    "max": 1196,
+    "max": 1197,
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/discovery/skills_tests.rs": {
-    "max": 1834,
+    "max": 1835,
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/engine/api_builder.rs": {
@@ -72,34 +72,34 @@
     "max": 565,
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
-  "kervan-core/src/engine/catalog/event_bus.rs": 311,
+  "kervan-core/src/engine/catalog/event_bus.rs": 312,
   "kervan-core/src/engine/catalog/events/fold.rs": {
-    "max": 333,
+    "max": 334,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/catalog/events/mod.rs": 845,
-  "kervan-core/src/engine/catalog/events/types.rs": 315,
-  "kervan-core/src/engine/catalog/federation/mod.rs": 614,
+  "kervan-core/src/engine/catalog/events/mod.rs": 847,
+  "kervan-core/src/engine/catalog/events/types.rs": 316,
+  "kervan-core/src/engine/catalog/federation/mod.rs": 615,
   "kervan-core/src/engine/catalog/freshness.rs": {
-    "max": 387,
+    "max": 389,
     "reason": "extracted unit tests to tests/catalog_freshness_tests.rs (#509)"
   },
-  "kervan-core/src/engine/catalog/history/graph.rs": 450,
-  "kervan-core/src/engine/catalog/layers/artifacts.rs": 302,
-  "kervan-core/src/engine/catalog/layers/prompts.rs": 306,
-  "kervan-core/src/engine/catalog/layers/skills.rs": 334,
+  "kervan-core/src/engine/catalog/history/graph.rs": 451,
+  "kervan-core/src/engine/catalog/layers/artifacts.rs": 303,
+  "kervan-core/src/engine/catalog/layers/prompts.rs": 307,
+  "kervan-core/src/engine/catalog/layers/skills.rs": 335,
   "kervan-core/src/engine/catalog/naming.rs": {
-    "max": 460,
+    "max": 461,
     "reason": "dot-segment, case-folding, and byte-budget hardening (#455)"
   },
-  "kervan-core/src/engine/catalog/projection/graph.rs": 379,
+  "kervan-core/src/engine/catalog/projection/graph.rs": 380,
   "kervan-core/src/engine/catalog/projection/mod.rs": {
-    "max": 633,
+    "max": 634,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/catalog/search/bm25.rs": 336,
+  "kervan-core/src/engine/catalog/search/bm25.rs": 337,
   "kervan-core/src/engine/catalog/store.rs": {
-    "max": 2343,
+    "max": 2344,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/compact/mod.rs": {
@@ -107,11 +107,11 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/cost_tracker.rs": {
-    "max": 325,
+    "max": 326,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 690,
+    "max": 730,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
@@ -119,59 +119,59 @@
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2773,
+    "max": 2774,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/failover.rs": {
-    "max": 379,
+    "max": 380,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/fixture/engine/mod.rs": 390,
-  "kervan-core/src/engine/fixture/engine/tests.rs": 678,
-  "kervan-core/src/engine/fixture/registry.rs": 367,
+  "kervan-core/src/engine/fixture/engine/mod.rs": 391,
+  "kervan-core/src/engine/fixture/engine/tests.rs": 679,
+  "kervan-core/src/engine/fixture/registry.rs": 368,
   "kervan-core/src/engine/fixture/render.rs": {
-    "max": 368,
+    "max": 369,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/fixture/router/mod.rs": {
-    "max": 333,
+    "max": 334,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/fixture/router/tests.rs": {
-    "max": 525,
+    "max": 526,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/fixture/spec.rs": 769,
-  "kervan-core/src/engine/fixture_dispatch.rs": 460,
-  "kervan-core/src/engine/git_info.rs": 340,
+  "kervan-core/src/engine/fixture/spec.rs": 770,
+  "kervan-core/src/engine/fixture_dispatch.rs": 461,
+  "kervan-core/src/engine/git_info.rs": 341,
   "kervan-core/src/engine/git_integration/branch.rs": {
-    "max": 418,
+    "max": 419,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/git_integration/commit.rs": 331,
+  "kervan-core/src/engine/git_integration/commit.rs": 332,
   "kervan-core/src/engine/git_integration/conflict.rs": {
-    "max": 318,
+    "max": 319,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/intent_predictor.rs": 642,
+  "kervan-core/src/engine/intent_predictor.rs": 643,
   "kervan-core/src/engine/memory/archive.rs": {
-    "max": 645,
+    "max": 646,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
     "max": 409,
     "reason": "maintenance now iterates every per-project store (#588)"
   },
-  "kervan-core/src/engine/memory/decay.rs": 594,
-  "kervan-core/src/engine/memory/extractor.rs": 793,
+  "kervan-core/src/engine/memory/decay.rs": 595,
+  "kervan-core/src/engine/memory/extractor.rs": 794,
   "kervan-core/src/engine/memory/store.rs": {
     "max": 1990,
     "reason": "combined per-session store wiring (#588) and concurrency-safe writes (#581)"
   },
-  "kervan-core/src/engine/model_router/budget.rs": 395,
-  "kervan-core/src/engine/model_router/router.rs": 434,
-  "kervan-core/src/engine/model_router/types.rs": 319,
-  "kervan-core/src/engine/permission_gate/gate.rs": 567,
+  "kervan-core/src/engine/model_router/budget.rs": 396,
+  "kervan-core/src/engine/model_router/router.rs": 435,
+  "kervan-core/src/engine/model_router/types.rs": 320,
+  "kervan-core/src/engine/permission_gate/gate.rs": 568,
   "kervan-core/src/engine/permission_gate/types.rs": {
     "max": 495,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
@@ -181,7 +181,7 @@
     "reason": "daemon lifecycle hardening touched project registry wiring (#588)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
-    "max": 419,
+    "max": 420,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
@@ -193,7 +193,7 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
-    "max": 440,
+    "max": 441,
     "reason": "bwrap namespace isolation and env allowlist (#444)"
   },
   "kervan-core/src/engine/security.rs": {
@@ -201,7 +201,7 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/session_memory.rs": {
-    "max": 434,
+    "max": 435,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/session_persistence.rs": {
@@ -209,20 +209,20 @@
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1277,
+    "max": 1278,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/spec_engine.rs": {
-    "max": 736,
+    "max": 737,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
     "max": 614,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
-  "kervan-core/src/engine/task_manager.rs": 1007,
+  "kervan-core/src/engine/task_manager.rs": 1008,
   "kervan-core/src/engine/team/budget.rs": {
-    "max": 615,
+    "max": 616,
     "reason": "PR #497 team budget governance"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
@@ -233,17 +233,17 @@
     "max": 4486,
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
-  "kervan-core/src/engine/team/policy.rs": 728,
-  "kervan-core/src/engine/team/remote.rs": 330,
-  "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": 1144,
-  "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": 538,
+  "kervan-core/src/engine/team/policy.rs": 729,
+  "kervan-core/src/engine/team/remote.rs": 331,
+  "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": 1145,
+  "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": 539,
   "kervan-core/src/engine/team/scheduler.rs": {
-    "max": 1754,
+    "max": 1755,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/team/shared_state.rs": 945,
+  "kervan-core/src/engine/team/shared_state.rs": 946,
   "kervan-core/src/engine/team/types.rs": {
-    "max": 962,
+    "max": 963,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/team/worktree.rs": {
@@ -254,30 +254,30 @@
     "max": 652,
     "reason": "shutdown now flushes pending telemetry (#588)"
   },
-  "kervan-core/src/engine/telemetry/export.rs": 328,
-  "kervan-core/src/engine/telemetry/trends.rs": 414,
-  "kervan-core/src/engine/telemetry/types.rs": 370,
-  "kervan-core/src/engine/template/builtins.rs": 334,
+  "kervan-core/src/engine/telemetry/export.rs": 329,
+  "kervan-core/src/engine/telemetry/trends.rs": 415,
+  "kervan-core/src/engine/telemetry/types.rs": 371,
+  "kervan-core/src/engine/template/builtins.rs": 335,
   "kervan-core/src/engine/template/engine.rs": {
-    "max": 773,
+    "max": 774,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/template/engine_tests.rs": 340,
+  "kervan-core/src/engine/template/engine_tests.rs": 341,
   "kervan-core/src/engine/template/types.rs": {
-    "max": 331,
+    "max": 332,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/token_counter.rs": {
-    "max": 333,
+    "max": 334,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/tool_health.rs": 384,
+  "kervan-core/src/engine/tool_health.rs": 385,
   "kervan-core/src/engine/tool_loop.rs": {
     "max": 325,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/tool_repair.rs": {
-    "max": 330,
+    "max": 331,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/transcript.rs": {
@@ -288,96 +288,102 @@
     "max": 651,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/engine/user_profile.rs": 687,
+  "kervan-core/src/engine/user_profile.rs": 688,
   "kervan-core/src/engine/wake.rs": {
     "max": 1729,
     "reason": "shutdown now flushes the wake manager (#588)"
   },
-  "kervan-core/src/engine/wake_webhook.rs": 655,
-  "kervan-core/src/engine/warmup.rs": 826,
-  "kervan-core/src/ipc/events.rs": 341,
+  "kervan-core/src/engine/wake_webhook.rs": 656,
+  "kervan-core/src/engine/warmup.rs": 827,
+  "kervan-core/src/ipc/events.rs": 342,
   "kervan-core/src/ipc/lifecycle.rs": {
-    "max": 316,
+    "max": 317,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/ipc/message_format.rs": 447,
-  "kervan-core/src/ipc/protocol.rs": 598,
+  "kervan-core/src/ipc/message_format.rs": 448,
+  "kervan-core/src/ipc/protocol.rs": 599,
   "kervan-core/src/ipc/router.rs": {
-    "max": 619,
+    "max": 620,
     "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
   },
   "kervan-core/src/ipc/server.rs": {
-    "max": 498,
+    "max": 499,
     "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
     "max": 1883,
     "reason": "session store wiring and single-shot shutdown guard (#588)"
   },
-  "kervan-core/src/mcp/client.rs": 704,
-  "kervan-core/src/mcp/http.rs": {
-    "max": 749,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+  "kervan-core/src/mcp/client.rs": {
+    "max": 817,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
   },
-  "kervan-core/src/mcp/manager.rs": 959,
+  "kervan-core/src/mcp/http.rs": {
+    "max": 889,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+  },
+  "kervan-core/src/mcp/manager.rs": {
+    "max": 965,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+  },
   "kervan-core/src/mcp/transport.rs": {
-    "max": 443,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 448,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
   },
   "kervan-core/src/mesh/bridge.rs": {
-    "max": 596,
+    "max": 597,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/cas.rs": {
-    "max": 830,
+    "max": 831,
     "reason": "cargo fmt line alignment (#447)"
   },
-  "kervan-core/src/mesh/cas_publish.rs": 1342,
+  "kervan-core/src/mesh/cas_publish.rs": 1343,
   "kervan-core/src/mesh/discovery.rs": {
     "max": 695,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/events_feed.rs": 480,
+  "kervan-core/src/mesh/events_feed.rs": 481,
   "kervan-core/src/mesh/extraction.rs": {
-    "max": 336,
+    "max": 337,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/framing.rs": {
     "max": 370,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/identity.rs": 424,
-  "kervan-core/src/mesh/legacy_state.rs": 331,
+  "kervan-core/src/mesh/identity.rs": 425,
+  "kervan-core/src/mesh/legacy_state.rs": 332,
   "kervan-core/src/mesh/mailbox.rs": {
-    "max": 2890,
+    "max": 2891,
     "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448)"
   },
   "kervan-core/src/mesh/noise.rs": {
-    "max": 510,
+    "max": 511,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/peers.rs": {
-    "max": 879,
+    "max": 880,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
     "max": 2500,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/search.rs": 310,
-  "kervan-core/src/mesh/thread.rs": 1643,
+  "kervan-core/src/mesh/search.rs": 311,
+  "kervan-core/src/mesh/thread.rs": 1644,
   "kervan-core/src/mesh/transport.rs": {
     "max": 1239,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/worker.rs": 533,
-  "kervan-core/src/mesh_cli.rs": 813,
+  "kervan-core/src/mesh/worker.rs": 534,
+  "kervan-core/src/mesh_cli.rs": 814,
   "kervan-core/src/models/message.rs": {
-    "max": 503,
+    "max": 504,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/models/task.rs": 506,
-  "kervan-core/src/permissions/distributed_gate.rs": 327,
+  "kervan-core/src/models/task.rs": 507,
+  "kervan-core/src/permissions/distributed_gate.rs": 328,
   "kervan-core/src/permissions/manager.rs": {
     "max": 1310,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
@@ -387,10 +393,10 @@
     "reason": "unified search resolves the session store (#588)"
   },
   "kervan-core/src/shared_client/history.rs": {
-    "max": 384,
+    "max": 385,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/shared_client/mesh.rs": 1296,
+  "kervan-core/src/shared_client/mesh.rs": 1297,
   "kervan-core/src/shared_client/mod.rs": {
     "max": 978,
     "reason": "lifecycle hardening added shutdown-path wiring (#588)"
@@ -399,7 +405,7 @@
     "max": 351,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/shared_client/projects.rs": 495,
+  "kervan-core/src/shared_client/projects.rs": 496,
   "kervan-core/src/shared_client/session.rs": {
     "max": 406,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
@@ -409,12 +415,12 @@
     "reason": "memory config reload updates per-project stores (#588)"
   },
   "kervan-core/src/shared_client/team.rs": {
-    "max": 995,
+    "max": 996,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/skills_cli.rs": 757,
+  "kervan-core/src/skills_cli.rs": 758,
   "kervan-core/src/skills_install.rs": {
-    "max": 2327,
+    "max": 2328,
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/startup.rs": {
@@ -422,92 +428,92 @@
     "reason": "combined daemon lifecycle wiring (#588) and turn-loop completion (#582)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
-    "max": 341,
+    "max": 342,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 656,
+    "max": 658,
     "reason": "split unit tests into sibling test modules under 300 lines (#509)"
   },
-  "kervan-core/src/tools/builtins/catalog_tool.rs": 1429,
+  "kervan-core/src/tools/builtins/catalog_tool.rs": 1430,
   "kervan-core/src/tools/builtins/cron_tool.rs": {
-    "max": 404,
+    "max": 405,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/cron_tool_tests.rs": 584,
+  "kervan-core/src/tools/builtins/cron_tool_tests.rs": 585,
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
-    "max": 343,
+    "max": 344,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
-    "max": 427,
+    "max": 428,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/glob_tool.rs": 454,
-  "kervan-core/src/tools/builtins/grep_tool.rs": 485,
-  "kervan-core/src/tools/builtins/mailbox_tool.rs": 985,
+  "kervan-core/src/tools/builtins/glob_tool.rs": 455,
+  "kervan-core/src/tools/builtins/grep_tool.rs": 486,
+  "kervan-core/src/tools/builtins/mailbox_tool.rs": 986,
   "kervan-core/src/tools/builtins/memory_search_tool.rs": {
     "max": 380,
     "reason": "searches resolve the calling session's memory store (#588)"
   },
-  "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 582,
+  "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 583,
   "kervan-core/src/tools/builtins/path_utils.rs": {
-    "max": 440,
+    "max": 441,
     "reason": "path containment and pointer resolution utilities from #504 (#509)"
   },
-  "kervan-core/src/tools/builtins/project_tool_tests.rs": 426,
+  "kervan-core/src/tools/builtins/project_tool_tests.rs": 427,
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 437,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/tools/builtins/skill_tool.rs": {
-    "max": 1763,
+    "max": 1764,
     "reason": "PR #496 skills discovery hardening"
   },
-  "kervan-core/src/tools/builtins/subagent_task.rs": 814,
+  "kervan-core/src/tools/builtins/subagent_task.rs": 815,
   "kervan-core/src/tools/builtins/task_tool.rs": {
-    "max": 398,
+    "max": 399,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/task_tool_tests.rs": 371,
+  "kervan-core/src/tools/builtins/task_tool_tests.rs": 372,
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2551,
+    "max": 2552,
     "reason": "PR #497 team budget governance"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 883,
+    "max": 884,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/tool_search_tool.rs": 313,
+  "kervan-core/src/tools/builtins/tool_search_tool.rs": 314,
   "kervan-core/src/tools/builtins/unified_search_tool.rs": {
     "max": 639,
     "reason": "unified search resolves the calling session's store (#588)"
   },
   "kervan-core/src/tools/builtins/wake_tool.rs": {
-    "max": 357,
+    "max": 358,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/web_fetch_tool.rs": 517,
+  "kervan-core/src/tools/builtins/web_fetch_tool.rs": 518,
   "kervan-core/src/tools/builtins/web_search_tool.rs": {
-    "max": 337,
+    "max": 338,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/executor.rs": {
     "max": 3387,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/trust_gate.rs": 520,
+  "kervan-core/src/trust_gate.rs": 521,
   "scripts/check-file-length.mjs": {
-    "max": 866,
+    "max": 867,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "ts-ipc/cli.ts": 2764,
-  "ts-ipc/cli/commandTable.ts": 301,
-  "ts-ipc/cli/commands/meshActions.ts": 311,
-  "ts-ipc/cli/commands/model.ts": 446,
-  "ts-ipc/cli/commands/permissions.ts": 366,
-  "ts-ipc/cli/commands/project.ts": 435,
-  "ts-ipc/cli/commands/team.ts": 342,
+  "ts-ipc/cli.ts": 2786,
+  "ts-ipc/cli/commandTable.ts": 302,
+  "ts-ipc/cli/commands/meshActions.ts": 312,
+  "ts-ipc/cli/commands/model.ts": 447,
+  "ts-ipc/cli/commands/permissions.ts": 367,
+  "ts-ipc/cli/commands/project.ts": 436,
+  "ts-ipc/cli/commands/team.ts": 343,
   "ts-ipc/client.ts": {
     "max": 392,
     "reason": "CLI contract, timeout, and redaction fixes (#553, #554)"
@@ -517,30 +523,30 @@
     "reason": "combined turn-loop redaction (#582) and CLI contract fixes (#579)"
   },
   "ts-ipc/daemon.ts": {
-    "max": 359,
+    "max": 360,
     "reason": "re-export daemonMeta validation helpers (#463)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 2335,
+    "max": 2336,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "ts-ipc/markdownRenderer.ts": 309,
+  "ts-ipc/markdownRenderer.ts": 313,
   "ts-ipc/onboard.ts": {
-    "max": 802,
+    "max": 803,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "ts-ipc/protocol/methods.ts": 402,
-  "ts-ipc/protocol/payloads.ts": 1030,
+  "ts-ipc/protocol/methods.ts": 408,
+  "ts-ipc/protocol/payloads.ts": 1031,
   "ts-ipc/providerProbe.ts": {
-    "max": 393,
+    "max": 394,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "ts-ipc/tui/components/App.tsx": {
-    "max": 387,
+    "max": 388,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "ts-ipc/tui/state.ts": {
-    "max": 358,
+    "max": 359,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   }
 }

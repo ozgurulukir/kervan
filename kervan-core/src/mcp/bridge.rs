@@ -163,6 +163,15 @@ impl Tool for McpToolBridge {
                 }),
                 is_error: true,
             }),
+            Err(McpCallError::Protocol(message)) => Ok(ToolResult {
+                data: serde_json::json!({
+                    "error": format!(
+                        "MCP server '{}' sent a malformed or poisoned response: {}",
+                        self.server, message
+                    )
+                }),
+                is_error: true,
+            }),
             // Same semantics as BashTool's timeout path.
             Err(McpCallError::Timeout(ms)) => Err(ToolError::Timeout(ms)),
             // Cancellation was requested and forwarded; parity with the

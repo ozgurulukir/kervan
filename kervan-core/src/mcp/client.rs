@@ -15,8 +15,8 @@ use tokio::sync::{oneshot, watch, Mutex};
 use crate::discovery::mcp_config::McpServerInfo;
 use crate::ipc::protocol::{JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, RequestId};
 
-use super::demux::{route_inbound, ListChangedSignal, PendingMap};
-use super::transport::{open_connection, McpSender};
+use super::demux::{fail_all_pending, route_inbound, ListChangedSignal, PendingMap};
+use super::transport::{open_connection, Inbound, McpSender};
 use super::types::{map_call_result, parse_tool_defs, CallToolOutcome, McpToolDef};
 use super::{MCP_CLIENT_NAME, MCP_MAX_LIST_PAGES, MCP_PROTOCOL_VERSION, MCP_PROTOCOL_VERSION_HTTP};
 
@@ -67,7 +67,10 @@ struct ClientInner {
 impl ClientInner {
     fn lock_pending(
         &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<RequestId, oneshot::Sender<JsonRpcMessage>>> {
+    ) -> std::sync::MutexGuard<
+        '_,
+        HashMap<RequestId, oneshot::Sender<Result<JsonRpcMessage, String>>>,
+    > {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -106,7 +109,7 @@ impl McpClient {
         server_name: &str,
         protocol_version: &'static str,
         sender: Arc<dyn McpSender>,
-        mut inbound_rx: tokio::sync::mpsc::Receiver<JsonRpcMessage>,
+        mut inbound_rx: tokio::sync::mpsc::Receiver<Inbound>,
         startup_timeout: Duration,
     ) -> Result<(Self, Vec<McpToolDef>), McpError> {
         let (done_tx, done_rx) = watch::channel(false);
@@ -128,7 +131,15 @@ impl McpClient {
         // in-flight request and marks the connection done.
         let reader_inner = Arc::clone(&client.inner);
         tokio::spawn(async move {
-            while let Some(msg) = inbound_rx.recv().await {
+            while let Some(event) = inbound_rx.recv().await {
+                let msg = match event {
+                    Inbound::Message(msg) => msg,
+                    Inbound::Fatal(message) => {
+                        // A poisoned stream can never deliver its reply (#565).
+                        fail_all_pending(&reader_inner.pending, message);
+                        break;
+                    }
+                };
                 if let Some(reply) = route_inbound(
                     &reader_inner.pending,
                     &reader_inner.list_changed_tx,
@@ -248,7 +259,7 @@ impl McpClient {
         tokio::select! {
             res = tokio::time::timeout(timeout, await_response) => {
                 match res {
-                    Ok(Ok(msg)) => match msg {
+                    Ok(Ok(Ok(msg))) => match msg {
                         JsonRpcMessage::Response(resp) => Ok(resp.result),
                         JsonRpcMessage::ErrorResponse(err) => Err(McpError::Remote {
                             code: err.error.code,
@@ -256,10 +267,12 @@ impl McpClient {
                         }),
                         _ => Err(McpError::Protocol("mismatched JSON-RPC message".into())),
                     },
+                    // Fatal transport error (e.g. a poisoned SSE stream, #565).
+                    Ok(Ok(Err(message))) => Err(McpError::Protocol(message)),
                     // Sender dropped: the reader drained pending at EOF.
                     Ok(Err(_)) => Err(McpError::Closed),
                     Err(_) => {
-                        self.inner.pending.lock().unwrap().remove(&id);
+                        self.inner.lock_pending().remove(&id);
                         Err(McpError::Timeout(timeout.as_millis() as u64))
                     }
                 }
@@ -269,7 +282,7 @@ impl McpClient {
                 // Best-effort: the user-visible abort never waits on a
                 // wedged server. The pending entry is removed first so the
                 // late tools/call response (or -32800) is dropped.
-                self.inner.pending.lock().unwrap().remove(&id);
+                self.inner.lock_pending().remove(&id);
                 let notify = self.notify(
                     "notifications/cancelled",
                     json!({"requestId": id_number(&id), "reason": "user requested cancellation"}),
@@ -700,5 +713,104 @@ done
             Err(other) => panic!("expected Closed/Timeout/Io, got {other}"),
             Ok(_) => panic!("expected Closed/Timeout/Io, got Ok"),
         }
+    }
+
+    /// A sender that accepts every message without replying, so a request
+    /// deterministically reaches its timeout arm.
+    struct SilentSender;
+
+    #[async_trait::async_trait]
+    impl McpSender for SilentSender {
+        async fn send(&self, _msg: &JsonRpcMessage, _deadline: Duration) -> Result<(), McpError> {
+            Ok(())
+        }
+        async fn close(&self) {}
+    }
+
+    /// #565: the timeout/cancel arms must recover from a poisoned pending
+    /// lock via `lock_pending()` instead of panicking inside the tool future.
+    #[tokio::test]
+    async fn poisoned_pending_lock_does_not_panic_on_timeout() {
+        let (list_changed_tx, _) = watch::channel(0u64);
+        let (_, done_rx) = watch::channel(false);
+        let client = McpClient {
+            inner: Arc::new(ClientInner {
+                server_name: "poison-test".to_string(),
+                sender: Mutex::new(Some(Arc::new(SilentSender) as Arc<dyn McpSender>)),
+                pending: std::sync::Mutex::new(HashMap::new()),
+                next_id: AtomicI64::new(1),
+                list_changed_tx,
+                list_changed_signal: ListChangedSignal::default(),
+                done_rx,
+            }),
+        };
+        // Poison the mutex by panicking while holding its guard.
+        let inner_for_poison = Arc::clone(&client.inner);
+        let _ = std::thread::spawn(move || {
+            let _guard = inner_for_poison.pending.lock().unwrap();
+            panic!("deliberate poison");
+        })
+        .join();
+        assert!(client.inner.pending.is_poisoned());
+
+        let result = client
+            .request("tools/call", json!({}), Duration::from_millis(20))
+            .await;
+        assert!(
+            matches!(result, Err(McpError::Timeout(_))),
+            "got {result:?}"
+        );
+    }
+
+    /// #565: a malformed inline reply surfaces as a protocol error and the
+    /// pending id is removed (it used to stay until Timeout).
+    #[tokio::test]
+    async fn malformed_http_reply_surfaces_protocol_error_and_clears_pending() {
+        use crate::mcp::transport::http_harness::{
+            FakeServer, Request as FakeRequest, Response as FakeResponse,
+        };
+        let server = FakeServer::start(Arc::new(|req: FakeRequest| {
+            if req.body_str().contains("\"method\":\"tools/call\"") {
+                return FakeResponse::json(200, "not json at all".to_string());
+            }
+            if req.body_str().contains("\"method\":\"initialize\"") {
+                return FakeResponse::json(
+                    200,
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}"#.to_string(),
+                );
+            }
+            FakeResponse::json(
+                200,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"t","inputSchema":{}}]}}"#
+                    .to_string(),
+            )
+        }));
+        let spec = McpServerInfo {
+            name: "malformed".to_string(),
+            command: None,
+            project_scope: false,
+            args: vec![],
+            server_type: "http".to_string(),
+            url: Some(format!("{}/mcp", server.url)),
+            disabled: false,
+            source: "user".to_string(),
+            config_path: "test".to_string(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+        };
+        let (client, tools) = connect_with_busy_retry(&spec, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools.len(), 1);
+        let err = client
+            .call_tool("t", json!({}), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::Protocol(_)), "got {err}");
+        assert!(
+            client.inner.pending.lock().unwrap().is_empty(),
+            "pending id must be cleared after a failed send"
+        );
+        client.shutdown().await;
     }
 }
