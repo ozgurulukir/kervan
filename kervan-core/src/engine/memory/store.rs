@@ -161,11 +161,20 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
+    /// Path of the global long-term memory file (`$HOME/.kervan/memory.jsonl`).
+    pub fn default_memory_path() -> PathBuf {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join(".kervan").join(MEMORY_FILE)
+    }
+
+    /// Path of a project's memory file (`<cwd>/.kervan/memory.jsonl`).
+    pub fn project_memory_path(cwd: &std::path::Path) -> PathBuf {
+        cwd.join(".kervan").join(MEMORY_FILE)
+    }
+
     /// Load global memories from ~/.kervan/memory.jsonl.
     pub fn load() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let file_path = PathBuf::from(&home).join(".kervan").join(MEMORY_FILE);
-        Self::load_with_path(file_path)
+        Self::load_with_path(Self::default_memory_path())
     }
 
     /// Load memories from an explicit file path (test seam) — tests must
@@ -208,12 +217,10 @@ impl MemoryStore {
     /// Load project-level memories from <cwd>/.kervan/memory.jsonl.
     /// Falls back to global if project dir doesn't have .kervan/.
     pub fn load_for_project(cwd: &std::path::Path) -> Self {
-        let project_path = cwd.join(".kervan").join(MEMORY_FILE);
         let file_path = if cwd.join(".kervan").exists() {
-            project_path
+            Self::project_memory_path(cwd)
         } else {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(&home).join(".kervan").join(MEMORY_FILE)
+            Self::default_memory_path()
         };
         let entries = Self::read_file(&file_path);
         eprintln!(

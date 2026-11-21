@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 
-use crate::engine::memory::{parse_category, MemoryStore};
+use crate::engine::memory::{parse_category, MemoryStore, MemoryStoreRegistry};
 use crate::tools::trait_def::*;
 
 /// Tool that allows the AI to automatically save important information
@@ -14,11 +15,32 @@ use crate::tools::trait_def::*;
 /// collapses exact duplicates.
 pub struct MemoryTool {
     store: Arc<MemoryStore>,
+    /// When set, saves land in the store scoped to the calling session's cwd
+    /// (#571) instead of the daemon-wide store the tool was built with.
+    registry: Option<Arc<MemoryStoreRegistry>>,
 }
 
 impl MemoryTool {
     pub fn new(store: Arc<MemoryStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            registry: None,
+        }
+    }
+
+    /// Resolve the store from the live per-project registry, keyed by the
+    /// calling session's cwd. Without a registry the fixed store is used, so
+    /// standalone/headless callers keep their existing behaviour.
+    pub fn with_store_registry(mut self, registry: Arc<MemoryStoreRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
+    fn store_for(&self, cwd: &Path) -> Arc<MemoryStore> {
+        match &self.registry {
+            Some(registry) if !cwd.as_os_str().is_empty() => registry.store_for(cwd),
+            _ => Arc::clone(&self.store),
+        }
     }
 }
 
@@ -68,9 +90,10 @@ impl Tool for MemoryTool {
     async fn call(
         &self,
         input: Value,
-        _context: &ToolContext,
+        context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
+        let store = self.store_for(&context.cwd);
         let content = input
             .get("content")
             .and_then(|v| v.as_str())
@@ -87,8 +110,7 @@ impl Tool for MemoryTool {
             .unwrap_or(0.5)
             .clamp(0.0, 1.0);
 
-        match self
-            .store
+        match store
             .add_with_importance(
                 content.to_string(),
                 category,

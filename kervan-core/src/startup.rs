@@ -660,6 +660,7 @@ pub(super) async fn build_engine_registry(
     evolution_engine: &Arc<engine::evolution::EvolutionEngine>,
     kit: &engine::kit::HeadlessEngineKit,
     memory_store: &Arc<engine::memory::MemoryStore>,
+    memory_stores: &Arc<engine::memory::MemoryStoreRegistry>,
     mcp_manager: &Arc<kervan_core::mcp::ConnectionManager>,
     kervan_config: &crate::config::KervanConfig,
     granted_search_dirs: &permissions::GrantedSearchDirs,
@@ -721,9 +722,18 @@ pub(super) async fn build_engine_registry(
         Arc::new(TodoWriteTool::new()),
         // Memory tools share the daemon's long-lived store instance so saves
         // and recalls are immediately visible to the prompt fragment, the
-        // search tool and the IPC control plane.
-        Arc::new(MemoryTool::new(Arc::clone(memory_store))),
-        Arc::new(MemorySearchTool::new(Arc::clone(memory_store))),
+        // search tool and the IPC control plane. The registry makes each call
+        // resolve the calling session's own store (#571) — without it a save
+        // from one workspace would land in the global store the engine never
+        // reads.
+        Arc::new(
+            MemoryTool::new(Arc::clone(memory_store))
+                .with_store_registry(Arc::clone(memory_stores)),
+        ),
+        Arc::new(
+            MemorySearchTool::new(Arc::clone(memory_store))
+                .with_store_registry(Arc::clone(memory_stores)),
+        ),
         // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
         // MeshHandleSet so handle binding order never matters.
         Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
@@ -754,7 +764,8 @@ pub(super) async fn build_engine_registry(
         Arc::clone(memory_store),
         kit.catalog.clone(),
         Some(project_reg.clone()),
-    );
+    )
+    .with_store_registry(Arc::clone(memory_stores));
     if let Some(ref scatter) = kit.mesh_search_scatter {
         unified_search = unified_search.with_mesh_scatter(Arc::clone(scatter));
     }
@@ -1406,6 +1417,9 @@ pub(super) async fn assemble_shared_state(
     tool_health: engine::tool_health::ToolHealthHandle,
     evolution_engine: Arc<engine::evolution::EvolutionEngine>,
     memory_store: Arc<engine::memory::MemoryStore>,
+    // #571: the same per-project registry the live tool registry resolves
+    // memory through, so cleanup and the tools share one store map.
+    memory_stores: Arc<engine::memory::MemoryStoreRegistry>,
     user_profile: Arc<engine::user_profile::UserProfileManager>,
     combined_append_prompt: Option<String>,
     // #329: the shared trust cell the live SkillTool reads, and the workspace
@@ -1504,17 +1518,14 @@ pub(super) async fn assemble_shared_state(
     let memory_archive = Arc::new(engine::memory::MemoryArchive::load_with_config(
         &memory_decay_config,
     ));
-    let memory_cleanup = Arc::new(engine::memory::MemoryCleanupScheduler::new(
-        Arc::clone(&memory_store),
-        Arc::clone(&memory_archive),
-        memory_decay_config,
-    ));
-
-    // #571: wrap the global store in a per-project registry. Each session's
-    // engine resolves its own store by cwd; no daemon-wide switch mutation.
-    let memory_stores = Arc::new(engine::memory::MemoryStoreRegistry::new(Arc::clone(
-        &memory_store,
-    )));
+    let memory_cleanup = Arc::new(
+        engine::memory::MemoryCleanupScheduler::new(
+            Arc::clone(&memory_store),
+            Arc::clone(&memory_archive),
+            memory_decay_config,
+        )
+        .with_stores(Arc::clone(&memory_stores)),
+    );
 
     let shared = SharedState {
         tool_registry,
@@ -1530,6 +1541,7 @@ pub(super) async fn assemble_shared_state(
         cli_thinking_config,
         _cli_resume_session_id: cli_resume_session_id,
         should_exit: Arc::clone(&should_exit),
+        shutdown_done: Arc::new(tokio::sync::OnceCell::new()),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
         // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
         // prompt in place after a config reload / trust mutation.
@@ -1973,6 +1985,18 @@ fn start_fixture_engine(shared: &SharedState) {
 /// Order matters — MCP teardown is last because `process::exit` paths skip
 /// destructors, so the manager's kill_on_drop never fires on those routes.
 pub(super) async fn graceful_stop(shared: &SharedState) {
+    // The SIGTERM/SIGINT handler and the main accept-loop exit can reach this
+    // at the same time (`should_exit` makes the accept loop return, while the
+    // signal task also calls it before `process::exit`). Run the flush exactly
+    // once; whoever loses the race waits for the winner instead of racing a
+    // second `persist_all` / MCP teardown over the same files.
+    shared
+        .shutdown_done
+        .get_or_init(|| async { graceful_stop_once(shared).await })
+        .await;
+}
+
+async fn graceful_stop_once(shared: &SharedState) {
     eprintln!("[daemon] graceful shutdown: draining and flushing subsystems...");
 
     // Stop the memory-cleanup scheduler and let in-flight client turns finish

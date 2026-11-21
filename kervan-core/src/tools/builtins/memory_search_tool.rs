@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 
-use crate::engine::memory::MemoryStore;
+use crate::engine::memory::{MemoryStore, MemoryStoreRegistry};
 use crate::tools::trait_def::*;
 
 pub use crate::engine::memory::search::{entry_score, query_terms, IMPORTANCE_WEIGHT};
@@ -11,11 +12,31 @@ const DEFAULT_LIMIT: usize = 5;
 
 pub struct MemorySearchTool {
     store: Arc<MemoryStore>,
+    /// When set, recalls read the store scoped to the calling session's cwd
+    /// (#571) instead of the daemon-wide store the tool was built with.
+    registry: Option<Arc<MemoryStoreRegistry>>,
 }
 
 impl MemorySearchTool {
     pub fn new(store: Arc<MemoryStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            registry: None,
+        }
+    }
+
+    /// Resolve the store from the live per-project registry, keyed by the
+    /// calling session's cwd. Without a registry the fixed store is used.
+    pub fn with_store_registry(mut self, registry: Arc<MemoryStoreRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
+    fn store_for(&self, cwd: &Path) -> Arc<MemoryStore> {
+        match &self.registry {
+            Some(registry) if !cwd.as_os_str().is_empty() => registry.store_for(cwd),
+            _ => Arc::clone(&self.store),
+        }
     }
 }
 
@@ -73,9 +94,10 @@ impl Tool for MemorySearchTool {
     async fn call(
         &self,
         input: Value,
-        _context: &ToolContext,
+        context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
+        let store = self.store_for(&context.cwd);
         let query = input
             .get("query")
             .and_then(|v| v.as_str())
@@ -103,7 +125,6 @@ impl Tool for MemorySearchTool {
             });
         }
 
-        let store = &self.store;
         let scored = store
             .search_scored(query, target_category, false, limit)
             .await;

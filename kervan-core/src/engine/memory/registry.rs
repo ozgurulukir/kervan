@@ -28,10 +28,21 @@ pub struct MemoryStoreRegistry {
     /// Global/home store for housekeeping with no session cwd in scope
     /// (cleanup, catalog, headless jobs).
     default: Arc<MemoryStore>,
+    /// File behind [`Self::default`]. Any cwd whose project memory resolves to
+    /// the same file must reuse the default store instead of opening a second
+    /// writer on it.
+    default_path: PathBuf,
 }
 
 impl MemoryStoreRegistry {
     pub fn new(default: Arc<MemoryStore>) -> Self {
+        Self::with_default_path(default, MemoryStore::default_memory_path())
+    }
+
+    /// Build a registry whose default store lives at an explicit path. The
+    /// production caller passes the same path the store was loaded from; tests
+    /// use it to exercise the `$HOME` collision guard hermetically.
+    pub fn with_default_path(default: Arc<MemoryStore>, default_path: PathBuf) -> Self {
         // At startup the default store already carries the operator's config
         // (applied in main.rs before the registry is assembled), so inherit it.
         let config = default.decay_config();
@@ -39,6 +50,7 @@ impl MemoryStoreRegistry {
             stores: Arc::new(Mutex::new(HashMap::new())),
             config: Arc::new(RwLock::new(config)),
             default,
+            default_path,
         }
     }
 
@@ -56,7 +68,14 @@ impl MemoryStoreRegistry {
         // A cwd without its own `.kervan/` uses global memory (mirroring
         // `MemoryStore::load_for_project`). Reuse the single default store
         // rather than opening a second store on the same memory.jsonl.
-        if !cwd.join(".kervan").exists() {
+        //
+        // `$HOME` is the other case that maps to the global file: its
+        // `.kervan/memory.jsonl` IS the default store's file, so opening a
+        // project store there would put two writers on one file and let
+        // either clobber the other's whole-file persistence.
+        if !cwd.join(".kervan").exists()
+            || MemoryStore::project_memory_path(cwd) == self.default_path
+        {
             return self.default_store();
         }
         let key = cwd.to_path_buf();
@@ -87,6 +106,21 @@ impl MemoryStoreRegistry {
         for store in stores.values() {
             store.set_decay_config(config.clone());
         }
+    }
+
+    /// Every live store exactly once (default first, then each project store).
+    /// Housekeeping that is not tied to one session cwd — periodic decay and
+    /// archival — iterates this instead of the default store alone.
+    pub fn all_stores(&self) -> Vec<Arc<MemoryStore>> {
+        let stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = Vec::with_capacity(stores.len() + 1);
+        all.push(Arc::clone(&self.default));
+        for store in stores.values() {
+            if !Arc::ptr_eq(store, &self.default) {
+                all.push(Arc::clone(store));
+            }
+        }
+        all
     }
 }
 
@@ -208,5 +242,37 @@ mod tests {
         assert_eq!(store_b.decay_config(), config_b);
         assert_ne!(store_b.decay_config(), config_a);
         assert_ne!(store_b.decay_config(), DecayConfig::default());
+    }
+
+    #[tokio::test]
+    async fn cwd_that_is_the_global_home_reuses_the_default_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The default store's file IS this project's memory file: exactly the
+        // `$HOME/.kervan/memory.jsonl` shape the guard exists for.
+        let home = scoped_cwd(tmp.path(), "home");
+        let default_path = MemoryStore::project_memory_path(&home);
+        let default = Arc::new(MemoryStore::load_with_path(default_path.clone()));
+        let registry = MemoryStoreRegistry::with_default_path(default, default_path);
+
+        assert!(Arc::ptr_eq(
+            &registry.store_for(&home),
+            &registry.default_store()
+        ));
+    }
+
+    #[tokio::test]
+    async fn all_stores_lists_default_and_projects_once_each() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd_a = scoped_cwd(tmp.path(), "project-a");
+        let cwd_b = scoped_cwd(tmp.path(), "project-b");
+        let registry = test_registry(tmp.path());
+
+        let a = registry.store_for(&cwd_a);
+        let b = registry.store_for(&cwd_b);
+        let all = registry.all_stores();
+        assert_eq!(all.len(), 3);
+        assert!(Arc::ptr_eq(&all[0], &registry.default_store()));
+        assert!(all.iter().any(|s| Arc::ptr_eq(s, &a)));
+        assert!(all.iter().any(|s| Arc::ptr_eq(s, &b)));
     }
 }

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::memory_tool::*;
-    use crate::engine::memory::MemoryStore;
+    use crate::engine::memory::{MemoryStore, MemoryStoreRegistry};
     use crate::tools::trait_def::*;
     use serde_json::json;
     use std::sync::Arc;
@@ -127,6 +127,34 @@ mod tests {
 
         let written = std::fs::read_to_string(dir.path().join("memory.jsonl")).unwrap();
         assert_eq!(written.lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_memory_tool_with_registry_saves_to_the_session_project() {
+        let dir = tempdir().unwrap();
+        let global = Arc::new(MemoryStore::load_with_path(dir.path().join("global.jsonl")));
+        let registry = Arc::new(MemoryStoreRegistry::new(Arc::clone(&global)));
+        let tool = MemoryTool::new(Arc::clone(&global)).with_store_registry(registry);
+
+        // A session whose cwd has its own `.kervan/` gets a project store.
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".kervan")).unwrap();
+        let ctx = make_ctx(&project);
+
+        tool.call(
+            json!({ "content": "Project uses tokio", "category": "fact" }),
+            &ctx,
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+
+        let project_file = project.join(".kervan").join("memory.jsonl");
+        let written = std::fs::read_to_string(&project_file).unwrap();
+        assert!(written.contains("Project uses tokio"));
+        // The daemon-wide store is untouched: the old bug wrote it here while
+        // the engine read the project store.
+        assert!(!dir.path().join("global.jsonl").exists());
     }
 
     #[tokio::test]

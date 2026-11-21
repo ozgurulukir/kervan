@@ -60,6 +60,10 @@ struct SharedState {
     cli_thinking_config: ThinkingConfig,
     _cli_resume_session_id: Option<String>,
     should_exit: Arc<AtomicBool>,
+    /// Ensures `graceful_stop` runs exactly once even when the SIGTERM handler
+    /// and the main accept-loop exit race each other. Behind an `Arc` because
+    /// `SharedState` is cloned into each task and the clones must share it.
+    shutdown_done: Arc<tokio::sync::OnceCell<()>>,
     session_registry: Arc<SessionRegistry>,
     /// Append-system-prompt catalog fragment (skill list + user profile +
     /// team guidance). Behind a lock so a `config reload` / `trust add` /
@@ -1164,6 +1168,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     memory_store.set_decay_config(kervan_config.memory.clone());
 
+    // #571: one registry per daemon. It must exist before the tool registry is
+    // built so the memory tools resolve the calling session's store, and the
+    // same instance is shared with cleanup and the IPC handlers.
+    let memory_stores = Arc::new(engine::memory::MemoryStoreRegistry::with_default_path(
+        Arc::clone(&memory_store),
+        engine::memory::MemoryStore::default_memory_path(),
+    ));
+
     // Reuse existing project session or create a new one
     let session_id = startup::resolve_session_id(&opts.cwd_str);
 
@@ -1516,6 +1528,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &evolution_engine,
         &headless_kit,
         &memory_store,
+        &memory_stores,
         &mcp_manager,
         &kervan_config,
         &granted_search_dirs,
@@ -1760,6 +1773,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_health,
         evolution_engine,
         memory_store,
+        memory_stores,
         user_profile,
         combined_append_prompt,
         skill_trust_cell,
