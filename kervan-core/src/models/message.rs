@@ -1,22 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fmt;
 
 // --- Error types ---
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("validation error on '{field}': {message}")]
 pub struct ValidationError {
     pub field: String,
     pub message: String,
 }
-
-impl fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "validation error on '{}': {}", self.field, self.message)
-    }
-}
-
-impl std::error::Error for ValidationError {}
 
 // --- Core message types ---
 

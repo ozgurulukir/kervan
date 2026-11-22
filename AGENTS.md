@@ -103,6 +103,7 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 - **Attribution Discipline**: Repo artifacts (docs, code comments, commit messages) must not name third-party projects as inspiration sources — describe the mechanism. Credits live only in `ATTRIBUTION.md`.
 - **Hermetic Tests**: Tests must use `_in` / `with_`-injected path seams (tempdirs) and never touch real `~/.kervan`. Test modules go at the END of the file. Regression tests accompany every bug fix.
 - **Bin vs Lib Seam**: `startup.rs` and `shared_client/` are part of the **bin** crate: library items they require must be `pub` (not `pub(crate)`).
+- **Lock Poison**: With `panic = "abort"`, a poisoned lock is unrecoverable state — `.unwrap()` is correct for invariants (e.g. crypto state). For non-invariant locks prefer `lock().unwrap_or_else(|e| e.into_inner())` so one panicked thread cannot take down the daemon, and scope the guard tightly (never across `.await` or blocking I/O).
 - **File Length Target**: Target `<= 200` lines; maximum `300` lines with architectural justification. Split files when approaching the limit.
 
 ---

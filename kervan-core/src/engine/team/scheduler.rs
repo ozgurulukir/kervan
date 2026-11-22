@@ -47,25 +47,17 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use super::types::{AgentTeam, SubAgent, SubAgentStatus};
 
 /// Error type for DAG scheduler operations.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, thiserror::Error)]
+#[error("{}", match node_id {
+    Some(ref n) => format!("[{code}] {n}: {message}"),
+    None => format!("[{code}]: {message}"),
+})]
 pub struct SchedulerError {
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
 }
-
-impl std::fmt::Display for SchedulerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(ref node_id) = self.node_id {
-            write!(f, "[{}] {}: {}", self.code, node_id, self.message)
-        } else {
-            write!(f, "[{}]: {}", self.code, self.message)
-        }
-    }
-}
-
-impl std::error::Error for SchedulerError {}
 
 /// Status of a DAG node.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]

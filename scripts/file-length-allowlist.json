@@ -84,8 +84,8 @@
     "reason": "home resolvers and their lifecycle tests grew (#588)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3254,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 3263,
+    "reason": "Document the global-only vs hierarchical config loader contract (#610)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,

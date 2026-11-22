@@ -1471,11 +1471,20 @@ pub fn config_path() -> PathBuf {
     crate::brand::home().join("config.json")
 }
 
-/// Load configuration from ~/.kervan/config.json.
+/// Load ONLY the global config from ~/.kervan/config.json.
+///
+/// This is deliberately distinct from [`load_hierarchical_config`]: it does
+/// not apply project tiers, environment overrides, or CLI flags. Use it for
+/// read-modify-write persistence paths (permission/telemetry knobs) and for
+/// global-authority reads such as the trust gate — writing a config obtained
+/// from the hierarchical loader back to the global file would persist
+/// env/project values into the global authority. For effective runtime config,
+/// always use [`load_hierarchical_config`].
+///
 /// If the file does not exist, creates a default config file and returns defaults.
 /// If the file contains invalid JSON, logs a warning and returns defaults.
 /// Missing fields are filled with defaults; unknown fields are preserved.
-pub fn load_config() -> KervanConfig {
+pub fn load_global_config() -> KervanConfig {
     load_config_from(&config_path())
 }
 
@@ -2039,7 +2048,7 @@ pub fn load_hierarchical_config(
     // Tier 1 & 2: Load global configuration (or custom path)
     let mut cfg = match custom_global_path {
         Some(p) => load_config_from(p),
-        None => load_config(),
+        None => load_global_config(),
     };
 
     // Tier 3: Merge project-local configuration (<cwd>/.kervan/config.json)

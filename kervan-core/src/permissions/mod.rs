@@ -118,7 +118,7 @@ impl PermissionBridge {
 /// (`permissions`), preserving every other config field. Mirrors
 /// the idiom of the permission.* RPC handlers.
 pub fn persist_context_to_config(ctx: &manager::ToolPermissionContext) {
-    let mut cfg = crate::config::load_config();
+    let mut cfg = crate::config::load_global_config();
     cfg.permissions = Some(ctx.clone());
     cfg.extra.remove("permissions");
     if let Err(e) = cfg.save() {

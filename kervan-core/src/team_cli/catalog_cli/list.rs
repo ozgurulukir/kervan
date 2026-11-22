@@ -313,7 +313,7 @@ pub async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to open catalog store: {}", e))?;
     store
-        .set_trust_gate(crate::config::load_config().trust_gate)
+        .set_trust_gate(crate::config::load_global_config().trust_gate)
         .await;
 
     let report = if let Some(ref cat_str) = category {
