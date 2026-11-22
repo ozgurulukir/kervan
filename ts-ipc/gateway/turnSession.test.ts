@@ -11,16 +11,27 @@ import {
 class FakeClock implements TurnSessionTimers {
   private now = 0;
   private nextId = 1;
-  private tasks = new Map<number, { at: number; fn: () => void }>();
+  private tasks = new Map<
+    { unref?(): void },
+    { id: number; at: number; fn: () => void }
+  >();
 
   setTimeout(fn: () => void, ms: number): { unref?(): void } {
-    const id = this.nextId++;
-    this.tasks.set(id, { at: this.now + ms, fn });
-    return { unref: () => {} };
+    // The handle IS the map key: clearTimeout receives exactly this object,
+    // so cancellation must go through it (deleting by a numeric id here would
+    // silently never cancel anything).
+    const handle = { unref: () => {} };
+    this.tasks.set(handle, { id: this.nextId++, at: this.now + ms, fn });
+    return handle;
   }
 
   clearTimeout(handle: unknown): void {
-    this.tasks.delete(handle as number);
+    this.tasks.delete(handle as { unref?(): void });
+  }
+
+  /** Pending timer count — lets tests assert nothing leaks on dispose. */
+  get size(): number {
+    return this.tasks.size;
   }
 
   advance(ms: number): void {
@@ -28,10 +39,10 @@ class FakeClock implements TurnSessionTimers {
     for (;;) {
       const due = [...this.tasks.entries()]
         .filter(([, task]) => task.at <= this.now)
-        .sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+        .sort((a, b) => a[1].at - b[1].at || a[1].id - b[1].id);
       if (due.length === 0) return;
-      const [id, task] = due[0];
-      this.tasks.delete(id);
+      const [handle, task] = due[0];
+      this.tasks.delete(handle);
       task.fn();
     }
   }
@@ -230,5 +241,85 @@ describe("TurnSession concurrency protocol", () => {
       return true;
     });
     assert.equal(session.isProcessing, false);
+  });
+
+  test("a queued turn failure surfaces through onTurnError", async () => {
+    const failures: string[] = [];
+    const { gates, session } = harness({
+      onTurnError: (key, err) => failures.push(`${key}:${err.message}`),
+    });
+
+    assert.equal(session.submit("a", "m1"), true);
+    assert.equal(session.submit("a", "m2"), true);
+    gates[0].reject(new Error("rpc unavailable"));
+    await tick();
+
+    // The failure is routed to the hook — not lost to an unhandled rejection.
+    assert.deepEqual(failures, ["a:rpc unavailable"]);
+    // The queue keeps draining after the failed turn.
+    assert.equal(session.activeKey, "a");
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+    assert.equal(session.queueLength("a"), 0);
+  });
+
+  test("dispose settles the in-flight turn and clears every timer", async () => {
+    const { clock, session } = harness({ watchdogMs: 1_000, retryBaseMs: 100 });
+
+    const turn = session.run("a", "m1");
+    session.submit("b", "b1"); // parked behind a
+    session.setClientId(2); // schedules the waiting-set retry timer
+    assert.ok(clock.size >= 2); // watchdog + retry timer
+
+    session.dispose();
+    assert.equal(clock.size, 0);
+    assert.equal(session.isProcessing, false);
+
+    await assert.rejects(turn, (err: Error & { turnReason?: string }) => {
+      assert.equal(err.turnReason, "disposed");
+      assert.match(err.message, /disposed/);
+      return true;
+    });
+  });
+
+  test("a message submitted during run() queues behind it instead of racing the slot", async () => {
+    const { gates, submits, session } = harness();
+
+    const turn = session.run("a", "m1");
+    assert.equal(session.submit("a", "m2"), true);
+    assert.equal(session.queueLength("a"), 1);
+
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    assert.equal((await turn).text, "");
+    await tick();
+
+    // The queued message now takes its turn through the normal drain.
+    assert.deepEqual(submits, ["m1", "m2"]);
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+    assert.equal(session.queueLength("a"), 0);
+  });
+
+  test("a throwing onEvent hook cannot corrupt accumulation or the settle", async () => {
+    let hookCalls = 0;
+    const { gates, session } = harness({
+      onEvent: () => {
+        hookCalls++;
+        throw new Error("hook boom");
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("hello"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+
+    assert.equal((await turn).text, "hello");
+    assert.equal(hookCalls, 2);
   });
 });

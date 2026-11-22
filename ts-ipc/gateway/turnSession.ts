@@ -5,66 +5,26 @@
  * `submit(text, key)` and transport hooks; concurrency state lives here.
  */
 
+import { createLogger } from "../logger.js";
 import { isOwnStreamEvent } from "./streamOwnership.js";
 import { retryDelayMs } from "./sessionManager.js";
+import {
+  DEFAULT_TIMERS,
+  TurnBusyError,
+  type TurnEvent,
+  type TurnResult,
+  type TurnSettleReason,
+  type TurnSessionOptions,
+  type TurnSessionTimers,
+} from "./turnSessionTypes.js";
 
-export interface TurnEvent {
-  type: string;
-  content?: string;
-  message?: string;
-  [field: string]: unknown;
-}
+export * from "./turnSessionTypes.js";
 
-/** How a turn stopped waiting for its terminal event. */
-export type TurnSettleReason =
-  "terminal" | "backstop" | "watchdog" | "rpc_error";
+const log = createLogger("turnSession");
+
 const LOST_TURN_MESSAGE =
   "Turn response was lost (timed out waiting for the daemon response) — please retry.";
-
-export interface TurnResult {
-  text: string;
-  error?: Error;
-  reason: TurnSettleReason;
-}
-
-export class TurnBusyError extends Error {
-  constructor() {
-    super("Daemon busy — another request is in flight");
-    this.name = "TurnBusyError";
-  }
-}
-
-export interface TurnSessionTimers {
-  setTimeout(fn: () => void, ms: number): { unref?(): void };
-  clearTimeout(handle: unknown): void;
-}
-
-const DEFAULT_TIMERS: TurnSessionTimers = {
-  setTimeout: (fn, ms) => setTimeout(fn, ms),
-  clearTimeout: (handle) =>
-    clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
-export interface TurnSessionOptions<TKey> {
-  /** Send a prompt to the daemon. A rejection releases the slot (backstop). */
-  submit: (text: string, key: TKey) => Promise<unknown>;
-  /** Max queued messages per key. Default 5. */
-  maxQueueLength?: number;
-  /** Watchdog delay in ms; 0 disables it. Mutable at runtime. Default 0. */
-  watchdogMs?: number;
-  /** Backoff base/cap for client_id_changed waiting-set retries. */
-  retryBaseMs?: number;
-  retryMaxMs?: number;
-  /** This connection's client id (null = legacy accept-all daemon). */
-  ownClientId?: number | null;
-  /** Called for each own stream event while a turn is pending. */
-  onEvent?: (key: TKey, event: TurnEvent, accumulated: string) => void;
-  /** Called when the watchdog releases a wedged turn (e.g. send abort). */
-  onWatchdog?: (key: TKey) => void;
-  /** Called when a key is parked because another key holds the slot. */
-  onBusy?: (key: TKey) => void;
-  timers?: TurnSessionTimers;
-}
+const DISPOSED_MESSAGE = "Turn session disposed before the daemon responded.";
 
 type WatchdogHandle = ReturnType<TurnSessionTimers["setTimeout"]>;
 
@@ -86,6 +46,7 @@ export class TurnSession<TKey> {
   private pending: PendingTurn<TKey> | null = null;
   private seq = 0;
   private retryCount = 0;
+  private retryTimer: WatchdogHandle | null = null;
   private ownClientId: number | null;
 
   watchdogMs: number;
@@ -118,12 +79,18 @@ export class TurnSession<TKey> {
     if (next === this.ownClientId) return;
     this.ownClientId = next;
     if (this.waiting.size === 0) return;
+    // One pending retry at a time: the newest change wins, so repeated
+    // notifications cannot stack timers (and the timer is unref'd so a
+    // scheduled retry never keeps the process alive on its own).
+    if (this.retryTimer != null) this.timers.clearTimeout(this.retryTimer);
     const { retryBaseMs, retryMaxMs } = this.opts;
     const delay = retryDelayMs(++this.retryCount, retryBaseMs, retryMaxMs);
-    this.timers.setTimeout(() => {
+    this.retryTimer = this.timers.setTimeout(() => {
+      this.retryTimer = null;
       this.retryCount = 0;
       this.retryWaiting();
     }, delay);
+    this.retryTimer.unref?.();
   }
 
   /** Enqueue a prompt and start its drain loop. `false` means the cap was hit. */
@@ -136,14 +103,24 @@ export class TurnSession<TKey> {
     return true;
   }
 
-  /** Direct turn for gateways that reject while busy (no queue). */
+  /**
+   * Direct turn for gateways that reject while busy (no queue). The key is
+   * registered in `processing`, so a `submit()` for the same key queues
+   * behind this turn instead of starting a second runTurn over one slot.
+   */
   async run(key: TKey, text: string): Promise<TurnResult> {
-    if (this.active !== null) throw new TurnBusyError();
+    if (this.active !== null || this.processing.has(key))
+      throw new TurnBusyError();
+    this.processing.add(key);
     this.active = key;
     try {
       return await this.runTurn(key, text);
     } finally {
-      this.active = null;
+      this.processing.delete(key);
+      if (this.active === key) this.active = null;
+      // Messages queued behind this direct turn drain before other keys'
+      // waiters get the slot.
+      if (this.queues.get(key)?.length) void this.drain(key);
       this.retryWaiting();
     }
   }
@@ -155,10 +132,15 @@ export class TurnSession<TKey> {
     if (!event?.type) return;
     const pending = this.pending;
     if (!pending) return; // late/foreign terminal or event for a settled turn
-    const key = this.active;
-    if (key === null) return;
-
-    this.opts.onEvent?.(key, event, pending.accumulated);
+    try {
+      this.opts.onEvent?.(pending.key, event, pending.accumulated);
+    } catch (err) {
+      // A throwing gateway hook must not corrupt accumulation or skip the
+      // terminal settle below — correlation state stays consistent.
+      log.error(
+        `onEvent hook threw: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     if (event.type === "assistant_chunk") {
       pending.accumulated +=
         typeof event.content === "string" ? event.content : "";
@@ -177,10 +159,19 @@ export class TurnSession<TKey> {
   }
 
   dispose(): void {
-    if (this.pending?.watchdog != null) {
-      this.timers.clearTimeout(this.pending.watchdog);
+    if (this.retryTimer != null) {
+      this.timers.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
-    this.pending = null;
+    if (this.pending) {
+      // Settle so awaiting run()/drain() callers reject instead of hanging
+      // on a turn that can no longer complete; settle() clears the watchdog.
+      this.settle(this.pending.seq, {
+        text: this.pending.accumulated,
+        error: new Error(DISPOSED_MESSAGE),
+        reason: "disposed",
+      });
+    }
     this.active = null;
     this.queues.clear();
     this.waiting.clear();
@@ -201,7 +192,15 @@ export class TurnSession<TKey> {
         }
         const text = this.queues.get(key)!.shift()!;
         this.active = key;
-        await this.runTurn(key, text);
+        try {
+          await this.runTurn(key, text);
+        } catch (err) {
+          // Queue mode has no caller to reject into: route the failure to
+          // the gateway hook (or the log) instead of an unhandled rejection.
+          const error = err as Error;
+          if (this.opts.onTurnError) this.opts.onTurnError(key, error);
+          else log.error(`turn failed (key=${String(key)}): ${error.message}`);
+        }
       }
     } finally {
       this.processing.delete(key);
