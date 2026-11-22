@@ -207,3 +207,79 @@ describe("handleDaemonDisconnect", () => {
     assert.match(errors[0], /deploy\/systemd\/README\.md/);
   });
 });
+
+describe("DaemonBridge turn backstop (#599)", () => {
+  test("a lost terminal event releases the slot instead of wedging the turn", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => ({}),
+    };
+    (bridge as any).turnWatchdogMs = 10;
+
+    const submitted = bridge.submitMessage("oc_chat1", "hello");
+    // No `result`/`error` event is emitted — the watchdog must unblock us.
+    await assert.rejects(
+      submitted,
+      /timed out waiting for the daemon response/,
+    );
+    assert.equal((bridge as any).processing, false);
+    assert.equal((bridge as any).turnWatchdog, null);
+  });
+
+  test("a terminal result event resolves the turn and clears the watchdog", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => ({}),
+    };
+    (bridge as any).turnWatchdogMs = 10_000;
+
+    const submitted = bridge.submitMessage("oc_chat1", "hello");
+    await new Promise((r) => setTimeout(r, 5));
+    // Simulate the daemon's terminal stream/event.
+    (bridge as any).handleStreamEvent({ type: "result" });
+    await submitted;
+
+    assert.equal((bridge as any).processing, false);
+    assert.equal((bridge as any).turnWatchdog, null);
+  });
+
+  test("a rejected submit RPC releases the slot", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => {
+        throw new Error("rpc unavailable");
+      },
+    };
+
+    await assert.rejects(
+      bridge.submitMessage("oc_chat1", "hello"),
+      /rpc unavailable/,
+    );
+
+    assert.equal((bridge as any).processing, false);
+    assert.equal((bridge as any).turnWatchdog, null);
+    assert.equal((bridge as any).activeChat, null);
+  });
+
+  test("a previous turn's error does not leak into the next turn", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => ({}),
+    };
+    (bridge as any).turnWatchdogMs = 10_000;
+
+    const first = bridge.submitMessage("oc_chat1", "one");
+    await new Promise((r) => setTimeout(r, 5));
+    (bridge as any).handleStreamEvent({ type: "error", message: "boom" });
+    await assert.rejects(first, /boom/);
+
+    const second = bridge.submitMessage("oc_chat1", "two");
+    await new Promise((r) => setTimeout(r, 5));
+    (bridge as any).handleStreamEvent({ type: "result" });
+    assert.equal(await second, "");
+  });
+});

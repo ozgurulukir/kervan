@@ -27,10 +27,12 @@ default.
 
 The unsupervised surfaces stay up on an unexpected throw because nobody
 would restart them. On WhatsApp a wedged turn is bounded by the per-turn
-watchdogs and the reconnect loop; Feishu has neither yet (#599), so its
-stay-up policy leans on per-throw containment rather than turn recovery.
-Daemon loss is different: nothing reconnects the Feishu client, so
-the gateway exits instead of turning every message into a raw error.
+watchdogs and the reconnect loop. Feishu now has a per-turn watchdog that
+releases the slot after 10 minutes without a terminal event (#599), but it
+still has no reconnect loop, so its stay-up policy leans on per-throw
+containment plus that watchdog. Daemon loss is different: nothing
+reconnects the Feishu client, so the gateway exits instead of turning
+every message into a raw error.
 
 ## Install
 
