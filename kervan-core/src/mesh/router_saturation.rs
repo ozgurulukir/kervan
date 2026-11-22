@@ -175,3 +175,40 @@ mod tests {
         assert!(ack.reason.as_deref().is_some_and(|r| r.contains("retry")));
     }
 }
+
+#[cfg(test)]
+mod saturation_wire_tests {
+    use super::*;
+    use crate::mesh::cas_test_support::CasTestHarness;
+
+    /// The CAS saturation refusal must go out over the paired Noise session as
+    /// a correlated negative ack, never as a silent drop (#448, #605).
+    #[tokio::test]
+    async fn saturated_cas_fetch_sends_correlated_nack_over_paired_session() {
+        let mut h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let sha = "ab".repeat(32);
+        let frame = h.fetch_frame("urn:kervan:artifact:proj-a:blob", &sha, 0);
+
+        h.router
+            .refuse_saturated_cas_fetch(&h.peer_id.node_id, &h.local, frame);
+
+        let ack_frame = h.next_frame().await;
+        assert_eq!(ack_frame.frame_type, MeshFrameType::CasAck);
+        assert_eq!(ack_frame.stream_id, CAS_STREAM_ID);
+        let plain = h.remote.decrypt(&ack_frame.payload).expect("decrypt ack");
+        let ack: CasAck = serde_json::from_slice(&plain).expect("parse ack");
+        assert_eq!(ack.transfer_id, "tx-test");
+        assert_eq!(ack.urn, "urn:kervan:artifact:proj-a:blob");
+        assert!(!ack.ok);
+        assert!(
+            ack.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("node busy")),
+            "{ack:?}"
+        );
+        assert!(
+            h.outbound.try_recv().is_err(),
+            "refusal sends exactly one ack"
+        );
+    }
+}

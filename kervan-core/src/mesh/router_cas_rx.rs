@@ -180,3 +180,116 @@ impl MeshStreamRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::cas_test_support::{hex_digest, urn, CasTestHarness};
+
+    #[tokio::test]
+    async fn chunk_from_another_node_is_dropped_fail_closed() {
+        let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let sha = hex_digest(b"payload");
+        let rx = h.begin_transfer("tx-1", &sha);
+
+        h.feed_chunk(
+            "imposter-node",
+            h.chunk_frame_for("tx-1", &urn("proj-a"), 0, b"payload", true),
+        )
+        .await;
+
+        assert!(
+            rx.is_empty(),
+            "a different node must not write into this transfer"
+        );
+        assert_eq!(h.pending_len(), 1);
+        assert!(h.outbound.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_base64_fails_the_pending_transfer() {
+        let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let sha = hex_digest(b"payload");
+        let rx = h.begin_transfer("tx-2", &sha);
+        let bad = h.bad_base64_chunk_frame("tx-2", &urn("proj-a"));
+
+        h.feed_chunk(&h.peer_id.node_id, bad).await;
+
+        let err = rx.await.expect("result sent").expect_err("transfer failed");
+        assert!(err.to_string().contains("encoding"), "{err}");
+        assert_eq!(h.pending_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn contiguous_chunks_commit_verify_attribute_and_ack() {
+        let mut h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let payload = b"streamed artifact".to_vec();
+        let sha = hex_digest(&payload);
+        let rx = h.begin_transfer("tx-3", &sha);
+
+        h.feed_chunk(
+            &h.peer_id.node_id,
+            h.chunk_frame_for("tx-3", &urn("proj-a"), 0, &payload[..8], false),
+        )
+        .await;
+        assert!(
+            rx.is_empty(),
+            "intermediate chunk must not resolve the transfer"
+        );
+        h.feed_chunk(
+            &h.peer_id.node_id,
+            h.chunk_frame_for("tx-3", &urn("proj-a"), 8, &payload[8..], true),
+        )
+        .await;
+
+        let path = rx.await.expect("result sent").expect("verified transfer");
+        assert_eq!(std::fs::read(&path).expect("committed bytes"), payload);
+        assert!(h.store.is_attributed(&sha, "proj-a"));
+        let ack = h.next_ack().await;
+        assert!(ack.ok);
+        assert_eq!(ack.sha256, sha);
+        assert_eq!(ack.transfer_id, "tx-3");
+        assert_eq!(h.pending_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn chunk_past_the_cap_fails_with_oversize() {
+        let h = CasTestHarness::new(&["proj-a"], true, 4).await;
+        let sha = hex_digest(b"12345678");
+        let rx = h.begin_transfer("tx-4", &sha);
+
+        h.feed_chunk(
+            &h.peer_id.node_id,
+            h.chunk_frame_for("tx-4", &urn("proj-a"), 0, b"12345678", true),
+        )
+        .await;
+
+        let err = rx.await.expect("result sent").expect_err("cap enforced");
+        assert!(
+            matches!(err, CasTransferError::Oversize { size: 8, cap: 4 }),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn checksum_mismatch_fails_closed_and_purges_staging() {
+        let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let wrong_sha = hex_digest(b"different bytes");
+        let rx = h.begin_transfer("tx-5", &wrong_sha);
+        let staging_path = h.staging_path("tx-5");
+
+        h.feed_chunk(
+            &h.peer_id.node_id,
+            h.chunk_frame_for("tx-5", &urn("proj-a"), 0, b"payload", true),
+        )
+        .await;
+
+        let err = rx.await.expect("result sent").expect_err("digest mismatch");
+        assert!(
+            matches!(err, CasTransferError::ChecksumMismatch { .. }),
+            "{err}"
+        );
+        assert!(!staging_path.exists(), "staging file purged on mismatch");
+        assert_eq!(h.pending_len(), 0);
+    }
+}

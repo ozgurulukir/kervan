@@ -377,10 +377,10 @@ impl EvolutionEngine {
         *count = 0;
     }
 
-    /// Test-only constructor writing under an explicit base directory, so
-    /// tests never touch the real `~/.kervan`.
-    #[cfg(test)]
-    pub fn with_base_dir_for_test(base_dir: std::path::PathBuf) -> Self {
+    /// Constructor writing under an explicit base directory. Hermetic tests
+    /// use this so they never touch the real `~/.kervan` (#605). `base_dir`
+    /// plays `new()`'s `<home>/evolution` root, with `skills/` nested inside it.
+    pub fn with_base_dir(base_dir: std::path::PathBuf) -> Self {
         let skills_dir = base_dir.join("skills");
         Self {
             base_dir: base_dir.clone(),
@@ -1890,7 +1890,7 @@ mod tests {
     /// Hermetic engine writing under a unique temp dir (never ~/.kervan).
     fn test_engine() -> (EvolutionEngine, std::path::PathBuf) {
         let base = std::env::temp_dir().join(format!("kervan-evo-test-{}", uuid::Uuid::new_v4()));
-        (EvolutionEngine::with_base_dir_for_test(base.clone()), base)
+        (EvolutionEngine::with_base_dir(base.clone()), base)
     }
 
     #[tokio::test]
@@ -1955,7 +1955,7 @@ mod tests {
         assert_eq!(deploy.times_failed, 1);
 
         // A fresh engine over the same dir resumes the accumulated stats.
-        let engine2 = EvolutionEngine::with_base_dir_for_test(base.clone());
+        let engine2 = EvolutionEngine::with_base_dir(base.clone());
         let resumed = engine2.get_or_create_stats("deploy").await;
         assert_eq!(resumed.times_loaded, 3);
         let _ = std::fs::remove_dir_all(base);
@@ -2438,7 +2438,7 @@ mod tests {
         // and the value is the documented hash of the normalised prompt.
         let again = engine.export_training_data().await;
         assert_eq!(again[0]["pair_id"].as_str().unwrap(), ids[0]);
-        let same_engine = EvolutionEngine::with_base_dir_for_test(base.clone());
+        let same_engine = EvolutionEngine::with_base_dir(base.clone());
         let reopened = same_engine.export_training_data().await;
         assert_eq!(reopened[0]["pair_id"].as_str().unwrap(), ids[0]);
         assert_eq!(

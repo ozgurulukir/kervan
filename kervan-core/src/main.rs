@@ -951,6 +951,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 evolution_engine: &shared_clone.evolution_engine,
                 user_profile: &shared_clone.user_profile,
                 telemetry: shared_clone.telemetry.as_ref(),
+                cross_session_db_path: None,
             },
             &session,
             client_id,

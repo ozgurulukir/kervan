@@ -157,3 +157,130 @@ impl MeshStreamRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::cas::sha256_file_streaming;
+    use crate::mesh::cas_test_support::{hex_digest, urn, CasTestHarness};
+
+    #[tokio::test]
+    async fn unpinned_peer_fetch_is_nacked_and_no_chunk_is_sent() {
+        let mut h = CasTestHarness::new(&[], false, CAS_CHUNK_SIZE * 8).await;
+        let sha = h.publish("proj-a", b"secret").await;
+
+        let frame = h.fetch_frame(&urn("proj-a"), &sha, 0);
+        h.router
+            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
+            .await;
+
+        let ack = h.next_ack().await;
+        assert!(!ack.ok);
+        assert_eq!(ack.transfer_id, "tx-test");
+        assert!(
+            ack.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("unpinned")),
+            "{ack:?}"
+        );
+        assert!(
+            h.outbound.try_recv().is_err(),
+            "no chunk may follow a refusal"
+        );
+    }
+
+    #[tokio::test]
+    async fn project_scoped_peer_cannot_fetch_another_projects_artifact() {
+        let mut h = CasTestHarness::new(&["proj-a"], true, CAS_CHUNK_SIZE * 8).await;
+        let sha = h.publish("proj-b", b"other project bytes").await;
+
+        let frame = h.fetch_frame(&urn("proj-b"), &sha, 0);
+        h.router
+            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
+            .await;
+
+        let ack = h.next_ack().await;
+        assert!(!ack.ok);
+        assert!(
+            ack.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("unauthorized project")),
+            "{ack:?}"
+        );
+        assert!(h.outbound.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn authorized_peer_receives_contiguous_chunks() {
+        let mut h = CasTestHarness::new(&["proj-a"], true, CAS_CHUNK_SIZE * 8).await;
+        let payload = vec![0x5Au8; CAS_CHUNK_SIZE + 11];
+        let sha = h.publish("proj-a", &payload).await;
+
+        let frame = h.fetch_frame(&urn("proj-a"), &sha, 0);
+        h.router
+            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
+            .await;
+
+        let first = h.next_chunk().await;
+        assert_eq!(first.offset, 0);
+        assert!(!first.is_last);
+        assert_eq!(h.decoded(&first.data_base64), &payload[..CAS_CHUNK_SIZE]);
+        let last = h.next_chunk().await;
+        assert_eq!(last.offset, CAS_CHUNK_SIZE as u64);
+        assert!(last.is_last);
+        assert_eq!(h.decoded(&last.data_base64), &payload[CAS_CHUNK_SIZE..]);
+        assert!(h.outbound.try_recv().is_err(), "stream ends after is_last");
+    }
+
+    #[tokio::test]
+    async fn resume_offset_is_honoured() {
+        let mut h = CasTestHarness::new(&["proj-a"], true, CAS_CHUNK_SIZE * 8).await;
+        let payload = b"resume from here".to_vec();
+        let sha = h.publish("proj-a", &payload).await;
+
+        let frame = h.fetch_frame(&urn("proj-a"), &sha, 5);
+        h.router
+            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
+            .await;
+
+        let chunk = h.next_chunk().await;
+        assert_eq!(chunk.offset, 5);
+        assert!(chunk.is_last);
+        assert_eq!(h.decoded(&chunk.data_base64), &payload[5..]);
+        assert_eq!(
+            sha256_file_streaming(&h.store.cache_path(&sha))
+                .await
+                .expect("hash"),
+            sha
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_artifact_is_refused_by_the_serve_cap() {
+        let mut h = CasTestHarness::new(&["proj-a"], true, 8).await;
+        let sha = h.publish("proj-a", &[7u8; 64]).await;
+
+        let frame = h.fetch_frame(&urn("proj-a"), &sha, 0);
+        h.router
+            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
+            .await;
+
+        let ack = h.next_ack().await;
+        assert!(!ack.ok);
+        assert!(
+            ack.reason.as_deref().is_some_and(|r| r.contains("cap")),
+            "{ack:?}"
+        );
+    }
+
+    #[test]
+    fn chunk_encoding_round_trips_binary_payload() {
+        let payload = vec![0u8, 1, 127, 128, 255];
+        assert_eq!(hex_digest(&payload).len(), 64);
+        let encoded = encode_chunk(&payload);
+        assert_eq!(
+            crate::mesh::cas::decode_chunk(&encoded).expect("decode"),
+            payload
+        );
+    }
+}

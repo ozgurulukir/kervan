@@ -2495,9 +2495,9 @@ mod tests {
     async fn record_query_trajectory_stamps_attribution_from_config() {
         let base =
             std::env::temp_dir().join(format!("kervan-traj-attrib-{}", uuid::Uuid::new_v4()));
-        let engine = Arc::new(
-            crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(base.clone()),
-        );
+        let engine = Arc::new(crate::engine::evolution::EvolutionEngine::with_base_dir(
+            base.clone(),
+        ));
         let mut config = make_loop_config("claude-sonnet-4-20250514");
         config.evolution = Some(Arc::clone(&engine));
         config.session_id = Some("sess-42".to_string());

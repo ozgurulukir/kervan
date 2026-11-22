@@ -1,6 +1,7 @@
 //! Last-client disconnect cleanup for IPC shared sessions.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::engine::cross_session_db::{CrossSessionDb, SessionIndex};
@@ -16,6 +17,10 @@ pub struct SessionCloseDeps<'a> {
     pub evolution_engine: &'a Arc<EvolutionEngine>,
     pub user_profile: &'a Arc<UserProfileManager>,
     pub telemetry: Option<&'a Arc<TelemetryCollector>>,
+    /// Optional injected cross-session index path. `None` uses the daemon
+    /// default; hermetic tests pass a tempdir path so no real `~/.kervan` is
+    /// touched (#605).
+    pub cross_session_db_path: Option<PathBuf>,
 }
 
 /// Build the heuristic session summary used when no LLM-generated session
@@ -184,7 +189,11 @@ pub async fn lc_session_close(
                 let started_rfc3339 = (chrono::Utc::now()
                     - chrono::Duration::seconds(duration_secs as i64))
                 .to_rfc3339();
-                if let Ok(db) = CrossSessionDb::new() {
+                let db_result = match &deps.cross_session_db_path {
+                    Some(path) => CrossSessionDb::with_path(path),
+                    None => CrossSessionDb::new(),
+                };
+                if let Ok(db) = db_result {
                     let summary = SessionIndex {
                         id: session_id.to_string(),
                         cwd: hook_cwd.to_string(),
