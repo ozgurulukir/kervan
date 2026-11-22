@@ -310,7 +310,7 @@ const BLOCK_DEVICE_PREFIXES: &[&str] = &[
 
 /// Check a command string against the destructive-command rules.
 ///
-/// Returns `Err(reason)` describing the first violation found, `Ok(())` when
+/// Returns `Err(SecurityError)` describing the first violation found, `Ok(())` when
 /// the command appears safe. Understands quoting, `;`/`&&`/`||`/`|`/`&`
 /// chaining, `$(...)` / backtick substitution, and command strings hidden as
 /// arguments (`bash -c`, `eval`, `su -c`).

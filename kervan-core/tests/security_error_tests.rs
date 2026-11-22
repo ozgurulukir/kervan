@@ -115,6 +115,18 @@ fn dangerous_command_checks_produce_expected_variants_and_messages() {
 }
 
 #[test]
+fn nesting_too_deep_is_produced_by_the_command_checker() {
+    // Nested substitutions deeper than the checker can verify. The nesting
+    // sits inside quotes so the inner command is reached only through the
+    // substitution recursion, where the depth cap is what fails closed.
+    let deep = format!("echo \"{}true{}\"", "$(".repeat(10), ")".repeat(10));
+    assert_eq!(
+        check_dangerous_command(&deep).unwrap_err(),
+        SecurityError::NestingTooDeep
+    );
+}
+
+#[test]
 fn memory_validation_produces_expected_variants_and_messages() {
     assert_eq!(
         validate_memory_content("sk-test0123456789abcdefghij").unwrap_err(),
