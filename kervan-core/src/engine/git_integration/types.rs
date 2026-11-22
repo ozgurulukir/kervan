@@ -137,19 +137,6 @@ pub struct ConflictInfo {
     pub resolved: bool,
 }
 
-/// Information about a git commit.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct CommitInfo {
-    /// Full or abbreviated commit hash
-    pub hash: String,
-    /// Commit message
-    pub message: String,
-    /// Author name
-    pub author: String,
-    /// ISO-8601 timestamp of the commit
-    pub timestamp: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,18 +193,5 @@ mod tests {
         let json = serde_json::to_string(&conflict).unwrap();
         let decoded: ConflictInfo = serde_json::from_str(&json).unwrap();
         assert!(decoded.resolved);
-    }
-
-    #[test]
-    fn test_commit_info_fields() {
-        let commit = CommitInfo {
-            hash: "abc123def456".into(),
-            message: "feat: add login endpoint".into(),
-            author: "dev <dev@example.com>".into(),
-            timestamp: "2026-01-15T10:00:00Z".into(),
-        };
-        assert!(commit.hash.len() > 7);
-        assert!(commit.message.contains("login"));
-        assert!(commit.author.contains("dev"));
     }
 }

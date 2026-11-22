@@ -1,16 +1,13 @@
 //! Git integration module — PR management, branch operations,
-//! conflict resolution, commit operations, and platform authentication.
+//! and conflict detection/resolution.
 //!
 //! # Sub-modules
-//! - `types` — Shared data types (PrInfo, BranchInfo, ConflictInfo, CommitInfo)
-//! - `pr` — Pull request management via GitHub CLI (`gh`)
+//! - `types` — Shared data types (PrInfo, BranchInfo, ConflictInfo)
+//! - `pr` — Pull request creation/listing via GitHub CLI (`gh`)
 //! - `branch` — Branch create/switch/sync/cleanup/list
 //! - `conflict` — Merge/rebase conflict detection and resolution
-//! - `commit` — Squash, amend, undo, blame, history
-//! - `auth` — GitHub/GitLab token management
 
 pub mod branch;
-pub mod commit;
 pub mod conflict;
 pub mod pr;
 pub mod types;

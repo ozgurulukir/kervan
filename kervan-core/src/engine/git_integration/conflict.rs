@@ -195,45 +195,6 @@ impl ConflictResolver {
 
         Ok(())
     }
-
-    /// Abort an ongoing merge or rebase operation.
-    pub async fn abort_operation(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo_in(cwd).await?;
-
-        // Try rebase abort first
-        let rebase = run_command_async("git", &["rebase", "--abort"], cwd)
-            .await
-            .map_err(GitIntegrationError::IoError)?;
-
-        if rebase.success() {
-            return Ok(());
-        }
-
-        // Try merge abort
-        let merge = run_command_async("git", &["merge", "--abort"], cwd)
-            .await
-            .map_err(GitIntegrationError::IoError)?;
-
-        if merge.success() {
-            return Ok(());
-        }
-
-        // Neither worked — check if we're actually in a conflicted state
-        let rebase_stderr = &rebase.stderr;
-        let merge_stderr = &merge.stderr;
-
-        if rebase_stderr.contains("no rebase") && merge_stderr.contains("no merge") {
-            return Err(GitIntegrationError::CommandFailed(
-                "No rebase or merge in progress to abort".into(),
-            ));
-        }
-
-        Err(GitIntegrationError::CommandFailed(format!(
-            "Failed to abort: rebase: {}, merge: {}",
-            rebase_stderr.trim(),
-            merge_stderr.trim()
-        )))
-    }
 }
 
 #[cfg(test)]
