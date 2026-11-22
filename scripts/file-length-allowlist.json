@@ -16,7 +16,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1294,
+    "max": 1291,
     "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
   },
   "gateways/telegram/src/handlers.ts": {
@@ -235,14 +235,6 @@
     "max": 418,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/git_integration/commit.rs": {
-    "max": 331,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
-  "kervan-core/src/engine/git_integration/conflict.rs": {
-    "max": 318,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
   "kervan-core/src/engine/intent_predictor.rs": {
     "max": 642,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
@@ -448,7 +440,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/warmup.rs": {
-    "max": 837,
+    "max": 564,
     "reason": "blocking stats persist moved off the runtime via spawn_blocking snapshot + tokio::fs swaps (#596)"
   },
   "kervan-core/src/ipc/events.rs": {
@@ -560,8 +552,8 @@
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 638,
-    "reason": "Wire sanitize_prompt into the inbound subagent_task execution boundary with regression tests (#603)"
+    "max": 702,
+    "reason": "inbound injection guard covers prompt/task/team_task/role fallbacks with regression tests (#603)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 813,
