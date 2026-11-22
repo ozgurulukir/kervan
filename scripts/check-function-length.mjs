@@ -1,0 +1,533 @@
+#!/usr/bin/env node
+// Function-length ratchet — policy: docs/FUNCTION-LENGTH.md
+//
+// Complements the file-length ratchet (scripts/check-file-length.mjs): a file
+// can be under 300 lines while one function inside it is 900. This check uses
+// a lightweight brace/indent extractor (no parser dependency) for Rust and
+// TypeScript, pins every currently-over-limit function in
+// scripts/function-length-allowlist.json, and fails when a NEW function crosses
+// the threshold or a grandfathered one GROWS past its recorded count.
+//
+// Modes (exactly one per invocation):
+//   (default)                          check the tree against the allowlist
+//   --list                             print "<key>\t<lines>\t<file>:<line>"
+//                                      for every over-limit function (baseline aid)
+//   --update                           lower/remove only; never raise or add
+//   --override <key> --reason "<why> (#NNN)"
+//                                      record ONE deliberate exception at its
+//                                      current measured length
+//   --threshold <n>                    override the 300-line limit (or set
+//                                      FUNCTION_MAX_LINES in the environment)
+//
+// Exit codes: 0 ok, 1 policy violation / malformed baseline, 2 usage error.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const DEFAULT_MAX_LINES = 300;
+export const ALLOWLIST_REL_PATH = "scripts/function-length-allowlist.json";
+export const ISSUE_REF = /#\d+/;
+export const MIN_REASON_PROSE = 8;
+const SCANNED_EXT = [".rs", ".ts", ".tsx"];
+
+// ---------------------------------------------------------------------------
+// Source masking — replace string/comment contents with spaces so braces in
+// `println!("{x}")` or `json!({ ... })` do not corrupt the brace count.
+// ---------------------------------------------------------------------------
+
+/** @returns {string[]} one masked string per line, line breaks preserved */
+export function maskSource(text, language) {
+  const isRust = language === "rust";
+  const masked = [];
+  let line = "";
+  let i = 0;
+  const push = (c) => {
+    if (c === "\n") {
+      masked.push(line);
+      line = "";
+    } else line += " ";
+  };
+  while (i < text.length) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (c === "\n") {
+      masked.push(line);
+      line = "";
+      i++;
+      continue;
+    }
+    if (c === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") push(text[i++]);
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      push(text[i++]);
+      push(text[i++]);
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/"))
+        push(text[i++]);
+      if (i < text.length) {
+        push(text[i++]);
+        push(text[i++]);
+      }
+      continue;
+    }
+    // Rust raw strings: r"...", r#"..."#, br##"..."##.
+    const raw = isRust ? /^(?:b?r)(#+)?"/.exec(text.slice(i)) : null;
+    if (raw) {
+      const hashes = raw[1] ?? "";
+      const close = `"${hashes}`;
+      for (const ch of raw[0]) push(ch);
+      i += raw[0].length;
+      while (i < text.length && !text.startsWith(close, i)) push(text[i++]);
+      if (i < text.length) for (const ch of close) push(text[i++]);
+      continue;
+    }
+    // Rust lifetimes ('a, '_ , 'static) are code, not char literals. A
+    // char literal is a single character (or escape) between two quotes.
+    if (
+      isRust &&
+      c === "'" &&
+      /^'[A-Za-z_][A-Za-z0-9_]*[^']/.test(text.slice(i))
+    ) {
+      line += c;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || (!isRust && c === "`")) {
+      const quote = c;
+      push(text[i++]);
+      while (i < text.length) {
+        if (text[i] === "\\" && i + 1 < text.length) {
+          push(text[i++]);
+          push(text[i++]);
+          continue;
+        }
+        push(text[i]);
+        if (text[i++] === quote) break;
+      }
+      continue;
+    }
+    line += c;
+    i++;
+  }
+  masked.push(line);
+  return masked;
+}
+
+/** Line index of the closing brace of the body opened at (line, column). */
+function bodyEnd(masked, startLine, startCol) {
+  let depth = 0;
+  for (let li = startLine; li < masked.length; li++) {
+    const row = masked[li];
+    for (let ci = li === startLine ? startCol : 0; ci < row.length; ci++) {
+      if (row[ci] === "{") depth++;
+      else if (row[ci] === "}" && --depth === 0) return li;
+    }
+  }
+  return masked.length - 1; // unbalanced source: measure to EOF
+}
+
+const RUST_FN =
+  /^\s*(?:(?:pub(?:\([^)]*\))?|async|unsafe|extern\s+"[^"]+"|const)\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/;
+const TS_FN =
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/;
+const TS_ARROW =
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=[^;]*=>/;
+const TS_METHOD =
+  /^\s+(?:public\s+|private\s+|protected\s+|static\s+|async\s+|override\s+|readonly\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{;]+)?\{\s*$/;
+// Object-literal property arrows (`execute: async (args) => { ... }`) and
+// inline callbacks (`items.map((x) => { ... })`) are functions too. The latter
+// have no name, so keyFunctions gives each one a stable <arrow>#N identity.
+const TS_PROP_ARROW =
+  /^\s+(?:async\s+)?([A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>\s*\{/;
+const TS_ANON_ARROW = /=>\s*\{/;
+const TS_KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "with"]);
+
+/**
+ * Find candidate functions and their body lengths. Pure: no filesystem I/O.
+ * @returns {{name: string, line: number, lines: number, file: string}[]}
+ */
+export function extractFunctions(text, filePath, language) {
+  const original = text.split("\n");
+  const masked = maskSource(text, language);
+  const out = [];
+  // Rust `mod tests { ... }` is test code, not production surface.
+  const testRanges = [];
+  if (language === "rust") {
+    for (let i = 0; i < masked.length; i++) {
+      if (/^\s*mod\s+tests\s*\{/.test(masked[i])) {
+        testRanges.push([i, bodyEnd(masked, i, masked[i].indexOf("{"))]);
+      }
+    }
+  }
+  for (let i = 0; i < original.length; i++) {
+    if (testRanges.some(([a, b]) => i >= a && i <= b)) continue;
+    const row = original[i];
+    let name = null;
+    if (language === "rust") name = RUST_FN.exec(row)?.[1] ?? null;
+    else
+      name =
+        TS_FN.exec(row)?.[1] ??
+        TS_ARROW.exec(row)?.[1] ??
+        TS_METHOD.exec(row)?.[1] ??
+        TS_PROP_ARROW.exec(row)?.[1] ??
+        (TS_ANON_ARROW.test(row) ? "<arrow>" : null);
+    if (!name || (language !== "rust" && TS_KEYWORDS.has(name))) continue;
+    // Locate the opening brace: same line, or a few lines later for wrapped
+    // signatures. A `;` first means a bodyless declaration (trait method).
+    let braceLine = -1;
+    let braceCol = -1;
+    for (let j = i; j < Math.min(i + 20, masked.length); j++) {
+      const open = masked[j].indexOf("{");
+      const semi = masked[j].indexOf(";");
+      if (open !== -1 && (semi === -1 || open < semi)) {
+        braceLine = j;
+        braceCol = open;
+        break;
+      }
+      if (semi !== -1) break;
+    }
+    if (braceLine === -1) continue;
+    const end = bodyEnd(masked, braceLine, braceCol);
+    out.push({ name, line: i + 1, lines: end - i + 1, file: filePath });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Keys, listing, checking
+// ---------------------------------------------------------------------------
+
+/** Stable identity: file::name, with #2/#3 for same-named functions in a file. */
+export function keyFunctions(functions) {
+  const seen = new Map();
+  return functions.map((f) => {
+    const base = `${f.file}::${f.name}`;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return { ...f, key: n === 1 ? base : `${base}#${n}` };
+  });
+}
+
+export function listTrackedSourceFiles(cwd = process.cwd()) {
+  const out = execFileSync(
+    "git",
+    ["ls-files", "*.rs", "*.ts", "*.tsx", "**/*.rs", "**/*.ts", "**/*.tsx"],
+    { encoding: "utf8", cwd },
+  );
+  return [
+    ...new Set(
+      out
+        .split(/\r?\n/)
+        .map((f) => f.trim())
+        .filter(Boolean)
+        .filter(
+          (f) =>
+            !f.includes(".test.") &&
+            !f.endsWith("_tests.rs") &&
+            !f.startsWith("kervan-core/tests/") &&
+            !f.startsWith("deploy/") &&
+            !f.startsWith("gateways/web/public/vendor/") &&
+            SCANNED_EXT.includes(path.extname(f)),
+        ),
+    ),
+  ];
+}
+
+export function loadFunctions(cwd = process.cwd()) {
+  const all = [];
+  for (const file of listTrackedSourceFiles(cwd)) {
+    const abs = path.resolve(cwd, file);
+    if (!fs.existsSync(abs)) continue;
+    const language = file.endsWith(".rs") ? "rust" : "ts";
+    all.push(...extractFunctions(fs.readFileSync(abs, "utf8"), file, language));
+  }
+  return keyFunctions(all);
+}
+
+export function getMax(entry) {
+  if (typeof entry === "number")
+    return Number.isInteger(entry) && entry > 0 ? entry : null;
+  if (entry && typeof entry === "object" && !Array.isArray(entry))
+    return Number.isInteger(entry.max) && entry.max > 0 ? entry.max : null;
+  return null;
+}
+
+export function reasonProse(reason) {
+  return typeof reason === "string"
+    ? reason.replace(/#\d+/g, "").replace(/\s+/g, "")
+    : "";
+}
+
+export function validateAllowlist(allowlist) {
+  const problems = [];
+  if (!allowlist || typeof allowlist !== "object" || Array.isArray(allowlist)) {
+    return [
+      "top-level value must be a JSON object mapping key -> {max, reason}",
+    ];
+  }
+  for (const [key, entry] of Object.entries(allowlist)) {
+    if (getMax(entry) === null) {
+      problems.push(
+        `${key}: entry must be a positive integer or {"max": <int>, "reason": "<why> (#NNN)"}`,
+      );
+    } else if (typeof entry === "object") {
+      const reason = entry.reason;
+      if (typeof reason !== "string" || !reason)
+        problems.push(`${key}: object entry is missing a "reason"`);
+      else if (!ISSUE_REF.test(reason))
+        problems.push(`${key}: reason must reference an issue (#NNN)`);
+      else if (reasonProse(reason).length < MIN_REASON_PROSE)
+        problems.push(
+          `${key}: reason needs ${MIN_REASON_PROSE}+ chars of explanation`,
+        );
+    }
+  }
+  return problems;
+}
+
+export function checkFunctions({
+  allowlist,
+  functions,
+  maxLines = DEFAULT_MAX_LINES,
+}) {
+  const failures = [];
+  for (const f of functions) {
+    if (f.lines <= maxLines) continue;
+    const allowed = getMax((allowlist ?? {})[f.key]);
+    if (allowed === null)
+      failures.push({
+        ...f,
+        kind: "unlisted",
+        allowed: null,
+        shortfall: f.lines - maxLines,
+      });
+    else if (f.lines > allowed)
+      failures.push({
+        ...f,
+        kind: "growth",
+        allowed,
+        shortfall: f.lines - allowed,
+      });
+  }
+  return failures;
+}
+
+export function staleEntries({
+  allowlist,
+  functions,
+  maxLines = DEFAULT_MAX_LINES,
+}) {
+  const keys = new Set(functions.map((f) => f.key));
+  const counts = new Map(functions.map((f) => [f.key, f.lines]));
+  return Object.entries(allowlist ?? {}).filter(
+    ([key, entry]) =>
+      getMax(entry) !== null &&
+      (!keys.has(key) || (counts.get(key) ?? 0) <= maxLines),
+  );
+}
+
+function sortKeys(obj) {
+  const out = {};
+  for (const k of Object.keys(obj).sort()) out[k] = obj[k];
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+export function parseArgs(argv = []) {
+  const opts = {
+    mode: "check",
+    threshold: null,
+    path: null,
+    reason: null,
+    errors: [],
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const name = arg.split("=")[0];
+    if (name === "--list") opts.mode = "list";
+    else if (name === "--update") opts.mode = "update";
+    else if (name === "--override") {
+      opts.mode = "override";
+      opts.path = argv[++i];
+    } else if (name === "--reason") opts.reason = argv[++i];
+    else if (name === "--threshold") {
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v <= 0)
+        opts.errors.push("--threshold needs a positive integer");
+      else opts.threshold = v;
+    } else if (name === "--help" || name === "-h") opts.mode = "help";
+    else opts.errors.push(`unknown argument: ${arg}`);
+  }
+  return opts;
+}
+
+export const USAGE = `Usage:
+  node scripts/check-function-length.mjs                 # check (CI)
+  node scripts/check-function-length.mjs --list           # enumerate over-limit functions
+  node scripts/check-function-length.mjs --update         # lower/remove only
+  node scripts/check-function-length.mjs --override <key> --reason "<why> (#NNN)"
+  node scripts/check-function-length.mjs --threshold <n>  # override the 300-line limit
+
+Policy: docs/FUNCTION-LENGTH.md`;
+
+export function runCli(argv = [], options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const allowlistPath =
+    options.allowlistPath ?? path.resolve(cwd, ALLOWLIST_REL_PATH);
+  const load = options.loadFunctions ?? (() => loadFunctions(cwd));
+  const stdout = [];
+  const stderr = [];
+  const finish = (exitCode) => ({
+    exitCode,
+    stdout: stdout.join("\n"),
+    stderr: stderr.join("\n"),
+  });
+  const opts = parseArgs(argv);
+  if (opts.mode === "help") {
+    stdout.push(USAGE);
+    return finish(0);
+  }
+  if (opts.errors.length > 0 || (!opts.path && opts.mode === "override")) {
+    stderr.push(
+      ...(opts.errors.length
+        ? opts.errors.map((e) => `error: ${e}`)
+        : ["error: --override needs a key"]),
+      "",
+      USAGE,
+    );
+    return finish(2);
+  }
+  const maxLines =
+    opts.threshold ??
+    (Number(process.env.FUNCTION_MAX_LINES) || DEFAULT_MAX_LINES);
+  const allowlist = fs.existsSync(allowlistPath)
+    ? JSON.parse(fs.readFileSync(allowlistPath, "utf8"))
+    : {};
+  const problems = validateAllowlist(allowlist);
+  if (problems.length > 0) {
+    stderr.push(
+      `${ALLOWLIST_REL_PATH} is malformed:`,
+      ...problems.map((p) => `  - ${p}`),
+    );
+    return finish(1);
+  }
+  const functions = load();
+
+  if (opts.mode === "list") {
+    for (const f of functions
+      .filter((f) => f.lines > maxLines)
+      .sort((a, b) => b.lines - a.lines)) {
+      stdout.push(`${f.key}\t${f.lines}\t${f.file}:${f.line}`);
+    }
+    return finish(0);
+  }
+
+  if (opts.mode === "update") {
+    const next = {};
+    for (const f of functions.filter((f) => f.lines > maxLines)) {
+      const entry = allowlist[f.key];
+      const allowed = getMax(entry);
+      if (allowed === null) {
+        stderr.push(
+          `refusing --update: ${f.key} is new and over ${maxLines} lines (${f.lines})`,
+        );
+        return finish(2);
+      }
+      if (f.lines > allowed) {
+        stderr.push(
+          `refusing --update: ${f.key} grew ${allowed} -> ${f.lines}`,
+        );
+        return finish(2);
+      }
+      next[f.key] =
+        f.lines < allowed && entry && typeof entry === "object"
+          ? { ...entry, max: f.lines }
+          : entry;
+    }
+    const text = JSON.stringify(sortKeys(next), null, 2) + "\n";
+    if (
+      !fs.existsSync(allowlistPath) ||
+      fs.readFileSync(allowlistPath, "utf8") !== text
+    )
+      fs.writeFileSync(allowlistPath, text);
+    stdout.push(
+      `--update: ${Object.keys(next).length} entries (lower/remove only).`,
+    );
+    return finish(0);
+  }
+
+  if (opts.mode === "override") {
+    const f = functions.find((f) => f.key === opts.path);
+    if (!f) {
+      stderr.push(
+        `--override refused: no function with key "${opts.path}" in the tree.`,
+      );
+      return finish(2);
+    }
+    if (f.lines <= maxLines) {
+      stderr.push(
+        `--override refused: ${f.key} is ${f.lines} lines, at or under ${maxLines}.`,
+      );
+      return finish(2);
+    }
+    if (
+      !ISSUE_REF.test(opts.reason ?? "") ||
+      reasonProse(opts.reason).length < MIN_REASON_PROSE
+    ) {
+      stderr.push(
+        `--override requires --reason "<why> (#NNN)" with ${MIN_REASON_PROSE}+ chars of prose.`,
+      );
+      return finish(2);
+    }
+    allowlist[f.key] = { max: f.lines, reason: opts.reason };
+    fs.writeFileSync(
+      allowlistPath,
+      JSON.stringify(sortKeys(allowlist), null, 2) + "\n",
+    );
+    stdout.push(
+      `Recorded ${f.key} at ${f.lines} lines; reason: ${opts.reason}`,
+    );
+    return finish(0);
+  }
+
+  const failures = checkFunctions({ allowlist, functions, maxLines });
+  if (failures.length > 0) {
+    stderr.push("Function-length check failed:");
+    for (const f of failures) {
+      stderr.push(
+        `  - ${f.key}: ${f.lines} lines (${f.file}:${f.line}) — ` +
+          (f.kind === "unlisted"
+            ? `over the ${maxLines}-line limit and not allowlisted. Split it, or record an exception (docs/FUNCTION-LENGTH.md).`
+            : `allowlisted at ${f.allowed} (ratchet violation, grew by ${f.shortfall}). Shrink it back or record the growth.`),
+      );
+    }
+    return finish(1);
+  }
+  const stale = staleEntries({ allowlist, functions, maxLines });
+  stdout.push(
+    `Function-length check passed (${functions.length} functions scanned, ` +
+      `${Object.keys(allowlist).length} allowlisted, limit ${maxLines} lines).`,
+  );
+  if (stale.length)
+    stdout.push(
+      `note: ${stale.length} allowlisted ${stale.length === 1 ? "entry is" : "entries are"} stale — run --update to remove.`,
+    );
+  return finish(0);
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (invokedDirectly) {
+  const { exitCode, stdout, stderr } = runCli(process.argv.slice(2));
+  if (stdout) process.stdout.write(stdout + "\n");
+  if (stderr) process.stderr.write(stderr + "\n");
+  process.exit(exitCode);
+}

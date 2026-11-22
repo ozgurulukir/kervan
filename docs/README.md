@@ -14,7 +14,7 @@ This directory contains the user manuals, architectural references, and operatio
 - [Engine Internals](INTERNALS.md) — Architecture, query loop, tool execution, and memory persistence
 - [Important Files Tour](IMPORTANT_FILES.md) — Annotated map of the codebase
 - [File-Length Policy](FILE-LENGTH.md) — The 300-line ratchet, the `--override` escape hatch, and the global line budget
-- [Function-Length Census](FUNCTION-LENGTH.md) — Advisory snapshot of the longest Rust and TypeScript functions
+- [Function-Length Policy](FUNCTION-LENGTH.md) — The enforced 300-line per-function ratchet, the grandfathered allowlist, and the remaining long-function debt
 - [Operations Runbook](OPERATIONS_RUNBOOK.md) — Deployment, health monitoring, and troubleshooting
 - [Security Findings Disposition](SECURITY_FINDINGS_DISPOSITION.md) — Triage record of the 2026-10-10 Mimosa deep scan: fixed, false-positive, and accepted-risk findings
 - [Release Process](RELEASE.md) — Versioning, tag automation, and release checklist

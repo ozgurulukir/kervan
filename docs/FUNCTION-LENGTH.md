@@ -1,124 +1,136 @@
-# Function-length census (advisory)
+# Function-length policy (the ratchet)
 
-Companion to the [file-length ratchet](FILE-LENGTH.md). The ratchet caps **files**;
-this census makes **functions** visible without enforcing anything. It is a
-non-blocking snapshot for prioritising the splits tracked in #608 — a
-function-level ratchet needs a per-language extractor, a grandfathered baseline
-and CI wiring before it can be enforced.
+Companion to the [file-length ratchet](FILE-LENGTH.md). A file can sit under the
+300-line cap while one function inside it is 900 lines long. This check enforces
+a **300-line cap per function** for Rust and TypeScript production code.
 
-Snapshot: 2026-11-22, generated from `master` (`938c66e`).
+Enforced in CI by `scripts/check-function-length.mjs`; its self-tests are
+`scripts/check-function-length.test.mjs`
+(`node --test scripts/check-function-length.test.mjs`). Running
+`node scripts/check-file-length.mjs` executes **both** ratchets from one
+entrypoint, which is what the local check command and the PR workflow use.
 
-## Regenerating
+## The rule
 
-The queries use the `ast-sql` skill (schema and setup in
-`~/.config/opencode/skills/ast-sql/SKILL.md`). From the repo root:
+- **Limit:** 300 lines per function. Override per run with `--threshold <n>` or
+  globally with the `FUNCTION_MAX_LINES` environment variable.
+- **Counted:** from the declaration line through the closing brace of the body.
+- **Scanned:** tracked `*.rs`, `*.ts`, `*.tsx` files from `git ls-files`.
+  Excluded: `*.test.*`, `*_tests.rs`, `kervan-core/tests/`, `deploy/`,
+  `gateways/web/public/vendor/`, and functions inside a Rust `mod tests` block.
+- **Extractor:** a lightweight brace counter that masks strings, comments and
+  Rust lifetimes before counting, so braces in `println!("{x}")` or
+  `json!({ ... })` do not corrupt the measurement. No parser dependency.
+- **Identity:** `path::functionName`; same-named functions in one file get
+  `#2`, `#3`, …; inline callbacks without a name get `<arrow>#N`.
+
+Every function already over the cap is pinned in
+`scripts/function-length-allowlist.json` with its measured length and a reason.
+
+## What fails
+
+1. A **new** function over the limit with no allowlist entry.
+2. An allowlisted function that **grew** past its recorded count — the ratchet
+   cannot regress.
+
+Shrinking is always allowed. A stale entry (function removed or now under the
+limit) is only a note; `--update` removes it.
+
+## Commands
 
 ```bash
-RUST_SQL="SELECT a.file_path, a.name, (a.end_row - a.start_row + 1) AS lines
-FROM ast a
-WHERE a.node_type = 'function_item' AND a.name IS NOT NULL
-AND (a.end_row - a.start_row + 1) >= 200
-AND NOT EXISTS (
-  SELECT 1 FROM ast m
-  WHERE m.file_id = a.file_id AND m.node_type = 'mod_item' AND m.name = 'tests'
-  AND a.start_byte >= m.start_byte AND a.end_byte <= m.end_byte
-)
-ORDER BY lines DESC LIMIT 25"
-
-bun ~/.config/opencode/skills/ast-sql/ast-sql.ts \
-  --glob 'kervan-core/src/**/*.rs' --sql "$RUST_SQL"
-
-TS_SQL="SELECT f.file_path, COALESCE(v.name, f.name) AS name,
-       (f.start_row + 1) AS line, f.node_type,
-       (f.end_row - f.start_row + 1) AS lines
-FROM ast f
-LEFT JOIN ast v ON v.file_id = f.file_id
-  AND v.node_type = 'variable_declarator'
-  AND f.start_byte >= v.start_byte AND f.end_byte <= v.end_byte
-WHERE f.node_type IN ('function_declaration', 'method_definition',
-                      'arrow_function', 'function_expression')
-AND f.file_path NOT LIKE '%.test.ts'
-AND (f.end_row - f.start_row + 1) >= 150
-ORDER BY lines DESC LIMIT 15"
-
-bun ~/.config/opencode/skills/ast-sql/ast-sql.ts \
-  --glob 'ts-ipc/**/*.ts' --lang ts --sql "$TS_SQL"
+node scripts/check-function-length.mjs                 # check (what CI runs)
+node scripts/check-function-length.mjs --list           # enumerate over-limit functions
+node scripts/check-function-length.mjs --update         # lower/remove only
+node scripts/check-function-length.mjs --override <key> --reason "<why> (#NNN)"
+node scripts/check-function-length.mjs --threshold <n>  # one-off different limit
 ```
 
-Both queries exclude test code (Rust functions inside `mod tests`, TypeScript
-`*.test.ts` files) so the tables describe production surface only.
+Exit codes: `0` ok, `1` policy violation or malformed baseline, `2` usage error.
 
-The parser reports some ERROR nodes for Rust (grammar/dialect mismatch); the
-function spans below were cross-checked against the source.
+## Allowlist format
 
-## Rust — functions ≥ 200 lines
+One JSON object keyed by function identity. Each entry carries its cap **and**
+its justification:
 
-| Function                           | File                                                      | Lines |
-| ---------------------------------- | --------------------------------------------------------- | ----: |
-| `handle_shared_client`             | `kervan-core/src/shared_client/mod.rs`                    |   909 |
-| `run_query_loop`                   | `kervan-core/src/engine/query_loop.rs`                    |   843 |
-| `main`                             | `kervan-core/src/main.rs`                                 |   789 |
-| `handle_mesh_cli`                  | `kervan-core/src/mesh_cli.rs`                             |   630 |
-| `execute_dag`                      | `kervan-core/src/engine/team/executor.rs`                 |   461 |
-| `handle_client`                    | `kervan-core/src/main.rs`                                 |   374 |
-| `execute_single_agent`             | `kervan-core/src/engine/team/executor.rs`                 |   357 |
-| `maybe_persist_agent_artifact`     | `kervan-core/src/engine/team/deliverables.rs`             |   306 |
-| `scm_team_spawn_and_run`           | `kervan-core/src/shared_client/team.rs`                   |   306 |
-| `submit_message_with_attachments`  | `kervan-core/src/engine/query_engine.rs`                  |   300 |
-| `ingest_stream_events`             | `kervan-core/src/engine/stream_ingest.rs`                 |   300 |
-| `call`                             | `kervan-core/src/tools/builtins/todo_write_tool.rs`       |   286 |
-| `execute_parallel`                 | `kervan-core/src/engine/team/executor.rs`                 |   285 |
-| `cmd_catalog_list`                 | `kervan-core/src/team_cli/catalog_cli/list.rs`            |   282 |
-| `cmd_catalog_inspect`              | `kervan-core/src/team_cli/catalog_cli/inspect.rs`         |   275 |
-| `execute`                          | `kervan-core/src/engine/team/executor.rs`                 |   248 |
-| `handle_incoming_connection_inner` | `kervan-core/src/mesh/transport.rs`                       |   241 |
-| `parse_cli_options`                | `kervan-core/src/startup.rs`                              |   241 |
-| `execute_remote_subagent`          | `kervan-core/src/engine/team/remote_dispatch/dispatch.rs` |   232 |
-| `execute_tool_turn`                | `kervan-core/src/engine/query_loop.rs`                    |   231 |
-| `call`                             | `kervan-core/src/tools/builtins/unified_search_tool.rs`   |   222 |
-| `call`                             | `kervan-core/src/tools/builtins/evolve_tool.rs`           |   220 |
-| `call`                             | `kervan-core/src/tools/builtins/cron_tool.rs`             |   214 |
-| `cmd_catalog_tail`                 | `kervan-core/src/team_cli/catalog_cli/tail.rs`            |   206 |
-| `merge_task_branch`                | `kervan-core/src/engine/team/worktree.rs`                 |   204 |
+```json
+{
+  "kervan-core/src/main.rs::main": {
+    "max": 789,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  }
+}
+```
 
-Note: `run_query_loop` is at `query_loop.rs:103` (the issue text says `:91`).
+As in the file allowlist, a reason must name an issue (`#NNN`) **and** carry at
+least 8 characters of explanation beyond it. The top level must be an object
+and every cap a positive integer; a malformed baseline fails the check rather
+than producing a green CI run.
 
-## TypeScript — functions ≥ 150 lines
+### How to add an exception
 
-Arrow functions take their name from the enclosing `variable_declarator`; a
-callback passed directly as an argument has no name, so its start line is
-shown instead. Test files are excluded.
+1. **Prefer splitting.** That is the point of the ratchet.
+2. If the split is genuinely blocked, find the exact key with `--list`, then
+   record it:
 
-| Function             | Location                                 | Kind     | Lines |
-| -------------------- | ---------------------------------------- | -------- | ----: |
-| `main`               | `ts-ipc/cli.ts:1104`                     | function |  1651 |
-| `handleLine`         | `ts-ipc/cli.ts:2287`                     | function |   459 |
-| `<arrow>`            | `ts-ipc/cli.ts:1596`                     | callback |   449 |
-| `projectCommand`     | `ts-ipc/cli/commands/project.ts:44`      | arrow    |   303 |
-| `teamCommand`        | `ts-ipc/cli/commands/team.ts:32`         | arrow    |   283 |
-| `buildCommandTable`  | `ts-ipc/cli/commandTable.ts:27`          | function |   275 |
-| `memoryCommand`      | `ts-ipc/cli/commands/memory.ts:21`       | arrow    |   263 |
-| `telegramCommands`   | `ts-ipc/cli/commands/telegram.ts:23`     | arrow    |   261 |
-| `runOnboard`         | `ts-ipc/onboard.ts:562`                  | function |   241 |
-| `formatToolResult`   | `ts-ipc/cli/toolResultFormatting.ts:34`  | function |   231 |
-| `permissionsCommand` | `ts-ipc/cli/commands/permissions.ts:137` | arrow    |   224 |
-| `gitCommand`         | `ts-ipc/cli/commands/git.ts:22`          | arrow    |   206 |
-| `handleCatalog`      | `ts-ipc/gateway/commandBridge.ts:1893`   | method   |   192 |
-| `loadConfig`         | `ts-ipc/config.ts:416`                   | function |   185 |
-| `subscribeToEvents`  | `ts-ipc/tui/ipc.ts:76`                   | function |   183 |
+   ```bash
+   node scripts/check-function-length.mjs --override 'ts-ipc/cli.ts::main' \
+     --reason "CLI dispatch table extraction tracked in #608"
+   ```
 
-`ts-ipc/cli.ts::main` (1651 lines) is the largest function in the repository and
-was not listed in #608 — the CLI is a stronger first split candidate than any of
-the Rust functions above, and `handleLine` in the same file is the obvious first
-extraction (pure dispatch, already partly table-driven via `commandTable.ts`).
+3. `--update` banks reductions (lower or remove only) and will refuse to write
+   if any over-limit function is unlisted or has grown. It never raises a cap.
 
-## Suggested order
+## Scope limits
 
-1. `ts-ipc/cli.ts` — extract `handleLine` consumers behind the existing command
-   table; then shrink `main`.
-2. `engine/query_loop.rs::run_query_loop` — pair with #600's `TurnRetryState`
-   extraction rather than splitting twice.
-3. `shared_client/mod.rs::handle_shared_client` — route-table dispatch, similar
-   shape to the CLI work.
-4. Only after those land should a function-level ratchet be considered; this
-   census is the grandfathered baseline.
+- Inline callbacks are keyed by occurrence index within a file. Inserting an
+  earlier callback can renumber later ones; re-run `--list` and `--update` after
+  such a change.
+- The measurement is declaration-to-closing-brace. A rustfmt reflow can move a
+  count by one line; `--update` can only lower the cap, so the next real change
+  settles it.
+- This is a **per-function** cap. God objects — one type exposing dozens of
+  methods — are not covered; they remain a separate cleanup tracked in #608.
+
+## Baseline: functions over 300 lines at introduction (2026-11-22)
+
+These are the 17 grandfathered functions. `handle_mesh_cli` has since been
+split into 13 per-subcommand handlers (largest: `cmd_pair`, 133 lines) and its
+entry was removed.
+
+### Rust
+
+| Function                       | File                                          | Lines |
+| ------------------------------ | --------------------------------------------- | ----: |
+| `handle_shared_client`         | `kervan-core/src/shared_client/mod.rs`        |   909 |
+| `run_query_loop`               | `kervan-core/src/engine/query_loop.rs`        |   843 |
+| `main`                         | `kervan-core/src/main.rs`                     |   789 |
+| `execute_dag`                  | `kervan-core/src/engine/team/executor.rs`     |   461 |
+| `handle_client`                | `kervan-core/src/main.rs`                     |   374 |
+| `execute_single_agent`         | `kervan-core/src/engine/team/executor.rs`     |   357 |
+| `maybe_persist_agent_artifact` | `kervan-core/src/engine/team/deliverables.rs` |   306 |
+| `scm_team_spawn_and_run`       | `kervan-core/src/shared_client/team.rs`       |   306 |
+
+### TypeScript
+
+| Function                           | File                                | Lines |
+| ---------------------------------- | ----------------------------------- | ----: |
+| `main`                             | `ts-ipc/cli.ts`                     |  1651 |
+| `main`                             | `gateways/telegram/src/gateway.ts`  |  1092 |
+| `main`                             | `gateways/web/src/server.ts`        |   822 |
+| `createCommandHandlers`            | `gateways/telegram/src/handlers.ts` |   685 |
+| `<arrow>#12` (inline callback)     | `gateways/web/src/server.ts`        |   543 |
+| `handleLine`                       | `ts-ipc/cli.ts`                     |   459 |
+| `<arrow>#21` (inline callback)     | `ts-ipc/cli.ts`                     |   449 |
+| `<arrow>#5` (inline callback)      | `gateways/telegram/src/gateway.ts`  |   381 |
+| `execute` (command-table property) | `ts-ipc/cli/commands/project.ts`    |   303 |
+
+## Remaining debt (follow-ups, not blockers)
+
+- `run_query_loop` is being split under #600; do not split it twice.
+- `handle_shared_client` and `ts-ipc/cli.ts::main` are the next largest
+  candidates; both need route-table extraction.
+- God objects from #608 remain: `CatalogStore` (60 public methods),
+  `DagScheduler` (31), `PeerRegistry` (27), `SharedStateManager` (26),
+  `MemoryStore` (25). Extract the option-setter / `with_*` cluster and the
+  federation/projection facets into sub-structs.

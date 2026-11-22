@@ -556,8 +556,8 @@
     "reason": "inbound injection guard covers prompt/task/team_task/role fallbacks with regression tests (#603)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 813,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 837,
+    "reason": "split handle_mesh_cli into per-subcommand handlers (#608)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 495,
@@ -736,8 +736,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "scripts/check-file-length.mjs": {
-    "max": 880,
-    "reason": "legacy-entry advisory makes the single-shape rule enforceable (#433)"
+    "max": 887,
+    "reason": "wire the function-length ratchet into the shared check entrypoint (#608)"
+  },
+  "scripts/check-function-length.mjs": {
+    "max": 533,
+    "reason": "function-length extractor, allowlist checker and CLI (#608)"
   },
   "ts-ipc/cli.ts": {
     "max": 2764,

@@ -50,6 +50,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runCli as runFunctionCli } from "./check-function-length.mjs";
 
 export const MAX_LINES = 300;
 export const ALLOWLIST_REL_PATH = "scripts/file-length-allowlist.json";
@@ -873,8 +874,14 @@ const invokedDirectly =
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const { exitCode, stdout, stderr } = runCli(process.argv.slice(2));
-  if (stdout) process.stdout.write(stdout + "\n");
-  if (stderr) process.stderr.write(stderr + "\n");
-  process.exit(exitCode);
+  const argv = process.argv.slice(2);
+  const fileResult = runCli(argv);
+  if (fileResult.stdout) process.stdout.write(fileResult.stdout + "\n");
+  if (fileResult.stderr) process.stderr.write(fileResult.stderr + "\n");
+  // One check command enforces both budgets (#608). The function check always
+  // runs in check mode here; write modes belong to its own entrypoint.
+  const fnResult = runFunctionCli([]);
+  if (fnResult.stdout) process.stdout.write(fnResult.stdout + "\n");
+  if (fnResult.stderr) process.stderr.write(fnResult.stderr + "\n");
+  process.exit(fileResult.exitCode || fnResult.exitCode);
 }
