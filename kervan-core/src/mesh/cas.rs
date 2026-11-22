@@ -65,48 +65,27 @@ pub enum ChunkOutcome {
 }
 
 /// Transfer-level errors surfaced to the caller of `fetch_artifact`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CasTransferError {
     /// Peer is not authorized for the artifact's project (tenant boundary).
+    #[error("peer is not authorized for project '{0}' (tenant boundary, fail-closed)")]
     Unauthorized(String),
     /// Serving node has no such artifact.
+    #[error("artifact '{0}' not found on peer")]
     NotFound(String),
     /// Artifact exceeds the configured size cap.
+    #[error("artifact size {size} exceeds CAS cap {cap}")]
     Oversize { size: u64, cap: usize },
     /// Reassembled bytes failed SHA-256 verification.
+    #[error("CAS checksum mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch { expected: String, actual: String },
     /// Connection dropped or transfer cancelled before completion.
+    #[error("CAS transfer aborted: {0}")]
     Aborted(String),
     /// Local I/O or serialization failure.
+    #[error("CAS internal error: {0}")]
     Internal(String),
 }
-
-impl std::fmt::Display for CasTransferError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CasTransferError::Unauthorized(p) => {
-                write!(
-                    f,
-                    "peer is not authorized for project '{p}' (tenant boundary, fail-closed)"
-                )
-            }
-            CasTransferError::NotFound(u) => write!(f, "artifact '{u}' not found on peer"),
-            CasTransferError::Oversize { size, cap } => {
-                write!(f, "artifact size {size} exceeds CAS cap {cap}")
-            }
-            CasTransferError::ChecksumMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "CAS checksum mismatch: expected {expected}, got {actual}"
-                )
-            }
-            CasTransferError::Aborted(r) => write!(f, "CAS transfer aborted: {r}"),
-            CasTransferError::Internal(r) => write!(f, "CAS internal error: {r}"),
-        }
-    }
-}
-
-impl std::error::Error for CasTransferError {}
 
 /// Receiver → sender request to stream an artifact.
 #[derive(Clone, Debug, Serialize, Deserialize)]

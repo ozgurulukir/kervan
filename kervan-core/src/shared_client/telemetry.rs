@@ -154,7 +154,7 @@ pub(super) async fn scm_telemetry_set_enabled(
     if let Some(ref telemetry) = shared.telemetry {
         telemetry.set_enabled(enabled);
     }
-    let mut cfg = crate::config::load_config();
+    let mut cfg = crate::config::load_global_config();
     cfg.telemetry_enabled = enabled;
     if let Err(e) = cfg.save() {
         eprintln!(
