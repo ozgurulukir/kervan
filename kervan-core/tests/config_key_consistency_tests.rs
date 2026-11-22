@@ -41,6 +41,10 @@ fn secret_keys_are_rejected_even_with_confirm() {
         "mesh.identity_secret_key",
         "some_password",
         "auth_secret",
+        // Classification is case-insensitive; keep a mixed-case sample so a
+        // future "optimization" to exact matching fails here.
+        "Api_Key",
+        "Telegram.Token",
     ] {
         assert!(
             is_secret_config_key(key),
@@ -63,6 +67,8 @@ fn privileged_keys_require_confirmation() {
         "mesh.trust_tiers",
         "bash_env_allowlist",
         "wake.webhook_bind",
+        "Permissions",
+        "Network.Allow_Private",
     ] {
         assert!(
             is_privileged_config_key(key),
