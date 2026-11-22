@@ -1302,6 +1302,7 @@ impl ProgressSender for NoopProgressSender {
 }
 
 /// Configuration extracted from QueryEngine for the spawned query loop task.
+#[derive(Clone)]
 pub struct QueryLoopConfig {
     pub api_client: Arc<UnifiedClient>,
     pub tools: Vec<Arc<dyn Tool>>,

@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::api::client::ApiError;
@@ -38,46 +37,19 @@ fn build_model_config(
     messages: &[Message],
 ) -> QueryLoopConfig {
     QueryLoopConfig {
-        api_client: Arc::clone(&config.api_client),
-        tools: config.tools.clone(),
-        expanded_tools: Arc::clone(&config.expanded_tools),
         model,
-        max_turns: config.max_turns,
-        cwd: config.cwd.clone(),
-        custom_system_prompt: config.custom_system_prompt.clone(),
-        append_system_prompt: config.append_system_prompt.clone(),
-        project_instructions: config.project_instructions.clone(),
-        git_info: config.git_info.clone(),
-        thinking_config: config.thinking_config.clone(),
-        abort_rx: config.abort_rx.clone(),
-        session_id: config.session_id.clone(),
-        fallback_models: config.fallback_models.clone(),
-        max_retries_per_model: config.max_retries_per_model,
-        token_counter: Arc::clone(&config.token_counter),
+        // A fallback attempt is a fresh sub-query: drop parent/team lineage,
+        // pre-computed budgets, telemetry sinks and learned compact state.
         parent_turn_id: None,
         agent_label: None,
         team_id: None,
         task_id: None,
-        session_memory: config.session_memory.as_ref().map(Arc::clone),
-        compact_fail_count: config.compact_fail_count,
         recent_messages_for_rules: messages.to_vec(),
-        file_cache: config.file_cache.as_ref().map(Arc::clone),
-        tool_result_store: config.tool_result_store.as_ref().map(Arc::clone),
         initial_budget: None,
-        cached_rules_raw: config.cached_rules_raw.clone(),
         adaptive_compact: AdaptiveCompactTracker::new(),
-        tool_health: Arc::clone(&config.tool_health),
-        permission: config.permission.clone(),
         telemetry: None,
         evolution: None,
-        context_window: config.context_window,
-        auto_compact_threshold_ratio: config.auto_compact_threshold_ratio,
-        max_budget_usd: config.max_budget_usd,
-        max_tokens_budget: config.max_tokens_budget,
-        max_tokens: config.max_tokens,
-        micro_compact: config.micro_compact,
-        sessions_dir: config.sessions_dir.clone(),
-        api_timeout_secs: config.api_timeout_secs,
+        ..config.clone()
     }
 }
 
