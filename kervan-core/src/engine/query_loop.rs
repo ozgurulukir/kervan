@@ -20,6 +20,10 @@ use crate::engine::query_engine::{
 };
 use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_tool_uses};
 
+mod turn_retry_state;
+
+use turn_retry_state::{BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState};
+
 /// How many times an empty stream (turn ended with zero content blocks) is
 /// retried before the query fails with an `empty_stream` error instead of
 /// reporting a silent, text-less success.
@@ -61,6 +65,15 @@ fn newly_crossed_budget_level(percent: u64, announced: usize) -> Option<u64> {
         .skip(announced)
         .find(|&&level| percent >= level)
         .copied()
+}
+
+/// Sleep for the delay chosen by the retry state (0 means no delay).
+async fn apply_retry_delay(action: LoopAction) {
+    if let LoopAction::Retry { delay_ms } = action {
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+    }
 }
 
 /// Append a transcript entry; failures are logged, never fatal
@@ -129,31 +142,9 @@ pub async fn run_query_loop(
     let mut cost_tracker = CostTracker::new();
     cost_tracker.reset_query();
 
-    // Iteration budget pressure tracking (70/90/100 gradient)
-    let mut budget_warned_70: bool = false;
-    let mut budget_warned_90: bool = false;
-    // The 100% grace injection (below) — fires at most once per query.
-    let mut budget_exhausted_injected: bool = false;
-
-    // Cost/token budget: the turn at which the grace call was injected
-    // (None = not yet hit). Hard stop happens once a full turn has elapsed
-    // past the grace point with the budget still exceeded.
-    let mut budget_grace_turn: Option<u32> = None;
-
-    // How many budget-telemetry thresholds (50/75/90%) have been announced
-    // for the token and cost budgets — each level fires at most once.
-    let mut token_telemetry_announced: usize = 0;
-    let mut cost_telemetry_announced: usize = 0;
-
-    // Consecutive empty-stream retries (see MAX_EMPTY_STREAM_RETRIES).
-    let mut empty_stream_retries: u32 = 0;
-    // Consecutive truncated-stream retries (see MAX_TRUNCATED_STREAM_RETRIES).
-    let mut truncated_stream_retries: u32 = 0;
-    // Consecutive context-overflow compaction retries (see
-    // MAX_OVERFLOW_COMPACT_RETRIES).
-    let mut overflow_retries: u32 = 0;
-    // Consecutive API retries (rate limit / server error / compact-and-retry).
-    let mut retry_attempts: u32 = 0;
+    // All retry/budget/grace counters live in one pure state object (see
+    // `turn_retry_state`); the loop body below only performs side effects.
+    let mut state = TurnRetryState::new(config.max_turns);
 
     // Per-turn tracking for TurnStart/TurnEnd events
     let mut turn_id_counter: u32 = 0;
@@ -268,14 +259,14 @@ pub async fn run_query_loop(
     };
     let mut fallback_controller = FallbackController::new(&fallback_config);
 
-    // Bound retries by both a hard cap and the configured turn limit, so a
+    // Retries stay bounded by a hard cap and the configured turn limit so a
     // provider that keeps returning a classified 400 cannot loop forever.
-    let retry_budget = retry_budget_for(config.max_turns);
+    // The budget itself is owned by `state` (see `TurnRetryState::new`).
 
     loop {
         // Monotonic attempt counter: advances on tool turns and on retries,
         // so the iteration/budget guards also fire during a retry storm.
-        let attempt_count = turn_count.saturating_add(retry_attempts);
+        let attempt_count = state.attempt_count(turn_count);
         // ── Event-channel liveness ──
         // The consumer may have dropped the receiver (client crash, closed
         // terminal, gateway restart). Every send below is best-effort
@@ -359,9 +350,7 @@ pub async fn run_query_loop(
             &cost_tracker,
             &total_usage,
             attempt_count,
-            &mut budget_grace_turn,
-            &mut token_telemetry_announced,
-            &mut cost_telemetry_announced,
+            &mut state,
         )
         .await
         {
@@ -402,13 +391,10 @@ pub async fn run_query_loop(
         }
 
         // ── Iteration budget pressure gradient (70% warn → 90% urgent → 100% grace call) ──
-        inject_iteration_budget_warnings(
-            messages,
-            attempt_count,
-            config.max_turns,
-            &mut budget_warned_70,
-            &mut budget_warned_90,
-        );
+        if let Some(max) = config.max_turns {
+            let (warn_70, warn_90) = state.iteration_warnings(attempt_count, max);
+            inject_iteration_budget_warnings(messages, warn_70, warn_90);
+        }
 
         // 100%: Grace call — allow exactly one more API call for final summary
         if let Some(max) = config.max_turns {
@@ -449,12 +435,9 @@ pub async fn run_query_loop(
                 // continue`) re-enters this block at the same turn_count and
                 // would otherwise append a duplicate user message on every
                 // retry (issue #414 defect 2).
-                inject_iteration_budget_exhaustion(
-                    messages,
-                    attempt_count,
-                    max,
-                    &mut budget_exhausted_injected,
-                );
+                if state.should_inject_exhaustion(attempt_count, max) {
+                    inject_iteration_budget_exhaustion(messages, attempt_count, max);
+                }
             }
         }
 
@@ -482,16 +465,16 @@ pub async fn run_query_loop(
                 // A healthy provider response is progress: clear the
                 // consecutive-retry streak so unrelated transient errors
                 // spread across a long query never accumulate into a stop.
-                retry_attempts = 0;
+                state.observe(StreamOutcome::ApiStream);
                 s
             }
             ApiCallOutcome::Retry => {
-                if retry_attempts >= retry_budget {
+                if let LoopAction::Stop { reason } = state.observe(StreamOutcome::ApiRetry) {
                     let err = EngineError {
-                        code: "retry_limit_exceeded".to_string(),
+                        code: reason.to_string(),
                         message: format!(
                             "API retry limit reached after {} retries (limit {}); stopping to avoid an unbounded retry loop",
-                            retry_attempts, retry_budget
+                            state.retry_attempts(), state.retry_budget()
                         ),
                         details: None,
                     };
@@ -521,7 +504,7 @@ pub async fn run_query_loop(
                     .await;
                     return;
                 }
-                retry_attempts = retry_attempts.saturating_add(1);
+                // `ApiRetry` yields `Retry { delay_ms: 0 }`: re-enter at once.
                 continue;
             }
             ApiCallOutcome::Fatal(err) => {
@@ -581,6 +564,8 @@ pub async fn run_query_loop(
         .await;
         let turn = match ingest_result {
             Err(_) => {
+                // One-shot turn timeout: terminal, never retried.
+                state.observe(StreamOutcome::Timeout);
                 // Match the stream-error path: drop the user message if no
                 // assistant content was produced, so a later retry does not
                 // send a duplicate turn (issue #437).
@@ -622,7 +607,7 @@ pub async fn run_query_loop(
             }
             Ok(StreamIngest::Continue(turn)) => {
                 // A complete turn clears the truncated-stream streak.
-                truncated_stream_retries = 0;
+                state.observe(StreamOutcome::Complete);
                 turn
             }
             Ok(StreamIngest::RetryableError(err)) => {
@@ -636,8 +621,8 @@ pub async fn run_query_loop(
                     .and_then(|d| d.get("partial_output"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                truncated_stream_retries = truncated_stream_retries.saturating_add(1);
-                if partial_output || truncated_stream_retries > MAX_TRUNCATED_STREAM_RETRIES {
+                let action = state.observe(StreamOutcome::Truncated { partial_output });
+                if let LoopAction::Stop { .. } = action {
                     let _ = tx.send(EngineEvent::Error(err.clone())).await;
                     record_query_trajectory(
                         &config,
@@ -664,20 +649,18 @@ pub async fn run_query_loop(
                     .await;
                     return;
                 }
+                let count = state.truncated_stream_retries();
                 eprintln!(
                     "Truncated stream (attempt {}/{}): {}, retrying...",
-                    truncated_stream_retries, MAX_TRUNCATED_STREAM_RETRIES, err.message
+                    count, MAX_TRUNCATED_STREAM_RETRIES, err.message
                 );
                 let _ = tx
                     .send(EngineEvent::Progress {
                         tool_use_id: String::new(),
-                        data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", truncated_stream_retries, MAX_TRUNCATED_STREAM_RETRIES)}),
+                        data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", count, MAX_TRUNCATED_STREAM_RETRIES)}),
                     })
                     .await;
-                tokio::time::sleep(std::time::Duration::from_millis(
-                    500 * u64::from(truncated_stream_retries),
-                ))
-                .await;
+                apply_retry_delay(action).await;
                 continue;
             }
             Ok(StreamIngest::Aborted) => {
@@ -727,8 +710,8 @@ pub async fn run_query_loop(
             stop_reason,
         } = turn;
         if !assistant_content_blocks.is_empty() {
-            empty_stream_retries = 0;
-            overflow_retries = 0;
+            // A good turn clears both the empty-stream and overflow streaks.
+            state.observe(StreamOutcome::Good);
         }
 
         // Append the assistant message to history now. Transcript/index writes
@@ -747,9 +730,10 @@ pub async fn run_query_loop(
         if tool_uses.is_empty() {
             // Check for context window exceeded — auto-compact and retry
             if stop_reason.as_deref() == Some("model_context_window_exceeded") {
-                if overflow_retries >= MAX_OVERFLOW_COMPACT_RETRIES {
+                let action = state.observe(StreamOutcome::Overflow);
+                if let LoopAction::Stop { reason } = action {
                     let err = EngineError {
-                        code: "context_overflow".to_string(),
+                        code: reason.to_string(),
                         message: String::from(
                             "Context window still exceeded after repeated compactions",
                         ),
@@ -781,7 +765,7 @@ pub async fn run_query_loop(
                     .await;
                     return;
                 }
-                overflow_retries += 1;
+                apply_retry_delay(action).await;
                 context_overflow_compact(messages, &tx, &config).await;
                 if let Some(ref sm) = config.session_memory {
                     sm.set_message_count(messages.len());
@@ -793,8 +777,9 @@ pub async fn run_query_loop(
             // at all. Retry a couple of times (transient provider glitch),
             // then fail the query instead of reporting a silent success.
             if assistant_content_blocks.is_empty() {
-                if empty_stream_retries < MAX_EMPTY_STREAM_RETRIES {
-                    empty_stream_retries += 1;
+                let action = state.observe(StreamOutcome::Empty);
+                if let LoopAction::Retry { .. } = action {
+                    let count = state.empty_stream_retries();
                     // Drop the empty assistant turn just recorded so the
                     // history stays clean for the retry.
                     if let Some(last) = messages.last() {
@@ -804,19 +789,16 @@ pub async fn run_query_loop(
                     }
                     eprintln!(
                         "Empty stream from model (attempt {}/{}), retrying...",
-                        empty_stream_retries, MAX_EMPTY_STREAM_RETRIES
+                        count, MAX_EMPTY_STREAM_RETRIES
                     );
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        500 * u64::from(empty_stream_retries),
-                    ))
-                    .await;
+                    apply_retry_delay(action).await;
                     continue;
                 }
                 let err = EngineError {
                     code: "empty_stream".to_string(),
                     message: format!(
                         "Model returned an empty stream (no content) after {} retries",
-                        empty_stream_retries
+                        state.empty_stream_retries()
                     ),
                     details: None,
                 };
@@ -944,9 +926,8 @@ pub async fn run_query_loop(
     }
 }
 
-/// Inject the 70% and 90% iteration-budget warning messages into the
-/// conversation (each tier fires at most once per query loop).
-#[allow(clippy::too_many_arguments)]
+/// Report newly crossed token/cost budget levels and decide whether the
+/// resource budget needs a grace call, a hard stop, or no action.
 async fn check_query_resource_budget(
     messages: &mut Vec<Message>,
     tx: &mpsc::Sender<EngineEvent>,
@@ -954,9 +935,7 @@ async fn check_query_resource_budget(
     cost_tracker: &CostTracker,
     total_usage: &Usage,
     turn_count: u32,
-    budget_grace_turn: &mut Option<u32>,
-    token_telemetry_announced: &mut usize,
-    cost_telemetry_announced: &mut usize,
+    state: &mut TurnRetryState,
 ) -> Option<EngineError> {
     let tokens_used = total_usage
         .input_tokens
@@ -967,16 +946,11 @@ async fn check_query_resource_budget(
     let token_hit = config.max_tokens_budget.is_some_and(|t| tokens_used >= t);
 
     if let Some(level) = config.max_tokens_budget.and_then(|b| {
-        newly_crossed_budget_level(
+        state.cross_budget_level(
             tokens_used.saturating_mul(100) / b.max(1),
-            *token_telemetry_announced,
+            BudgetKind::Token,
         )
     }) {
-        *token_telemetry_announced = BUDGET_TELEMETRY_LEVELS
-            .iter()
-            .position(|&l| l == level)
-            .unwrap_or(0)
-            + 1;
         let message = format!(
             "Token budget warning: {}% used ({}/{} tokens)",
             level,
@@ -988,13 +962,8 @@ async fn check_query_resource_budget(
     }
     if let Some(level) = config.max_budget_usd.filter(|b| *b > 0.0).and_then(|b| {
         let percent = (cost_tracker.current_query_cost() / b * 100.0) as u64;
-        newly_crossed_budget_level(percent, *cost_telemetry_announced)
+        state.cross_budget_level(percent, BudgetKind::Cost)
     }) {
-        *cost_telemetry_announced = BUDGET_TELEMETRY_LEVELS
-            .iter()
-            .position(|&l| l == level)
-            .unwrap_or(0)
-            + 1;
         let message = format!(
             "Cost budget warning: {}% used (${:.4} of ${:.4})",
             level,
@@ -1005,75 +974,85 @@ async fn check_query_resource_budget(
         let _ = tx.send(EngineEvent::SystemWarning { message }).await;
     }
 
-    if !cost_hit && !token_hit {
-        return None;
-    }
-
-    if budget_grace_turn.is_some_and(|grace| turn_count > grace) {
-        let which = if cost_hit && token_hit {
-            "cost and token budgets"
-        } else if cost_hit {
-            "cost budget"
-        } else {
-            "token budget"
-        };
-        return Some(EngineError {
-            code: "budget_exceeded".to_string(),
-            message: format!(
-                "Query {} reached: stopped after {} turn(s), ${:.4}, {} tokens",
-                which,
-                turn_count,
+    match state.observe_resource_budget(cost_hit, token_hit, turn_count) {
+        BudgetAction::None => None,
+        BudgetAction::Stop { reason } => {
+            let which = if cost_hit && token_hit {
+                "cost and token budgets"
+            } else if cost_hit {
+                "cost budget"
+            } else {
+                "token budget"
+            };
+            Some(EngineError {
+                code: reason.to_string(),
+                message: format!(
+                    "Query {} reached: stopped after {} turn(s), ${:.4}, {} tokens",
+                    which,
+                    turn_count,
+                    cost_tracker.current_query_cost(),
+                    tokens_used
+                ),
+                details: None,
+            })
+        }
+        BudgetAction::InjectGrace => {
+            eprintln!(
+                "⚠ Budget limit reached (${:.4}, {} tokens) — forcing final response",
                 cost_tracker.current_query_cost(),
                 tokens_used
-            ),
-            details: None,
-        });
-    }
-
-    if budget_grace_turn.is_none() {
-        eprintln!(
-            "⚠ Budget limit reached (${:.4}, {} tokens) — forcing final response",
-            cost_tracker.current_query_cost(),
-            tokens_used
-        );
-        *budget_grace_turn = Some(turn_count);
-        messages.push(Message {
-            uuid: uuid::Uuid::new_v4().to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            content: MessageContent::User {
-                message: ApiUserMessage {
-                    role: "user".to_string(),
-                    content: Value::String(
-                        "[System: Resource budget EXHAUSTED (cost/token limit). You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF for the next agent: (1) every file you created or modified, (2) the exact remaining steps to complete the task, (3) findings the next agent must not lose.]"
-                            .to_string(),
-                    ),
+            );
+            messages.push(Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".to_string(),
+                        content: Value::String(
+                            "[System: Resource budget EXHAUSTED (cost/token limit). You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF for the next agent: (1) every file you created or modified, (2) the exact remaining steps to complete the task, (3) findings the next agent must not lose.]"
+                                .to_string(),
+                        ),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
                 },
-                is_meta: false,
-                tool_use_result: None,
-            },
-        });
+            });
+            None
+        }
     }
-
-    None
 }
 
-/// Inject the 100% grace message: the final-answer instruction handed to the
-/// model at the iteration limit. Fires at most once per query — the loop can
-/// re-enter the `turn_count == max` branch through `ApiCallOutcome::Retry`
-/// (429/5xx) without `turn_count` advancing, and an unguarded injection would
-/// append a duplicate `user` message on every retry (issue #414 defect 2).
+/// Push the 100% grace message. The once-per-query guard lives in
+/// `TurnRetryState::should_inject_exhaustion`: API retries can re-enter this
+/// branch at the same `attempt_count` (issue #414 defect 2).
 fn inject_iteration_budget_exhaustion(
     messages: &mut Vec<Message>,
     turn_count: u32,
     max_turns: u32,
-    injected: &mut bool,
 ) {
-    if turn_count == max_turns && !*injected {
-        *injected = true;
-        eprintln!(
-            "⚠ Iteration budget reached ({}/{}) — forcing final response",
-            turn_count, max_turns
-        );
+    eprintln!(
+        "⚠ Iteration budget reached ({}/{}) — forcing final response",
+        turn_count, max_turns
+    );
+    messages.push(Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::String(
+                    "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF: (1) files you created or modified, (2) the exact remaining steps, (3) findings that must not be lost.]".to_string()
+                ),
+            },
+            is_meta: false,
+            tool_use_result: None,
+        },
+    });
+}
+
+/// Push the 70%/90% iteration warnings selected by `TurnRetryState`.
+fn inject_iteration_budget_warnings(messages: &mut Vec<Message>, warn_70: bool, warn_90: bool) {
+    if warn_70 {
         messages.push(Message {
             uuid: uuid::Uuid::new_v4().to_string(),
             timestamp: chrono::Utc::now().to_rfc3339(),
@@ -1081,7 +1060,7 @@ fn inject_iteration_budget_exhaustion(
                 message: ApiUserMessage {
                     role: "user".to_string(),
                     content: Value::String(
-                        "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF: (1) files you created or modified, (2) the exact remaining steps, (3) findings that must not be lost.]".to_string()
+                        "[System: Iteration budget at 70%. Prioritize wrapping up the current task.]".to_string()
                     ),
                 },
                 is_meta: false,
@@ -1089,55 +1068,21 @@ fn inject_iteration_budget_exhaustion(
             },
         });
     }
-}
-
-fn inject_iteration_budget_warnings(
-    messages: &mut Vec<Message>,
-    turn_count: u32,
-    max_turns: Option<u32>,
-    budget_warned_70: &mut bool,
-    budget_warned_90: &mut bool,
-) {
-    if let Some(max) = max_turns {
-        let ratio = turn_count as f32 / max as f32;
-
-        // 70%: Inject soft warning into conversation (hidden from user, model sees it)
-        if ratio >= 0.7 && !*budget_warned_70 {
-            *budget_warned_70 = true;
-            messages.push(Message {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                content: MessageContent::User {
-                    message: ApiUserMessage {
-                        role: "user".to_string(),
-                        content: Value::String(
-                            "[System: Iteration budget at 70%. Prioritize wrapping up the current task.]".to_string()
-                        ),
-                    },
-                    is_meta: false,
-                    tool_use_result: None,
+    if warn_90 {
+        messages.push(Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: ApiUserMessage {
+                    role: "user".to_string(),
+                    content: Value::String(
+                        "[System: Iteration budget at 90% (CRITICAL). You must produce a final answer now. Do NOT start new sub-tasks.]".to_string()
+                    ),
                 },
-            });
-        }
-
-        // 90%: Inject urgent warning
-        if ratio >= 0.9 && !*budget_warned_90 {
-            *budget_warned_90 = true;
-            messages.push(Message {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                content: MessageContent::User {
-                    message: ApiUserMessage {
-                        role: "user".to_string(),
-                        content: Value::String(
-                            "[System: Iteration budget at 90% (CRITICAL). You must produce a final answer now. Do NOT start new sub-tasks.]".to_string()
-                        ),
-                    },
-                    is_meta: false,
-                    tool_use_result: None,
-                },
-            });
-        }
+                is_meta: false,
+                tool_use_result: None,
+            },
+        });
     }
 }
 
@@ -2271,23 +2216,24 @@ mod turn_loop_control_tests {
     #[test]
     fn budget_exhaustion_injection_fires_once_per_query() {
         let mut messages: Vec<Message> = Vec::new();
-        let mut injected = false;
+        let mut state = TurnRetryState::new(None);
 
         // Below the limit: nothing.
-        inject_iteration_budget_exhaustion(&mut messages, 7, 10, &mut injected);
+        assert!(!state.should_inject_exhaustion(7, 10));
         assert!(messages.is_empty(), "no injection below the limit");
 
         // At the limit: exactly one injection.
-        inject_iteration_budget_exhaustion(&mut messages, 10, 10, &mut injected);
+        assert!(state.should_inject_exhaustion(10, 10));
+        inject_iteration_budget_exhaustion(&mut messages, 10, 10);
         assert_eq!(messages.len(), 1);
         assert!(matches!(&messages[0].content, MessageContent::User { .. }));
 
         // A retry re-enters at the same turn_count: no duplicate copy.
-        inject_iteration_budget_exhaustion(&mut messages, 10, 10, &mut injected);
+        assert!(!state.should_inject_exhaustion(10, 10));
         assert_eq!(messages.len(), 1, "injection must be flag-guarded");
 
         // Past the limit the hard stop handles it; the helper stays quiet.
-        inject_iteration_budget_exhaustion(&mut messages, 11, 10, &mut injected);
+        assert!(!state.should_inject_exhaustion(11, 10));
         assert_eq!(messages.len(), 1);
     }
 

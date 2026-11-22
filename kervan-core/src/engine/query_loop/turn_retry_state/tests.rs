@@ -1,0 +1,193 @@
+//! Pure unit tests for [`super::TurnRetryState`] event sequences.
+
+use super::*;
+
+fn state() -> TurnRetryState {
+    TurnRetryState::new(None)
+}
+
+#[test]
+fn empty_stream_retries_twice_then_stops() {
+    let mut s = state();
+    assert_eq!(
+        s.observe(StreamOutcome::Empty),
+        LoopAction::Retry { delay_ms: 500 }
+    );
+    assert_eq!(
+        s.observe(StreamOutcome::Empty),
+        LoopAction::Retry { delay_ms: 1000 }
+    );
+    assert_eq!(
+        s.observe(StreamOutcome::Empty),
+        LoopAction::Stop {
+            reason: "empty_stream"
+        }
+    );
+}
+
+#[test]
+fn good_stream_resets_empty_and_overflow_streaks() {
+    let mut s = state();
+    assert_eq!(
+        s.observe(StreamOutcome::Empty),
+        LoopAction::Retry { delay_ms: 500 }
+    );
+    assert_eq!(
+        s.observe(StreamOutcome::Overflow),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+    assert_eq!(s.observe(StreamOutcome::Good), LoopAction::Continue);
+    assert_eq!(
+        s.observe(StreamOutcome::Empty),
+        LoopAction::Retry { delay_ms: 500 }
+    );
+    assert_eq!(
+        s.observe(StreamOutcome::Overflow),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+}
+
+#[test]
+fn overflow_retries_twice_then_stops() {
+    let mut s = state();
+    assert_eq!(
+        s.observe(StreamOutcome::Overflow),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+    assert_eq!(
+        s.observe(StreamOutcome::Overflow),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+    assert_eq!(
+        s.observe(StreamOutcome::Overflow),
+        LoopAction::Stop {
+            reason: "context_overflow"
+        }
+    );
+}
+
+#[test]
+fn truncated_stream_retries_with_backoff_then_stops() {
+    let mut s = state();
+    let truncated = StreamOutcome::Truncated {
+        partial_output: false,
+    };
+    assert_eq!(s.observe(truncated), LoopAction::Retry { delay_ms: 500 });
+    assert_eq!(s.observe(truncated), LoopAction::Retry { delay_ms: 1000 });
+    assert_eq!(
+        s.observe(truncated),
+        LoopAction::Stop {
+            reason: "truncated_stream"
+        }
+    );
+}
+
+#[test]
+fn partial_truncated_stream_stops_immediately() {
+    let mut s = state();
+    assert_eq!(
+        s.observe(StreamOutcome::Truncated {
+            partial_output: true
+        }),
+        LoopAction::Stop {
+            reason: "truncated_stream"
+        }
+    );
+}
+
+#[test]
+fn complete_ingest_resets_truncated_streak() {
+    let mut s = state();
+    let truncated = StreamOutcome::Truncated {
+        partial_output: false,
+    };
+    assert_eq!(s.observe(truncated), LoopAction::Retry { delay_ms: 500 });
+    assert_eq!(s.observe(StreamOutcome::Complete), LoopAction::Continue);
+    assert_eq!(s.observe(truncated), LoopAction::Retry { delay_ms: 500 });
+}
+
+#[test]
+fn timeout_is_terminal() {
+    let mut s = state();
+    assert_eq!(
+        s.observe(StreamOutcome::Timeout),
+        LoopAction::Stop {
+            reason: "stream_timeout"
+        }
+    );
+}
+
+#[test]
+fn api_retry_budget_is_capped_by_max_turns() {
+    let mut s = TurnRetryState::new(Some(3));
+    for _ in 0..3 {
+        assert_eq!(
+            s.observe(StreamOutcome::ApiRetry),
+            LoopAction::Retry { delay_ms: 0 }
+        );
+    }
+    assert_eq!(s.attempt_count(1), 4);
+    assert_eq!(
+        s.observe(StreamOutcome::ApiRetry),
+        LoopAction::Stop {
+            reason: "retry_limit_exceeded"
+        }
+    );
+}
+
+#[test]
+fn healthy_api_call_clears_retry_streak() {
+    let mut s = TurnRetryState::new(Some(2));
+    assert_eq!(
+        s.observe(StreamOutcome::ApiRetry),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+    assert_eq!(s.observe(StreamOutcome::ApiStream), LoopAction::Continue);
+    assert_eq!(
+        s.observe(StreamOutcome::ApiRetry),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+}
+
+#[test]
+fn grace_injects_once_then_hard_stops() {
+    let mut s = state();
+    assert_eq!(
+        s.observe_resource_budget(false, false, 0),
+        BudgetAction::None
+    );
+    assert_eq!(
+        s.observe_resource_budget(true, false, 0),
+        BudgetAction::InjectGrace
+    );
+    assert_eq!(s.observe_resource_budget(true, true, 0), BudgetAction::None);
+    assert_eq!(
+        s.observe_resource_budget(true, false, 1),
+        BudgetAction::Stop {
+            reason: "budget_exceeded"
+        }
+    );
+}
+
+#[test]
+fn telemetry_levels_fire_once_per_resource() {
+    let mut s = state();
+    assert_eq!(s.cross_budget_level(40, BudgetKind::Token), None);
+    assert_eq!(s.cross_budget_level(50, BudgetKind::Token), Some(50));
+    assert_eq!(s.cross_budget_level(60, BudgetKind::Token), None);
+    assert_eq!(s.cross_budget_level(75, BudgetKind::Token), Some(75));
+    assert_eq!(s.cross_budget_level(95, BudgetKind::Token), Some(90));
+    assert_eq!(s.cross_budget_level(100, BudgetKind::Token), None);
+    assert_eq!(s.cross_budget_level(50, BudgetKind::Cost), Some(50));
+}
+
+#[test]
+fn warnings_and_exhaustion_fire_once() {
+    let mut s = state();
+    assert_eq!(s.iteration_warnings(7, 10), (true, false));
+    assert_eq!(s.iteration_warnings(7, 10), (false, false));
+    assert_eq!(s.iteration_warnings(9, 10), (false, true));
+    assert_eq!(s.iteration_warnings(9, 10), (false, false));
+    assert!(s.should_inject_exhaustion(10, 10));
+    assert!(!s.should_inject_exhaustion(10, 10));
+}
