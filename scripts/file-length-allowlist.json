@@ -16,7 +16,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1294,
+    "max": 1291,
     "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
   },
   "gateways/telegram/src/handlers.ts": {
@@ -264,7 +264,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1990,
+    "max": 1959,
     "reason": "combined per-session store wiring (#588) and concurrency-safe writes (#581)"
   },
   "kervan-core/src/engine/model_router/budget.rs": {
@@ -344,7 +344,7 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4486,
+    "max": 4478,
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/policy.rs": {
@@ -364,7 +364,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
-    "max": 1754,
+    "max": 1746,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/team/shared_state.rs": {
@@ -500,7 +500,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/cas.rs": {
-    "max": 830,
+    "max": 809,
     "reason": "cargo fmt line alignment (#447)"
   },
   "kervan-core/src/mesh/cas_publish.rs": {
@@ -568,7 +568,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/models/message.rs": {
-    "max": 503,
+    "max": 495,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/models/task.rs": {

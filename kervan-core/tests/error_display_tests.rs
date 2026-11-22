@@ -65,6 +65,18 @@ fn memory_error_display_and_source_unchanged() {
         MemoryError::InvalidId("ambiguous".into()).to_string(),
         "Invalid ID: ambiguous"
     );
+
+    let rejected = MemoryError::Rejected("credential pattern".into());
+    assert_eq!(rejected.to_string(), "credential pattern");
+    assert!(std::error::Error::source(&rejected).is_none());
+
+    // `#[from]` must wire `serde_json::Error` as the source, not just Display.
+    let serde_err: serde_json::Error = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+    let serde_memory = MemoryError::from(serde_err);
+    assert!(serde_memory
+        .to_string()
+        .starts_with("Serialization error: "));
+    assert!(std::error::Error::source(&serde_memory).is_some());
 }
 
 #[test]
