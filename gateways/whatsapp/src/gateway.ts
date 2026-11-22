@@ -662,6 +662,9 @@ export class WhatsAppGateway {
   private waitForResult(sender: string): Promise<void> {
     if (!this.processingFlags.has(sender)) return Promise.resolve();
     return new Promise((resolve) => {
+      // `processQueue` serialises turns per sender, so a second waiter should
+      // be unreachable; release any stale one rather than orphaning it.
+      this.turnResolvers.get(sender)?.();
       this.turnResolvers.set(sender, resolve);
     });
   }

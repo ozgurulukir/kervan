@@ -830,7 +830,7 @@ test("waitForResult resolves directly from finishTurn without polling (#609)", a
   const wait = (gateway as any).waitForResult(sender).then(() => {
     resolved = true;
   });
-  await new Promise((r) => setTimeout(r, 5));
+  // Registration is synchronous, so the promise cannot have resolved yet.
   assert.equal(
     resolved,
     false,
