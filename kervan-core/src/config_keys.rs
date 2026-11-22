@@ -2,12 +2,11 @@
 //! them (issue #601). This module is the single source of truth for:
 //!
 //! - security classification (normal / privileged / secret),
-//! - which of the five config tiers may write a key (global, project, env, set),
-//! - the value type used for validation and tests.
+//! - which of the four write tiers may touch a key (global, project, env, set),
+//! - the expected value kind (guard-test input; parsing stays in apply arms).
 //!
-//! The legacy helpers in `config.rs` (`is_secret_config_key`,
-//! `is_privileged_config_key`, `is_allowed_config_key`, `PROJECT_OVERRIDABLE_KEYS`)
-//! delegate here so adding a key is one row, not four edits that can drift.
+//! The legacy helpers in `config.rs` (secret / privileged / allowed checks and
+//! `PROJECT_OVERRIDABLE_KEYS`) delegate here: one row, not four drifting edits.
 
 use std::sync::LazyLock;
 
@@ -25,7 +24,7 @@ pub const TIER_PROJECT: u8 = 1 << 1;
 pub const TIER_ENV: u8 = 1 << 2;
 pub const TIER_SET: u8 = 1 << 3;
 
-/// Expected JSON value kind, used for validation and for guard tests.
+/// Expected JSON value kind; drives the guard tests (parsing lives in apply arms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigValueKind {
     String,
@@ -57,9 +56,8 @@ impl ConfigKeyDescriptor {
     }
 }
 
-/// Rows are `path, class, tier mask, value kind`. Tier mask: 1=global,
-/// 2=project, 4=env, 8=config.set (sum for multiple). Exact entries must
-/// precede their prefix wildcards so the most specific descriptor wins.
+/// Rows are `path, class, tier mask, value kind`. Mask: 1=global, 2=project,
+/// 4=env, 8=config.set (sum). Exact entries must precede prefix wildcards.
 macro_rules! descriptors {
     ($( $path:literal, $class:ident, $tiers:expr, $value:ident );* $(;)?) => {
         pub const CONFIG_KEY_DESCRIPTORS: &[ConfigKeyDescriptor] = &[
@@ -81,7 +79,6 @@ descriptors! {
     "max_budget_usd", Normal, 15, F64;
     "api_type", Normal, 13, String;
     // settable but deliberately NOT project-overridable
-    "max_tokens", Normal, 9, U32;
     "context_window", Normal, 9, U64;
     "auto_compact_threshold_ratio", Normal, 9, F64;
     "max_retries_per_model", Normal, 9, U32;
@@ -114,9 +111,12 @@ descriptors! {
     "teams.tool_permissions", Privileged, 9, Opaque;
     "wake.webhook_bind", Privileged, 9, String;
     "permissions", Privileged, 9, Opaque;
-    "network", Privileged, 9, Opaque;
-    "mesh", Privileged, 9, Opaque;
-    // global-only security knobs (never project/env/set writable)
+    // global-file-only rows: the bare `network` / `mesh` heads are replaced
+    // only by editing the global file — config.set keeps rejecting them.
+    "network", Privileged, 1, Opaque;
+    "mesh", Privileged, 1, Opaque;
+    // max_tokens: legacy "token" substring quirk — runtime class Secret (#601)
+    "max_tokens", Secret, 1, U32;
     "mcp_allow_project_scope", Normal, 1, Bool;
     "trust_gate.allow_skill_scripts", Privileged, 1, Bool;
     // wildcard sections (exact entries above win)
@@ -134,8 +134,7 @@ descriptors! {
     "wake.*", Normal, 9, Opaque;
 }
 
-/// Substring patterns that classify a key as a secret regardless of tier.
-/// Kept here (not in `config.rs`) so the security rule has one home.
+/// Substring patterns that classify a key as secret at any tier (one home).
 pub const SECRET_PATTERNS: &[&str] = &[
     "api_key", "apikey", "api-key", "token", "secret", "password",
 ];
@@ -175,11 +174,16 @@ pub fn tier_allows(key: &str, tier: u8) -> bool {
 }
 
 /// Exact (non-wildcard) keys the project tier may override, derived from the
-/// registry. This is the single source behind `PROJECT_OVERRIDABLE_KEYS`.
+/// registry — the single source behind `PROJECT_OVERRIDABLE_KEYS`. Secret
+/// rows are excluded even with the project tier: fail-closed like `tier_allows`.
 pub static PROJECT_OVERRIDABLE_KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     CONFIG_KEY_DESCRIPTORS
         .iter()
-        .filter(|d| !d.path.ends_with('*') && d.tiers & TIER_PROJECT != 0)
+        .filter(|d| {
+            !d.path.ends_with('*')
+                && d.tiers & TIER_PROJECT != 0
+                && class_of(d.path) != ConfigKeyClass::Secret
+        })
         .map(|d| d.path)
         .collect()
 });

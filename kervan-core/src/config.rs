@@ -1739,13 +1739,14 @@ pub use crate::config_keys::PROJECT_OVERRIDABLE_KEYS;
 /// owned by another tier gets a precise message; a genuinely unknown key keeps
 /// the original wording (issue #601 — silent ignores become loud).
 fn warn_project_key_ignored(key: &str) {
-    if is_known_config_key(key) {
-        let owner = owning_tier_name(key).unwrap_or("the global config file");
-        warn!(
-            "[config] Warning: config key '{key}' is writable only via {owner}; a project config cannot set it and it was ignored"
-        );
-    } else {
+    let tiers = writable_tier_names(key);
+    if tiers.is_empty() {
         warn!("[config] Warning: project config key '{key}' is not permitted and was ignored");
+    } else {
+        warn!(
+            "[config] Warning: config key '{key}' is writable only via the {}; a project config cannot set it and it was ignored",
+            tiers.join(", ")
+        );
     }
 }
 
@@ -2166,21 +2167,20 @@ pub fn is_known_config_key(key: &str) -> bool {
     crate::config_keys::descriptor_for(key).is_some()
 }
 
-/// Human-readable name of the tier that owns a known key.
-pub fn owning_tier_name(key: &str) -> Option<&'static str> {
+/// Human-readable names of every tier that may write a known key, in tier
+/// order — diagnostics must list all of them, not just the first, so a key
+/// that is global-file- and `config.set`-writable is never described as
+/// global-only. Empty when the key is unknown.
+pub fn writable_tier_names(key: &str) -> Vec<&'static str> {
     use crate::config_keys::{tier_name, TIER_ENV, TIER_GLOBAL, TIER_PROJECT, TIER_SET};
-    let d = crate::config_keys::descriptor_for(key)?;
-    for (tier, name) in [
-        (TIER_GLOBAL, tier_name(TIER_GLOBAL)),
-        (TIER_PROJECT, tier_name(TIER_PROJECT)),
-        (TIER_ENV, tier_name(TIER_ENV)),
-        (TIER_SET, tier_name(TIER_SET)),
-    ] {
-        if d.tiers & tier != 0 {
-            return Some(name);
-        }
-    }
-    None
+    let Some(d) = crate::config_keys::descriptor_for(key) else {
+        return Vec::new();
+    };
+    [TIER_GLOBAL, TIER_PROJECT, TIER_ENV, TIER_SET]
+        .into_iter()
+        .filter(|t| d.tiers & t != 0)
+        .map(tier_name)
+        .collect()
 }
 
 /// Insert or update a value in a nested JSON structure via dot-separated path.
@@ -2306,11 +2306,13 @@ pub fn apply_config_mutation(
         // tier gets a precise error instead of the old silent "unknown key"
         // (issue #601). Truly unknown keys keep the existing error.
         if is_known_config_key(key) {
+            let mut tiers = writable_tier_names(key);
+            if tiers.is_empty() {
+                tiers.push("global config file");
+            }
             return Err(ConfigMutationError::NotSettable {
                 key: key.to_string(),
-                tier: owning_tier_name(key)
-                    .unwrap_or("global config file")
-                    .to_string(),
+                tier: tiers.join(", "),
             });
         }
         return Err(ConfigMutationError::UnknownKey(key.to_string()));

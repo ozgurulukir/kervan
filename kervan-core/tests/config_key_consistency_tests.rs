@@ -11,7 +11,8 @@ use kervan_core::config::{
     is_secret_config_key, ConfigMutationError, KervanConfig, PROJECT_OVERRIDABLE_KEYS,
 };
 use kervan_core::config_keys::{
-    class_of, descriptor_for, ConfigKeyClass, ConfigValueKind, CONFIG_KEY_DESCRIPTORS, TIER_PROJECT,
+    class_of, descriptor_for, ConfigKeyClass, ConfigValueKind, CONFIG_KEY_DESCRIPTORS, TIER_ENV,
+    TIER_PROJECT,
 };
 
 #[test]
@@ -144,6 +145,12 @@ fn registry_is_well_formed() {
         assert_ne!(d.tiers, 0, "descriptor '{}' has no writable tier", d.path);
         if d.path.ends_with('*') {
             seen_wildcard = true;
+            assert!(
+                d.tiers & TIER_PROJECT == 0,
+                "wildcard '{}' must not carry the project tier: PROJECT_OVERRIDABLE_KEYS \
+                 carries exact keys only, so a project-gated wildcard could never be honored",
+                d.path
+            );
         } else {
             assert!(
                 !seen_wildcard,
@@ -175,19 +182,79 @@ fn secret_classification_precedes_descriptor_rows() {
 }
 
 #[test]
-fn known_global_only_key_reports_its_tier_instead_of_unknown() {
+fn known_global_only_keys_report_their_tier_instead_of_unknown() {
     let mut cfg = KervanConfig::default();
-    assert!(is_known_config_key("mcp_allow_project_scope"));
+    for key in ["mcp_allow_project_scope", "trust_gate.allow_skill_scripts"] {
+        assert!(is_known_config_key(key), "registry must know {key}");
+        assert_eq!(
+            apply_config_mutation(&mut cfg, key, serde_json::json!(true), true),
+            Err(ConfigMutationError::NotSettable {
+                key: key.to_string(),
+                tier: "global config file".to_string(),
+            }),
+            "{key} must report its owning tier, not UnknownKey"
+        );
+    }
+}
+
+/// Wholesale replacement of the bare `network` / `mesh` section blocks was
+/// never settable through `config.set`; the registry must not widen that
+/// surface (they stay privileged-classified, so the classification itself is
+/// unchanged from the legacy helper).
+#[test]
+fn bare_section_heads_stay_global_file_only() {
+    for key in ["network", "mesh"] {
+        assert!(is_privileged_config_key(key), "{key} stays privileged");
+        assert!(
+            !is_allowed_config_key(key),
+            "{key} must not be set-writable"
+        );
+        let mut cfg = KervanConfig::default();
+        assert_eq!(
+            apply_config_mutation(&mut cfg, key, serde_json::json!({}), true),
+            Err(ConfigMutationError::NotSettable {
+                key: key.to_string(),
+                tier: "global config file".to_string(),
+            }),
+            "{key} must be rejected as global-file-only, not newly settable"
+        );
+    }
+}
+
+/// The legacy "token" substring quirk is deliberate (#601): `max_tokens` is
+/// runtime-secret, so `config.set` rejects it even though a descriptor row
+/// exists. Pin both the row class and the mutation result so neither side
+/// drifts silently.
+#[test]
+fn max_tokens_stays_secret_via_token_substring() {
+    assert!(is_secret_config_key("max_tokens"));
+    let d = descriptor_for("max_tokens").expect("descriptor row for max_tokens");
+    assert_eq!(d.class, ConfigKeyClass::Secret);
+    let mut cfg = KervanConfig::default();
     assert_eq!(
-        apply_config_mutation(
-            &mut cfg,
-            "mcp_allow_project_scope",
-            serde_json::json!(true),
-            true
-        ),
-        Err(ConfigMutationError::NotSettable {
-            key: "mcp_allow_project_scope".to_string(),
-            tier: "global config file".to_string(),
-        })
+        apply_config_mutation(&mut cfg, "max_tokens", serde_json::json!(4096), true),
+        Err(ConfigMutationError::SecretNotAllowed)
     );
+}
+
+/// The table's env tier must track `apply_env_override` in `config.rs`, which
+/// reads exactly `KERVAN_PROFILE`, `KERVAN_MODEL`/`ANTHROPIC_MODEL`,
+/// `KERVAN_API_TYPE`, `KERVAN_MAX_TURNS` and `KERVAN_MAX_BUDGET_USD`.
+#[test]
+fn env_tier_rows_match_apply_env_override() {
+    let mut from_table: Vec<&str> = CONFIG_KEY_DESCRIPTORS
+        .iter()
+        .filter(|d| !d.path.ends_with('*') && d.tiers & TIER_ENV != 0)
+        .map(|d| d.path)
+        .collect();
+    from_table.sort_unstable();
+    let mut env_written = [
+        "api_type",
+        "max_budget_usd",
+        "max_turns",
+        "model",
+        "primary_profile",
+    ];
+    env_written.sort_unstable();
+    assert_eq!(from_table, env_written);
 }
