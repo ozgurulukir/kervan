@@ -12,6 +12,7 @@ use super::noise::{
 use super::peers::{MeshPeer, PeerRegistry, TrustTier};
 use super::wire_scrubber::WireScrubber;
 use crate::config::MeshConfig;
+use crate::utils::time::now_secs;
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -31,13 +32,6 @@ pub const HANDSHAKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// candidate held at the Consent Gate expires after 10 minutes and must
 /// re-handshake. Pruned synchronously on every insert.
 pub const PENDING_CONSENT_TTL_SECS: u64 = 600;
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 /// Candidate peer awaiting operator Consent Gate approval.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -778,10 +772,7 @@ async fn handle_incoming_connection_inner(
             candidate_peer: peer.clone(),
             sas_code,
             remote_addr: remote_addr.to_string(),
-            created_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            created_at: now_secs(),
         };
         // Insert-time maintenance (issue #413): expired candidates are pruned
         // and the capacity bound (mesh.max_peers) is enforced by evicting the

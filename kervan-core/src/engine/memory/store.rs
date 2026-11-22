@@ -386,7 +386,7 @@ impl MemoryStore {
         source: String,
         importance: f64,
     ) -> Result<AddOutcome, MemoryError> {
-        validate_memory_content(&content).map_err(MemoryError::Rejected)?;
+        validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
         let entry = MemoryEntry {
             id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
@@ -473,7 +473,7 @@ impl MemoryStore {
         content: String,
         importance: f64,
     ) -> Result<AddOutcome, MemoryError> {
-        validate_memory_content(&content).map_err(MemoryError::Rejected)?;
+        validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
         let _persist = self.persist.lock().await;
 
@@ -571,7 +571,7 @@ impl MemoryStore {
         incident: &super::incidents::EpisodicIncident,
     ) -> Result<AddOutcome, MemoryError> {
         let content = incident.render_markdown();
-        validate_memory_content(&content).map_err(MemoryError::Rejected)?;
+        validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
         let source = format!("incident:{}", incident.dedup_key());
         let _persist = self.persist.lock().await;

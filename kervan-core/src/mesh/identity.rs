@@ -14,7 +14,6 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// URN prefix for all Kervan mesh nodes — single-sourced in the brand module.
 pub use crate::brand::NODE_URN_PREFIX;
@@ -73,10 +72,7 @@ impl NodeIdentity {
         let node_id = hex_encode(&pub_bytes);
         let node_urn = format!("{}{}", NODE_URN_PREFIX, node_id);
         let public_key_base64 = BASE64.encode(pub_bytes);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::utils::time::now_secs();
 
         let resolved_alias = alias
             .filter(|a| !a.trim().is_empty())

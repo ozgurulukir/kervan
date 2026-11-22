@@ -14,12 +14,13 @@ use super::pairing::{
 use super::peers::PeerRegistry;
 use super::transport::{MeshClient, MeshTransportServer};
 use crate::config::MeshConfig;
+use crate::utils::time::now_secs;
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{Notify, RwLock};
 
 /// RFC 6763 DNS-SD service type for Kervan mesh daemons, single-sourced in `crate::brand`.
@@ -642,13 +643,6 @@ impl MeshDiscoveryManager {
             let _ = daemon.shutdown();
         }
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// Default connect probe timeout in milliseconds per endpoint.

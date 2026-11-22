@@ -5,10 +5,11 @@
 // to the operator. Fails closed upon rejection or timeout (120s).
 
 use crate::tools::trait_def::ExecutionLocality;
+use crate::utils::time::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{oneshot, RwLock};
 
@@ -157,10 +158,7 @@ impl DistributedConsentGate {
             locality,
             command_summary: command_summary.to_string(),
             risk_tier,
-            requested_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            requested_at: now_secs(),
         };
 
         let rx = self.register_request(req).await;

@@ -7,7 +7,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
 /// Reachability status of a discovered peer's advertised endpoints.
@@ -190,10 +189,7 @@ impl PairingState {
     /// manager's periodic sweep task (issue #446) so beacons minting fresh
     /// keypairs cannot grow the cache without bound.
     pub async fn prune_stale(&self, ttl_secs: u64) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::utils::time::now_secs();
         let mut map = self.discovered.write().await;
         map.retain(|_, p| now.saturating_sub(p.last_seen_at) <= ttl_secs);
     }
@@ -265,10 +261,7 @@ mod tests {
     #[tokio::test]
     async fn test_prune_stale_and_endpoint_cap() {
         let state = PairingState::new();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::utils::time::now_secs();
         state.record_peer(discovered("fresh-peer", now)).await;
         state
             .record_peer(discovered("stale-peer", now - 10_000))

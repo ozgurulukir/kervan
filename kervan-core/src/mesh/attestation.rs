@@ -10,7 +10,6 @@ use base64::Engine;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Maximum allowed clock drift between nodes when verifying timestamps (5 minutes).
@@ -56,10 +55,7 @@ impl ToolAttestationEnvelope {
         identity: &NodeIdentity,
         payload: &[u8],
     ) -> Result<Self, AttestationError> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let timestamp = crate::utils::time::now_secs();
 
         let payload_hash_sha256 = hash_payload_sha256(payload);
         let canonical_str =
@@ -116,10 +112,7 @@ impl ToolAttestationEnvelope {
 
         // 2. Verify clock skew. `Some(0)` deliberately rejects any difference.
         let max_skew = max_clock_skew.unwrap_or(DEFAULT_MAX_CLOCK_SKEW_SECS);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::utils::time::now_secs();
         let delta = now.abs_diff(self.timestamp);
         if delta > max_skew {
             return Err(AttestationError::ClockSkewExceeded {
@@ -263,10 +256,7 @@ mod tests {
         ));
 
         // Same instant still passes under the zero window.
-        envelope.timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        envelope.timestamp = crate::utils::time::now_secs();
         assert!(envelope.verify(&vk, payload, &id.node_urn, Some(0)).is_ok());
     }
 }

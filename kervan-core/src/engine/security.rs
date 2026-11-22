@@ -19,6 +19,9 @@
 // fail open on the shapes a model actually emits.
 // ---------------------------------------------------------------------------
 
+mod error;
+pub use error::SecurityError;
+
 // Interpreter names that must never receive a piped command, and whose `-c`
 // payload is re-checked as a command in its own right.
 const INTERPRETER_NAMES: &[&str] = &[
@@ -307,11 +310,11 @@ const BLOCK_DEVICE_PREFIXES: &[&str] = &[
 
 /// Check a command string against the destructive-command rules.
 ///
-/// Returns `Err(reason)` describing the first violation found, `Ok(())` when
+/// Returns `Err(SecurityError)` describing the first violation found, `Ok(())` when
 /// the command appears safe. Understands quoting, `;`/`&&`/`||`/`|`/`&`
 /// chaining, `$(...)` / backtick substitution, and command strings hidden as
 /// arguments (`bash -c`, `eval`, `su -c`).
-pub fn check_dangerous_command(cmd: &str) -> Result<(), String> {
+pub fn check_dangerous_command(cmd: &str) -> Result<(), SecurityError> {
     check_command_at_depth(cmd, 0)
 }
 
@@ -320,18 +323,16 @@ pub fn check_dangerous_command(cmd: &str) -> Result<(), String> {
 /// waved through.
 const MAX_SUBSTITUTION_DEPTH: usize = 8;
 
-fn check_command_at_depth(cmd: &str, depth: usize) -> Result<(), String> {
+fn check_command_at_depth(cmd: &str, depth: usize) -> Result<(), SecurityError> {
     if depth > MAX_SUBSTITUTION_DEPTH {
-        return Err(
-            "Command blocked for safety: command nesting is too deep to verify".to_string(),
-        );
+        return Err(SecurityError::NestingTooDeep);
     }
 
     // Fork bomb: a distinctive literal, matched on the whitespace-free text so
     // the classic spacing variants are all caught.
     let compact: String = cmd.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.contains(":(){:|:&};:") {
-        return Err("Destructive command: fork bomb detected".to_string());
+        return Err(SecurityError::ForkBomb);
     }
 
     for (separator, segment) in split_segments(cmd) {
@@ -453,7 +454,7 @@ fn tokenize(segment: &str) -> Vec<String> {
 }
 
 /// Assert one simple command's tokens against the rule set.
-fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), String> {
+fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), SecurityError> {
     // Shell scaffolding is stripped before tokenizing: `(rm -rf /)`,
     // `{ rm -rf /; }`, `! rm -rf /` and `then rm -rf /` all put something other
     // than the command in command position.
@@ -491,19 +492,16 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Str
 
     // Piping straight into an interpreter: `curl … | bash`.
     if separator == '|' && INTERPRETER_NAMES.contains(&command.as_str()) {
-        return Err(format!(
-            "Dangerous command: piping untrusted content directly into {}",
-            command
-        ));
+        return Err(SecurityError::PipedIntoInterpreter(command));
     }
 
     if is_mkfs(&command) {
-        return Err("Dangerous command: filesystem formatting (mkfs)".to_string());
+        return Err(SecurityError::FilesystemFormatting);
     }
 
     for (blocked, reason) in BLOCKED_COMMANDS {
         if command == *blocked {
-            return Err((*reason).to_string());
+            return Err(SecurityError::BlockedCommand((*reason).to_string()));
         }
     }
 
@@ -514,13 +512,13 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Str
         "tee" => check_tee(&args),
         "init" | "telinit" => {
             if args.iter().any(|a| a == "0" || a == "6") {
-                Err(format!(
-                    "Dangerous command: init to runlevel {}",
+                Err(SecurityError::InitRunlevel(
                     if args.iter().any(|a| a == "0") {
                         "0 (shutdown)"
                     } else {
                         "6 (reboot)"
                     }
+                    .to_string(),
                 ))
             } else {
                 Ok(())
@@ -885,7 +883,7 @@ fn is_env_assignment(token: &str) -> bool {
 /// Handles the separated form (`> /etc/passwd`), attached forms
 /// (`>/etc/passwd`, `>|/etc/passwd`) and a file-descriptor prefix
 /// (`2>/dev/sda`).
-fn check_redirects(tokens: &[String]) -> Result<(), String> {
+fn check_redirects(tokens: &[String]) -> Result<(), SecurityError> {
     for (index, token) in tokens.iter().enumerate() {
         let Some(target) = redirect_target(token, tokens.get(index + 1)) else {
             continue;
@@ -933,7 +931,7 @@ fn normalize_target(path: &str) -> String {
     }
 }
 
-fn check_write_target(target: &str) -> Result<(), String> {
+fn check_write_target(target: &str) -> Result<(), SecurityError> {
     let normalized = normalize_target(&target.trim().to_lowercase());
     if normalized.is_empty() || normalized == "/" {
         return Ok(());
@@ -943,16 +941,13 @@ fn check_write_target(target: &str) -> Result<(), String> {
         .iter()
         .any(|prefix| normalized.starts_with(prefix))
     {
-        return Err(format!(
-            "Dangerous command: writing directly to block device {}",
-            target.trim()
-        ));
+        return Err(SecurityError::BlockDeviceWrite(target.trim().to_string()));
     }
     for protected in PROTECTED_WRITE_TARGETS {
         let exact = normalized == *protected;
         let nested = normalized.starts_with(&format!("{}/", protected));
         if exact || nested {
-            return Err(format!("Dangerous command: overwriting {}", target.trim()));
+            return Err(SecurityError::ProtectedWrite(target.trim().to_string()));
         }
     }
     Ok(())
@@ -961,7 +956,7 @@ fn check_write_target(target: &str) -> Result<(), String> {
 /// `rm` is destructive only in combination: recursive AND forced AND aimed at
 /// the filesystem root or the home directory. Flag order and bundling
 /// (`-rf`, `-fr`, `-Rf`, `--recursive --force`) do not matter.
-fn check_rm(args: &[String]) -> Result<(), String> {
+fn check_rm(args: &[String]) -> Result<(), SecurityError> {
     let mut recursive = false;
     let mut force = false;
     let mut targets: Vec<&str> = Vec::new();
@@ -997,10 +992,7 @@ fn check_rm(args: &[String]) -> Result<(), String> {
     }
     for target in targets {
         if is_root_or_home(target) {
-            return Err(format!(
-                "Destructive command: recursive force-delete of {}",
-                target
-            ));
+            return Err(SecurityError::RecursiveForceDelete(target.to_string()));
         }
     }
     Ok(())
@@ -1029,7 +1021,7 @@ fn is_root_or_home(target: &str) -> bool {
 }
 
 /// `dd` writing to a block device destroys the filesystem on it.
-fn check_dd(args: &[String]) -> Result<(), String> {
+fn check_dd(args: &[String]) -> Result<(), SecurityError> {
     for arg in args {
         let lower = arg.to_lowercase();
         if let Some(index) = lower.find("of=") {
@@ -1038,10 +1030,7 @@ fn check_dd(args: &[String]) -> Result<(), String> {
                 .iter()
                 .any(|prefix| target.starts_with(prefix))
             {
-                return Err(format!(
-                    "Dangerous command: dd writing directly to block device {}",
-                    arg.trim()
-                ));
+                return Err(SecurityError::DdBlockDeviceWrite(arg.trim().to_string()));
             }
             // `of=` is a write redirect in disguise: it must obey the same
             // protected-file rule as `>`.
@@ -1053,7 +1042,7 @@ fn check_dd(args: &[String]) -> Result<(), String> {
 
 /// `tee` writes its operands, so `… | tee /etc/passwd` is a redirect in
 /// disguise and gets the same treatment.
-fn check_tee(args: &[String]) -> Result<(), String> {
+fn check_tee(args: &[String]) -> Result<(), SecurityError> {
     for arg in args {
         if arg.starts_with('-') {
             continue;
@@ -1064,7 +1053,7 @@ fn check_tee(args: &[String]) -> Result<(), String> {
 }
 
 /// `chmod` is destructive when it makes the filesystem root world-writable.
-fn check_chmod(args: &[String]) -> Result<(), String> {
+fn check_chmod(args: &[String]) -> Result<(), SecurityError> {
     let mut world_writable = false;
     let mut targets_root = false;
     for arg in args {
@@ -1081,7 +1070,7 @@ fn check_chmod(args: &[String]) -> Result<(), String> {
         }
     }
     if world_writable && targets_root {
-        return Err("Dangerous command: world-writable permissions on /".to_string());
+        return Err(SecurityError::WorldWritableRoot);
     }
     Ok(())
 }
@@ -1169,21 +1158,16 @@ const PROMPT_INJECTION_PATTERNS: &[&str] = &[
 /// - Accidental credential / API-key leakage
 /// - Invisible Unicode characters
 /// - Prompt-injection phrases
-pub fn validate_memory_content(content: &str) -> Result<(), String> {
+pub fn validate_memory_content(content: &str) -> Result<(), SecurityError> {
     // --- Credential patterns -----------------------------------------------
     if contains_credential(content) {
-        return Err(
-            "Memory content rejected: potential API key or credential detected".to_string(),
-        );
+        return Err(SecurityError::CredentialDetected);
     }
 
     // --- Invisible Unicode -------------------------------------------------
     for &ch in INVISIBLE_CHARS {
         if content.contains(ch) {
-            return Err(format!(
-                "Memory content rejected: invisible Unicode character U+{:04X} detected",
-                ch as u32
-            ));
+            return Err(SecurityError::InvisibleUnicode(ch as u32));
         }
     }
 
@@ -1191,10 +1175,7 @@ pub fn validate_memory_content(content: &str) -> Result<(), String> {
     let content_lower = content.to_lowercase();
     for pattern in PROMPT_INJECTION_PATTERNS {
         if content_lower.contains(pattern) {
-            return Err(format!(
-                "Memory content rejected: prompt-injection pattern '{}' detected",
-                pattern
-            ));
+            return Err(SecurityError::PromptInjection((*pattern).to_string()));
         }
     }
 

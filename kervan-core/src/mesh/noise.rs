@@ -6,13 +6,13 @@
 
 use super::identity::{hex_encode, NodeIdentity, NODE_URN_PREFIX};
 use super::peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
+use crate::utils::time::now_secs;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use snow::{Builder, HandshakeState, TransportState};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 pub const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
@@ -333,13 +333,6 @@ pub fn evaluate_remote_hello(
             presented_key: presented_key_base64,
         }),
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// Helper for tests: establishes an encrypted Noise XX session pair in-memory.
