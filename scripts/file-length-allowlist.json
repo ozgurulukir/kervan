@@ -344,8 +344,8 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4486,
-    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
+    "max": 4545,
+    "reason": "Add regression test and safe-cleanup fix for failed agents leaving unmerged commits (#570)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 728,

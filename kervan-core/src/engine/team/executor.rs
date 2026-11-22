@@ -1348,25 +1348,23 @@ impl TeamExecutor {
             };
             let wt_buf = PathBuf::from(&wt_path);
             if agent.status != SubAgentStatus::Completed {
-                if crate::engine::team::worktree::WorktreeManager::has_uncommitted_changes(&wt_buf)
-                    .await
-                    .must_preserve()
-                {
-                    // The agent left uncommitted work behind (it failed
-                    // mid-task, or its task commit refused). Force-removing
-                    // the worktree would delete that work — keep it for
-                    // inspection instead.
-                    eprintln!(
-                        "[team] Preserving worktree '{}' for agent '{}': uncommitted changes present",
-                        wt_path, agent.id
-                    );
-                    continue;
-                }
-                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
+                // A failed agent can leave work behind in two ways: uncommitted
+                // changes on disk, or a clean checkout whose commits were never
+                // merged (e.g. it committed via its own tools, then timed out).
+                // The safe cleanup refuses both; preserve the worktree and its
+                // branch metadata whenever it declines, naming the reason in
+                // the log (#570).
+                match crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
                     cwd, &wt_buf, &branch,
                 )
-                .await;
-                agent.worktree_branch = None;
+                .await
+                {
+                    Ok(()) => agent.worktree_branch = None,
+                    Err(e) => eprintln!(
+                        "[team] Preserving worktree '{}' for agent '{}': {}",
+                        wt_path, agent.id, e.message
+                    ),
+                }
                 continue;
             }
             match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
@@ -4413,6 +4411,65 @@ mod worktree_preservation_tests {
             team.agents[1].worktree_branch.is_none() && !clean.path.exists(),
             "clean worktree of a failed agent is residue and must be pruned"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_agent_with_unmerged_commit_is_preserved() {
+        // #570: an agent that commits in its worktree and then fails leaves a
+        // clean checkout whose commits are unmerged. Dirty state alone must not
+        // authorize force-deleting that branch.
+        let executor = make_executor();
+        let (_dir, root) = init_git_repo().await;
+        let target = WorktreeManager::get_current_branch(&root).await.unwrap();
+
+        let wt = WorktreeManager::create_worktree(&root, "t", "committed", None)
+            .await
+            .unwrap();
+        std::fs::write(wt.path.join("work.txt"), "committed work\n").unwrap();
+        WorktreeManager::commit_task(&wt.path, "agent task commit", None)
+            .await
+            .unwrap();
+        // Checkout is clean, but the branch holds a commit absent from the
+        // target — exactly the state the old dirty-only guard let through.
+        assert!(!WorktreeManager::has_uncommitted_changes(&wt.path)
+            .await
+            .must_preserve());
+
+        let mut agent = SubAgent::new("committed", "p");
+        agent.fail("timed out after commit".to_string());
+        with_worktree(&mut agent, &wt);
+
+        let mut team = AgentTeam::new("t", "unmerged commit preservation");
+        team.agents = vec![agent];
+
+        executor
+            .merge_completed_worktrees(
+                &mut team,
+                &root,
+                &target,
+                GitMergeStrategy::Commit,
+                None,
+                None,
+            )
+            .await;
+
+        assert!(
+            team.agents[0].worktree_branch.is_some() && wt.path.exists(),
+            "failed agent's worktree with an unmerged commit must be preserved"
+        );
+        let branch_still_exists = crate::utils::command::run_command_async(
+            "git",
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{}", wt.branch_name),
+            ],
+            Some(&root),
+        )
+        .await
+        .unwrap()
+        .success();
+        assert!(branch_still_exists, "unmerged branch must survive");
     }
 
     #[test]
