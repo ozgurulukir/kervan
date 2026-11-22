@@ -5,6 +5,10 @@
  * tested with injected sleep/connect seams — no real socket or daemon needed.
  */
 import { retryDelayMs } from "kervan-ipc/gateway";
+import {
+  isWorkspaceUntrustedError,
+  workspaceUntrustedMessage,
+} from "kervan-ipc/trust";
 
 /** Attempts before the gateway gives up and tears down (see handleDaemonDisconnect). */
 export const MAX_RECONNECT_ATTEMPTS = 8;
@@ -90,6 +94,15 @@ export async function reconnectToDaemon(
       log.info(`Reconnected to daemon on attempt ${attempt}/${maxAttempts}`);
       return true;
     } catch (err) {
+      const trustDeny = isWorkspaceUntrustedError(err);
+      if (trustDeny) {
+        // The daemon refuses every retry for an untrusted workspace, so
+        // burning the budget would only bury the remediation under retry
+        // noise. Fail closed immediately, exactly like the startup path.
+        log.error(workspaceUntrustedMessage(trustDeny));
+        cleanup();
+        return false;
+      }
       log.error(
         `Reconnect attempt ${attempt}/${maxAttempts} failed: ${err instanceof Error ? err.message : String(err)}`,
       );

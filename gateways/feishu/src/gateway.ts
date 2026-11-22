@@ -413,6 +413,12 @@ export class DaemonBridge {
       initParams: buildDaemonInitParams(info, sharedSessionId),
       fallbackClient: client,
     });
+    // The main socket can drop while the control channel is being attached;
+    // a dead client never fires onDisconnect again, so reporting success
+    // would leave the gateway running with no disconnect detection.
+    if (!client.connected) {
+      throw new Error("Daemon connection dropped during connect setup");
+    }
     setDaemonInfo({
       pid: info.pid,
       session_id: info.session_id,
@@ -671,9 +677,16 @@ export class DaemonBridge {
   get controlChannel(): ControlChannel | null {
     return this.control;
   }
-  /** Register a daemon-loss callback (IpcClient supports multiple handlers). */
+  /**
+   * Register a daemon-loss callback (IpcClient supports multiple handlers).
+   * If the link already dropped before registration — connect() is followed
+   * by multi-second setup awaits — invoke the handler immediately: a dead
+   * client will never fire it.
+   */
   onDisconnect(handler: () => void): void {
-    this.client?.onDisconnect(handler);
+    if (!this.client) return;
+    this.client.onDisconnect(handler);
+    if (!this.client.connected) handler();
   }
   getReconnectCount(): number {
     return this.connector.reconnectCount;
@@ -1011,7 +1024,12 @@ async function main() {
   }
   bridge.onDisconnect(onDaemonLost);
 
-  logger.info("✅ Gateway ready — waiting for Feishu messages...");
+  if (bridge.ipcClient?.connected) {
+    logger.info("✅ Gateway ready — waiting for Feishu messages...");
+  } else {
+    // onDisconnect's immediate kick already started recovery above.
+    logger.warn("⚠️ Daemon link dropped during startup — reconnecting...");
+  }
 }
 
 const isMainEntry = (() => {

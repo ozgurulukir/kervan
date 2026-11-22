@@ -306,6 +306,37 @@ describe("reconnectToDaemon", () => {
     assert.equal(cleaned, 1);
     assert.match(log.errors.join("\n"), /reconnect failed after 3 attempt/);
   });
+
+  test("a workspace-trust denial fails closed without burning the budget", async () => {
+    const log = fakeLog();
+    let attempts = 0;
+    let cleaned = 0;
+    const trustDeny = Object.assign(new Error("initialize rejected"), {
+      data: { code: "workspace_untrusted", canonical_path: "/home/u/proj" },
+    });
+    const ok = await reconnectToDaemon({
+      log,
+      maxAttempts: MAX_RECONNECT_ATTEMPTS,
+      random: () => 1,
+      sleep: async () => {},
+      connect: async () => {
+        attempts++;
+        throw trustDeny;
+      },
+      cleanup: () => {
+        cleaned++;
+      },
+    });
+    assert.equal(ok, false);
+    assert.equal(attempts, 1, "the daemon refuses every retry — do not retry");
+    assert.equal(cleaned, 1, "must tear down instead of looping");
+    assert.match(log.errors.join("\n"), /Workspace trust gate/);
+    assert.doesNotMatch(
+      log.errors.join("\n"),
+      /Reconnect attempt \d+\/\d+ failed/,
+      "a trust denial must not be retried as ordinary noise",
+    );
+  });
 });
 
 describe("DaemonBridge turn backstop (#599)", () => {
@@ -381,5 +412,61 @@ describe("DaemonBridge turn backstop (#599)", () => {
     await new Promise((r) => setTimeout(r, 5));
     (bridge as any).handleStreamEvent({ type: "result" });
     assert.equal(await second, "");
+  });
+});
+
+describe("DaemonBridge daemon-loss detection", () => {
+  test("connect fails when the client already dropped during setup", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).connector = {
+      discoverAndConnect: async () => ({
+        client: { connected: false, onNotification: () => {} },
+        info: {
+          pid: 42,
+          session_id: "feishu",
+          cwd: "/tmp",
+          socket: "/nonexistent-kervan-test/daemon.sock",
+          started_at: new Date().toISOString(),
+        },
+        clientId: 7,
+      }),
+    };
+    // A dead client never fires onDisconnect, so a "successful" connect
+    // here would leave the gateway with no disconnect detection at all.
+    await assert.rejects(bridge.connect(), /dropped during connect setup/);
+  });
+
+  test("a handler registered after the drop runs immediately", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    let kicks = 0;
+    let registered = 0;
+    (bridge as any).client = {
+      connected: false,
+      onDisconnect: () => {
+        registered++;
+      },
+    };
+    bridge.onDisconnect(() => kicks++);
+    assert.equal(registered, 1);
+    assert.equal(kicks, 1);
+  });
+
+  test("a handler registered on a live link waits for the drop", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    let kicks = 0;
+    let stored: (() => void) | null = null;
+    (bridge as any).client = {
+      connected: true,
+      onDisconnect: (h: () => void) => {
+        stored = h;
+      },
+    };
+    bridge.onDisconnect(() => kicks++);
+    assert.equal(kicks, 0, "must not kick while the link is live");
+    stored!(); // simulate the socket dropping later
+    assert.equal(kicks, 1);
   });
 });
