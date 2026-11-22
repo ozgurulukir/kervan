@@ -6,6 +6,7 @@ import {
   whatsappFormatter,
   telegramHtmlFormatter,
   escapeHtml,
+  sanitizeTelegramHtml,
 } from "./formatters/index.js";
 
 describe("Gateway Formatters", () => {
@@ -127,6 +128,49 @@ describe("Gateway Formatters", () => {
       assert.ok(out.length <= 40);
       assert.match(out, /\[truncated\]/);
       assert.ok(out.includes("…"));
+    });
+  });
+
+  describe("sanitizeTelegramHtml", () => {
+    it("leaves formatter output untouched", () => {
+      const reply =
+        '<b>Registered Tools</b>\n<code>a &amp; b</code>\n<pre><code class="language-diff">x &lt; y</code></pre>';
+      assert.equal(sanitizeTelegramHtml(reply), reply);
+    });
+
+    it("escapes anchors smuggled in from daemon text (no live links)", () => {
+      const evil = 'see <a href="https://evil.test">https://bank.test</a> now';
+      const out = sanitizeTelegramHtml(evil);
+      assert.doesNotMatch(out, /<a\b/);
+      assert.match(out, /&lt;a href=&quot;https:\/\/evil\.test&quot;&gt;/);
+      assert.match(out, /https:\/\/bank\.test/);
+    });
+
+    it("escapes tags the formatter never emits", () => {
+      const out = sanitizeTelegramHtml(
+        '<s>struck</s><span class="tg-spoiler">x</span>',
+      );
+      assert.doesNotMatch(out, /<(?:s|span)\b/);
+      assert.match(out, /&lt;s&gt;struck&lt;\/s&gt;/);
+    });
+
+    it("escapes stray < > and bare & while keeping entities intact", () => {
+      assert.equal(sanitizeTelegramHtml("a < b"), "a &lt; b");
+      assert.equal(sanitizeTelegramHtml("x > y"), "x &gt; y");
+      assert.equal(sanitizeTelegramHtml("AT&T"), "AT&amp;T");
+      assert.equal(
+        sanitizeTelegramHtml("&amp; &lt; &gt; &quot;"),
+        "&amp; &lt; &gt; &quot;",
+      );
+    });
+
+    it("rejects attribute smuggling on otherwise allowed tags", () => {
+      const out = sanitizeTelegramHtml(
+        '<code class="a" onclick="x()">y</code>',
+      );
+      assert.doesNotMatch(out, /<code\b/);
+      assert.match(out, /&lt;code class=&quot;a&quot;/);
+      assert.match(out, /onclick/); // kept only as inert literal text
     });
   });
 

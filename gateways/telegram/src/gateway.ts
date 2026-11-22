@@ -14,7 +14,7 @@ import {
   type DaemonInfo,
 } from "kervan-ipc";
 import { createLogger } from "kervan-ipc/logger";
-import { isOwnStreamEvent } from "kervan-ipc/gateway";
+import { isOwnStreamEvent, sanitizeTelegramHtml } from "kervan-ipc/gateway";
 import { Bot, InputFile, type Context, type User } from "node-telegram-bot-api";
 import { fromPath, run } from "node-telegram-bot-api/node";
 import {
@@ -1169,9 +1169,12 @@ async function main() {
         try {
           const result = await handler(parsed.args, chatId);
           if (result) {
-            // Bridge output is Telegram HTML; fall back to plain text if a
-            // split lands inside a tag or daemon text cannot be parsed.
-            for (const chunk of splitMessage(result, MAX_TG_MSG)) {
+            // Sanitize before splitting so escaping counts toward the
+            // 4096-char cap; daemon text that smuggled in tags renders
+            // literally instead of as live markup. Fall back to plain text
+            // per chunk if a split still lands inside a tag.
+            const html = sanitizeTelegramHtml(result);
+            for (const chunk of splitMessage(html, MAX_TG_MSG)) {
               try {
                 await sendMessage(chatId, chunk, { parse_mode: "HTML" });
               } catch {

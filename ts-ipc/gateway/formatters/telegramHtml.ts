@@ -10,6 +10,42 @@ export function escapeHtml(text: string): string {
 }
 
 /**
+ * Tags `telegramHtmlFormatter` can legitimately emit in a command reply
+ * (`link()` is deliberately excluded — see `sanitizeTelegramHtml`).
+ */
+const FORMATTER_TAG = /^<\/?(?:b|i|code|pre)>$|^<code class="[^"<>]*">$/;
+
+/**
+ * Tag-shaped runs, plus bare `<`, `>` and `&` that are not already part of
+ * one of the four entities `escapeHtml` produces.
+ */
+const TAG_OR_BARE = /<\/?[A-Za-z][^<>]*>|<|>|&(?!amp;|lt;|gt;|quot;)/g;
+
+/**
+ * Make a composed command reply safe to send with `parse_mode: "HTML"`.
+ *
+ * The bridge interpolates daemon-sourced text (history entries, prompts,
+ * descriptions, snippets) into its messages *outside* formatter calls, so a
+ * well-formed anchor or tag smuggled in from that text would otherwise parse
+ * and render as live markup — a spoofable link in the operator's chat (the
+ * streaming path escapes everything up front for the same reason, #471).
+ * Only the formatter's own tags survive: every other `<...>` run has its
+ * brackets escaped so it renders literally, and bare `<`, `>` and `&` are
+ * escaped so Telegram's parser never chokes on them (no plain-text fallback
+ * for ordinary daemon text). The entities `escapeHtml` generates are left
+ * alone — re-encoding them would double-escape the formatter's own output,
+ * at the cost of rendering a literal `&lt;`-style sequence in raw text as
+ * the character it names.
+ */
+export function sanitizeTelegramHtml(text: string): string {
+  return text.replace(TAG_OR_BARE, (token) =>
+    token.startsWith("<") && FORMATTER_TAG.test(token)
+      ? token
+      : escapeHtml(token),
+  );
+}
+
+/**
  * Telegram HTML parse-mode formatter. Every dynamic fragment is escaped
  * before being wrapped in a tag so daemon-sourced text (tool names, diffs,
  * prompts) cannot inject markup into an operator's chat.

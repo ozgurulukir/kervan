@@ -12,8 +12,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1298,
-    "reason": "route command replies through the HTML formatter with a plain-text fallback (#598)"
+    "max": 1301,
+    "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
     "max": 4299,
