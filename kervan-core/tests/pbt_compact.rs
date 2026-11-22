@@ -2,21 +2,17 @@
 //!
 //! **Validates: Requirement 7.2**
 //!
-//! For any message list with length > 4, after compact, the last 4
-//! messages from the original list shall still be present in the
-//! resulting message list.
-//!
-//! Since `compact()` requires an API call for summarisation, we test
-//! the core invariant directly: given a message list, the compact
-//! logic keeps the last `keep_recent` (4) messages intact and replaces
-//! the older ones with a single CompactBoundary system message.
+//! For any message list, after compact, the most recent messages shall still
+//! be present in the resulting list. The property now calls the REAL
+//! `session_memory_compact` from `engine/compact/strategies.rs` rather than a
+//! hand-written replica (issue #605).
 
-use proptest::prelude::*;
-use serde_json::Value;
-
+use kervan_core::engine::compact::session_memory_compact;
 use kervan_core::models::message::{
     ApiAssistantMessage, ApiUserMessage, ContentBlock, Message, MessageContent, SystemSubtype,
 };
+use proptest::prelude::*;
+use serde_json::Value;
 
 /// Strategy for generating a simple user message.
 fn user_msg_strategy() -> impl Strategy<Value = Message> {
@@ -57,122 +53,44 @@ fn message_strategy() -> impl Strategy<Value = Message> {
     prop_oneof![user_msg_strategy(), assistant_msg_strategy(),]
 }
 
-/// Simulate the compact logic without calling the API.
-///
-/// This replicates the core invariant of `QueryEngine::compact()`:
-/// - If messages.len() <= keep_recent, return unchanged
-/// - Otherwise, replace old messages with a CompactBoundary + keep recent
-fn simulate_compact(messages: &[Message], keep_recent: usize) -> Vec<Message> {
-    if messages.len() <= keep_recent {
-        return messages.to_vec();
-    }
-
-    let split = messages.len() - keep_recent;
-    let recent = messages[split..].to_vec();
-
-    // Create a compact boundary message (simulating the API summary)
-    let boundary = Message {
-        uuid: uuid::Uuid::new_v4().to_string(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        content: MessageContent::System {
-            subtype: SystemSubtype::CompactBoundary,
-            content: "Summary of previous conversation.".to_string(),
-        },
-    };
-
-    let mut result = vec![boundary];
-    result.extend(recent);
-    result
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 
-    /// Property 14: Compact preserves recent messages
-    ///
-    /// **Validates: Requirement 7.2**
-    ///
-    /// For any message list with length > 4, after compact, the last 4
-    /// messages from the original list shall still be present in the
-    /// resulting message list.
+    /// Property 14: session-memory compact preserves the most recent messages
+    /// behind a single CompactBoundary, and is a no-op for short histories.
     #[test]
     fn compact_preserves_recent_messages(
-        messages in prop::collection::vec(message_strategy(), 5..30),
+        messages in prop::collection::vec(message_strategy(), 0..30),
     ) {
-        let keep_recent = 4usize;
-
-        // Capture the UUIDs of the last 4 messages before compact
-        let original_recent_uuids: Vec<String> = messages
-            .iter()
-            .rev()
-            .take(keep_recent)
-            .rev()
-            .map(|m| m.uuid.clone())
-            .collect();
-
-        let compacted = simulate_compact(&messages, keep_recent);
-
-        // The compacted list should have exactly keep_recent + 1 messages
-        // (1 CompactBoundary + keep_recent recent messages)
-        prop_assert_eq!(
-            compacted.len(),
-            keep_recent + 1,
-            "Compacted list should have {} messages (1 boundary + {} recent), got {}",
-            keep_recent + 1,
-            keep_recent,
-            compacted.len()
-        );
-
-        // The first message should be a CompactBoundary
-        match &compacted[0].content {
-            MessageContent::System { subtype, .. } => {
-                prop_assert!(
-                    matches!(subtype, SystemSubtype::CompactBoundary),
-                    "First message should be CompactBoundary"
-                );
-            }
-            _ => {
-                prop_assert!(false, "First message should be a System message");
-            }
-        }
-
-        // The last keep_recent messages should match the original recent messages
-        let compacted_recent_uuids: Vec<String> = compacted
-            .iter()
-            .skip(1) // skip the boundary
-            .map(|m| m.uuid.clone())
-            .collect();
-
-        prop_assert_eq!(
-            compacted_recent_uuids,
-            original_recent_uuids,
-            "Recent message UUIDs should be preserved after compact"
-        );
-    }
-
-    /// Additional property: compact with <= 4 messages is a no-op.
-    #[test]
-    fn compact_noop_for_short_conversations(
-        messages in prop::collection::vec(message_strategy(), 0..5),
-    ) {
-        let keep_recent = 4usize;
-        let original_len = messages.len();
+        // `session_memory_compact` keeps the last 10 messages (KEEP_RECENT).
+        const KEEP_RECENT: usize = 10;
         let original_uuids: Vec<String> = messages.iter().map(|m| m.uuid.clone()).collect();
+        let mut compacted = messages.clone();
 
-        let compacted = simulate_compact(&messages, keep_recent);
+        let changed = session_memory_compact(&mut compacted, "Summary of previous conversation.");
 
-        // Should be unchanged
-        prop_assert_eq!(
-            compacted.len(),
-            original_len,
-            "Short conversations should not be compacted"
-        );
+        if original_uuids.len() <= KEEP_RECENT {
+            prop_assert!(!changed, "short history must not be compacted");
+            prop_assert_eq!(
+                compacted.iter().map(|m| m.uuid.clone()).collect::<Vec<_>>(),
+                original_uuids,
+                "short history unchanged"
+            );
+        } else {
+            prop_assert!(changed, "long history must be compacted");
+            prop_assert_eq!(compacted.len(), KEEP_RECENT + 1, "boundary + kept recent");
 
-        let compacted_uuids: Vec<String> = compacted.iter().map(|m| m.uuid.clone()).collect();
-        prop_assert_eq!(
-            compacted_uuids,
-            original_uuids,
-            "Message UUIDs should be unchanged for short conversations"
-        );
+            match &compacted[0].content {
+                MessageContent::System { subtype, .. } => prop_assert!(
+                    matches!(subtype, SystemSubtype::CompactBoundary),
+                    "first message must be CompactBoundary"
+                ),
+                _ => prop_assert!(false, "first message must be a System message"),
+            }
+
+            let expected_recent = &original_uuids[original_uuids.len() - KEEP_RECENT..];
+            let actual_recent: Vec<String> = compacted.iter().skip(1).map(|m| m.uuid.clone()).collect();
+            prop_assert_eq!(actual_recent, expected_recent, "recent UUIDs preserved");
+        }
     }
 }

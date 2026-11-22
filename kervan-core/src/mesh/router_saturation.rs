@@ -9,6 +9,37 @@ use super::search::{FederatedSearchRequest, FederatedSearchResponse};
 use crate::mesh::cas::FetchArtifactRequest;
 use std::sync::Arc;
 
+/// NACK builders for inbound frames refused at the concurrency cap (#448).
+/// Kept pure so the refusal shape is directly testable without a live Noise
+/// session; the wire-facing helpers below only decrypt/parse and send these.
+fn saturated_mailbox_ack(message_id: &str) -> MailboxAck {
+    MailboxAck {
+        message_id: message_id.to_string(),
+        accepted: false,
+        reason: Some(super::mailbox::MAILBOX_INBOX_OVERFLOW_REASON.to_string()),
+    }
+}
+
+fn saturated_search_response(request_id: &str, node_id: &str) -> FederatedSearchResponse {
+    FederatedSearchResponse {
+        request_id: request_id.to_string(),
+        peer_node_id: node_id.to_string(),
+        peer_alias: String::new(),
+        results: Vec::new(),
+        execution_ms: 0,
+    }
+}
+
+fn saturated_cas_ack(transfer_id: &str, urn: &str) -> CasAck {
+    CasAck {
+        transfer_id: transfer_id.to_string(),
+        urn: urn.to_string(),
+        ok: false,
+        sha256: String::new(),
+        reason: Some("node busy: inbound handler cap saturated; retry".to_string()),
+    }
+}
+
 impl MeshStreamRouter {
     /// Negative acks for inbound frames refused at the concurrency cap (#448).
     pub(super) fn refuse_saturated_mailbox(
@@ -26,11 +57,7 @@ impl MeshStreamRouter {
             node_id,
             "MailboxEnvelope",
         ) {
-            let ack = MailboxAck {
-                message_id: envelope.message_id,
-                accepted: false,
-                reason: Some(super::mailbox::MAILBOX_INBOX_OVERFLOW_REASON.to_string()),
-            };
+            let ack = saturated_mailbox_ack(&envelope.message_id);
             if let Ok(bytes) = serde_json::to_vec(&ack) {
                 self.send_frame_encrypted(
                     node_id,
@@ -57,13 +84,7 @@ impl MeshStreamRouter {
             node_id,
             "FederatedSearchRequest",
         ) {
-            let response = FederatedSearchResponse {
-                request_id: request.request_id,
-                peer_node_id: self.identity.node_id.clone(),
-                peer_alias: String::new(),
-                results: Vec::new(),
-                execution_ms: 0,
-            };
+            let response = saturated_search_response(&request.request_id, &self.identity.node_id);
             if let Ok(bytes) = serde_json::to_vec(&response) {
                 self.send_frame_encrypted(
                     node_id,
@@ -90,13 +111,7 @@ impl MeshStreamRouter {
             node_id,
             "FetchArtifactRequest",
         ) {
-            let ack = CasAck {
-                transfer_id: req.transfer_id,
-                urn: req.urn,
-                ok: false,
-                sha256: String::new(),
-                reason: Some("node busy: inbound handler cap saturated; retry".to_string()),
-            };
+            let ack = saturated_cas_ack(&req.transfer_id, &req.urn);
             if let Ok(bytes) = serde_json::to_vec(&ack) {
                 self.send_frame_encrypted(node_id, CAS_STREAM_ID, MeshFrameType::CasAck, &bytes);
             }
@@ -123,5 +138,40 @@ impl MeshStreamRouter {
                 let _ = conn.tx.try_send(MeshFrame::new(stream_id, frame_type, c));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saturated_mailbox_ack_is_an_explicit_refusal() {
+        let ack = saturated_mailbox_ack("msg-42");
+        assert_eq!(ack.message_id, "msg-42");
+        assert!(!ack.accepted, "saturated mailbox must negative-ack");
+        assert!(
+            ack.reason.as_deref().is_some_and(|r| !r.is_empty()),
+            "refusal must carry a machine-readable reason"
+        );
+    }
+
+    #[test]
+    fn saturated_search_response_correlates_and_is_empty() {
+        let resp = saturated_search_response("req-7", "node-b");
+        assert_eq!(resp.request_id, "req-7", "request id must be echoed");
+        assert_eq!(resp.peer_node_id, "node-b");
+        assert!(resp.results.is_empty());
+        assert_eq!(resp.execution_ms, 0);
+    }
+
+    #[test]
+    fn saturated_cas_ack_keeps_transfer_identity_and_reason() {
+        let ack = saturated_cas_ack("tx-9", "urn:kervan:artifact:p:x");
+        assert_eq!(ack.transfer_id, "tx-9");
+        assert_eq!(ack.urn, "urn:kervan:artifact:p:x");
+        assert!(!ack.ok);
+        assert!(ack.sha256.is_empty());
+        assert!(ack.reason.as_deref().is_some_and(|r| r.contains("retry")));
     }
 }
