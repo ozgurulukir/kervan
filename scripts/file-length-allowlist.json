@@ -560,8 +560,8 @@
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 533,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 638,
+    "reason": "Wire sanitize_prompt into the inbound subagent_task execution boundary with regression tests (#603)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 813,

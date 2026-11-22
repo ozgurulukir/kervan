@@ -467,8 +467,8 @@ impl QueryEngine {
         let _ = self.abort_tx.send(true);
     }
 
-    /// Shared warmup manager (for hit attribution when files are read,
-    /// and for periodic learning passes).
+    /// Shared warmup manager (for inspecting rule usage stats and the warm
+    /// file cache).
     pub fn warmup_manager_arc(
         &self,
     ) -> Arc<tokio::sync::Mutex<crate::engine::warmup::WarmupManager>> {
