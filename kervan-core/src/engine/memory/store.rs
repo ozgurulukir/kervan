@@ -44,56 +44,25 @@ fn temp_path_for(path: &std::path::Path) -> std::path::PathBuf {
 const RECALL_PERSIST_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Errors that can occur during memory store operations.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum MemoryError {
     /// IO error (file read/write failure, permission denied, etc.)
-    Io(std::io::Error),
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
     /// Serialization or deserialization error
-    Serde(serde_json::Error),
+    #[error("Serialization error: {0}")]
+    Serde(#[from] serde_json::Error),
     /// A corrupted entry was encountered during read.
     /// The entry is skipped but the error is surfaced for logging.
+    #[error("Corrupted entry at line {line}: {reason}")]
     Corrupted { line: usize, reason: String },
     /// Content rejected by the memory security scan (credential patterns,
     /// invisible unicode, prompt-injection phrasing).
+    #[error("{0}")]
     Rejected(String),
     /// Invalid or ambiguous memory ID prefix
+    #[error("Invalid ID: {0}")]
     InvalidId(String),
-}
-
-impl std::fmt::Display for MemoryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "IO error: {}", e),
-            Self::Serde(e) => write!(f, "Serialization error: {}", e),
-            Self::Corrupted { line, reason } => {
-                write!(f, "Corrupted entry at line {}: {}", line, reason)
-            }
-            Self::Rejected(reason) => write!(f, "{}", reason),
-            Self::InvalidId(reason) => write!(f, "Invalid ID: {}", reason),
-        }
-    }
-}
-
-impl std::error::Error for MemoryError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(e) => Some(e),
-            Self::Serde(e) => Some(e),
-            Self::Corrupted { .. } | Self::Rejected(_) | Self::InvalidId(_) => None,
-        }
-    }
-}
-
-impl From<std::io::Error> for MemoryError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl From<serde_json::Error> for MemoryError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Serde(e)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

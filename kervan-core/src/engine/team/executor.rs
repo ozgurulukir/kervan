@@ -50,7 +50,11 @@ pub use super::budget::{
 };
 
 /// Error type for team execution.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, thiserror::Error)]
+#[error("{}", match agent_id {
+    Some(ref a) => format!("[{code}] {a}: {message}"),
+    None => format!("[{code}]: {message}"),
+})]
 pub struct TeamError {
     pub code: String,
     pub message: String,
@@ -64,18 +68,6 @@ pub struct TeamError {
     #[serde(default)]
     pub cost_usd: f64,
 }
-
-impl std::fmt::Display for TeamError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(ref agent_id) = self.agent_id {
-            write!(f, "[{}] {}: {}", self.code, agent_id, self.message)
-        } else {
-            write!(f, "[{}]: {}", self.code, self.message)
-        }
-    }
-}
-
-impl std::error::Error for TeamError {}
 
 impl TeamError {
     /// Create a new TeamError with code and message.

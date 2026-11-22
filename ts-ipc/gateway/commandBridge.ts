@@ -15,6 +15,7 @@ import type {
   CronListResult,
   MemoryAddResult,
   MemoryClearResult,
+  RecentTeamSummary,
   SpecListResult,
   SpecNewResult,
   SpecRunResult,
@@ -25,6 +26,8 @@ import type {
   TaskListResult,
   TeamActionAck,
   TeamResultsResult,
+  TrustListResult,
+  TrustWorkspace,
   WakeListResult,
   WakeStatusResult,
   WakeSubscriptionPayload,
@@ -576,13 +579,7 @@ export class GatewayCommandBridge {
   formatProjectStatus(statusData: {
     project: ProjectInfo;
     active_teams?: ActiveTeamSummary[];
-    recent_teams?: Array<{
-      id: string;
-      status: string;
-      task: string;
-      mode?: string;
-      agent_count?: number;
-    }>;
+    recent_teams?: RecentTeamSummary[];
   }): string {
     const { project } = statusData;
     const active_teams = statusData.active_teams ?? [];
@@ -1081,7 +1078,7 @@ export class GatewayCommandBridge {
         const res = await this.client.request<{
           project: ProjectInfo;
           active_teams?: ActiveTeamSummary[];
-          recent_teams?: any[];
+          recent_teams?: RecentTeamSummary[];
         }>("projectsStatus", { id_prefix: target });
         return this.formatProjectStatus(res);
       } catch (err: any) {
@@ -2230,9 +2227,12 @@ export class GatewayCommandBridge {
     const sub = parts[0]?.toLowerCase();
     try {
       if (sub === "list" || !sub) {
-        const res = await this.client.request<any>("trust.list", {});
-        const enabled = Boolean(res?.enabled);
-        const workspaces: any[] = Array.isArray(res?.workspaces)
+        const res = await this.client.request<TrustListResult>(
+          "trust.list",
+          {},
+        );
+        const enabled = Boolean(res.enabled);
+        const workspaces: TrustWorkspace[] = Array.isArray(res.workspaces)
           ? res.workspaces
           : [];
         let out = `🛡 ${this.formatter.bold("Workspace Trust")}\n\n`;

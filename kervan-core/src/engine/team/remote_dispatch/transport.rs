@@ -68,17 +68,53 @@ pub async fn resolve_transport(
     endpoints: &[String],
     probe_timeout: Duration,
 ) -> TransportResolution {
+    resolve_transport_with(peer, established_node_ids, endpoints, |endpoint| async move {
+        crate::mesh::discovery::probe_endpoint(&endpoint, probe_timeout).await
+    })
+    .await
+}
+
+/// [`resolve_transport`] with an injectable probe, so concurrency behaviour can
+/// be tested without depending on real network timeouts.
+async fn resolve_transport_with<F, Fut>(
+    peer: &RemoteNodeCapability,
+    established_node_ids: &HashSet<String>,
+    endpoints: &[String],
+    probe: F,
+) -> TransportResolution
+where
+    F: Fn(String) -> Fut + Clone,
+    Fut: std::future::Future<Output = bool>,
+{
     // 1. Session riding: a live connection to this node means Stream 0x05 frames
     //    multiplex over the existing Noise session — no dial, no probe needed.
     if established_node_ids.contains(&peer.node_id) {
         return TransportResolution::RidingSession;
     }
     // 2. Probe-gated fallback dial: fail fast (bounded) on stale endpoints instead of
-    //    hanging the handshake budget against an offline/NATed peer.
-    for endpoint in endpoints {
-        if crate::mesh::discovery::probe_endpoint(endpoint, probe_timeout).await {
-            return TransportResolution::DialNeeded(endpoint.clone());
-        }
+    //    hanging the handshake budget against an offline/NATed peer. Probes run
+    //    concurrently so N dead endpoints cost one probe window, not N (#609).
+    //    `select_ok` cancels the remaining probes on the first success. The
+    //    advertised endpoints are equivalent addresses for the same peer, not a
+    //    priority list, so the fastest healthy one is a valid choice.
+    if endpoints.is_empty() {
+        return TransportResolution::Unreachable {
+            reason: unreachable_reason(&peer.alias, endpoints),
+        };
+    }
+    let probes = endpoints.iter().map(|endpoint| {
+        let endpoint = endpoint.clone();
+        let probe = probe.clone();
+        Box::pin(async move {
+            if probe(endpoint.clone()).await {
+                Ok(endpoint)
+            } else {
+                Err(())
+            }
+        })
+    });
+    if let Ok((endpoint, _)) = futures::future::select_ok(probes).await {
+        return TransportResolution::DialNeeded(endpoint);
     }
     // 3. Loud failure with an actionable reason (zero silent timeout).
     TransportResolution::Unreachable {
@@ -182,6 +218,58 @@ mod tests {
         )
         .await;
         assert_eq!(resolution, TransportResolution::DialNeeded(addr));
+    }
+
+    /// #609: N dead endpoints must cost one probe window, not N sequential
+    /// ones. The probe is injected so the assertion does not depend on how
+    /// the host routes a particular unreachable address; the paused clock
+    /// makes the timing deterministic.
+    #[tokio::test(start_paused = true)]
+    async fn t_probes_run_concurrently() {
+        let established: HashSet<String> = HashSet::new();
+        let endpoints = vec!["10.0.0.1:1".to_string(), "10.0.0.2:1".to_string()];
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(150),
+            resolve_transport_with(&test_cap(), &established, &endpoints, |_| async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                false
+            }),
+        )
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "two dead endpoints must be probed within one 100ms window, not two"
+        );
+        assert!(matches!(
+            outcome.unwrap(),
+            TransportResolution::Unreachable { .. }
+        ));
+    }
+
+    /// A successful probe short-circuits the others; the healthy endpoint is
+    /// returned even when slower endpoints are still pending.
+    #[tokio::test(start_paused = true)]
+    async fn t_first_successful_probe_wins() {
+        let established: HashSet<String> = HashSet::new();
+        let endpoints = vec!["10.0.0.1:1".to_string(), "10.0.0.2:2".to_string()];
+        let resolution = resolve_transport_with(
+            &test_cap(),
+            &established,
+            &endpoints,
+            |endpoint| async move {
+                if endpoint.ends_with(":2") {
+                    true
+                } else {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    false
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            resolution,
+            TransportResolution::DialNeeded("10.0.0.2:2".to_string())
+        );
     }
 
     /// 24E E1: the dispatch probe budget is a bounded 2s connect window.

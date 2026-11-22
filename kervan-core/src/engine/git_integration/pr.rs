@@ -1,7 +1,7 @@
 //! PR (Pull Request) management via GitHub CLI (`gh`).
 //!
-//! Provides create/list/review/merge operations for pull requests
-//! using the `gh` command-line tool.
+//! Provides create/list operations for pull requests using the `gh`
+//! command-line tool. Merging is performed by the team executor, not here.
 
 use super::types::PrInfo;
 use crate::utils::command::run_command_async;
@@ -17,8 +17,6 @@ pub enum GitIntegrationError {
     AuthenticationFailed,
     #[error("merge conflict detected — resolve conflicts before merging")]
     MergeConflict,
-    #[error("PR not found: {0}")]
-    PrNotFound(String),
     #[error("git command failed: {0}")]
     CommandFailed(String),
     #[error("JSON parse error: {0}")]
@@ -47,11 +45,6 @@ impl PrManager {
             return Err(GitIntegrationError::GhCliNotFound);
         }
         Ok(())
-    }
-
-    /// Check that the current directory is inside a git repository.
-    async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo_in(None).await
     }
 
     /// #456: the repo check runs in the CALLER's workspace.
@@ -173,79 +166,6 @@ impl PrManager {
         let prs: Vec<PrInfo> = serde_json::from_str(output.stdout.trim())?;
         Ok(prs)
     }
-
-    /// Review/view a specific pull request by number.
-    pub async fn review_pr(number: u32) -> Result<PrInfo, GitIntegrationError> {
-        Self::ensure_gh().await?;
-        Self::ensure_git_repo().await?;
-
-        let number_str = number.to_string();
-
-        let output = run_command_async(
-            "gh",
-            &[
-                "pr",
-                "view",
-                &number_str,
-                "--json",
-                "number,title,body,state,baseRefName,headRefName,author{login},createdAt,url",
-            ],
-            None,
-        )
-        .await
-        .map_err(GitIntegrationError::IoError)?;
-
-        if !output.success() {
-            let stderr_lower = output.stderr.to_lowercase();
-            if stderr_lower.contains("not found") || stderr_lower.contains("no pull request") {
-                return Err(GitIntegrationError::PrNotFound(number_str));
-            }
-            return Err(GitIntegrationError::CommandFailed(output.stderr));
-        }
-
-        let pr: PrInfo = serde_json::from_str(output.stdout.trim())?;
-        Ok(pr)
-    }
-
-    /// Merge a pull request.
-    ///
-    /// # Arguments
-    /// * `number` - PR number to merge
-    /// * `squash` - If true, squash all commits into one before merging
-    pub async fn merge_pr(number: u32, squash: bool) -> Result<(), GitIntegrationError> {
-        Self::ensure_gh().await?;
-        Self::ensure_git_repo().await?;
-
-        let number_str = number.to_string();
-        let mut args = vec!["pr", "merge", &number_str, "--delete-branch"];
-
-        let squash_arg;
-        if squash {
-            squash_arg = "--squash";
-            args.push(squash_arg);
-        }
-
-        let output = run_command_async("gh", &args, None)
-            .await
-            .map_err(GitIntegrationError::IoError)?;
-
-        if !output.success() {
-            let stderr_lower = output.stderr.to_lowercase();
-
-            if stderr_lower.contains("auth") || stderr_lower.contains("unauthorized") {
-                return Err(GitIntegrationError::AuthenticationFailed);
-            }
-            if stderr_lower.contains("conflict") {
-                return Err(GitIntegrationError::MergeConflict);
-            }
-            if stderr_lower.contains("not found") {
-                return Err(GitIntegrationError::PrNotFound(number_str));
-            }
-            return Err(GitIntegrationError::CommandFailed(output.stderr));
-        }
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -266,7 +186,7 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();
 
-        let result = PrManager::ensure_git_repo().await;
+        let result = PrManager::ensure_git_repo_in(None).await;
 
         std::env::set_current_dir(&cwd).unwrap();
 

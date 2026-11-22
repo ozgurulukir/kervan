@@ -102,6 +102,8 @@ export class WhatsAppGateway {
   private sock: any = null;
   // Processing flags: signals processQueue when result/error is complete
   private processingFlags = new Set<string>();
+  /** Per-sender turn-completion deferreds, resolved by `finishTurn`. */
+  private turnResolvers = new Map<string, () => void>();
   // This connection's shared-session client id (null = legacy daemon).
   private ownClientId: number | null = null;
   // Reply target pinned at turn start so an inbound group message from the
@@ -534,6 +536,11 @@ export class WhatsAppGateway {
   private finishTurn(sender: string): void {
     this.clearProcessing(sender);
     this.turnTargets.delete(sender);
+    // Release the queue's turn waiter directly instead of letting it poll the
+    // processing flag every 100ms (#609).
+    const resolve = this.turnResolvers.get(sender);
+    this.turnResolvers.delete(sender);
+    resolve?.();
     if (this.activeSender === sender) {
       this.activeSender = null;
       this.retryWaitingSenders();
@@ -648,21 +655,17 @@ export class WhatsAppGateway {
   }
 
   /**
-   * Wait for the daemon to emit a result/error event for the current interaction.
-   * Uses processingFlags as the signal mechanism.
+   * Wait for the daemon to emit a result/error event for the current
+   * interaction. `finishTurn` resolves the deferred directly; the watchdog is
+   * the backstop for a lost terminal event. No polling timer (#609).
    */
   private waitForResult(sender: string): Promise<void> {
+    if (!this.processingFlags.has(sender)) return Promise.resolve();
     return new Promise((resolve) => {
-      const check = () => {
-        if (!this.processingFlags.has(sender)) {
-          resolve();
-        } else {
-          // Unref so an abandoned turn cannot keep the process alive; the
-          // daemon IPC connection keeps the loop alive in production.
-          setTimeout(check, 100).unref?.();
-        }
-      };
-      check();
+      // `processQueue` serialises turns per sender, so a second waiter should
+      // be unreachable; release any stale one rather than orphaning it.
+      this.turnResolvers.get(sender)?.();
+      this.turnResolvers.set(sender, resolve);
     });
   }
 

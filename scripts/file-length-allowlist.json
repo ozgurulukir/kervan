@@ -4,11 +4,11 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/feishu/src/gateway.ts": {
-    "max": 982,
-    "reason": "log discarded outbound-send rejections, teardown+exit on daemon loss, unhandledRejection handler (#591)"
+    "max": 1025,
+    "reason": "reset per-turn error state and abort abandoned turns on watchdog timeout (#599)"
   },
   "gateways/telegram/src/commands.ts": {
-    "max": 516,
+    "max": 482,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/escalations.ts": {
@@ -20,7 +20,7 @@
     "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
   },
   "gateways/telegram/src/handlers.ts": {
-    "max": 772,
+    "max": 767,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/public/app.js": {
@@ -48,8 +48,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1071,
-    "reason": "chunk-loss sentinel delivery failure is logged, not swallowed (#591, #592)"
+    "max": 1074,
+    "reason": "release a stale per-sender turn waiter before replacing it (#609)"
   },
   "gateways/whatsapp/src/media.ts": {
     "max": 339,
@@ -84,8 +84,8 @@
     "reason": "home resolvers and their lifecycle tests grew (#588)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3254,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 3263,
+    "reason": "Document the global-only vs hierarchical config loader contract (#610)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
@@ -235,14 +235,6 @@
     "max": 418,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/git_integration/commit.rs": {
-    "max": 331,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
-  "kervan-core/src/engine/git_integration/conflict.rs": {
-    "max": 318,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
   "kervan-core/src/engine/intent_predictor.rs": {
     "max": 642,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
@@ -264,7 +256,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1990,
+    "max": 1959,
     "reason": "combined per-session store wiring (#588) and concurrency-safe writes (#581)"
   },
   "kervan-core/src/engine/model_router/budget.rs": {
@@ -344,8 +336,8 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4543,
-    "reason": "Add regression test and safe-cleanup fix for failed agents leaving unmerged commits (#570)"
+    "max": 4535,
+    "reason": "failed-agent worktree preservation and thiserror migration (#570, #610)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 728,
@@ -364,7 +356,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
-    "max": 1754,
+    "max": 1746,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/team/shared_state.rs": {
@@ -448,7 +440,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/warmup.rs": {
-    "max": 837,
+    "max": 564,
     "reason": "blocking stats persist moved off the runtime via spawn_blocking snapshot + tokio::fs swaps (#596)"
   },
   "kervan-core/src/ipc/events.rs": {
@@ -500,7 +492,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/cas.rs": {
-    "max": 830,
+    "max": 809,
     "reason": "cargo fmt line alignment (#447)"
   },
   "kervan-core/src/mesh/cas_publish.rs": {
@@ -560,15 +552,15 @@
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 533,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 700,
+    "reason": "inbound injection guard covers prompt/task/team_task/role fallbacks with regression tests (#603)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 813,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/models/message.rs": {
-    "max": 503,
+    "max": 495,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/models/task.rs": {
@@ -804,8 +796,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1030,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1044,
+    "reason": "GitStatusResult.branch is nullable on the wire for detached HEAD (#606)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,

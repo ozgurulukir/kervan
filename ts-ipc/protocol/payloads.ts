@@ -62,7 +62,7 @@ export interface MemoryAddParams {
 }
 
 export interface MemoryAddResult {
-  memory?: MemoryEntry;
+  memory: MemoryEntry;
   created: boolean;
 }
 
@@ -87,7 +87,8 @@ export interface MemoryStatsResult {
 }
 
 export interface GitStatusResult {
-  branch: string;
+  /** Absent on a detached HEAD — the daemon serializes `Option<String>`. */
+  branch: string | null;
   has_changes: boolean;
   staged_files: string[];
   modified_files: string[];
@@ -497,6 +498,19 @@ export interface TeamAgentSummary {
   dependencies?: string[]; // omitted by the daemon when empty
   tokens_used?: number;
   cost_usd?: number;
+}
+
+/**
+ * Wire shape of a finished team entry in `projectsStatus.recent_teams`
+ * (kervan-core/src/shared_client/projects.rs). Distinct from the active-team
+ * summary: recent entries carry a `status` and no token/cost totals.
+ */
+export interface RecentTeamSummary {
+  id: string;
+  status: string;
+  task: string;
+  mode?: string;
+  agent_count?: number;
 }
 
 /** Wire shape of `engine::team::types::AgentTeam` (teamList result item). */

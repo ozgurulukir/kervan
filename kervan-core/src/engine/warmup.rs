@@ -4,9 +4,8 @@
 //!   - warm the file cache (read files matching globs)
 //!   - preload skills (interface reserved)
 //!
-//! Learning: each warmed file that is later actually read counts as a "hit".
-//! Rules with persistently low hit rates get their weight reduced and are
-//! eventually skipped. Stats persist to `~/.kervan/warmup_stats.json`.
+//! Warmup is a pure best-effort preload. Rule usage counts persist to
+//! `~/.kervan/warmup_stats.json` for observability.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,12 +15,6 @@ use std::sync::Arc;
 use crate::engine::file_cache::FileCache;
 use crate::engine::intent_predictor::PredictedIntent;
 
-/// Default minimum samples before a rule's hit rate is considered meaningful.
-const DEFAULT_MIN_SAMPLES: u32 = 10;
-/// Default hit-rate threshold below which a rule's weight decays.
-const DEFAULT_HIT_RATE_THRESHOLD: f64 = 0.6;
-/// Weight below which a rule is no longer triggered.
-const MIN_ACTIVE_WEIGHT: f64 = 0.2;
 /// Max files warmed per rule (avoid IO storms).
 const MAX_FILES_PER_RULE: usize = 20;
 
@@ -51,53 +44,17 @@ pub struct WarmupRule {
     pub warmup_tools: Vec<String>,
 }
 
-/// Learning parameters for warmup effectiveness tracking.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct WarmupLearning {
-    #[serde(default = "default_learning_enabled")]
-    pub enabled: bool,
-    /// Minimum samples before hit-rate is trusted.
-    #[serde(default = "default_min_samples")]
-    pub min_samples: u32,
-    /// Hit rate below which a rule's weight decays.
-    #[serde(default = "default_hit_rate_threshold")]
-    pub hit_rate_threshold: f64,
-}
-
-fn default_learning_enabled() -> bool {
-    true
-}
-fn default_min_samples() -> u32 {
-    DEFAULT_MIN_SAMPLES
-}
-fn default_hit_rate_threshold() -> f64 {
-    DEFAULT_HIT_RATE_THRESHOLD
-}
-
-impl Default for WarmupLearning {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            min_samples: DEFAULT_MIN_SAMPLES,
-            hit_rate_threshold: DEFAULT_HIT_RATE_THRESHOLD,
-        }
-    }
-}
-
 /// Top-level warmup configuration (`~/.kervan/warmup.json`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WarmupConfig {
     #[serde(default)]
     pub rules: Vec<WarmupRule>,
-    #[serde(default)]
-    pub learning: WarmupLearning,
 }
 
 impl Default for WarmupConfig {
     fn default() -> Self {
         Self {
             rules: default_rules(),
-            learning: WarmupLearning::default(),
         }
     }
 }
@@ -197,32 +154,11 @@ impl WarmupConfig {
 
 // ─────────────────────────────── Stats (4.4) ───────────────────────────────
 
-/// Per-rule effectiveness statistics.
+/// Per-rule usage statistics (observability only — no feedback loop).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct RuleStats {
     /// Number of times this rule was triggered.
     pub samples: u32,
-    /// Number of warmed files that were later actually read.
-    pub hits: u32,
-    /// Total files warmed by this rule.
-    pub warmed: u32,
-    /// Current weight (1.0 = full strength; below MIN_ACTIVE_WEIGHT = disabled).
-    #[serde(default = "default_weight")]
-    pub weight: f64,
-}
-
-fn default_weight() -> f64 {
-    1.0
-}
-
-impl RuleStats {
-    /// Hit rate of warmed files (0.0 if nothing warmed yet).
-    pub fn hit_rate(&self) -> f64 {
-        if self.warmed == 0 {
-            return 0.0;
-        }
-        self.hits as f64 / self.warmed as f64
-    }
 }
 
 /// Persistent warmup statistics (`~/.kervan/warmup_stats.json`).
@@ -272,7 +208,7 @@ pub struct WarmupResult {
     pub warmup_tools: Vec<String>,
 }
 
-/// Manages context warmup: rule matching, file-cache warmup, learning.
+/// Manages context warmup: rule matching and file-cache preloading.
 pub struct WarmupManager {
     config: WarmupConfig,
     stats: WarmupStats,
@@ -281,9 +217,6 @@ pub struct WarmupManager {
     file_cache: Option<Arc<tokio::sync::Mutex<FileCache>>>,
     /// Working directory for glob resolution.
     cwd: PathBuf,
-    /// Files warmed in the current window, mapped to the rule(s) that warmed
-    /// them. Used for hit attribution when files are later read.
-    pending: HashMap<PathBuf, HashSet<String>>,
 }
 
 impl WarmupManager {
@@ -312,24 +245,15 @@ impl WarmupManager {
             stats_path,
             file_cache,
             cwd,
-            pending: HashMap::new(),
         }
     }
 
     /// Match warmup rules against a user message and predicted intents.
-    /// Rules whose weight has decayed below `MIN_ACTIVE_WEIGHT` are skipped.
     pub fn match_rules(&self, message: &str, intents: &[PredictedIntent]) -> Vec<&WarmupRule> {
         let intent_keys: HashSet<&str> = intents.iter().map(|p| p.intent.key()).collect();
         let mut matched = Vec::new();
 
         for rule in &self.config.rules {
-            // Skip rules eliminated by learning
-            if let Some(stats) = self.stats.rules.get(&rule.id) {
-                if stats.weight < MIN_ACTIVE_WEIGHT {
-                    continue;
-                }
-            }
-
             let intent_match = rule
                 .intents
                 .iter()
@@ -371,45 +295,12 @@ impl WarmupManager {
             let files = self.resolve_globs(&rule.warmup_files);
             for path in files.into_iter().take(MAX_FILES_PER_RULE) {
                 if self.warm_file(&path).await {
-                    // Key by canonical path: `record_file_access` canonicalizes
-                    // lookups, so a non-canonical key (macOS /var -> private/var)
-                    // would never match and hits would never be attributed.
-                    let canonical = tokio::fs::canonicalize(&path)
-                        .await
-                        .unwrap_or_else(|_| path.clone());
-                    self.pending
-                        .entry(canonical)
-                        .or_default()
-                        .insert(rule.id.clone());
                     result.warmed_files.push(path);
                 }
             }
 
-            // Record sample + warmed count
-            let stats = self
-                .stats
-                .rules
-                .entry(rule.id.clone())
-                .or_insert_with(|| RuleStats {
-                    weight: 1.0,
-                    ..Default::default()
-                });
-            stats.samples += 1;
-        }
-
-        // Count warmed files per rule — look up by canonical path, matching
-        // the pending key (raw warmed paths may contain symlinked ancestors).
-        for path in &result.warmed_files {
-            let canonical = tokio::fs::canonicalize(path)
-                .await
-                .unwrap_or_else(|_| path.clone());
-            if let Some(rule_ids) = self.pending.get(&canonical) {
-                for rid in rule_ids.clone() {
-                    if let Some(s) = self.stats.rules.get_mut(&rid) {
-                        s.warmed += 1;
-                    }
-                }
-            }
+            // Record usage sample.
+            self.stats.rules.entry(rule.id.clone()).or_default().samples += 1;
         }
 
         // Preload skills: interface reserved — actual loading is performed
@@ -472,66 +363,6 @@ impl WarmupManager {
         true
     }
 
-    /// Record that a file was actually read (hit attribution, 4.4).
-    /// If the file was previously warmed, the responsible rules get a hit.
-    pub fn record_file_access(&mut self, path: &Path) {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if let Some(rule_ids) = self.pending.remove(&canonical) {
-            for rid in rule_ids {
-                if let Some(s) = self.stats.rules.get_mut(&rid) {
-                    s.hits += 1;
-                }
-            }
-            if let Err(e) = self.stats.save_to(&self.stats_path) {
-                eprintln!(
-                    "[warmup] WARNING: could not save stats to {}: {}",
-                    self.stats_path.display(),
-                    e
-                );
-            }
-        }
-    }
-
-    /// Apply learning: adjust rule weights from hit rates (4.4).
-    ///
-    /// - hit rate ≥ threshold → weight recovers toward 1.0
-    /// - hit rate < threshold (after min_samples) → weight decays by 20%
-    /// - weight < MIN_ACTIVE_WEIGHT → rule no longer triggers
-    pub fn apply_learning(&mut self) {
-        if !self.config.learning.enabled {
-            return;
-        }
-        let min_samples = self.config.learning.min_samples;
-        let threshold = self.config.learning.hit_rate_threshold;
-
-        for stats in self.stats.rules.values_mut() {
-            if stats.samples < min_samples {
-                continue;
-            }
-            if stats.hit_rate() < threshold {
-                stats.weight *= 0.8;
-            } else {
-                stats.weight = (stats.weight + 0.1).min(1.0);
-            }
-        }
-        if let Err(e) = self.stats.save_to(&self.stats_path) {
-            eprintln!(
-                "[warmup] WARNING: could not save stats to {}: {}",
-                self.stats_path.display(),
-                e
-            );
-        }
-    }
-
-    /// Whether a rule is still active (weight above elimination threshold).
-    pub fn is_rule_active(&self, rule_id: &str) -> bool {
-        self.stats
-            .rules
-            .get(rule_id)
-            .map(|s| s.weight >= MIN_ACTIVE_WEIGHT)
-            .unwrap_or(true)
-    }
-
     /// Read-only access to current stats.
     pub fn stats(&self) -> &WarmupStats {
         &self.stats
@@ -581,8 +412,6 @@ mod tests {
     fn test_config_default_has_rules() {
         let cfg = WarmupConfig::default();
         assert!(!cfg.rules.is_empty());
-        assert!(cfg.learning.enabled);
-        assert_eq!(cfg.learning.min_samples, DEFAULT_MIN_SAMPLES);
     }
 
     #[test]
@@ -605,11 +434,12 @@ mod tests {
             }"#,
         )
         .unwrap();
+        // The legacy `learning` block is ignored (serde ignores unknown
+        // fields), so pre-#607 config files still load unchanged.
         let cfg = WarmupConfig::load_from(&path);
         assert_eq!(cfg.rules.len(), 1);
         assert_eq!(cfg.rules[0].id, "rule_0"); // auto-assigned
         assert_eq!(cfg.rules[0].pattern, "test|测试");
-        assert_eq!(cfg.learning.min_samples, 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -702,101 +532,6 @@ mod tests {
         let loaded = WarmupStats::load_from(&stats_path);
         let s = loaded.rules.get("docs").expect("docs rule stats recorded");
         assert_eq!(s.samples, 1);
-        assert_eq!(s.warmed, 1);
-        assert_eq!(s.hits, 0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn test_hit_attribution_on_file_access() {
-        let dir = tmp_dir("hits");
-        std::fs::write(dir.join("README.md"), "# Hi").unwrap();
-        let mut mgr = test_manager(&dir);
-
-        let result = mgr.warmup("write some docs", &[]).await;
-        assert_eq!(result.warmed_files.len(), 1);
-
-        // Simulate the agent actually reading the warmed file
-        mgr.record_file_access(&result.warmed_files[0]);
-        let s = mgr.stats().rules.get("docs").unwrap();
-        assert_eq!(s.hits, 1);
-        assert_eq!(s.hit_rate(), 1.0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_learning_decays_low_hit_rate_rules() {
-        let dir = tmp_dir("learn_decay");
-        let mut mgr = test_manager(&dir);
-        // Simulate a rule with many samples but poor hit rate
-        mgr.stats.rules.insert(
-            "debugging".into(),
-            RuleStats {
-                samples: 20,
-                hits: 1,
-                warmed: 20,
-                weight: 1.0,
-            },
-        );
-        mgr.apply_learning();
-        let w = mgr.stats.rules.get("debugging").unwrap().weight;
-        assert!(w < 1.0, "weight should decay, got {}", w);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_learning_recovers_good_rules() {
-        let dir = tmp_dir("learn_recover");
-        let mut mgr = test_manager(&dir);
-        mgr.stats.rules.insert(
-            "docs".into(),
-            RuleStats {
-                samples: 20,
-                hits: 18,
-                warmed: 20,
-                weight: 0.5,
-            },
-        );
-        mgr.apply_learning();
-        let w = mgr.stats.rules.get("docs").unwrap().weight;
-        assert!(w > 0.5);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_learning_skips_under_sampled_rules() {
-        let dir = tmp_dir("learn_skip");
-        let mut mgr = test_manager(&dir);
-        mgr.stats.rules.insert(
-            "testing".into(),
-            RuleStats {
-                samples: 2, // below min_samples (10)
-                hits: 0,
-                warmed: 2,
-                weight: 1.0,
-            },
-        );
-        mgr.apply_learning();
-        assert_eq!(mgr.stats.rules.get("testing").unwrap().weight, 1.0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_low_weight_rule_not_triggered() {
-        let dir = tmp_dir("eliminated");
-        let mut mgr = test_manager(&dir);
-        mgr.stats.rules.insert(
-            "debugging".into(),
-            RuleStats {
-                samples: 50,
-                hits: 0,
-                warmed: 50,
-                weight: 0.1, // below MIN_ACTIVE_WEIGHT
-            },
-        );
-        assert!(!mgr.is_rule_active("debugging"));
-        let matched = mgr.match_rules("fix this error", &[]);
-        assert!(!matched.iter().any(|r| r.id == "debugging"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -811,15 +546,7 @@ mod tests {
         let dir = tmp_dir("stats_rt");
         let path = dir.join("warmup_stats.json");
         let mut stats = WarmupStats::default();
-        stats.rules.insert(
-            "x".into(),
-            RuleStats {
-                samples: 3,
-                hits: 2,
-                warmed: 3,
-                weight: 0.9,
-            },
-        );
+        stats.rules.insert("x".into(), RuleStats { samples: 3 });
         stats.save_to(&path).unwrap();
         let loaded = WarmupStats::load_from(&path);
         assert_eq!(loaded, stats);

@@ -6,6 +6,9 @@ to shrink — never to grow, and never at the price of the repo as a whole.
 This is enforced in CI by `scripts/check-file-length.mjs`; the self-tests are
 `scripts/check-file-length.test.mjs` (`node --test scripts/check-file-length.test.mjs`).
 
+For the advisory, non-blocking view of **function** lengths (not yet enforced),
+see [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md).
+
 ## The rule
 
 - **Limit:** 300 lines per file.
