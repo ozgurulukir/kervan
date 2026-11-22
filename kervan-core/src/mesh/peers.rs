@@ -4,11 +4,12 @@
 // Consent Gate until operator approval. Pinned keys are persisted to ~/.kervan/mesh_peers.json.
 // Subsequent connections authenticate automatically (zero-touch). Key changes fail closed.
 
+use crate::utils::time::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// Trust tier defining what operations a remote peer is authorized to perform.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -641,13 +642,6 @@ pub async fn refresh_registry(registry: &tokio::sync::RwLock<PeerRegistry>) -> b
         Some(reload) => registry.write().await.apply_reload(reload),
         None => false,
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 #[cfg(test)]

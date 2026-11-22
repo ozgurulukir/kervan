@@ -5,6 +5,7 @@
 // Replay protection: rolling 60-second timestamp freshness window.
 
 use super::identity::NodeIdentity;
+use crate::utils::time::now_secs;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
@@ -12,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 
@@ -137,13 +137,6 @@ pub fn canonical_beacon_msg(node_id: &str, alias: &str, port: u16, ts: u64) -> S
         "kervan:mesh:beacon:v1:{}:{}:{}:{}",
         node_id, alias, port, ts
     )
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, String> {

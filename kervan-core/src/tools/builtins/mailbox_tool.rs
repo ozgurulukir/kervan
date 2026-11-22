@@ -10,10 +10,10 @@
 // the receiving node (`accept_inbound` pins tier vs `message_type.min_tier()`);
 // this tool surfaces tier/attestation provenance instead of re-implementing it.
 
+use crate::utils::time::now_secs;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::engine::kit::MeshHandleSet;
 use crate::mesh::mailbox::{
@@ -305,13 +305,6 @@ impl MailboxTool {
             is_error: false,
         })
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, ToolError> {

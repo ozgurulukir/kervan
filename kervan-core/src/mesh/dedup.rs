@@ -5,8 +5,8 @@
 // preventing duplicate execution and broadcast storms without unbounded memory growth.
 
 use super::mailbox::DEFAULT_MAILBOX_TTL_SECS;
+use crate::utils::time::now_secs;
 use std::collections::{HashSet, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Default capacity for deduplication cache (4,096 items).
 pub const DEFAULT_DEDUP_CAPACITY: usize = 4096;
@@ -110,13 +110,6 @@ impl DedupRingBuffer {
         self.seen_events.clear();
         self.order.clear();
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 #[cfg(test)]

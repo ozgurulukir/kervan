@@ -30,6 +30,7 @@ use super::thread::LogicalSessionManager;
 use crate::engine::fixture::notify_mailbox_delivered;
 use crate::engine::wake::{WakeEvent, WakeManager};
 use crate::fs_atomic::write_atomic_async;
+use crate::utils::time::now_secs;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -40,7 +41,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
 
@@ -1437,13 +1437,6 @@ fn payload_len(envelope: &MailboxEnvelope) -> Result<usize, MailboxError> {
     serde_json::to_vec(&envelope.payload)
         .map(|v| v.len())
         .map_err(|e| MailboxError::Serialization(e.to_string()))
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// Reconstructs the logical thread around `correlation_id`.
