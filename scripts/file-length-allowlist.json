@@ -8,7 +8,7 @@
     "reason": "reset per-turn error state and abort abandoned turns on watchdog timeout (#599)"
   },
   "gateways/telegram/src/commands.ts": {
-    "max": 516,
+    "max": 482,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/escalations.ts": {
@@ -20,7 +20,7 @@
     "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
   },
   "gateways/telegram/src/handlers.ts": {
-    "max": 772,
+    "max": 767,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/public/app.js": {
@@ -336,8 +336,8 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4478,
-    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
+    "max": 4535,
+    "reason": "failed-agent worktree preservation and thiserror migration (#570, #610)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 728,
@@ -368,8 +368,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/team/worktree.rs": {
-    "max": 1259,
-    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
+    "max": 1290,
+    "reason": "fail-closed branch enumeration and archiving guards preserve unmerged agent work (#570)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
     "max": 652,
@@ -552,7 +552,7 @@
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 702,
+    "max": 700,
     "reason": "inbound injection guard covers prompt/task/team_task/role fallbacks with regression tests (#603)"
   },
   "kervan-core/src/mesh_cli.rs": {

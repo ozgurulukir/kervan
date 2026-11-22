@@ -213,13 +213,22 @@ impl WorktreeManager {
         } else {
             WorktreeDirtyState::Clean
         };
-        let unmerged_branch = Self::find_unmerged_worktree_branches(repo_root)
-            .await
-            .contains(&branch_name);
+        // Enumeration failures must fail closed: treat the branch as unmerged
+        // so residue is archived instead of force-deleted when git cannot
+        // prove it safe.
+        let unmerged_branch = match Self::find_unmerged_worktree_branches(repo_root).await {
+            Ok(unmerged) => unmerged.contains(&branch_name),
+            Err(e) => {
+                eprintln!(
+                    "[team] WARN: cannot enumerate worktree branches ({e}); preserving residue"
+                );
+                true
+            }
+        };
         let branch_exists = Self::local_branch_tips(repo_root)
             .await
-            .iter()
-            .any(|(name, _)| name == &branch_name);
+            .map(|tips| tips.iter().any(|(name, _)| name == &branch_name))
+            .unwrap_or(true);
 
         if (dir_exists && dirty.must_preserve()) || unmerged_branch {
             // Nanosecond timestamp + pid keeps archive names unique across
@@ -648,7 +657,7 @@ impl WorktreeManager {
             ));
         }
         if Self::find_unmerged_worktree_branches(repo_root)
-            .await
+            .await?
             .contains(branch_name)
         {
             return Err(TeamError::new(
@@ -703,7 +712,15 @@ impl WorktreeManager {
 
         // Branches whose commits live nowhere else must survive: deleting
         // them would drop the agent's committed work beyond recovery.
-        let mut preserved_branches = Self::find_unmerged_worktree_branches(repo_root).await;
+        let mut preserved_branches = match Self::find_unmerged_worktree_branches(repo_root).await {
+            Ok(branches) => branches,
+            Err(e) => {
+                // Fail closed: without a reliable branch census, pruning could
+                // delete committed-but-unmerged agent work.
+                eprintln!("[team] WARN: cannot enumerate worktree branches ({e}); skipping prune");
+                return Ok(0);
+            }
+        };
 
         if base_dir.exists() {
             if let Ok(mut entries) = tokio::fs::read_dir(&base_dir).await {
@@ -749,7 +766,13 @@ impl WorktreeManager {
         let _ = run_command_async("git", &["worktree", "prune"], Some(repo_root)).await;
 
         // Delete only kervan/worktree/* branches without unique work left.
-        let branch_tips = Self::local_branch_tips(repo_root).await;
+        let branch_tips = match Self::local_branch_tips(repo_root).await {
+            Ok(tips) => tips,
+            Err(e) => {
+                eprintln!("[team] WARN: cannot enumerate local branches ({e}); skipping deletes");
+                return Ok(pruned);
+            }
+        };
         for (branch, _) in branch_tips {
             if !branch.starts_with("kervan/worktree/") || preserved_branches.contains(&branch) {
                 continue;
@@ -810,8 +833,11 @@ impl WorktreeManager {
     }
 
     /// List all local branches as `(name, tip sha)` pairs.
-    async fn local_branch_tips(repo_root: &Path) -> Vec<(String, String)> {
-        let output = match run_command_async(
+    ///
+    /// Callers making deletion decisions must handle the error rather than
+    /// treating it as "no branches"; an unreadable ref database fails closed.
+    async fn local_branch_tips(repo_root: &Path) -> Result<Vec<(String, String)>, TeamError> {
+        let output = run_command_async(
             "git",
             &[
                 "for-each-ref",
@@ -821,24 +847,29 @@ impl WorktreeManager {
             Some(repo_root),
         )
         .await
-        {
-            Ok(o) if o.success() => o,
-            _ => return Vec::new(),
-        };
-        output
+        .map_err(|e| TeamError::new("GIT_IO_ERROR", format!("cannot list local branches: {e}")))?;
+        if !output.success() {
+            return Err(TeamError::new(
+                "GIT_IO_ERROR",
+                format!("cannot list local branches: {}", output.stderr.trim()),
+            ));
+        }
+        Ok(output
             .stdout
             .lines()
             .filter_map(|line| {
                 let (tip, name) = line.trim().split_once(' ')?;
                 Some((name.to_string(), tip.to_string()))
             })
-            .collect()
+            .collect())
     }
 
     /// Collect `kervan/worktree/*` branches that carry commits not reachable
     /// from any non-worktree branch (i.e. their work was never merged).
-    async fn find_unmerged_worktree_branches(repo_root: &Path) -> HashSet<String> {
-        let branch_tips = Self::local_branch_tips(repo_root).await;
+    async fn find_unmerged_worktree_branches(
+        repo_root: &Path,
+    ) -> Result<HashSet<String>, TeamError> {
+        let branch_tips = Self::local_branch_tips(repo_root).await?;
         // Compare against stable branches only: sibling worktree branches are
         // themselves candidates for deletion, so they must not mask each
         // other's unmerged commits.
@@ -860,7 +891,7 @@ impl WorktreeManager {
                 );
             }
         }
-        unmerged
+        Ok(unmerged)
     }
 
     /// Whether `tip` has commits not reachable from any of `other_tips`.
@@ -1132,7 +1163,7 @@ mod tests {
         assert!(wt2.path.exists(), "a fresh worktree must be created");
 
         // The committed-but-unmerged branch survives under an archived name.
-        let tips = WorktreeManager::local_branch_tips(&root).await;
+        let tips = WorktreeManager::local_branch_tips(&root).await.unwrap();
         assert!(
             tips.iter()
                 .any(|(name, _)| name.starts_with("kervan/worktree/team-rerun-agent-y-archived-")),
