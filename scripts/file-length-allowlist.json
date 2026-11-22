@@ -740,8 +740,8 @@
     "reason": "wire the function-length ratchet into the shared check entrypoint (#608)"
   },
   "scripts/check-function-length.mjs": {
-    "max": 533,
-    "reason": "function-length extractor, allowlist checker and CLI (#608)"
+    "max": 694,
+    "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608)"
   },
   "ts-ipc/cli.ts": {
     "max": 2764,

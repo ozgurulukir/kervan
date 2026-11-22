@@ -43,11 +43,20 @@ export function maskSource(text, language) {
   const masked = [];
   let line = "";
   let i = 0;
+  // Previous code context, used to tell a regex literal (`/re/g`) from
+  // division (`a / b`). Carried across lines so `=\n  /re/` still counts.
+  let lastCode = null;
+  let lastIdent = "";
   const push = (c) => {
     if (c === "\n") {
       masked.push(line);
       line = "";
     } else line += " ";
+  };
+  const markCode = (c) => {
+    if (/[A-Za-z0-9_$]/.test(c)) lastIdent += c;
+    else lastIdent = "";
+    lastCode = c;
   };
   while (i < text.length) {
     const c = text[i];
@@ -73,6 +82,54 @@ export function maskSource(text, language) {
       }
       continue;
     }
+    // TS/JS regex literal. Only when the preceding code context allows a
+    // literal (`=`, `(`, `,`, `[`, operator, keyword …); `/` after an
+    // identifier or `)` is division and stays code. Line-scoped: without a
+    // closing `/` before the newline, treat it as division — an unterminated
+    // literal must not swallow the rest of the file.
+    if (!isRust && c === "/" && next !== "/" && next !== "*") {
+      const kw =
+        lastIdent === "return" ||
+        lastIdent === "typeof" ||
+        lastIdent === "case" ||
+        lastIdent === "in" ||
+        lastIdent === "of" ||
+        lastIdent === "new" ||
+        lastIdent === "delete" ||
+        lastIdent === "void" ||
+        lastIdent === "do" ||
+        lastIdent === "else" ||
+        lastIdent === "yield" ||
+        lastIdent === "await" ||
+        lastIdent === "instanceof";
+      const op = lastCode !== null && "(=,:[!&|?{;}+-*%^~<>".includes(lastCode);
+      const start = lastCode === null && lastIdent === "";
+      if (kw || op || start) {
+        let j2 = i + 1;
+        let inClass = false;
+        let closed = -1;
+        while (j2 < text.length && text[j2] !== "\n") {
+          if (text[j2] === "\\") {
+            j2 += 2;
+            continue;
+          }
+          if (text[j2] === "[") inClass = true;
+          else if (text[j2] === "]") inClass = false;
+          else if (text[j2] === "/" && !inClass) {
+            closed = j2;
+            break;
+          }
+          j2++;
+        }
+        if (closed !== -1) {
+          for (; i <= closed; i++) push(text[i]);
+          while (i < text.length && /[a-z]/i.test(text[i])) push(text[i++]);
+          lastCode = "/";
+          lastIdent = "";
+          continue;
+        }
+      }
+    }
     // Rust raw strings: r"...", r#"..."#, br##"..."##.
     const raw = isRust ? /^(?:b?r)(#+)?"/.exec(text.slice(i)) : null;
     if (raw) {
@@ -92,6 +149,7 @@ export function maskSource(text, language) {
       /^'[A-Za-z_][A-Za-z0-9_]*[^']/.test(text.slice(i))
     ) {
       line += c;
+      markCode(c);
       i++;
       continue;
     }
@@ -104,16 +162,34 @@ export function maskSource(text, language) {
           push(text[i++]);
           continue;
         }
+        // An unterminated '…" string ends at the line break: JS/TS string
+        // literals cannot span lines (a trailing `\` is handled above), and
+        // letting one run on would blank the lines that follow.
+        if (text[i] === "\n" && quote !== "`" && !isRust) break;
         push(text[i]);
         if (text[i++] === quote) break;
       }
+      lastCode = quote;
+      lastIdent = "";
       continue;
     }
     line += c;
+    markCode(c);
     i++;
   }
   masked.push(line);
   return masked;
+}
+
+/** True when the `{` at `col` is the body of an arrow (`=> {`). */
+function arrowBody(row, col) {
+  let k = col - 1;
+  // `=> ({` — a parenthesized object/sequence body still belongs to the arrow.
+  while (k >= 0 && /[\s()]/.test(row[k])) k--;
+  if (k < 0 || row[k] !== ">") return false;
+  k--;
+  while (k >= 0 && /\s/.test(row[k])) k--;
+  return k >= 0 && row[k] === "=";
 }
 
 /** Line index of the closing brace of the body opened at (line, column). */
@@ -135,8 +211,12 @@ const TS_FN =
   /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/;
 const TS_ARROW =
   /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=[^;]*=>/;
+// Params are matched with `.*\)` rather than `[^)]*` so methods whose
+// parameters contain nested parens (`now: number = Date.now()`,
+// `handle(cb: () => void)`) are not dropped. The line must still end in the
+// declaration's `{`, which keeps statements (`return (foo);`) out.
 const TS_METHOD =
-  /^\s+(?:public\s+|private\s+|protected\s+|static\s+|async\s+|override\s+|readonly\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{;]+)?\{\s*$/;
+  /^\s+(?:public\s+|private\s+|protected\s+|static\s+|async\s+|override\s+|readonly\s+)*([A-Za-z_$][\w$]*)\s*\(.*\)\s*(?::[^{;]+)?\{\s*$/;
 // Object-literal property arrows (`execute: async (args) => { ... }`) and
 // inline callbacks (`items.map((x) => { ... })`) are functions too. The latter
 // have no name, so keyFunctions gives each one a stable <arrow>#N identity.
@@ -166,30 +246,92 @@ export function extractFunctions(text, filePath, language) {
     if (testRanges.some(([a, b]) => i >= a && i <= b)) continue;
     const row = original[i];
     let name = null;
+    let arrowMatched = false;
     if (language === "rust") name = RUST_FN.exec(row)?.[1] ?? null;
-    else
-      name =
-        TS_FN.exec(row)?.[1] ??
-        TS_ARROW.exec(row)?.[1] ??
-        TS_METHOD.exec(row)?.[1] ??
-        TS_PROP_ARROW.exec(row)?.[1] ??
-        (TS_ANON_ARROW.test(row) ? "<arrow>" : null);
+    else if ((name = TS_FN.exec(row)?.[1] ?? null)) {
+      // plain declaration — brace body measured below
+    } else if ((name = TS_ARROW.exec(row)?.[1] ?? null)) arrowMatched = true;
+    else if ((name = TS_METHOD.exec(row)?.[1] ?? null)) {
+      // plain method — brace body measured below
+    } else if ((name = TS_PROP_ARROW.exec(row)?.[1] ?? null))
+      arrowMatched = true;
+    else if (TS_ANON_ARROW.test(row)) {
+      name = "<arrow>";
+      arrowMatched = true;
+    }
     if (!name || (language !== "rust" && TS_KEYWORDS.has(name))) continue;
-    // Locate the opening brace: same line, or a few lines later for wrapped
-    // signatures. A `;` first means a bodyless declaration (trait method).
+    // Locate the body's opening brace: same line, or a few lines later for
+    // wrapped signatures. Walk characters instead of taking the first `{` —
+    // a destructure/default parameter (`function f({ a }) {`, `x = {}`) or a
+    // type-literal/const-generic brace (`: { a: number } {`, `<N = { 1 }>`)
+    // sits before the body and would otherwise close the count early.
+    // A `;` outside parens/brackets first means a bodyless declaration
+    // (trait method, abstract member); `[u8; 4]` params are bracketed, so
+    // their `;` does not end the scan.
     let braceLine = -1;
     let braceCol = -1;
-    for (let j = i; j < Math.min(i + 20, masked.length); j++) {
-      const open = masked[j].indexOf("{");
-      const semi = masked[j].indexOf(";");
-      if (open !== -1 && (semi === -1 || open < semi)) {
-        braceLine = j;
-        braceCol = open;
-        break;
+    let semiLine = -1;
+    let paren = 0;
+    let bracket = 0;
+    let skip = 0;
+    outer: for (let j = i; j < Math.min(i + 20, masked.length); j++) {
+      const row = masked[j];
+      for (let c = 0; c < row.length; c++) {
+        const ch = row[c];
+        if (skip > 0) {
+          if (ch === "{") skip++;
+          else if (ch === "}") skip--;
+          else if (ch === "(") paren++;
+          else if (ch === ")") paren--;
+          else if (ch === "[") bracket++;
+          else if (ch === "]") bracket--;
+          continue;
+        }
+        if (ch === "(") paren++;
+        else if (ch === ")") paren--;
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket--;
+        else if (ch === ";") {
+          if (paren === 0 && bracket === 0) {
+            semiLine = j;
+            break outer;
+          }
+        } else if (ch === "{" && arrowBody(row, c)) {
+          // `=> {` is always the body, even inside call parens
+          // (`client.on("x", (p) => { … })`).
+          braceLine = j;
+          braceCol = c;
+          break outer;
+        } else if (ch === "{" && paren === 0 && bracket === 0) {
+          let k = c - 1;
+          while (k >= 0 && /\s/.test(row[k])) k--;
+          const prev = k >= 0 ? row[k] : "";
+          if (
+            prev === ":" ||
+            prev === "<" ||
+            (prev === "=" && language === "rust")
+          )
+            skip = 1;
+          else {
+            braceLine = j;
+            braceCol = c;
+            break outer;
+          }
+        }
       }
-      if (semi !== -1) break;
     }
-    if (braceLine === -1) continue;
+    if (braceLine === -1) {
+      // Expression-bodied arrow (`const f = a => b;`, `=> ({ … })`): measure
+      // declaration through the terminating `;` — there is no brace to count.
+      if (arrowMatched && semiLine !== -1)
+        out.push({
+          name,
+          line: i + 1,
+          lines: semiLine - i + 1,
+          file: filePath,
+        });
+      continue;
+    }
     const end = bodyEnd(masked, braceLine, braceCol);
     out.push({ name, line: i + 1, lines: end - i + 1, file: filePath });
   }
@@ -211,6 +353,19 @@ export function keyFunctions(functions) {
   });
 }
 
+/** True when a tracked path is production source this ratchet measures. */
+export function isScannedSourceFile(f) {
+  return (
+    !f.includes(".test.") &&
+    !f.endsWith("_tests.rs") &&
+    path.basename(f) !== "tests.rs" &&
+    !f.startsWith("kervan-core/tests/") &&
+    !f.startsWith("deploy/") &&
+    !f.startsWith("gateways/web/public/vendor/") &&
+    SCANNED_EXT.includes(path.extname(f))
+  );
+}
+
 export function listTrackedSourceFiles(cwd = process.cwd()) {
   const out = execFileSync(
     "git",
@@ -223,15 +378,7 @@ export function listTrackedSourceFiles(cwd = process.cwd()) {
         .split(/\r?\n/)
         .map((f) => f.trim())
         .filter(Boolean)
-        .filter(
-          (f) =>
-            !f.includes(".test.") &&
-            !f.endsWith("_tests.rs") &&
-            !f.startsWith("kervan-core/tests/") &&
-            !f.startsWith("deploy/") &&
-            !f.startsWith("gateways/web/public/vendor/") &&
-            SCANNED_EXT.includes(path.extname(f)),
-        ),
+        .filter(isScannedSourceFile),
     ),
   ];
 }
@@ -349,15 +496,29 @@ export function parseArgs(argv = []) {
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    const name = arg.split("=")[0];
+    const eq = arg.indexOf("=");
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    const inline = eq === -1 ? null : arg.slice(eq + 1);
+    // `--opt value` and `--opt=value` both work (same convention as
+    // check-file-length.mjs); a bare `--opt` with no value is an error.
+    const valueOf = () => {
+      if (inline !== null) return inline;
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        opts.errors.push(`${name} needs a value`);
+        return null;
+      }
+      i++;
+      return next;
+    };
     if (name === "--list") opts.mode = "list";
     else if (name === "--update") opts.mode = "update";
     else if (name === "--override") {
       opts.mode = "override";
-      opts.path = argv[++i];
-    } else if (name === "--reason") opts.reason = argv[++i];
+      opts.path = valueOf();
+    } else if (name === "--reason") opts.reason = valueOf();
     else if (name === "--threshold") {
-      const v = Number(argv[++i]);
+      const v = Number(valueOf());
       if (!Number.isInteger(v) || v <= 0)
         opts.errors.push("--threshold needs a positive integer");
       else opts.threshold = v;

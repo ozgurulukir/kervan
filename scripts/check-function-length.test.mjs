@@ -13,6 +13,7 @@ import { after, describe, test } from "node:test";
 import {
   checkFunctions,
   extractFunctions,
+  isScannedSourceFile,
   keyFunctions,
   maskSource,
   runCli,
@@ -225,5 +226,121 @@ describe("CLI (hermetic)", () => {
     const s = setup({}, [long]);
     assert.equal(s.invoke(["--threshold", "19"]).exitCode, 1);
     assert.equal(s.invoke(["--threshold", "20"]).exitCode, 0);
+  });
+
+  test("--threshold=value form is accepted", () => {
+    const s = setup({}, [long]);
+    assert.equal(s.invoke(["--threshold=10"]).exitCode, 1);
+    assert.equal(s.invoke(["--threshold=20"]).exitCode, 0);
+  });
+});
+
+describe("extractor hard cases", () => {
+  const body20 = Array.from({ length: 20 }, (_, i) => `  step${i}();`).join(
+    "\n",
+  );
+
+  test("a destructure parameter does not close the count early", () => {
+    const code = `function f({ a, b }: Opts) {\n${body20}\n}`;
+    assert.deepEqual(extractFunctions(code, "x.ts", "ts"), [
+      { name: "f", line: 1, lines: 22, file: "x.ts" },
+    ]);
+  });
+
+  test("a default object parameter does not close the count early", () => {
+    const code = `function g(x = {}) {\n${body20}\n}`;
+    assert.deepEqual(extractFunctions(code, "x.ts", "ts"), [
+      { name: "g", line: 1, lines: 22, file: "x.ts" },
+    ]);
+  });
+
+  test("a method whose params contain nested parens is detected", () => {
+    const code = [
+      "class Q {",
+      "  tryConsume(sender: string, now: number = Date.now()): boolean {",
+      "    return true;",
+      "  }",
+      "}",
+    ].join("\n");
+    assert.deepEqual(
+      extractFunctions(code, "x.ts", "ts").map((f) => [f.name, f.lines]),
+      [["tryConsume", 3]],
+    );
+  });
+
+  test("a method with a callback-typed parameter is detected", () => {
+    const code = [
+      "class Q {",
+      "  handle(cb: () => void) {",
+      ...Array.from({ length: 5 }, (_, i) => `    step${i}();`),
+      "  }",
+      "}",
+    ].join("\n");
+    assert.deepEqual(
+      extractFunctions(code, "x.ts", "ts").map((f) => [f.name, f.lines]),
+      [["handle", 7]],
+    );
+  });
+
+  test("an arrow inside call parens is measured from its body", () => {
+    const code = [
+      'client.on("stream", (data) => {',
+      ...Array.from({ length: 5 }, (_, i) => `  step${i}();`),
+      "});",
+    ].join("\n");
+    assert.deepEqual(
+      extractFunctions(code, "x.ts", "ts").map((f) => [f.name, f.lines]),
+      [["<arrow>", 7]],
+    );
+  });
+
+  test("an expression-bodied arrow measures to the semicolon", () => {
+    const code = "const f = (a) =>\n  compute(a);";
+    assert.deepEqual(extractFunctions(code, "x.ts", "ts"), [
+      { name: "f", line: 1, lines: 2, file: "x.ts" },
+    ]);
+  });
+
+  test("a Rust array parameter's `;` does not end the scan", () => {
+    const code = [
+      "fn sign(&self, msg: &[u8; 32]) -> Result<Sig, Error> {",
+      "  let a = 1;",
+      "  let b = 2;",
+      "}",
+    ].join("\n");
+    assert.deepEqual(extractFunctions(code, "x.rs", "rust"), [
+      { name: "sign", line: 1, lines: 4, file: "x.rs" },
+    ]);
+  });
+
+  test("a Rust const-generic brace does not close the count early", () => {
+    const code = `fn f<const N: usize = { 1 }>(x: [u8; N]) {\n${body20}\n}`;
+    assert.deepEqual(extractFunctions(code, "x.rs", "rust"), [
+      { name: "f", line: 1, lines: 22, file: "x.rs" },
+    ]);
+  });
+
+  test("regex literals are masked and do not open phantom strings", () => {
+    const masked = maskSource(
+      'const RE = /["\']/g;\nconst next = "{ still code }";',
+      "ts",
+    );
+    assert.equal((masked[0].match(/\{/g) ?? []).length, 0);
+    // the following line still masks its string braces
+    assert.equal((masked[1].match(/\{/g) ?? []).length, 0);
+    assert.ok(masked[1].includes("const next"));
+  });
+
+  test("an unterminated quote stops at the line break", () => {
+    const masked = maskSource('const a = "oops;\nfunction f() {', "ts");
+    assert.ok(masked[1].includes("function f() {"));
+  });
+
+  test("cfg(test) tests.rs module files are not scanned", () => {
+    assert.equal(isScannedSourceFile("kervan-core/src/docx/tests.rs"), false);
+    assert.equal(isScannedSourceFile("kervan-core/src/foo_tests.rs"), false);
+    assert.equal(isScannedSourceFile("ts-ipc/cli.test.ts"), false);
+    assert.equal(isScannedSourceFile("kervan-core/tests/ipc.rs"), false);
+    assert.equal(isScannedSourceFile("kervan-core/src/main.rs"), true);
   });
 });

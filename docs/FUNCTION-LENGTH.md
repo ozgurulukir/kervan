@@ -16,11 +16,15 @@ entrypoint, which is what the local check command and the PR workflow use.
   globally with the `FUNCTION_MAX_LINES` environment variable.
 - **Counted:** from the declaration line through the closing brace of the body.
 - **Scanned:** tracked `*.rs`, `*.ts`, `*.tsx` files from `git ls-files`.
-  Excluded: `*.test.*`, `*_tests.rs`, `kervan-core/tests/`, `deploy/`,
-  `gateways/web/public/vendor/`, and functions inside a Rust `mod tests` block.
-- **Extractor:** a lightweight brace counter that masks strings, comments and
-  Rust lifetimes before counting, so braces in `println!("{x}")` or
-  `json!({ ... })` do not corrupt the measurement. No parser dependency.
+  Excluded: `*.test.*`, `*_tests.rs`, `tests.rs` cfg-test module files,
+  `kervan-core/tests/`, `deploy/`, `gateways/web/public/vendor/`, and functions
+  inside a Rust `mod tests` block.
+- **Extractor:** a lightweight brace counter that masks strings, comments,
+  regex literals and Rust lifetimes before counting, so braces in
+  `println!("{x}")` or `/[{}]/` do not corrupt the measurement. When locating a
+  body it walks past parameter-list, type-literal and const-generic braces
+  (`function f({ a }) {`, `: { a: number } {`); an expression-bodied arrow
+  (`const f = a => b;`) counts to its terminating `;`. No parser dependency.
 - **Identity:** `path::functionName`; same-named functions in one file get
   `#2`, `#3`, …; inline callbacks without a name get `<arrow>#N`.
 
