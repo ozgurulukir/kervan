@@ -5,8 +5,8 @@
 
 // Canonical RPC payload shapes live in protocol/payloads.ts. Re-export them
 // here so gateway consumers use the wire-true definitions (issue #606). The
-// former hand-copies drifted, e.g. GitStatusResult.branch was `string | null`
-// while the daemon always sends a `string`.
+// former hand-copies drifted; e.g. one declared GitStatusResult.branch as
+// `string` while the daemon serializes `Option<String>` (null when detached).
 export type {
   ToolInfo,
   SkillInfo,

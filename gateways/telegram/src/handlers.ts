@@ -371,7 +371,7 @@ export function createCommandHandlers(
           content,
           category,
         });
-        return `✅ Memory added [${result.memory?.id ?? "?"}] ${result.memory?.content ?? ""}`;
+        return `✅ Memory added [${result.memory.id}] ${result.memory.content}`;
       } else if (subCmd === "delete" || subCmd === "del" || subCmd === "rm") {
         if (!rest) return "Usage: /memory delete <id>";
         const result = await ipcClient.request<{ deleted: boolean }>(

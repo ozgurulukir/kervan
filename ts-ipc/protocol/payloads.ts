@@ -62,7 +62,7 @@ export interface MemoryAddParams {
 }
 
 export interface MemoryAddResult {
-  memory?: MemoryEntry;
+  memory: MemoryEntry;
   created: boolean;
 }
 
@@ -87,7 +87,8 @@ export interface MemoryStatsResult {
 }
 
 export interface GitStatusResult {
-  branch: string;
+  /** Absent on a detached HEAD — the daemon serializes `Option<String>`. */
+  branch: string | null;
   has_changes: boolean;
   staged_files: string[];
   modified_files: string[];
