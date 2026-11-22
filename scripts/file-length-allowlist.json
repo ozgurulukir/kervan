@@ -76,8 +76,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
-    "max": 1299,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1302,
+    "reason": "grandfathered over-limit CLI runner; one-time logging subscriber init so offline commands keep their config and memory warnings (#433, #604)"
   },
   "kervan-core/src/brand.rs": {
     "max": 310,

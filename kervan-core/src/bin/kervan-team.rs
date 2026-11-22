@@ -33,6 +33,9 @@ use kervan_core::team_cli::*;
 async fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
 
+    // Same process-wide subscriber as kervan-core so config/memory warnings reach stderr.
+    kervan_core::logging::init();
+
     if raw_args.len() < 2 {
         print_usage();
         std::process::exit(1);

@@ -1063,6 +1063,11 @@ pub fn run_daemon_main_with_shutdown_check() {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
+    // Process-wide subscriber at the entry point: trust/skills load config
+    // that warns, and the daemon/engine paths log throughout. --help and
+    // --version fire no events, so their output contract is untouched.
+    kervan_core::logging::init();
+
     // ══════════════════════════════════════════════════════════
     // Windows service management commands (--install-service, etc.)
     // These are only valid on Windows and handled before anything else.
@@ -1136,11 +1141,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         startup::CliAction::Run(opts) => opts,
     };
-
-    // Install the process-wide subscriber only for daemon/engine runs. Pure
-    // output paths (--help, --version and the mesh/trust/skills subcommands)
-    // return above, so their stdout/stderr contract is untouched.
-    kervan_core::logging::init();
 
     // Workspace trust gate (Phase 1: shadow mode) — runs BEFORE the socket
     // binds so a refused workspace never announces availability, and before

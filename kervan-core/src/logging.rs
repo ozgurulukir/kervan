@@ -1,4 +1,5 @@
-//! Process-wide logging setup for the daemon and engine binaries.
+//! Process-wide logging setup for the `kervan-core` and `kervan-team`
+//! entry points.
 //!
 //! `RUST_LOG` carries tracing filter directives (default `info`) and
 //! `KERVAN_LOG_FORMAT=json` selects structured JSON lines. Both are read once
