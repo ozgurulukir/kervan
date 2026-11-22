@@ -7,6 +7,11 @@ import * as path from "path";
 import * as os from "os";
 import * as readline from "readline";
 import { createLogger } from "kervan-ipc/logger";
+import { retryDelayMs, type SessionLifecycleState } from "kervan-ipc/gateway";
+// Single source of truth for reconnect backoff and lifecycle states (the SDK's
+// gateway/sessionManager.ts); the local copies used to drift.
+export { retryDelayMs };
+export type { SessionLifecycleState };
 
 const runtimeLogger = createLogger("whatsapp");
 const log = (level: "info" | "warn" | "error", args: unknown[]) =>
@@ -29,22 +34,7 @@ async function loadDeps() {
 
 const AUTH_DIR_NAME = "whatsapp-auth";
 const MAX_RETRIES = 5;
-const RETRY_BASE_DELAY_MS = 3_000;
-const RETRY_MAX_DELAY_MS = 30_000;
 const usePairingMode = process.argv.includes("--pairing");
-
-export type SessionLifecycleState =
-  | "idle"
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "logged_out"
-  | "stopping";
-
-export function retryDelayMs(retry: number): number {
-  const exponent = Math.max(0, retry - 1);
-  return Math.min(RETRY_BASE_DELAY_MS * 2 ** exponent, RETRY_MAX_DELAY_MS);
-}
 
 const logger = {
   level: "warn" as const,

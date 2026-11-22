@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import {
+  TurnBusyError,
+  TurnSession,
+  type TurnSessionOptions,
+  type TurnSessionTimers,
+} from "./turnSession.js";
+
+/** Deterministic clock: timers fire only when advance() crosses their due time. */
+class FakeClock implements TurnSessionTimers {
+  private now = 0;
+  private nextId = 1;
+  private tasks = new Map<number, { at: number; fn: () => void }>();
+
+  setTimeout(fn: () => void, ms: number): { unref?(): void } {
+    const id = this.nextId++;
+    this.tasks.set(id, { at: this.now + ms, fn });
+    return { unref: () => {} };
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.tasks.delete(handle as number);
+  }
+
+  advance(ms: number): void {
+    this.now += ms;
+    for (;;) {
+      const due = [...this.tasks.entries()]
+        .filter(([, task]) => task.at <= this.now)
+        .sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+      if (due.length === 0) return;
+      const [id, task] = due[0];
+      this.tasks.delete(id);
+      task.fn();
+    }
+  }
+}
+
+interface Gate {
+  resolve(): void;
+  reject(err: Error): void;
+}
+
+function harness(overrides: Partial<TurnSessionOptions<string>> = {}) {
+  const clock = new FakeClock();
+  const gates: Gate[] = [];
+  const submits: string[] = [];
+  const session = new TurnSession<string>({
+    ownClientId: 1,
+    timers: clock,
+    submit: (text: string) => {
+      submits.push(text);
+      return new Promise<void>((resolve, reject) => {
+        gates.push({ resolve, reject });
+      });
+    },
+    ...overrides,
+  });
+  return { clock, gates, submits, session };
+}
+
+/** Let pending promise continuations (await submit / await done) run. */
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const terminal = (clientId = 1) => ({ type: "result", client_id: clientId });
+const chunk = (content: string, clientId = 1) => ({
+  type: "assistant_chunk",
+  content,
+  client_id: clientId,
+});
+
+describe("TurnSession concurrency protocol", () => {
+  test("(a) one active turn; queued messages are released in order", async () => {
+    const { gates, submits, session } = harness();
+
+    assert.equal(session.submit("a", "m1"), true);
+    assert.equal(session.activeKey, "a");
+    assert.equal(session.submit("a", "m2"), true);
+    assert.equal(session.submit("a", "m3"), true);
+    assert.equal(session.queueLength("a"), 2);
+    assert.deepEqual(submits, ["m1"]);
+
+    for (const expected of ["m1", "m2", "m3"]) {
+      session.handleStreamEvent(chunk(expected));
+      session.handleStreamEvent(terminal());
+      gates.shift()!.resolve();
+      await tick();
+      assert.equal(session.activeKey, expected === "m3" ? null : "a");
+    }
+    assert.deepEqual(submits, ["m1", "m2", "m3"]);
+    assert.equal(session.queueLength("a"), 0);
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("(b) per-key queue cap refuses over-cap messages", async () => {
+    const { gates, session } = harness({ maxQueueLength: 2 });
+
+    assert.equal(session.submit("a", "m1"), true);
+    assert.equal(session.submit("a", "m2"), true);
+    assert.equal(session.submit("a", "m3"), true);
+    assert.equal(session.submit("a", "m4"), false);
+    assert.equal(session.queueLength("a"), 2);
+
+    // Drain cleanly so no turn rejects in the background.
+    for (let i = 0; i < 3; i++) {
+      session.handleStreamEvent(terminal());
+      gates[i].resolve();
+      await tick();
+    }
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("(c) waiting-set retry fires after client_id_changed with backoff", async () => {
+    const parked: string[] = [];
+    const { clock, gates, submits, session } = harness({
+      retryBaseMs: 100,
+      retryMaxMs: 1_000,
+      onBusy: (key) => parked.push(key),
+    });
+
+    session.submit("a", "a1"); // owns the slot
+    session.submit("b", "b1"); // parked behind a
+    assert.deepEqual(parked, ["b"]);
+    assert.equal(session.activeKey, "a");
+
+    session.setClientId(2); // schedules a retry after retryDelayMs(1) = 100ms
+    clock.advance(50);
+    assert.deepEqual(parked, ["b"]);
+    clock.advance(50);
+    assert.deepEqual(parked, ["b", "b"]); // retry attempted; a still holds slot
+
+    // Release a under the new client id; b must then take the slot.
+    session.handleStreamEvent(terminal(2));
+    gates[0].resolve();
+    await tick();
+    assert.equal(session.activeKey, "b");
+    assert.deepEqual(submits, ["a1", "b1"]);
+
+    session.handleStreamEvent(terminal(2));
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("(d) a lost terminal event lets the watchdog release the slot", async () => {
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: 1_000,
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    // The submit RPC never responds and no terminal event arrives.
+    const turn = session.run("a", "m1");
+    await tick();
+    assert.equal(session.activeKey, "a");
+    assert.equal(session.hasWatchdog, true);
+
+    clock.advance(999);
+    assert.equal(session.isProcessing, true);
+    clock.advance(1);
+
+    await assert.rejects(turn, /timed out waiting for the daemon response/);
+    assert.equal(watchdogCalls, 1);
+    assert.equal(session.activeKey, null);
+    assert.equal(session.isProcessing, false);
+    assert.equal(session.hasWatchdog, false);
+  });
+
+  test("(e) a rejected submit RPC releases the slot via the backstop", async () => {
+    const { gates, session } = harness();
+
+    const first = session.run("a", "m1");
+    gates[0].reject(new Error("rpc unavailable"));
+    await assert.rejects(first, /rpc unavailable/);
+    assert.equal(session.activeKey, null);
+    assert.equal(session.isProcessing, false);
+    assert.equal(session.hasWatchdog, false);
+
+    // The next turn is not rejected as busy.
+    const second = session.run("a", "m2");
+    assert.equal(session.activeKey, "a");
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    assert.equal((await second).text, "");
+  });
+
+  test("(f) correlation ignores foreign-id and no-pending stream events", async () => {
+    const { gates, session } = harness();
+
+    const first = session.run("a", "m1");
+    session.handleStreamEvent(chunk("FOREIGN", 2)); // other client
+    session.handleStreamEvent({ type: "result", client_id: 2 });
+    session.handleStreamEvent(chunk("OWN"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    assert.equal((await first).text, "OWN");
+
+    // No pending turn: a late terminal event is a harmless no-op.
+    session.handleStreamEvent(terminal());
+    assert.equal(session.isProcessing, false);
+
+    // A second turn must not inherit the first turn's accumulator.
+    const second = session.run("b", "m2");
+    session.handleStreamEvent(chunk("SECOND"));
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    assert.equal((await second).text, "SECOND");
+  });
+
+  test("run() fails fast while another key holds the slot", async () => {
+    const { gates, session } = harness();
+    const first = session.run("a", "m1");
+    await assert.rejects(session.run("b", "m2"), TurnBusyError);
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await first;
+  });
+
+  test("RPC response backstop settles a turn whose terminal event was lost", async () => {
+    const { gates, session } = harness();
+    const turn = session.run("a", "m1");
+    // No terminal event; the RPC response is the authoritative backstop.
+    gates[0].resolve();
+    await assert.rejects(turn, (err: Error & { turnReason?: string }) => {
+      assert.equal(err.turnReason, "backstop");
+      assert.match(err.message, /timed out waiting for the daemon response/);
+      return true;
+    });
+    assert.equal(session.isProcessing, false);
+  });
+});
