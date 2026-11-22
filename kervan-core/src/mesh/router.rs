@@ -1505,10 +1505,7 @@ impl MeshStreamRouter {
             session_id: None,
             reason: reason.to_string(),
             originating_node_urn: self.identity.node_urn.clone(),
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            timestamp: crate::utils::time::now_secs(),
         };
         if let Ok(bytes) = serde_json::to_vec(&signal) {
             let _ = self

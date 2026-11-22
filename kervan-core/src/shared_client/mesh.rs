@@ -646,10 +646,7 @@ pub(super) async fn scm_mesh_set_tier(
 // ---- store-and-forward mailbox. Every leg degrades to an empty shape. ----
 
 fn scm_mailbox_now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    kervan_core::utils::time::now_secs()
 }
 
 async fn scm_mailbox_resolve(

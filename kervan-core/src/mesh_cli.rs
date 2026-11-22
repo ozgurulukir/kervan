@@ -201,10 +201,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
                         println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
                     } else {
                         println!("Discovered Kervan Peers on LAN ({}):", items.len());
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
+                        let now = kervan_core::utils::time::now_secs();
                         for p in &items {
                             let elapsed = now.saturating_sub(p.last_seen_at);
                             let status_str = if p.is_blocked {
@@ -267,10 +264,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
                     println!("No pending connection requests at Consent Gate.");
                 } else {
                     println!("Pending Consent Gate Requests ({}):", items.len());
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
+                    let now = kervan_core::utils::time::now_secs();
                     for item in &items {
                         let elapsed = now.saturating_sub(item.created_at);
                         println!("  - Alias:    {}", item.candidate_peer.alias);

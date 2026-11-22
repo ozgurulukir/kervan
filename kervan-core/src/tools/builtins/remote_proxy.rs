@@ -18,7 +18,6 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Wire request payload for a remote meta-tool call over Stream 0x05.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -228,10 +227,7 @@ impl Tool for RemoteToolProxy {
                 node_alias: self.remote_node_alias.clone(),
                 owner_pubkey_hex: self.owner_pubkey_hex.clone(),
             },
-            timestamp: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            timestamp: crate::utils::time::now_secs(),
         };
 
         // 4. Dispatch over mesh transport

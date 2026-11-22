@@ -1,5 +1,4 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -115,10 +114,7 @@ impl FleetEventBus {
             | CatalogEvent::EntryInvalidated { urn, .. } => Some(urn.clone()),
         };
         let seq = self.seq_counter.fetch_add(1, Ordering::SeqCst);
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let timestamp = crate::utils::time::now_secs();
 
         let envelope = CatalogEventEnvelope {
             seq,

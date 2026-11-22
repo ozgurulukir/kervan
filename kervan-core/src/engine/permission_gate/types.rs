@@ -146,10 +146,7 @@ impl PermissionRequest {
             tool: tool.to_string(),
             action: action.to_string(),
             target: target.to_string(),
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            timestamp: crate::utils::time::now_secs(),
         }
     }
 }
@@ -297,10 +294,7 @@ impl CacheEntry {
         target: &str,
         ttl_secs: Option<u64>,
     ) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::utils::time::now_secs();
         Self {
             grant,
             tool: tool.to_string(),
@@ -315,10 +309,7 @@ impl CacheEntry {
         match self.expires_at {
             None => false, // Permanent entries never expire
             Some(expiry) => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
+                let now = crate::utils::time::now_secs();
                 now >= expiry
             }
         }

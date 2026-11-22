@@ -15,7 +15,6 @@ use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, RemoteToolDispatc
 use crate::tools::trait_def::ExecutionLocality;
 use ed25519_dalek::VerifyingKey;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 /// Pure payload for the dispatcher-side `dispatch.remote` usage line (#161
@@ -144,10 +143,7 @@ pub async fn execute_remote_subagent(
             node_alias: peer.alias.clone(),
             owner_pubkey_hex: peer.node_id.clone(),
         },
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
+        timestamp: crate::utils::time::now_secs(),
     };
 
     // Dispatch over mesh with abort observation. The abort branch drops the
