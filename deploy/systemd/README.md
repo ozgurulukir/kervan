@@ -18,21 +18,22 @@ default.
 
 ## Crash and daemon-loss policy per surface
 
-| Gateway  | Unexpected throw / rejection                                                                                 | Daemon connection lost                                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| Telegram | log + exit(1) — the supervised unit restarts it                                                              | exit — same restart path (`gateways/telegram/src/gateway.ts`)                                                               |
-| Web      | log + stay up — documented decision; the browser surface degrades per connection                             | notify the browser and close the socket (`gateways/web/src/server.ts`)                                                      |
-| WhatsApp | log + stay up (`installGatewayErrorHandlers` in `ts-ipc/gateway`) — reconnect + watchdogs contain the damage | reconnect with exponential backoff (`gateways/whatsapp/src/gateway.ts`)                                                     |
-| Feishu   | log + stay up (own `uncaughtException`/`unhandledRejection` handlers)                                        | operator-facing log, kill lark-cli children, remove PID file, exit(1) — restart manually (`gateways/feishu/src/gateway.ts`) |
+| Gateway  | Unexpected throw / rejection                                                                                 | Daemon connection lost                                                                                                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Telegram | log + exit(1) — the supervised unit restarts it                                                              | exit — same restart path (`gateways/telegram/src/gateway.ts`)                                                                                                                           |
+| Web      | log + stay up — documented decision; the browser surface degrades per connection                             | notify the browser and close the socket (`gateways/web/src/server.ts`)                                                                                                                  |
+| WhatsApp | log + stay up (`installGatewayErrorHandlers` in `ts-ipc/gateway`) — reconnect + watchdogs contain the damage | reconnect with exponential backoff (`gateways/whatsapp/src/gateway.ts`)                                                                                                                 |
+| Feishu   | log + stay up (own `uncaughtException`/`unhandledRejection` handlers)                                        | reconnect with bounded exponential backoff (8 attempts, 30s cap); kill lark-cli children, remove PID file, exit(1) only when the budget is exhausted (`gateways/feishu/src/gateway.ts`) |
 
 The unsupervised surfaces stay up on an unexpected throw because nobody
 would restart them. On WhatsApp a wedged turn is bounded by the per-turn
-watchdogs and the reconnect loop. Feishu now has a per-turn watchdog that
-releases the slot after 10 minutes without a terminal event (#599), but it
-still has no reconnect loop, so its stay-up policy leans on per-throw
-containment plus that watchdog. Daemon loss is different: nothing
-reconnects the Feishu client, so the gateway exits instead of turning
-every message into a raw error.
+watchdogs and the reconnect loop. Feishu has a per-turn watchdog that
+releases the slot after 10 minutes without a terminal event (#599) and now
+reconnects on daemon loss with bounded exponential backoff (shared
+`retryDelayMs` schedule plus jitter, 8 attempts, 30s cap), re-attaching the
+control channel and `stream/event` subscription on each new client. Only
+when that budget is exhausted does the gateway log operator-facing, kill the
+lark-cli children, remove the PID file, and exit(1) for a human to restart.
 
 ## Install
 

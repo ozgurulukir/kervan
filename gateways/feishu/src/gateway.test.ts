@@ -1,12 +1,17 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  handleDaemonDisconnect,
   parseCardActionLine,
   parseIncomingEventLine,
   sendPlainReply,
   sendReply,
 } from "./gateway.js";
+import {
+  MAX_RECONNECT_ATTEMPTS,
+  handleDaemonDisconnect,
+  reconnectDelayMs,
+  reconnectToDaemon,
+} from "./reconnect.js";
 
 describe("feishu gateway chunk-send and consumer plumbing", () => {
   test("sendReply formats markdown and sends each chunk with markdown=true", async () => {
@@ -205,6 +210,101 @@ describe("handleDaemonDisconnect", () => {
     assert.equal(errors.length, 1);
     assert.match(errors[0], /Daemon connection lost/);
     assert.match(errors[0], /deploy\/systemd\/README\.md/);
+  });
+});
+
+describe("reconnectDelayMs", () => {
+  test("backoff schedule is bounded and increasing", () => {
+    // random=1 yields the deterministic base schedule (no jitter reduction).
+    const delays = Array.from({ length: MAX_RECONNECT_ATTEMPTS }, (_, i) =>
+      reconnectDelayMs(i + 1, { random: () => 1 }),
+    );
+    for (let i = 1; i < delays.length; i++) {
+      assert.ok(
+        delays[i] >= delays[i - 1],
+        `attempt ${i + 1} delay ${delays[i]} < previous ${delays[i - 1]}`,
+      );
+    }
+    assert.ok(delays[0] < delays[delays.length - 1], "delay should grow");
+    assert.ok(
+      delays.every((d) => d <= 30_000),
+      "delay must stay at or under the shared 30s cap",
+    );
+    // Equal jitter keeps the schedule inside [base/2, base].
+    assert.equal(reconnectDelayMs(1, { random: () => 0 }), 1_500);
+    assert.equal(reconnectDelayMs(1, { random: () => 1 }), 3_000);
+  });
+});
+
+describe("reconnectToDaemon", () => {
+  function fakeLog() {
+    const warns: string[] = [];
+    const errors: string[] = [];
+    const infos: string[] = [];
+    return {
+      warns,
+      errors,
+      infos,
+      warn: (m: string) => {
+        warns.push(m);
+      },
+      error: (m: string) => {
+        errors.push(m);
+      },
+      info: (m: string) => {
+        infos.push(m);
+      },
+    };
+  }
+
+  test("reconnect succeeds after N failures then stops retrying", async () => {
+    const log = fakeLog();
+    const sleeps: number[] = [];
+    let attempts = 0;
+    let cleaned = 0;
+    const ok = await reconnectToDaemon({
+      log,
+      maxAttempts: 5,
+      random: () => 1,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      connect: async () => {
+        attempts++;
+        if (attempts < 3) throw new Error("daemon down");
+      },
+      cleanup: () => {
+        cleaned++;
+      },
+    });
+    assert.equal(ok, true);
+    assert.equal(attempts, 3);
+    assert.equal(sleeps.length, 3);
+    assert.equal(cleaned, 0);
+    assert.match(log.infos.join("\n"), /Reconnected to daemon on attempt 3/);
+  });
+
+  test("budget exhaustion still triggers teardown/exit callback", async () => {
+    const log = fakeLog();
+    let attempts = 0;
+    let cleaned = 0;
+    const ok = await reconnectToDaemon({
+      log,
+      maxAttempts: 3,
+      random: () => 1,
+      sleep: async () => {},
+      connect: async () => {
+        attempts++;
+        throw new Error("still down");
+      },
+      cleanup: () => {
+        cleaned++;
+      },
+    });
+    assert.equal(ok, false);
+    assert.equal(attempts, 3);
+    assert.equal(cleaned, 1);
+    assert.match(log.errors.join("\n"), /reconnect failed after 3 attempt/);
   });
 });
 
