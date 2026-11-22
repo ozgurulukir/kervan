@@ -8,7 +8,7 @@ use crate::engine::evolution::EvolutionEngine;
 use crate::engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use crate::engine::telemetry::collector::TelemetryCollector;
 use crate::engine::user_profile::{SessionStats, UserProfileManager};
-use crate::models::message::{ContentBlock, MessageContent};
+use crate::models::message::{ContentBlock, Message, MessageContent};
 
 /// Dependencies required when cleaning up the last client of a shared session.
 pub struct SessionCloseDeps<'a> {
@@ -16,6 +16,64 @@ pub struct SessionCloseDeps<'a> {
     pub evolution_engine: &'a Arc<EvolutionEngine>,
     pub user_profile: &'a Arc<UserProfileManager>,
     pub telemetry: Option<&'a Arc<TelemetryCollector>>,
+}
+
+/// Build the heuristic session summary used when no LLM-generated session
+/// memory is available. Pure — no I/O — so it can be tested directly (#605).
+pub fn build_heuristic_session_summary(
+    messages: &[Message],
+    duration_secs: u64,
+    estimated_cost: f64,
+) -> String {
+    let mut summary_parts = vec!["# Session Summary".to_string()];
+    let mut task_descriptions = Vec::new();
+    for msg in messages {
+        if let MessageContent::User { message, .. } = &msg.content {
+            if let serde_json::Value::String(s) = &message.content {
+                let first_line = s.lines().next().unwrap_or("");
+                if !first_line.is_empty() && first_line.len() < 200 {
+                    task_descriptions.push(first_line.to_string());
+                }
+            }
+        }
+    }
+
+    if !task_descriptions.is_empty() {
+        summary_parts.push("## Tasks Discussed".to_string());
+        for (i, task) in task_descriptions.iter().take(20).enumerate() {
+            summary_parts.push(format!("{}. {}", i + 1, task));
+        }
+    }
+
+    summary_parts.push(format!(
+        "\n## Stats\n- Messages: {}\n- Duration: {}s\n- Cost: ${:.4}",
+        messages.len(),
+        duration_secs,
+        estimated_cost
+    ));
+    summary_parts.join("\n")
+}
+
+/// Count non-meta user turns and tool uses. Returns `(turns, per-tool counts,
+/// total tool uses)`. Pure — no I/O — so it can be tested directly (#605).
+pub fn count_session_activity(messages: &[Message]) -> (u64, BTreeMap<String, u32>, u32) {
+    let mut turns = 0u64;
+    let mut tool_counts: BTreeMap<String, u32> = BTreeMap::new();
+    for msg in messages {
+        match &msg.content {
+            MessageContent::User { is_meta, .. } if !*is_meta => turns += 1,
+            MessageContent::Assistant { message, .. } => {
+                for block in &message.content {
+                    if let ContentBlock::ToolUse { name, .. } = block {
+                        *tool_counts.entry(name.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let tools_total: u32 = tool_counts.values().sum();
+    (turns, tool_counts, tools_total)
 }
 
 /// Handle client disconnect for the last client of a shared session:
@@ -71,34 +129,11 @@ pub async fn lc_session_close(
                             messages_clone.len()
                         );
 
-                        let mut summary_parts = vec!["# Session Summary".to_string()];
-                        let mut task_descriptions = Vec::new();
-                        for msg in &messages_clone {
-                            if let MessageContent::User { message, .. } = &msg.content {
-                                if let serde_json::Value::String(s) = &message.content {
-                                    let first_line = s.lines().next().unwrap_or("");
-                                    if !first_line.is_empty() && first_line.len() < 200 {
-                                        task_descriptions.push(first_line.to_string());
-                                    }
-                                }
-                            }
-                        }
-
-                        if !task_descriptions.is_empty() {
-                            summary_parts.push("## Tasks Discussed".to_string());
-                            for (i, task) in task_descriptions.iter().take(20).enumerate() {
-                                summary_parts.push(format!("{}. {}", i + 1, task));
-                            }
-                        }
-
-                        summary_parts.push(format!(
-                            "\n## Stats\n- Messages: {}\n- Duration: {}s\n- Cost: ${:.4}",
-                            messages_clone.len(),
+                        let summary = build_heuristic_session_summary(
+                            &messages_clone,
                             duration_secs,
-                            estimated_cost
-                        ));
-
-                        let summary = summary_parts.join("\n");
+                            estimated_cost,
+                        );
                         sm.update(summary).await;
                         eprintln!("Session memory saved on close ({} chars)", sm.get().len());
                     }
@@ -118,22 +153,7 @@ pub async fn lc_session_close(
                 .await;
 
             {
-                let mut turns = 0u64;
-                let mut tool_counts: BTreeMap<String, u32> = BTreeMap::new();
-                for msg in &messages_clone {
-                    match &msg.content {
-                        MessageContent::User { is_meta, .. } if !*is_meta => turns += 1,
-                        MessageContent::Assistant { message, .. } => {
-                            for block in &message.content {
-                                if let ContentBlock::ToolUse { name, .. } = block {
-                                    *tool_counts.entry(name.clone()).or_insert(0) += 1;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let tools_total: u32 = tool_counts.values().sum();
+                let (turns, tool_counts, tools_total) = count_session_activity(&messages_clone);
                 deps.user_profile.merge_session_stats(&SessionStats {
                     turns,
                     cost_usd: estimated_cost,
