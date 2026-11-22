@@ -10,6 +10,7 @@ pub mod engine;
 pub mod fs_atomic;
 pub mod infra;
 pub mod ipc;
+pub mod logging;
 pub mod mcp;
 pub mod mesh;
 pub mod models;

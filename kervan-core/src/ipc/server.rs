@@ -11,6 +11,8 @@ use crate::platform::ipc::{
     self, BufReaderTransport, BufWriterTransport, TransportListener, TransportStream,
 };
 
+use tracing::warn;
+
 /// IPC error types
 #[derive(Debug, thiserror::Error)]
 pub enum IpcError {
@@ -33,7 +35,7 @@ pub struct IpcServer {
     listener: TransportListener,
     socket_path: PathBuf,
     /// Counts refused connections so a refusal flood cannot turn into one
-    /// blocking `eprintln!` per `accept()` iteration (there is no rate limit
+    /// blocking log write per `accept()` iteration (there is no rate limit
     /// above this code).
     refused_connections: AtomicU64,
 }
@@ -139,7 +141,7 @@ impl IpcServer {
             if let Some(reason) = refusal {
                 let seen = self.refused_connections.fetch_add(1, Ordering::Relaxed) + 1;
                 if should_log_refusal(seen) {
-                    eprintln!("Refusing IPC connection from {reason}; {seen} refused so far");
+                    warn!("Refusing IPC connection from {reason}; {seen} refused so far");
                 }
                 // Dropping the stream closes it before any handshake.
                 drop(stream);
@@ -188,7 +190,7 @@ impl IpcServer {
                 self.socket_path.display()
             ))),
             PeerCredProbe::Inconclusive(error) => {
-                eprintln!(
+                warn!(
                     "warning: could not self-test IPC peer credentials for {} ({error}); serving anyway",
                     self.socket_path.display()
                 );

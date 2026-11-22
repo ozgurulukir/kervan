@@ -84,8 +84,8 @@
     "reason": "home resolvers and their lifecycle tests grew (#588)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3263,
-    "reason": "Document the global-only vs hierarchical config loader contract (#610)"
+    "max": 3264,
+    "reason": "leveled tracing macros replace startup warnings (#604)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
@@ -180,8 +180,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 712,
-    "reason": "cron persist runs in spawn_blocking with join-error plumbing; async cwd canonicalize+metadata (#596)"
+    "max": 713,
+    "reason": "leveled tracing macros replace scheduler diagnostics (#604)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
     "max": 786,
@@ -256,8 +256,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1959,
-    "reason": "combined per-session store wiring (#588) and concurrency-safe writes (#581)"
+    "max": 1960,
+    "reason": "leveled tracing macros replace persistence diagnostics (#604)"
   },
   "kervan-core/src/engine/model_router/budget.rs": {
     "max": 395,
@@ -292,8 +292,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2437,
-    "reason": "cross-session DB open + per-turn indexing run in awaited spawn_blocking off the runtime (#596)"
+    "max": 2438,
+    "reason": "leveled tracing macros replace query-loop diagnostics (#604)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 429,
@@ -464,12 +464,12 @@
     "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
   },
   "kervan-core/src/ipc/server.rs": {
-    "max": 498,
-    "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
+    "max": 500,
+    "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1886,
-    "reason": "pass injected cross-session DB path through session-close deps (#605)"
+    "max": 1891,
+    "reason": "one-time logging subscriber init at the process entry point plus session-close deps pass-through (#604, #605)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -536,8 +536,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 2500,
-    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
+    "max": 2501,
+    "reason": "leveled tracing macros replace mesh-router diagnostics (#604)"
   },
   "kervan-core/src/mesh/search.rs": {
     "max": 310,
@@ -548,8 +548,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1239,
-    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
+    "max": 1242,
+    "reason": "leveled tracing macros and mesh handshake spans (#604)"
   },
   "kervan-core/src/mesh/worker.rs": {
     "max": 700,

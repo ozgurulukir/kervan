@@ -18,6 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use tracing::{error, warn};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -215,7 +216,7 @@ pub fn default_sessions_dir() -> PathBuf {
 pub fn default_home_workspace_dir_in(kervan_dir: &Path) -> PathBuf {
     let workspace = kervan_dir.join("workspace");
     if let Err(e) = fs::create_dir_all(&workspace) {
-        eprintln!(
+        warn!(
             "[session-persistence] WARNING: failed to create home workspace dir {}: {}",
             workspace.display(),
             e
@@ -328,7 +329,7 @@ fn load_registry_unlocked(sessions_dir: &Path) -> SessionRegistryIndex {
     let path = match registry_file_path(sessions_dir) {
         Ok(path) => path,
         Err(error) => {
-            eprintln!(
+            warn!(
                 "[session-persist] WARNING: rejected registry storage path: {}",
                 error
             );
@@ -338,7 +339,7 @@ fn load_registry_unlocked(sessions_dir: &Path) -> SessionRegistryIndex {
     match fs::read_to_string(&path) {
         Ok(content) => {
             if let Err(error) = secure_file(&path) {
-                eprintln!(
+                warn!(
                     "[session-persist] WARNING: failed to secure {}: {}",
                     path.display(),
                     error
@@ -357,7 +358,7 @@ fn load_registry_unlocked(sessions_dir: &Path) -> SessionRegistryIndex {
                     let backup = sessions_dir.join(format!("registry.json.corrupt.{}", suffix));
                     let preserved = match fs::rename(&path, &backup) {
                         Ok(()) => {
-                            eprintln!(
+                            warn!(
                                 concat!(
                                     "[session-persist] WARNING: registry.json corrupted: {}. ",
                                     "Moved it to {} and rebuilding from session snapshots."
@@ -368,7 +369,7 @@ fn load_registry_unlocked(sessions_dir: &Path) -> SessionRegistryIndex {
                             true
                         }
                         Err(rename_error) => {
-                            eprintln!(
+                            warn!(
                                 concat!(
                                 "[session-persist] WARNING: registry.json corrupted: {}. ",
                                 "Could not preserve it ({}); rebuilding from session snapshots."
@@ -381,7 +382,7 @@ fn load_registry_unlocked(sessions_dir: &Path) -> SessionRegistryIndex {
                     let rebuilt = rebuild_registry(sessions_dir);
                     if preserved {
                         if let Err(error) = save_registry_unlocked(sessions_dir, &rebuilt) {
-                            eprintln!(
+                            warn!(
                                 "[session-persist] WARNING: failed to save rebuilt registry: {}",
                                 error
                             );
@@ -393,7 +394,7 @@ fn load_registry_unlocked(sessions_dir: &Path) -> SessionRegistryIndex {
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => SessionRegistryIndex::default(),
         Err(error) => {
-            eprintln!(
+            warn!(
                 "[session-persist] WARNING: failed to read {}: {}",
                 path.display(),
                 error
@@ -581,14 +582,14 @@ pub fn persist_session_state(sessions_dir: &Path, state: &PersistedSession) -> i
 /// Logs a warning and returns `None` if the file is corrupted.
 pub fn load_session_state(sessions_dir: &Path, session_id: &str) -> Option<PersistedSession> {
     if !is_valid_session_id(session_id) {
-        eprintln!("[session-persist] WARNING: rejected invalid session ID during load");
+        warn!("[session-persist] WARNING: rejected invalid session ID during load");
         return None;
     }
     let path = session_file_path(sessions_dir, session_id).ok()?;
     match fs::read_to_string(&path) {
         Ok(content) => {
             if let Err(error) = secure_file(&path) {
-                eprintln!(
+                warn!(
                     "[session-persist] WARNING: failed to secure {}: {}",
                     path.display(),
                     error
@@ -597,14 +598,14 @@ pub fn load_session_state(sessions_dir: &Path, session_id: &str) -> Option<Persi
             match serde_json::from_str::<PersistedSession>(&content) {
                 Ok(state) if state.session_id == session_id => Some(state),
                 Ok(_) => {
-                    eprintln!(
+                    warn!(
                         "[session-persist] WARNING: session {} snapshot ID does not match its filename",
                         session_id
                     );
                     None
                 }
                 Err(e) => {
-                    eprintln!(
+                    warn!(
                         "[session-persist] WARNING: session {} state corrupted: {}. Skipping.",
                         session_id, e
                     );
@@ -614,7 +615,7 @@ pub fn load_session_state(sessions_dir: &Path, session_id: &str) -> Option<Persi
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
-            eprintln!(
+            warn!(
                 "[session-persist] WARNING: failed to read session {} at {}: {}",
                 session_id,
                 path.display(),
@@ -742,14 +743,14 @@ fn resolve_last_active(entry: &RegistryEntry, sessions_dir: &Path) -> Option<Dat
     if let Some(dt) = parse_timestamp(&entry.last_active) {
         return Some(dt);
     }
-    eprintln!(
+    warn!(
         "[session-persist] WARNING: unparseable last_active '{}' for session {}; trying created_at",
         entry.last_active, entry.session_id
     );
     if let Some(dt) = parse_timestamp(&entry.created_at) {
         return Some(dt);
     }
-    eprintln!(
+    warn!(
         "[session-persist] WARNING: unparseable created_at '{}' for session {}; trying file mtime",
         entry.created_at, entry.session_id
     );
@@ -801,7 +802,7 @@ fn archive_orphan_transcripts(
                 archived.push(session_id.to_string());
                 moved_artifacts.append(&mut moved);
             }
-            Err(error) => eprintln!(
+            Err(error) => warn!(
                 "[session-persist] WARNING: failed to archive orphan session {session_id}: {error}"
             ),
         }
@@ -823,7 +824,7 @@ fn open_cross_session_db(
     match crate::engine::cross_session_db::CrossSessionDb::with_path(&db_path) {
         Ok(db) => Some(db),
         Err(e) => {
-            eprintln!("[session-persist] WARNING: could not open cross-session index: {e}");
+            warn!("[session-persist] WARNING: could not open cross-session index: {e}");
             None
         }
     }
@@ -839,9 +840,7 @@ fn prune_cross_session_index(sessions_dir: &Path, session_ids: &[String]) {
     };
     for id in session_ids {
         if let Err(e) = db.delete_session(id) {
-            eprintln!(
-                "[session-persist] WARNING: could not prune cross-session records for {id}: {e}"
-            );
+            warn!("[session-persist] WARNING: could not prune cross-session records for {id}: {e}");
         }
     }
 }
@@ -869,7 +868,7 @@ fn archive_stale_sessions_unlocked(
 
     for entry in &index.sessions {
         if !is_valid_session_id(&entry.session_id) {
-            eprintln!("[session-persist] WARNING: skipped invalid session ID during archive");
+            warn!("[session-persist] WARNING: skipped invalid session ID during archive");
             continue;
         }
         // last_active → created_at → file mtime; a bad row must not be exempt (#562).
@@ -882,7 +881,7 @@ fn archive_stale_sessions_unlocked(
             let src = match session_file_path(sessions_dir, &entry.session_id) {
                 Ok(path) => path,
                 Err(error) => {
-                    eprintln!(
+                    warn!(
                         "[session-persist] WARNING: rejected session {} during archive: {}",
                         entry.session_id, error
                     );
@@ -898,7 +897,7 @@ fn archive_stale_sessions_unlocked(
                         moved_artifacts.append(&mut moved);
                         archived.push(entry.session_id.clone());
                     }
-                    Err(error) => eprintln!(
+                    Err(error) => warn!(
                         "[session-persist] WARNING: failed to archive session {}: {}",
                         entry.session_id, error
                     ),
@@ -993,7 +992,7 @@ fn archive_session_artifacts(
 fn rollback_moved_artifacts(moved: &mut Vec<(PathBuf, PathBuf)>) {
     while let Some((source, destination)) = moved.pop() {
         if let Err(error) = fs::rename(&destination, &source) {
-            eprintln!(
+            error!(
                 "[session-persist] ERROR: failed to roll back archive move {} -> {}: {}",
                 destination.display(),
                 source.display(),
@@ -1071,7 +1070,7 @@ pub fn delete_session(sessions_dir: &Path, session_id: &str) -> io::Result<()> {
     let mut deletion_error = None;
     if let Err(e) = fs::remove_file(&path) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!(
+            warn!(
                 "[session-persist] WARNING: could not delete {}: {}",
                 path.display(),
                 e
@@ -1084,7 +1083,7 @@ pub fn delete_session(sessions_dir: &Path, session_id: &str) -> io::Result<()> {
         let related = session_artifact_path(sessions_dir, session_id, suffix)?;
         if let Err(e) = fs::remove_file(&related) {
             if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
+                warn!(
                     "[session-persist] WARNING: could not delete {}: {}",
                     related.display(),
                     e
@@ -1103,7 +1102,7 @@ pub fn delete_session(sessions_dir: &Path, session_id: &str) -> io::Result<()> {
             fs::remove_file(&tool_results)
         };
         if let Err(e) = result {
-            eprintln!(
+            warn!(
                 "[session-persist] WARNING: could not delete {}: {}",
                 tool_results.display(),
                 e

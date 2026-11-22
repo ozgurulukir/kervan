@@ -1137,6 +1137,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         startup::CliAction::Run(opts) => opts,
     };
 
+    // Install the process-wide subscriber only for daemon/engine runs. Pure
+    // output paths (--help, --version and the mesh/trust/skills subcommands)
+    // return above, so their stdout/stderr contract is untouched.
+    kervan_core::logging::init();
+
     // Workspace trust gate (Phase 1: shadow mode) — runs BEFORE the socket
     // binds so a refused workspace never announces availability, and before
     // any session, prompt load or scheduler exists. Shadow mode
