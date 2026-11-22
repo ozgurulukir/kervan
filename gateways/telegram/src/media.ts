@@ -71,6 +71,20 @@ export function markdownToTelegramHtml(text: string): string {
   return html;
 }
 
+/**
+ * Last-resort plain-text rendering for an HTML message Telegram refused to
+ * parse (e.g. a split landed inside a tag). Strips only the tags the formatter
+ * emits and reverses its entities so the operator still sees the content.
+ */
+export function telegramHtmlToPlain(html: string): string {
+  return html
+    .replace(/<\/?(?:b|i|code|pre|a)\b[^>]*>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+}
+
 // ═══════════════════════════════════════════════════════════════
 // Base64 image extraction
 // ═══════════════════════════════════════════════════════════════

@@ -7,21 +7,13 @@
     "max": 1025,
     "reason": "reset per-turn error state and abort abandoned turns on watchdog timeout (#599)"
   },
-  "gateways/telegram/src/commands.ts": {
-    "max": 482,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
   "gateways/telegram/src/escalations.ts": {
     "max": 320,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1291,
-    "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
-  },
-  "gateways/telegram/src/handlers.ts": {
-    "max": 767,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1298,
+    "reason": "route command replies through the HTML formatter with a plain-text fallback (#598)"
   },
   "gateways/web/public/app.js": {
     "max": 4299,
@@ -780,8 +772,8 @@
     "reason": "combined turn-loop redaction (#582) and CLI contract fixes (#579)"
   },
   "ts-ipc/daemon.ts": {
-    "max": 359,
-    "reason": "re-export daemonMeta validation helpers (#463)"
+    "max": 389,
+    "reason": "add initParamsOverride hook and expose effective init params/result for gateway surfaces (#598)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
     "max": 2335,

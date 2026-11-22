@@ -27,6 +27,7 @@ import {
   isRegisteredCommand,
   formatError,
   COMMAND_REGISTRY,
+  toTelegramMenuCommands,
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
@@ -58,7 +59,11 @@ import {
   workspaceUntrustedMessage,
 } from "kervan-ipc/trust";
 import { ChatQueue } from "./chatQueue.js";
-import { markdownToTelegramHtml, extractBase64Images } from "./media.js";
+import {
+  markdownToTelegramHtml,
+  extractBase64Images,
+  telegramHtmlToPlain,
+} from "./media.js";
 import { createCommandHandlers } from "./handlers.js";
 import { pathToFileURL } from "url";
 
@@ -291,10 +296,7 @@ async function main() {
 
     try {
       await bot.api.setMyCommands({
-        commands: Object.entries(COMMAND_REGISTRY).map(([name, def]) => ({
-          command: name.slice(1),
-          description: def.description,
-        })),
+        commands: toTelegramMenuCommands(COMMAND_REGISTRY),
       });
     } catch (err: any) {
       logger.warn(`Failed to update command menu: ${err.message}`);
@@ -1167,9 +1169,14 @@ async function main() {
         try {
           const result = await handler(parsed.args, chatId);
           if (result) {
-            const chunks = splitMessage(result, MAX_TG_MSG);
-            for (const chunk of chunks) {
-              await sendMessage(chatId, chunk);
+            // Bridge output is Telegram HTML; fall back to plain text if a
+            // split lands inside a tag or daemon text cannot be parsed.
+            for (const chunk of splitMessage(result, MAX_TG_MSG)) {
+              try {
+                await sendMessage(chatId, chunk, { parse_mode: "HTML" });
+              } catch {
+                await sendMessage(chatId, telegramHtmlToPlain(chunk));
+              }
             }
           }
         } catch (err) {

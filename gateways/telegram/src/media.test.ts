@@ -4,7 +4,11 @@
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { isSafeTelegramLinkTarget, markdownToTelegramHtml } from "./media.js";
+import {
+  isSafeTelegramLinkTarget,
+  markdownToTelegramHtml,
+  telegramHtmlToPlain,
+} from "./media.js";
 
 describe("markdownToTelegramHtml link safety (#471)", () => {
   test("escapes the double quote via the shared helper", () => {
@@ -51,5 +55,18 @@ describe("markdownToTelegramHtml link safety (#471)", () => {
     assert.equal(isSafeTelegramLinkTarget("https://x\nSet-Cookie: a=b"), false);
     assert.equal(isSafeTelegramLinkTarget("not a url"), false);
     assert.equal(isSafeTelegramLinkTarget(""), false);
+  });
+});
+
+describe("telegramHtmlToPlain fallback", () => {
+  test("strips formatter tags and reverses entities", () => {
+    const html =
+      '<b>Registered Tools</b>\n<code>a &lt; b</code>\n<pre><code class="language-diff">-old\n+new</code></pre>';
+    const plain = telegramHtmlToPlain(html);
+    assert.match(plain, /Registered Tools/);
+    assert.match(plain, /a < b/);
+    assert.match(plain, /-old\n\+new/);
+    assert.equal(/<\/?(?:b|i|code|pre|a)\b/.test(plain), false);
+    assert.equal(plain.includes("class="), false);
   });
 });

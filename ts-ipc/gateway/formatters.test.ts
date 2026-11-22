@@ -4,6 +4,7 @@ import {
   plainFormatter,
   markdownFormatter,
   whatsappFormatter,
+  telegramHtmlFormatter,
   escapeHtml,
 } from "./formatters/index.js";
 
@@ -76,6 +77,57 @@ describe("Gateway Formatters", () => {
       whatsappFormatter.link("Link", "https://example.com"),
       "Link (https://example.com)",
     );
+  });
+
+  describe("telegramHtmlFormatter", () => {
+    it("wraps fragments in Telegram HTML tags", () => {
+      assert.equal(telegramHtmlFormatter.bold("hello"), "<b>hello</b>");
+      assert.equal(telegramHtmlFormatter.italic("world"), "<i>world</i>");
+      assert.equal(telegramHtmlFormatter.code("foo()"), "<code>foo()</code>");
+      assert.equal(telegramHtmlFormatter.header("Title"), "<b>Title</b>");
+      assert.equal(telegramHtmlFormatter.bullet("Item"), "• Item");
+    });
+
+    it("escapes dynamic content before adding tags", () => {
+      assert.equal(
+        telegramHtmlFormatter.bold("<script>"),
+        "<b>&lt;script&gt;</b>",
+      );
+      assert.equal(
+        telegramHtmlFormatter.code("a & b"),
+        "<code>a &amp; b</code>",
+      );
+      assert.equal(
+        telegramHtmlFormatter.bullet("<img src=x>"),
+        "• &lt;img src=x&gt;",
+      );
+      assert.equal(telegramHtmlFormatter.escape(`"`), "&quot;");
+    });
+
+    it("renders code blocks with a language class and escaped body", () => {
+      assert.equal(
+        telegramHtmlFormatter.codeBlock("if (a < b) {}", "rust"),
+        '<pre><code class="language-rust">if (a &lt; b) {}</code></pre>',
+      );
+      assert.equal(
+        telegramHtmlFormatter.codeBlock("<b>"),
+        "<pre><code>&lt;b&gt;</code></pre>",
+      );
+    });
+
+    it("renders links with an escaped href", () => {
+      assert.equal(
+        telegramHtmlFormatter.link("Kervan", 'https://x.test/?a="b"'),
+        '<a href="https://x.test/?a=&quot;b&quot;">Kervan</a>',
+      );
+    });
+
+    it("truncates long output without escaping the generated suffix", () => {
+      const out = telegramHtmlFormatter.truncate("a".repeat(100), 40);
+      assert.ok(out.length <= 40);
+      assert.match(out, /\[truncated\]/);
+      assert.ok(out.includes("…"));
+    });
   });
 
   it("truncate limits output when string exceeds maximum", () => {

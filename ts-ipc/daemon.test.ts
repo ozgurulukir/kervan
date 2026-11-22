@@ -59,6 +59,62 @@ unixSocketTest(
 );
 
 unixSocketTest(
+  "DaemonConnector applies initParamsOverride and exposes the effective params",
+  async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-test-"));
+    const socketPath = path.join(tempDir, "daemon.sock");
+    let initializeParams: Record<string, unknown> | undefined;
+    const server = net.createServer((socket) => {
+      let buffer = "";
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const newline = buffer.indexOf("\n");
+        if (newline === -1) return;
+        const request = JSON.parse(buffer.slice(0, newline));
+        initializeParams = request.params;
+        socket.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: { session_id: "overridden", client_id: 7, resumed: true },
+          }) + "\n",
+        );
+      });
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      const connector = new DaemonConnector({
+        sessionTag: "telegram",
+        initParamsOverride: (params) => ({
+          ...params,
+          cwd: "/overridden/cwd",
+          shared_session_id: "overridden",
+        }),
+      });
+      const info: DaemonInfo = {
+        pid: process.pid,
+        cwd: process.cwd(),
+        session_id: "telegram",
+        socket: socketPath,
+        started_at: new Date().toISOString(),
+      };
+      const client = await connector.connect(info, "telegram");
+
+      assert.equal(initializeParams?.cwd, "/overridden/cwd");
+      assert.equal(initializeParams?.shared_session_id, "overridden");
+      assert.deepEqual(connector.lastInitParams, initializeParams);
+      assert.equal(connector.lastInitResult.resumed, true);
+      assert.equal(connector.lastClientId, 7);
+      await client.disconnect();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);
+
+unixSocketTest(
   "DaemonConnector defaults to home session tag when omitted",
   async () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-test-"));
