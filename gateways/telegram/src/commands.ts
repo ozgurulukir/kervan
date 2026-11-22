@@ -7,60 +7,26 @@
 import {
   formatSearchResults as formatSearchResultsShared,
   type SearchResult,
+  type ToolInfo,
+  type SkillInfo,
+  type PluginInfo,
+  type CompactResult,
+  type GitStatusResult,
+  type GitCommitResult,
+  type GitDiffResult,
 } from "kervan-ipc";
 
-// ═══════════════════════════════════════════════════════════════
-// RPC Response Type Interfaces
-// ═══════════════════════════════════════════════════════════════
-
-export interface ToolInfo {
-  name: string;
-  description: string;
-  type: string; // 'builtin' | 'mcp' | 'plugin'
-}
-
-export interface SkillInfo {
-  name: string;
-  path: string;
-  source: string; // 'project' | 'global'
-  description?: string;
-  origin?: string;
-}
-
-export interface PluginInfo {
-  name: string;
-  version?: string;
-  description?: string;
-  path: string;
-  source: string;
-  has_tools: boolean;
-  has_skills: boolean;
-  has_mcp: boolean;
-}
-
-export interface CompactResult {
-  tokens_saved: number;
-  summary_tokens: number;
-  tokens_before: number;
-  tokens_after: number;
-}
-
-export interface GitStatusResult {
-  branch: string | null;
-  has_changes: boolean;
-  staged_files: string[];
-  modified_files: string[];
-  untracked_files: string[];
-}
-
-export interface GitCommitResult {
-  hash: string;
-  message: string;
-}
-
-export interface GitDiffResult {
-  diff: string;
-}
+// Canonical RPC payload types are owned by kervan-ipc (issue #606); re-export
+// them so existing consumers of this module keep working without drift.
+export type {
+  ToolInfo,
+  SkillInfo,
+  PluginInfo,
+  CompactResult,
+  GitStatusResult,
+  GitCommitResult,
+  GitDiffResult,
+};
 
 export interface InitializeResult {
   capabilities: { tools: boolean; streaming: boolean; permissions: boolean };

@@ -3,65 +3,26 @@
  * (Telegram, WhatsApp, Feishu, Web, CLI).
  */
 
-export interface ToolInfo {
-  name: string;
-  description: string;
-  type: string; // 'builtin' | 'mcp' | 'plugin'
-}
+// Canonical RPC payload shapes live in protocol/payloads.ts. Re-export them
+// here so gateway consumers use the wire-true definitions (issue #606). The
+// former hand-copies drifted; e.g. one declared GitStatusResult.branch as
+// `string` while the daemon serializes `Option<String>` (null when detached).
+export type {
+  ToolInfo,
+  SkillInfo,
+  PluginInfo,
+  CompactResult,
+  GitStatusResult,
+  GitCommitResult,
+  GitDiffResult,
+  ExportResult,
+} from "../protocol/payloads.js";
 
-export interface SkillInfo {
-  name: string;
-  path: string;
-  source: string; // 'project' | 'global'
-  description?: string;
-  origin?: string;
-}
-
-export interface PluginInfo {
-  name: string;
-  version?: string;
-  description?: string;
-  path: string;
-  source: string;
-  has_tools: boolean;
-  has_skills: boolean;
-  has_mcp: boolean;
-}
-
-export interface CompactResult {
-  tokens_saved: number;
-  summary_tokens: number;
-  tokens_before: number;
-  tokens_after: number;
-}
-
-export interface GitStatusResult {
-  branch: string | null;
-  has_changes: boolean;
-  staged_files: string[];
-  modified_files: string[];
-  untracked_files: string[];
-}
-
-export interface GitCommitResult {
-  hash: string;
-  message: string;
-}
-
-export interface GitDiffResult {
-  diff: string;
-}
-
+// Gateway-local view type (no canonical RPC payload equivalent).
 export interface HistoryEntry {
   role: string;
   text: string;
   timestamp?: string;
-}
-
-export interface ExportResult {
-  file_path: string;
-  message_count: number;
-  size_bytes: number;
 }
 
 // Task/spec/cron/wake/memory wire shapes are owned by
