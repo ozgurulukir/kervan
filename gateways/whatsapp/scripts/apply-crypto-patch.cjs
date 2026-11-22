@@ -1,3 +1,18 @@
+/**
+ * WhatsApp crypto patch lockstep (issue #609 item 3).
+ *
+ * Three versions must move together; any bump can silently break the
+ * handshake until the patches are regenerated:
+ *   - @whiskeysockets/baileys 7.0.0-rc14  (gateways/whatsapp/package.json)
+ *   - libsignal 6.0.0                     (root package.json `overrides`)
+ *   - the two patches in gateways/whatsapp/patches/ (baileys + libsignal),
+ *     applied by patch-package through this postinstall script.
+ *
+ * Track the upstream baileys 7.0.0 stable release: when it lands, bump the
+ * dependency, regenerate both patches, re-run the `cryptoPatchIntegration`
+ * suite, and only then remove the override. `allowScripts.kervan-whatsapp`
+ * in the root package.json is what permits this postinstall under npm 11.
+ */
 const { createCipheriv, createDecipheriv } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
