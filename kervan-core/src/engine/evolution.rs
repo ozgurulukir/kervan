@@ -378,7 +378,8 @@ impl EvolutionEngine {
     }
 
     /// Constructor writing under an explicit base directory. Hermetic tests
-    /// use this so they never touch the real `~/.kervan` (#605).
+    /// use this so they never touch the real `~/.kervan` (#605). `base_dir`
+    /// plays `new()`'s `<home>/evolution` root, with `skills/` nested inside it.
     pub fn with_base_dir(base_dir: std::path::PathBuf) -> Self {
         let skills_dir = base_dir.join("skills");
         Self {
