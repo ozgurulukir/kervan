@@ -100,10 +100,10 @@ fn tail_chars_keeps_the_suffix_and_marks_omission() {
 
 #[test]
 fn tail_chars_cuts_on_utf8_boundary() {
-    // "é" is two bytes; a cut in the middle must not panic or split it.
+    // "é" is two bytes; a byte-counted cut would land inside é3, so the
+    // implementation must advance to the next boundary and keep only é4.
     let out = tail_chars("aéééé", 3);
-    assert!(out.ends_with('é'));
-    assert!(out.is_char_boundary(out.len()));
+    assert_eq!(out, "[...earlier conversation omitted...]\né");
 }
 
 #[test]
@@ -191,22 +191,38 @@ fn micro_compact_clears_large_old_tool_result() {
 }
 
 #[test]
-fn micro_compact_skips_recent_messages() {
+fn micro_compact_clears_old_but_skips_recent_messages() {
     let mut messages = vec![
-        user("old filler"),
-        assistant_tool_use("t1", "Bash"),
-        tool_result("t1", json!("x".repeat(200))),
+        assistant_tool_use("old", "Bash"),
+        tool_result("old", json!("o".repeat(200))),
+        user("filler 1"),
+        user("filler 2"),
+        user("filler 3"),
+        assistant_tool_use("recent", "Bash"),
+        tool_result("recent", json!("r".repeat(200))),
     ];
-    // All three are within the last-4 window → nothing is compacted.
+    // The old pair sits outside the last-4 window; the recent result is inside
+    // it, so only the old payload may be cleared.
     let cfg = MicroCompactConfig {
         min_age_secs: 0,
         min_chars: 10,
     };
     micro_compact(&mut messages, cfg);
-    let raw = serde_json::to_value(&messages[2].content)
+    let old_raw = serde_json::to_value(&messages[1].content)
         .unwrap()
         .to_string();
-    assert!(raw.contains(&"x".repeat(200)));
+    let recent_raw = serde_json::to_value(&messages[6].content)
+        .unwrap()
+        .to_string();
+    assert!(
+        old_raw.contains("Old tool result cleared"),
+        "old payload must be compacted: {old_raw}"
+    );
+    assert!(!old_raw.contains(&"o".repeat(200)));
+    assert!(
+        recent_raw.contains(&"r".repeat(200)),
+        "recent payload must be preserved: {recent_raw}"
+    );
 }
 
 #[test]
@@ -242,6 +258,7 @@ fn adaptive_keep_recent_is_clamped_and_feedback_recorded() {
     let mut tracker = AdaptiveCompactTracker::new();
     record_compact_feedback(&mut tracker, &[user("a")], 100);
     assert_eq!(tracker.compact_count, 1);
-    let clamped = adaptive_keep_recent(&tracker);
-    assert!((8..=30).contains(&clamped), "clamp band, got {clamped}");
+    // 100 → ~1 token is a high compression ratio with zero loss, so the
+    // tracker trims keep_recent from its default 10 to 9.
+    assert_eq!(adaptive_keep_recent(&tracker), 9);
 }
