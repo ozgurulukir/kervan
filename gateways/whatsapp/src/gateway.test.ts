@@ -820,3 +820,33 @@ test("a throw inside stream/event processing is contained and logged", async () 
   assert.match(joined, /stream\/event handler error/);
   assert.match(joined, /simulated stream bug/);
 });
+
+test("waitForResult resolves directly from finishTurn without polling (#609)", async () => {
+  const gateway = new WhatsAppGateway();
+  const sender = "+1234567890";
+  (gateway as any).processingFlags.add(sender);
+
+  let resolved = false;
+  const wait = (gateway as any).waitForResult(sender).then(() => {
+    resolved = true;
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(
+    resolved,
+    false,
+    "wait must stay pending while the turn is active",
+  );
+
+  (gateway as any).finishTurn(sender);
+  await wait;
+  assert.equal(
+    resolved,
+    true,
+    "finishTurn must release the waiter immediately",
+  );
+  assert.equal(
+    (gateway as any).turnResolvers.has(sender),
+    false,
+    "resolver must be removed after firing",
+  );
+});

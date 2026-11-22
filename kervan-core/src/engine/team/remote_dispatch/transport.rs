@@ -74,11 +74,26 @@ pub async fn resolve_transport(
         return TransportResolution::RidingSession;
     }
     // 2. Probe-gated fallback dial: fail fast (bounded) on stale endpoints instead of
-    //    hanging the handshake budget against an offline/NATed peer.
-    for endpoint in endpoints {
-        if crate::mesh::discovery::probe_endpoint(endpoint, probe_timeout).await {
-            return TransportResolution::DialNeeded(endpoint.clone());
-        }
+    //    hanging the handshake budget against an offline/NATed peer. Probes run
+    //    concurrently so N dead endpoints cost one probe window, not N (#609).
+    //    `select_ok` cancels the remaining probes on the first success.
+    if endpoints.is_empty() {
+        return TransportResolution::Unreachable {
+            reason: unreachable_reason(&peer.alias, endpoints),
+        };
+    }
+    let probes = endpoints.iter().map(|endpoint| {
+        let endpoint = endpoint.clone();
+        Box::pin(async move {
+            if crate::mesh::discovery::probe_endpoint(&endpoint, probe_timeout).await {
+                Ok(endpoint)
+            } else {
+                Err(())
+            }
+        })
+    });
+    if let Ok((endpoint, _)) = futures::future::select_ok(probes).await {
+        return TransportResolution::DialNeeded(endpoint);
     }
     // 3. Loud failure with an actionable reason (zero silent timeout).
     TransportResolution::Unreachable {
@@ -182,6 +197,32 @@ mod tests {
         )
         .await;
         assert_eq!(resolution, TransportResolution::DialNeeded(addr));
+    }
+
+    /// #609: N dead endpoints must cost one probe window, not N sequential
+    /// ones. Paused clock makes the timing deterministic.
+    #[tokio::test(start_paused = true)]
+    async fn t_probes_run_concurrently() {
+        let established: HashSet<String> = HashSet::new();
+        let endpoints = vec!["10.255.255.1:1".to_string(), "10.255.255.2:1".to_string()];
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(150),
+            resolve_transport(
+                &test_cap(),
+                &established,
+                &endpoints,
+                Duration::from_millis(100),
+            ),
+        )
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "two dead endpoints must be probed within one 100ms window, not two"
+        );
+        assert!(matches!(
+            outcome.unwrap(),
+            TransportResolution::Unreachable { .. }
+        ));
     }
 
     /// 24E E1: the dispatch probe budget is a bounded 2s connect window.
