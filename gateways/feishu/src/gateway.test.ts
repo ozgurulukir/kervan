@@ -207,3 +207,41 @@ describe("handleDaemonDisconnect", () => {
     assert.match(errors[0], /deploy\/systemd\/README\.md/);
   });
 });
+
+describe("DaemonBridge turn backstop (#599)", () => {
+  test("a lost terminal event releases the slot instead of wedging the turn", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => ({}),
+    };
+    (bridge as any).turnWatchdogMs = 10;
+
+    const submitted = bridge.submitMessage("oc_chat1", "hello");
+    // No `result`/`error` event is emitted — the watchdog must unblock us.
+    await assert.rejects(
+      submitted,
+      /timed out waiting for the daemon response/,
+    );
+    assert.equal((bridge as any).processing, false);
+    assert.equal((bridge as any).turnWatchdog, null);
+  });
+
+  test("a terminal result event resolves the turn and clears the watchdog", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => ({}),
+    };
+    (bridge as any).turnWatchdogMs = 10_000;
+
+    const submitted = bridge.submitMessage("oc_chat1", "hello");
+    await new Promise((r) => setTimeout(r, 5));
+    // Simulate the daemon's terminal stream/event.
+    (bridge as any).handleStreamEvent({ type: "result" });
+    await submitted;
+
+    assert.equal((bridge as any).processing, false);
+    assert.equal((bridge as any).turnWatchdog, null);
+  });
+});
