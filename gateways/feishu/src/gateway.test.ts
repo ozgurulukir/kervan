@@ -244,4 +244,42 @@ describe("DaemonBridge turn backstop (#599)", () => {
     assert.equal((bridge as any).processing, false);
     assert.equal((bridge as any).turnWatchdog, null);
   });
+
+  test("a rejected submit RPC releases the slot", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => {
+        throw new Error("rpc unavailable");
+      },
+    };
+
+    await assert.rejects(
+      bridge.submitMessage("oc_chat1", "hello"),
+      /rpc unavailable/,
+    );
+
+    assert.equal((bridge as any).processing, false);
+    assert.equal((bridge as any).turnWatchdog, null);
+    assert.equal((bridge as any).activeChat, null);
+  });
+
+  test("a previous turn's error does not leak into the next turn", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    (bridge as any).client = {
+      request: async () => ({}),
+    };
+    (bridge as any).turnWatchdogMs = 10_000;
+
+    const first = bridge.submitMessage("oc_chat1", "one");
+    await new Promise((r) => setTimeout(r, 5));
+    (bridge as any).handleStreamEvent({ type: "error", message: "boom" });
+    await assert.rejects(first, /boom/);
+
+    const second = bridge.submitMessage("oc_chat1", "two");
+    await new Promise((r) => setTimeout(r, 5));
+    (bridge as any).handleStreamEvent({ type: "result" });
+    assert.equal(await second, "");
+  });
 });

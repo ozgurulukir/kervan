@@ -376,8 +376,10 @@ export class DaemonBridge {
   // Per-chat interaction state
   private accumulators = new Map<string, string>();
   private activeChat: string | null = null;
-  private interactionResolve!: () => void;
+  private interactionResolve: () => void = () => {};
   private interactionError: Error | null = null;
+  /** Monotonic turn id; a stale watchdog must not release a newer turn. */
+  private turnSeq = 0;
   private processing = false;
   /** Backstop for a lost terminal stream/event (#599): a dropped `result`
    *  must not wedge the single-turn slot forever. */
@@ -587,7 +589,9 @@ export class DaemonBridge {
 
     this.processing = true;
     this.activeChat = chatId;
+    this.interactionError = null;
     this.accumulators.set(chatId, "");
+    const seq = ++this.turnSeq;
 
     const done = new Promise<void>((resolve) => {
       this.interactionResolve = resolve;
@@ -596,10 +600,13 @@ export class DaemonBridge {
     // Backstop (#599): without a terminal event the slot stayed locked and
     // every later message was rejected as "busy". Release it on a timeout.
     this.turnWatchdog = setTimeout(() => {
-      if (!this.processing) return;
+      if (!this.processing || seq !== this.turnSeq) return;
       logger.warn(
         `Turn for chat=${chatId} timed out after ${this.turnWatchdogMs}ms — releasing the slot (lost terminal event)`,
       );
+      // Best effort: stop the abandoned daemon turn so its late terminal
+      // event is less likely to be mistaken for the next turn's.
+      void this.control?.request("abort").catch(() => {});
       this.interactionError = new Error(
         "Turn timed out waiting for the daemon response — please retry.",
       );
@@ -615,7 +622,9 @@ export class DaemonBridge {
       await done;
     } catch (err) {
       // No terminal event is coming from a failed submit RPC — release the
-      // slot so the next message is not rejected as "busy".
+      // slot so the next message is not rejected as "busy". Drop any error
+      // recorded for this turn; the RPC failure is the cause to surface.
+      this.interactionError = null;
       this.finishTurn();
       throw err;
     }

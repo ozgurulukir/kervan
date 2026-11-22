@@ -4,8 +4,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/feishu/src/gateway.ts": {
-    "max": 1016,
-    "reason": "Add lost-terminal-event watchdog and guaranteed slot release to submitMessage (#599)"
+    "max": 1025,
+    "reason": "reset per-turn error state and abort abandoned turns on watchdog timeout (#599)"
   },
   "gateways/telegram/src/commands.ts": {
     "max": 516,
