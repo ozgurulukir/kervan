@@ -29,9 +29,8 @@ mod tests {
     #[tokio::test]
     async fn test_evolve_tool_create_skill() {
         let dir = tempdir().unwrap();
-        let engine = crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(
-            dir.path().to_path_buf(),
-        );
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
         let tool = EvolveTool::new(std::sync::Arc::new(engine));
         assert_eq!(tool.name(), "Evolve");
 
@@ -54,9 +53,8 @@ mod tests {
     #[tokio::test]
     async fn test_evolve_tool_rejects_traversal_skill_name() {
         let dir = tempdir().unwrap();
-        let engine = crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(
-            dir.path().to_path_buf(),
-        );
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
         let tool = EvolveTool::new(std::sync::Arc::new(engine));
         let ctx = make_ctx(dir.path());
         let progress = NoopProgress;
@@ -79,9 +77,8 @@ mod tests {
     #[tokio::test]
     async fn test_evolve_tool_improve_skill_rejects_traversal_skill_name() {
         let dir = tempdir().unwrap();
-        let engine = crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(
-            dir.path().to_path_buf(),
-        );
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
         let tool = EvolveTool::new(std::sync::Arc::new(engine));
         let ctx = make_ctx(dir.path());
         let progress = NoopProgress;
@@ -100,9 +97,8 @@ mod tests {
     #[tokio::test]
     async fn test_evolve_tool_is_read_only_and_concurrency_safe() {
         let dir = tempdir().unwrap();
-        let engine = crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(
-            dir.path().to_path_buf(),
-        );
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
         let tool = EvolveTool::new(std::sync::Arc::new(engine));
 
         assert!(tool.is_read_only(&json!({ "operation": "list_candidates" })));

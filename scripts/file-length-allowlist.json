@@ -428,8 +428,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/user_profile.rs": {
-    "max": 687,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 691,
+    "reason": "add with_path seam so hermetic session-close tests never touch real ~/.kervan (#605)"
   },
   "kervan-core/src/engine/wake.rs": {
     "max": 1729,
@@ -468,8 +468,8 @@
     "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1885,
-    "reason": "shutdown-comment rewrite documents the signal-handler cleanup path accurately (#594)"
+    "max": 1886,
+    "reason": "pass injected cross-session DB path through session-close deps (#605)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,

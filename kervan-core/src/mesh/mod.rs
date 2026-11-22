@@ -11,6 +11,8 @@ pub mod cas;
 pub mod cas_attribution;
 pub mod cas_memo;
 pub mod cas_publish;
+#[cfg(test)]
+pub(super) mod cas_test_support;
 pub mod dedup;
 pub mod discovery;
 pub mod events_feed;

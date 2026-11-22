@@ -596,3 +596,62 @@ fn test_concurrent_registry_mutations() {
     assert!(reg1.get_peer("node_1").is_some());
     assert!(reg1.get_peer("node_2").is_some());
 }
+
+/// #448 / #605: the accepted-connection queue is bounded. With a single
+/// permit held by the first socket, a second peer is refused rather than
+/// spawning another handshake handler. Loopback only — no real home state.
+#[tokio::test]
+async fn test_saturated_connection_queue_drops_extra_peer() {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    let dir = TempDir::new().expect("TempDir");
+    let id = NodeIdentity::load_or_create(
+        dir.path().join("identity.json"),
+        Some("saturated-server".to_string()),
+    )
+    .expect("Identity");
+    let reg = PeerRegistry::load_or_create(dir.path().join("peers.json")).expect("Registry");
+    let cfg = kervan_core::config::MeshConfig {
+        bind_addr: "127.0.0.1".to_string(),
+        listen_port: 0,
+        max_concurrent_connections: 1,
+        ..Default::default()
+    };
+    let server = MeshTransportServer::start(id, reg, &cfg, WireScrubber::default())
+        .await
+        .expect("Start server");
+
+    // First socket is accepted and holds the only connection permit.
+    let _first = TcpStream::connect(server.local_addr.to_string())
+        .await
+        .expect("First connect");
+    for _ in 0..50 {
+        if server.state.connection_permits.available_permits() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        server.state.connection_permits.available_permits(),
+        0,
+        "first connection must hold the only permit"
+    );
+
+    // The extra peer is refused at accept time: the server drops the socket,
+    // so the client observes EOF without completing a handshake.
+    let mut extra = TcpStream::connect(server.local_addr.to_string())
+        .await
+        .expect("Extra connect");
+    let mut buf = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), extra.read(&mut buf))
+        .await
+        .expect("server must close the extra socket promptly")
+        .expect("read");
+    assert_eq!(read, 0, "saturated queue must drop the extra peer");
+    assert!(
+        server.list_pending().await.is_empty(),
+        "no consent card from dropped peer"
+    );
+    server.shutdown();
+}

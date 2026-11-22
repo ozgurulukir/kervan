@@ -397,8 +397,12 @@ impl UserProfileManager {
     pub fn new() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let dir = PathBuf::from(&home).join(".kervan");
-        let file_path = dir.join("USER.md");
+        Self::with_path(dir.join("USER.md"))
+    }
 
+    /// Create a manager bound to an explicit profile path. Hermetic tests use
+    /// this seam so they never touch the real `~/.kervan/USER.md` (#605).
+    pub fn with_path(file_path: PathBuf) -> Self {
         let profile = if file_path.exists() {
             match std::fs::read_to_string(&file_path) {
                 Ok(content) => parse_user_md(&content),
