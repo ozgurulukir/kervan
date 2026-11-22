@@ -381,18 +381,14 @@ pub(super) async fn scm_config_set(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
+            use kervan_core::config::ConfigMutationError as Cme;
             let code = match e {
-                kervan_core::config::ConfigMutationError::SecretNotAllowed => {
-                    JSONRPC_INVALID_PARAMS
-                }
-                kervan_core::config::ConfigMutationError::UnknownKey(_) => JSONRPC_INVALID_PARAMS,
-                kervan_core::config::ConfigMutationError::ConfirmationRequired(_) => {
-                    JSONRPC_INVALID_PARAMS
-                }
-                kervan_core::config::ConfigMutationError::InvalidValue { .. } => {
-                    JSONRPC_INVALID_PARAMS
-                }
-                kervan_core::config::ConfigMutationError::IoError(_) => -32000,
+                Cme::SecretNotAllowed
+                | Cme::UnknownKey(_)
+                | Cme::NotSettable { .. }
+                | Cme::ConfirmationRequired(_)
+                | Cme::InvalidValue { .. } => JSONRPC_INVALID_PARAMS,
+                Cme::IoError(_) => -32000,
             };
             let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
         }

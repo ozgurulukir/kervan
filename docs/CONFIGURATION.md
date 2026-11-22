@@ -431,7 +431,11 @@ Kervan allows updating models, operational knobs, tool caps, and permissions wit
 #### JSON-RPC Methods
 
 - `config.reload`: Re-reads configuration from disk, validates JSON syntax, syncs live atomics, and broadcasts a `config/reloaded` notification. Profile edits apply on reload: `model_profiles`/`primary_profile` changes are normalized and synced into the legacy top-level fields (`model`, `context_window`, …) exactly like at startup, and a REMOVED `permissions` block resets the live permission context to the fail-safe default.
-- `config.set`: Mutates a key/value pair. Privileged keys (`permissions`, `permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `"confirm": true`. Secret keys are forbidden via IPC. Profile mutations (`primary_profile`, profile fields) sync the legacy top-level fields so the persisted file and the live state stay consistent.
+- `config.set`: Mutates a key/value pair. Privileged keys (`permissions`, `permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `"confirm": true`. Secret keys are forbidden via IPC. Profile mutations (`primary_profile`, profile fields) sync the legacy top-level fields so the persisted file and the live state stay consistent. A key that exists but belongs to another tier (for example the global-only `mcp_allow_project_scope`) now returns a precise "writable only via the global config file" error instead of being reported as unknown; a genuinely unknown key still returns `UnknownKey`.
+
+#### Key Registry
+
+Key classification (normal / privileged / secret), the tiers allowed to write each key (global file, project file, environment, `config.set`), and the expected value type live in one declarative table in `kervan-core/src/config_keys.rs`. The public helpers `is_secret_config_key`, `is_privileged_config_key`, `is_allowed_config_key`, and `PROJECT_OVERRIDABLE_KEYS` all derive from it, so adding a key is a single row rather than four edits that can drift. Guard tests in `config_key_consistency_tests.rs` assert the registry agrees with the legacy helpers and that every project-writable key has a working apply arm.
 
 #### Operational Knobs & Live Atomics
 

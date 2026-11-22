@@ -7,8 +7,11 @@
 //! and do not touch the global atomic overrides.
 
 use kervan_core::config::{
-    apply_config_mutation, is_allowed_config_key, is_privileged_config_key, is_secret_config_key,
-    ConfigMutationError, KervanConfig, PROJECT_OVERRIDABLE_KEYS,
+    apply_config_mutation, is_allowed_config_key, is_known_config_key, is_privileged_config_key,
+    is_secret_config_key, ConfigMutationError, KervanConfig, PROJECT_OVERRIDABLE_KEYS,
+};
+use kervan_core::config_keys::{
+    class_of, descriptor_for, ConfigKeyClass, ConfigValueKind, CONFIG_KEY_DESCRIPTORS, TIER_PROJECT,
 };
 
 #[test]
@@ -17,7 +20,7 @@ fn every_project_overridable_key_is_safe() {
         !PROJECT_OVERRIDABLE_KEYS.is_empty(),
         "the allowlist must not silently become empty"
     );
-    for key in PROJECT_OVERRIDABLE_KEYS {
+    for key in PROJECT_OVERRIDABLE_KEYS.iter() {
         assert!(
             !is_secret_config_key(key),
             "project config must never carry a secret key: {key}"
@@ -91,5 +94,100 @@ fn unknown_keys_are_rejected() {
     assert_eq!(
         apply_config_mutation(&mut cfg, key, serde_json::json!(1), true),
         Err(ConfigMutationError::UnknownKey(key.to_string()))
+    );
+}
+
+/// The descriptor table is now the authority for classification and tier
+/// access. These assertions pin that the legacy helpers agree with it for a
+/// representative corpus, so a future edit to either side fails loudly.
+#[test]
+fn descriptor_table_drives_classification_and_tiers() {
+    assert!(!CONFIG_KEY_DESCRIPTORS.is_empty());
+    for key in [
+        "model",
+        "max_turns",
+        "teams.default_turn_limit",
+        "catalog.fleet_visibility",
+    ] {
+        let d = descriptor_for(key).unwrap_or_else(|| panic!("missing descriptor for {key}"));
+        assert_ne!(
+            d.tiers & TIER_PROJECT,
+            0,
+            "{key} must be project-overridable"
+        );
+        assert!(PROJECT_OVERRIDABLE_KEYS.contains(&key));
+        assert_eq!(class_of(key), ConfigKeyClass::Normal);
+        assert!(is_allowed_config_key(key));
+    }
+    for key in ["mcp_allow_project_scope", "trust_gate.allow_skill_scripts"] {
+        let d = descriptor_for(key).unwrap_or_else(|| panic!("missing descriptor for {key}"));
+        assert_eq!(d.tiers & TIER_PROJECT, 0, "{key} must be global-only");
+        assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&key));
+        assert!(!is_allowed_config_key(key));
+    }
+    // Descriptors carry a value kind so validation and tests share one table.
+    assert_eq!(
+        descriptor_for("model").unwrap().value,
+        ConfigValueKind::String
+    );
+    assert_eq!(
+        descriptor_for("max_turns").unwrap().value,
+        ConfigValueKind::U32
+    );
+}
+
+#[test]
+fn registry_is_well_formed() {
+    let mut exact = std::collections::HashSet::new();
+    let mut seen_wildcard = false;
+    for d in CONFIG_KEY_DESCRIPTORS {
+        assert_ne!(d.tiers, 0, "descriptor '{}' has no writable tier", d.path);
+        if d.path.ends_with('*') {
+            seen_wildcard = true;
+        } else {
+            assert!(
+                !seen_wildcard,
+                "exact entry '{}' follows a wildcard",
+                d.path
+            );
+            assert!(exact.insert(d.path), "duplicate descriptor '{}'", d.path);
+        }
+    }
+    assert!(!PROJECT_OVERRIDABLE_KEYS.is_empty());
+}
+
+#[test]
+fn secret_classification_precedes_descriptor_rows() {
+    assert_eq!(class_of("mesh.identity_secret_key"), ConfigKeyClass::Secret);
+    assert_eq!(class_of("Api_Key"), ConfigKeyClass::Secret);
+    assert_eq!(
+        class_of("teams.tool_permissions"),
+        ConfigKeyClass::Privileged
+    );
+    // Legacy rule was starts_with("wake.webhook_bind"), not exact equality.
+    assert_eq!(
+        class_of("wake.webhook_bind_suffix"),
+        ConfigKeyClass::Privileged
+    );
+    assert_eq!(class_of("teams.default_turn_limit"), ConfigKeyClass::Normal);
+    assert!(descriptor_for("not_a_real_key").is_none());
+    assert!(!is_allowed_config_key("not_a_real_key"));
+}
+
+#[test]
+fn known_global_only_key_reports_its_tier_instead_of_unknown() {
+    let mut cfg = KervanConfig::default();
+    assert!(is_known_config_key("mcp_allow_project_scope"));
+    assert_eq!(
+        apply_config_mutation(
+            &mut cfg,
+            "mcp_allow_project_scope",
+            serde_json::json!(true),
+            true
+        ),
+        Err(ConfigMutationError::NotSettable {
+            key: "mcp_allow_project_scope".to_string(),
+            tier: "global config file".to_string(),
+        })
     );
 }

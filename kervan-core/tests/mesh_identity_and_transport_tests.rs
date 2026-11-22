@@ -94,7 +94,7 @@ fn test_wire_scrubber_redaction() {
 #[test]
 fn test_config_security_isolation_for_mesh() {
     // Invariant: PROJECT_OVERRIDABLE_KEYS must NEVER contain mesh.*
-    for key in PROJECT_OVERRIDABLE_KEYS {
+    for key in PROJECT_OVERRIDABLE_KEYS.iter() {
         assert!(
             !key.starts_with("mesh"),
             "Security violation: key '{key}' found in PROJECT_OVERRIDABLE_KEYS"
