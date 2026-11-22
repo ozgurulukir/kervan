@@ -268,6 +268,11 @@ jobs:
       - name: File length ratchet (allowlist sum <= global budget)
         run: node scripts/check-file-length.mjs
 
+      # Policy: docs/FUNCTION-LENGTH.md. A new over-limit function or growth
+      # of a grandfathered one fails the build (#608).
+      - name: Function length ratchet
+        run: node scripts/check-function-length.mjs
+
       - name: Tooling self-tests
         run: node --test scripts/*.test.mjs
 

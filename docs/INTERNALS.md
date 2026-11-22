@@ -1448,3 +1448,10 @@ next to the number. The sum of every entry is capped by
 separate `--raise-budget <n> --reason "<why> (#NNN)"` flag, so accepting growth
 in one file means giving up room elsewhere. Rules, commands and the
 what-to-do-when-you-need-a-bigger-file path: [`docs/FILE-LENGTH.md`](FILE-LENGTH.md).
+
+`scripts/check-function-length.mjs` applies the same one-way ratchet to
+**functions**: a brace-counting extractor measures Rust and TypeScript function
+bodies, `scripts/function-length-allowlist.json` pins every grandfathered
+function, and CI fails on a new over-limit function or growth past a recorded
+count. `node scripts/check-file-length.mjs` runs both checks. Rules and the
+remaining debt: [`docs/FUNCTION-LENGTH.md`](FUNCTION-LENGTH.md).

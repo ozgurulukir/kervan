@@ -1,0 +1,74 @@
+{
+  "gateways/telegram/src/gateway.ts::<arrow>#5": {
+    "max": 381,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "gateways/telegram/src/gateway.ts::main": {
+    "max": 1092,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "gateways/telegram/src/handlers.ts::createCommandHandlers": {
+    "max": 685,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "gateways/web/src/server.ts::<arrow>#12": {
+    "max": 543,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "gateways/web/src/server.ts::main": {
+    "max": 822,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/engine/query_loop.rs::run_query_loop": {
+    "max": 843,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/engine/team/deliverables.rs::maybe_persist_agent_artifact": {
+    "max": 306,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/engine/team/executor.rs::execute_dag": {
+    "max": 461,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/engine/team/executor.rs::execute_single_agent": {
+    "max": 357,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/main.rs::handle_client": {
+    "max": 375,
+    "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608"
+  },
+  "kervan-core/src/main.rs::main": {
+    "max": 789,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
+    "max": 909,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "kervan-core/src/shared_client/team.rs::scm_team_spawn_and_run": {
+    "max": 306,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "ts-ipc/cli.ts::<arrow>#21": {
+    "max": 449,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "ts-ipc/cli.ts::handleLine": {
+    "max": 459,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "ts-ipc/cli.ts::main": {
+    "max": 1651,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "ts-ipc/cli/commands/project.ts::execute": {
+    "max": 303,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  },
+  "ts-ipc/tui/components/App.tsx::<arrow>": {
+    "max": 347,
+    "reason": "over-limit component arrow the first-brace locator used to under-measure; split tracked in #608"
+  }
+}
