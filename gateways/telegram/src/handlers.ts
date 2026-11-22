@@ -12,10 +12,18 @@ import {
   formatMcpServers,
   formatToolHealth,
   type ControlChannel,
+  type CronListResult,
   type DaemonInfo,
+  type ListPluginsResult,
+  type ListSkillsResult,
+  type ListToolsResult,
   type McpRefreshResult,
   type McpServerList,
+  type MemoryAddResult,
+  type MemoryListResult,
   type SearchResult,
+  type SpecListResult,
+  type TaskListResult,
   type ToolHealthData,
 } from "kervan-ipc";
 import { createLogger } from "kervan-ipc/logger";
@@ -104,9 +112,7 @@ export function createCommandHandlers(
   async function handleTools(): Promise<string> {
     if (!ipcClient.connected) return formatDisconnected();
     try {
-      const result = await ipcClient.request<{ tools: any[]; count: number }>(
-        "listTools",
-      );
+      const result = await ipcClient.request<ListToolsResult>("listTools");
       return formatTools(result.tools, result.count);
     } catch (err) {
       return formatError(err);
@@ -126,9 +132,7 @@ export function createCommandHandlers(
   async function handleSkills(): Promise<string> {
     if (!ipcClient.connected) return formatDisconnected();
     try {
-      const result = await ipcClient.request<{ skills: any[]; count: number }>(
-        "listSkills",
-      );
+      const result = await ipcClient.request<ListSkillsResult>("listSkills");
       return formatSkills(result.skills, result.count);
     } catch (err) {
       return formatError(err);
@@ -164,9 +168,7 @@ export function createCommandHandlers(
   async function handlePlugins(): Promise<string> {
     if (!ipcClient.connected) return formatDisconnected();
     try {
-      const result = await ipcClient.request<{ plugins: any[]; count: number }>(
-        "listPlugins",
-      );
+      const result = await ipcClient.request<ListPluginsResult>("listPlugins");
       return formatPlugins(result.plugins, result.count);
     } catch (err) {
       return formatError(err);
@@ -346,10 +348,7 @@ export function createCommandHandlers(
 
     try {
       if (subCmd === "list" || subCmd === "ls") {
-        const result = await ipcClient.request<{
-          memories: any[];
-          count: number;
-        }>("memoryList");
+        const result = await ipcClient.request<MemoryListResult>("memoryList");
         if (result.count === 0) return "No long-term memories.";
         let out = `🧠 Long-term Memory (${result.count})\n\n`;
         for (const m of result.memories) {
@@ -368,11 +367,11 @@ export function createCommandHandlers(
         }
         if (!content)
           return "Usage: /memory add [fact|preference|decision] <content>";
-        const result = await ipcClient.request<{ memory: any }>("memoryAdd", {
+        const result = await ipcClient.request<MemoryAddResult>("memoryAdd", {
           content,
           category,
         });
-        return `✅ Memory added [${result.memory.id}] ${result.memory.content}`;
+        return `✅ Memory added [${result.memory?.id ?? "?"}] ${result.memory?.content ?? ""}`;
       } else if (subCmd === "delete" || subCmd === "del" || subCmd === "rm") {
         if (!rest) return "Usage: /memory delete <id>";
         const result = await ipcClient.request<{ deleted: boolean }>(
@@ -501,7 +500,7 @@ export function createCommandHandlers(
 
     try {
       if (subCmd === "list") {
-        const result = await ipcClient.request<{ specs: any[] }>("specList");
+        const result = await ipcClient.request<SpecListResult>("specList");
         const specs = result.specs || [];
         if (specs.length === 0)
           return "No specs yet. Use /spec new <feature-name> to create one.";
@@ -575,9 +574,7 @@ export function createCommandHandlers(
 
     try {
       if (subCmd === "list" || subCmd === "") {
-        const result = await ipcClient.request<{ jobs: any[]; count: number }>(
-          "cronList",
-        );
+        const result = await ipcClient.request<CronListResult>("cronList");
         if (result.count === 0)
           return "No cron jobs. Use /cron add to create one.";
         let out = `⏰ Cron Jobs (${result.count})\n\n`;
@@ -700,9 +697,7 @@ export function createCommandHandlers(
         );
         return `✅ Background task created [${result.task_id}]`;
       } else if (subCmd === "list" || subCmd === "") {
-        const result = await ipcClient.request<{ tasks: any[]; count: number }>(
-          "taskList",
-        );
+        const result = await ipcClient.request<TaskListResult>("taskList");
         if (result.count === 0) return "No background tasks.";
         let out = `📋 Background Tasks (${result.count})\n\n`;
         for (const t of result.tasks) {
