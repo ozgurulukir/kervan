@@ -1361,8 +1361,8 @@ impl TeamExecutor {
                 {
                     Ok(()) => agent.worktree_branch = None,
                     Err(e) => eprintln!(
-                        "[team] Preserving worktree '{}' for agent '{}': {}",
-                        wt_path, agent.id, e.message
+                        "[team] Preserving worktree '{}' for agent '{}': [{}] {}",
+                        wt_path, agent.id, e.code, e.message
                     ),
                 }
                 continue;

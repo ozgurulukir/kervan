@@ -16,7 +16,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1294,
+    "max": 1291,
     "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
   },
   "gateways/telegram/src/handlers.ts": {
@@ -344,7 +344,7 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4545,
+    "max": 4543,
     "reason": "Add regression test and safe-cleanup fix for failed agents leaving unmerged commits (#570)"
   },
   "kervan-core/src/engine/team/policy.rs": {
@@ -376,8 +376,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/team/worktree.rs": {
-    "max": 1259,
-    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
+    "max": 1290,
+    "reason": "fail-closed branch enumeration and archiving guards preserve unmerged agent work (#570)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
     "max": 652,
