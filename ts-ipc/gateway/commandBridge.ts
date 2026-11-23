@@ -8,6 +8,7 @@
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
 import { handleGatewayMesh } from "./commands/mesh.js";
+import { CANONICAL_COMMAND_REGISTRY } from "./commands/registry.js";
 import { handleGatewayCatalog } from "./commands/catalog.js";
 import { handleGatewayTeam } from "./commands/team.js";
 import {
@@ -34,6 +35,18 @@ import {
 import { formatCronListMarkdown, handleGatewayCron } from "./commands/cron.js";
 import { formatWakeListMarkdown, handleGatewayWake } from "./commands/wake.js";
 import { handleGatewaySpec } from "./commands/spec.js";
+import {
+  renderCompact,
+  renderGitCommit,
+  renderGitDiff,
+  renderGitStatus,
+  renderHelp,
+  renderHistory,
+  renderPlugins,
+  renderSkills,
+  renderStatus,
+  renderTools,
+} from "./commands/render.js";
 import {
   formatSpecListMarkdown,
   formatSpecRunMarkdown,
@@ -91,145 +104,12 @@ import {
   type ToolHealthData,
 } from "../index.js";
 
+export { CANONICAL_COMMAND_REGISTRY };
+
 export interface IpcTarget {
   connected?: boolean;
   request<T = any>(method: string, params?: unknown): Promise<T>;
 }
-
-export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
-  "/tools": { description: "List registered tools" },
-  "/health": {
-    description: "Tool health status",
-    usage: "/health [all]",
-  },
-  "/skills": { description: "List loaded skills" },
-  "/mcp": {
-    description: "MCP servers (live state)",
-    usage: "/mcp [refresh [server]]",
-  },
-  "/plugins": { description: "List installed plugins" },
-  "/compact": { description: "Compact conversation context" },
-  "/think": { description: "Toggle extended thinking mode tips" },
-  "/model": {
-    description: "View or switch model",
-    usage: "/model [name]",
-  },
-  "/diff": { description: "Show git diff" },
-  "/commit": {
-    description: "Commit git changes",
-    usage: "/commit <message>",
-  },
-  "/git": { description: "Show git status" },
-  "/abort": { description: "Abort the current task" },
-  "/help": { description: "Show available commands" },
-  "/status": { description: "Show gateway and daemon status" },
-  "/start": { description: "Show the welcome message" },
-  "/clear": { description: "Clear the current session conversation" },
-  "/shutdown": { description: "Shut down the daemon" },
-  "/quit": {
-    description: "Disconnect gateway; daemon stays running",
-    usage: "Disconnect gateway",
-  },
-  "/memory": {
-    description: "Manage long-term memory",
-    usage: "/memory list|add <text>|delete <id>|clear|stats|archive",
-  },
-  "/cron": {
-    description: "Scheduled cron jobs",
-    usage: "/cron list|add|remove|toggle",
-  },
-  "/wake": {
-    description: "Event-driven wake subscriptions",
-    usage: "/wake list|history|remove|toggle",
-  },
-  "/projects": {
-    description: "Manage projects and background fleet",
-    usage:
-      "/projects [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
-  },
-  "/project": {
-    description: "Manage projects and background fleet",
-    usage:
-      "/project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
-  },
-  "/home": {
-    description: "Switch to Home HQ orchestrator session",
-    usage: "/home",
-  },
-  "/back": {
-    description: "Switch back to the previous project session",
-    usage: "/back",
-  },
-  "/task": {
-    description: "Background tasks: create, list, status, stop",
-    usage: "/task <description> | run|list|status|stop",
-  },
-  "/tasks": { description: "List background tasks" },
-  "/task_stop": {
-    description: "Stop a background task",
-    usage: "/task_stop <id>",
-  },
-  "/history": {
-    description: "Recent conversation",
-    usage: "/history [n]",
-  },
-  "/export": {
-    description: "Export conversation history",
-    usage: "/export [path]",
-  },
-  "/search": {
-    description: "Search conversation history",
-    usage: "/search <query>",
-  },
-  "/find": {
-    description: "Omni-discovery across memory, decisions, and deliverables",
-    usage:
-      "/find <query> [--scope all|memory|deliverable|decision|incident|mesh] [--mesh] [--cross-project] [--limit N]",
-  },
-  "/mesh": {
-    description:
-      "Inspect fleet mesh status, discover peers, and manage trust tiers",
-    usage:
-      "/mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]",
-  },
-  "/spec": {
-    description: "Spec-driven development workflow",
-    usage: "/spec list|new|show|status|run|edit",
-  },
-  "/team": {
-    description: "Multi-agent team workflow orchestration",
-    usage:
-      "/team list | /team run <template|task> | /team status <id> | /team results <id> | /team pause <id> | /team resume <id> | /team abort <id>",
-  },
-  "/rate": {
-    description: "Rate the last assistant response",
-    usage: "/rate good|bad|neutral",
-  },
-  "/catalog": {
-    description:
-      "Query central catalog, asset history, freshness causality, and extracted decisions",
-    usage:
-      "/catalog [list [category]|status <target>|inspect <target>|search <query>|history <target> [--at <spec>]|why <target> [--at <spec>]|decisions]",
-  },
-  "/session": {
-    description: "Session info and list: /session [list|info]",
-    usage: "/session [list|info]",
-  },
-  "/sessions": {
-    description: "List active sessions (alias for /session list)",
-    usage: "/sessions",
-  },
-  "/config": {
-    description: "View or reload configuration: /config [reload|show]",
-    usage: "/config [reload|show]",
-  },
-  "/trust": {
-    description:
-      "Workspace trust registry (authenticated operator command; grants persist to the global config)",
-    usage:
-      "/trust list | add <path> [--scope full|read-only] | revoke <path|sha256>",
-  },
-};
 
 /**
  * Parse a message text into command name and arguments.
@@ -422,131 +302,6 @@ export class GatewayCommandBridge {
 
   // ── Format Helpers ──────────────────────────────────────────────────────────
 
-  formatTools(tools: ToolInfo[], count?: number): string {
-    const total = count ?? tools.length;
-    if (total === 0) return "No tools registered.";
-
-    const groups: Record<string, ToolInfo[]> = {};
-    for (const t of tools) {
-      const type = t.type || "other";
-      if (!groups[type]) groups[type] = [];
-      groups[type].push(t);
-    }
-
-    let out = `🔧 ${this.formatter.bold("Registered Tools")} (${total})\n\n`;
-    for (const [type, items] of Object.entries(groups)) {
-      out += `── ${type} (${items.length}) ──\n`;
-      for (const t of items) {
-        const desc = t.description
-          ? t.description.length > 60
-            ? t.description.slice(0, 60) + "…"
-            : t.description
-          : "";
-        out += `• ${this.formatter.code(t.name)}  ${desc}\n`;
-      }
-      out += "\n";
-    }
-    return this.formatter.truncate(out.trimEnd());
-  }
-
-  formatSkills(skills: SkillInfo[], count?: number): string {
-    const total = count ?? skills.length;
-    if (total === 0) return "No skills loaded.";
-    let out = `📚 ${this.formatter.bold("Loaded Skills")} (${total})\n\n`;
-    for (const s of skills) {
-      const originTag = s.origin ? ` · ${s.origin}` : "";
-      out += `• ${this.formatter.code(s.name)} [${s.source}${originTag}]\n`;
-      if (s.description) {
-        out += `  ${s.description}\n`;
-      }
-    }
-    return this.formatter.truncate(out.trimEnd());
-  }
-
-  formatPlugins(plugins: PluginInfo[], count?: number): string {
-    const total = count ?? plugins.length;
-    if (total === 0) return "No plugins installed.";
-    let out = `🧩 ${this.formatter.bold("Installed Plugins")} (${total})\n\n`;
-    for (const p of plugins) {
-      const ver = p.version ? ` v${p.version}` : "";
-      const features: string[] = [];
-      if (p.has_tools) features.push("tools");
-      if (p.has_skills) features.push("skills");
-      if (p.has_mcp) features.push("mcp");
-      const featureStr = features.length > 0 ? ` (${features.join(", ")})` : "";
-      out += `• ${this.formatter.code(p.name + ver)} [${p.source}]${featureStr}\n`;
-      if (p.description) {
-        out += `  ${p.description}\n`;
-      }
-    }
-    return this.formatter.truncate(out.trimEnd());
-  }
-
-  formatCompact(result: CompactResult): string {
-    const pct =
-      result.tokens_before > 0
-        ? ((result.tokens_saved / result.tokens_before) * 100).toFixed(0)
-        : "0";
-    return (
-      `🗜️ ${this.formatter.bold("Context Compacted")}\n\n` +
-      `Before  ${result.tokens_before.toLocaleString()} tokens\n` +
-      `After   ${result.tokens_after.toLocaleString()} tokens\n` +
-      `Saved   ${result.tokens_saved.toLocaleString()} tokens (${pct}%)\n` +
-      `Summary ${result.summary_tokens.toLocaleString()} tokens`
-    );
-  }
-
-  formatGitStatus(result: GitStatusResult): string {
-    const branch = result.branch ?? "(detached)";
-    let out = `📂 ${this.formatter.bold("Git Status")}\n\nBranch: ${this.formatter.code(branch)}\n`;
-    if (result.staged_files.length > 0) {
-      out += `\nStaged files (${result.staged_files.length}):\n`;
-      for (const f of result.staged_files) out += `  ✅ ${f}\n`;
-    }
-    if (result.modified_files.length > 0) {
-      out += `\nModified files (${result.modified_files.length}):\n`;
-      for (const f of result.modified_files) out += `  ✏️ ${f}\n`;
-    }
-    if (result.untracked_files.length > 0) {
-      out += `\nUntracked files (${result.untracked_files.length}):\n`;
-      for (const f of result.untracked_files) out += `  ❓ ${f}\n`;
-    }
-    if (
-      result.staged_files.length === 0 &&
-      result.modified_files.length === 0 &&
-      result.untracked_files.length === 0
-    ) {
-      out += "\nWorking tree clean — no changes.";
-    }
-    return out.trimEnd();
-  }
-
-  formatGitDiff(result: GitDiffResult): string {
-    if (!result.diff || result.diff.trim() === "") return "No changes.";
-    return this.formatter.truncate(
-      `📝 ${this.formatter.bold("Git Diff")}\n\n${this.formatter.codeBlock(result.diff, "diff")}`,
-    );
-  }
-
-  formatGitCommit(result: GitCommitResult): string {
-    return (
-      `✅ ${this.formatter.bold("Committed")}\n\n` +
-      `Hash: ${this.formatter.code(result.hash)}\n` +
-      `Message: ${result.message}`
-    );
-  }
-
-  formatHistory(entries: HistoryEntry[]): string {
-    if (!entries || entries.length === 0) return "No conversation history.";
-    let out = `📜 ${this.formatter.bold("Recent Conversation")} (${entries.length})\n\n`;
-    for (const e of entries) {
-      const role = e.role === "user" ? "👤" : "🤖";
-      const text = e.text.length > 100 ? e.text.slice(0, 100) + "…" : e.text;
-      out += `${role} ${text}\n\n`;
-    }
-    return this.formatter.truncate(out.trimEnd());
-  }
-
   formatTasks(tasks: BackgroundTaskPayload[]): string {
     return formatTasksMarkdown(tasks, this.formatter);
   }
@@ -587,78 +342,42 @@ export class GatewayCommandBridge {
     return `❌ ${this.formatter.bold(title)}${detail ? `\n${detail}` : ""}`;
   }
 
+  formatTools(tools: ToolInfo[], count?: number): string {
+    return renderTools(tools, count, this.formatter);
+  }
+
+  formatSkills(skills: SkillInfo[], count?: number): string {
+    return renderSkills(skills, count, this.formatter);
+  }
+
+  formatPlugins(plugins: PluginInfo[], count?: number): string {
+    return renderPlugins(plugins, count, this.formatter);
+  }
+
+  formatCompact(result: CompactResult): string {
+    return renderCompact(result, this.formatter);
+  }
+
+  formatGitStatus(result: GitStatusResult): string {
+    return renderGitStatus(result, this.formatter);
+  }
+
+  formatGitDiff(result: GitDiffResult): string {
+    return renderGitDiff(result, this.formatter);
+  }
+
+  formatGitCommit(result: GitCommitResult): string {
+    return renderGitCommit(result, this.formatter);
+  }
+
+  formatHistory(entries: HistoryEntry[]): string {
+    return renderHistory(entries, this.formatter);
+  }
+
   formatHelp(
     registry: Record<string, CommandDefinition> = CANONICAL_COMMAND_REGISTRY,
   ): string {
-    const groups: Record<string, string[]> = {
-      "💬 Conversation": [
-        "/compact",
-        "/think",
-        "/model",
-        "/history",
-        "/search",
-        "/export",
-        "/abort",
-      ],
-      "📂 Projects & Git": [
-        "/projects",
-        "/home",
-        "/back",
-        "/git",
-        "/diff",
-        "/commit",
-      ],
-      "🔧 Tools & Extensions": [
-        "/tools",
-        "/health",
-        "/mcp",
-        "/skills",
-        "/plugins",
-        "/find",
-      ],
-
-      "⚙️ Automation": [
-        "/task",
-        "/tasks",
-        "/cron",
-        "/wake",
-        "/memory",
-        "/spec",
-        "/team",
-      ],
-      "🔌 Session": [
-        "/help",
-        "/status",
-        "/start",
-        "/clear",
-        "/quit",
-        "/shutdown",
-        "/rate",
-      ],
-    };
-
-    let out = `📖 ${this.formatter.bold("Available Commands")}\n\n`;
-    for (const [group, cmds] of Object.entries(groups)) {
-      out += `${this.formatter.bold(group)}\n`;
-      for (const cmd of cmds) {
-        const def = registry[cmd];
-        if (def) {
-          out += `  ${this.formatter.code(cmd)} — ${def.usage ?? def.description}\n`;
-        }
-      }
-      out += "\n";
-    }
-
-    const grouped = new Set(Object.values(groups).flat());
-    const ungrouped = Object.entries(registry).filter(
-      ([cmd]) => !grouped.has(cmd),
-    );
-    if (ungrouped.length > 0) {
-      for (const [cmd, def] of ungrouped) {
-        out += `  ${this.formatter.code(cmd)} — ${def.usage ?? def.description}\n`;
-      }
-    }
-    return out.trimEnd();
+    return renderHelp(registry, this.formatter);
   }
 
   formatStatus(
@@ -666,25 +385,13 @@ export class GatewayCommandBridge {
     metrics?: DaemonMetrics,
     extra?: Record<string, string>,
   ): string {
-    const isConn = this.client.connected ?? true;
-    const connected = isConn ? "🟢 Connected" : "🔴 Disconnected";
-    let out = `⛵ ${this.formatter.bold("Kervan Gateway Status")}\n\n`;
-    out += `Daemon connection: ${connected}\n`;
-    if (daemonInfo) {
-      out += `Daemon PID: ${daemonInfo.pid}\n`;
-      out += `Session: ${daemonInfo.session_id}\n`;
-      out += `CWD: ${daemonInfo.cwd}\n`;
-    }
-    if (metrics) {
-      out += `Reconnects: ${metrics.reconnectCount}\n`;
-      out += `Last connect: ${metrics.lastConnectAt?.toISOString() ?? "never"}\n`;
-    }
-    if (extra) {
-      for (const [k, v] of Object.entries(extra)) {
-        out += `${k}: ${v}\n`;
-      }
-    }
-    return out.trimEnd();
+    return renderStatus(
+      this.client.connected ?? true,
+      daemonInfo,
+      metrics,
+      extra,
+      this.formatter,
+    );
   }
 
   // ── Command Handlers ────────────────────────────────────────────────────────
