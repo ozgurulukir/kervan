@@ -40,8 +40,8 @@
     "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 789,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 794,
+    "reason": "grandfathered at function-ratchet introduction; logging subscriber init moved to entry point (#604); split tracked in #608"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
     "max": 909,

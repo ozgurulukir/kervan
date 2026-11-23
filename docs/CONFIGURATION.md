@@ -328,7 +328,8 @@ Environment variables:
 - `IMAGE_GEN_MODEL` — image generation model override
 - `KERVAN_SANDBOX_IMAGE` — Docker image for `--sandbox docker`
 - `KERVAN_HTTP1_ONLY` — force HTTP/1.1 for the Anthropic endpoint
-- `KERVAN_LOG_FORMAT` — set to `json` to emit structured JSON log lines from the TS surfaces (CLI/TUI/gateways) instead of the default text format
+- `KERVAN_LOG_FORMAT` — set to `json` to emit structured JSON log lines from the TS surfaces (CLI/TUI/gateways) and the Rust core daemon instead of the default text format
+- `RUST_LOG` — tracing filter directives for Rust core logs (for example `debug` or `kervan_core=trace,warn`); unset or blank defaults to `info`. Combine with `KERVAN_LOG_FORMAT=json` for structured output. CLI/TUI program output on stdout is unaffected. Broad directives such as `debug` also enable verbose dependency logs; prefer `kervan_core=debug` to limit output
 - `WHISPER_CLI` — binary path for voice input transcription (default `whisper-cli`); `WHISPER_MODEL` overrides the model path (see `/voice`)
 - `KERVAN_FEISHU_BOT_OPEN_ID` — Feishu gateway: bot identity used to ignore message echoes (per-deployment override)
 - `TELEGRAM_BOT_TOKEN` — fallback for `telegram.token`

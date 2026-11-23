@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
+use tracing::{debug, info, warn};
 
 use crate::api::client::CreateMessageRequest;
 use crate::api::unified::UnifiedClient;
@@ -615,7 +616,7 @@ impl QueryEngine {
             .collect();
         if !orphans.is_empty() {
             let removed = strip_orphan_tool_result_blocks(&mut self.messages, &orphans);
-            eprintln!(
+            debug!(
                 "Cleanup: removed {} orphan tool_result block(s) ({} id(s))",
                 removed,
                 orphans.len()
@@ -690,7 +691,7 @@ impl QueryEngine {
                                 }
                             }
                             if injected > 0 {
-                                eprintln!(
+                                debug!(
                                     "Cleanup: injecting stub tool_results for {} missing id(s) at msg[{}]",
                                     injected, next_idx
                                 );
@@ -700,7 +701,7 @@ impl QueryEngine {
                 } else {
                     // No user message after assistant-with-tool_use → drop this assistant
                     // (and let the trailing pass below clean up duplicates).
-                    eprintln!("Cleanup: dropping mid-history assistant with no following user msg at idx {}", i);
+                    debug!("Cleanup: dropping mid-history assistant with no following user msg at idx {}", i);
                     self.messages.remove(i);
                     continue; // re-check same index
                 }
@@ -721,9 +722,7 @@ impl QueryEngine {
                         .iter()
                         .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
                     if has_tool_use {
-                        eprintln!(
-                            "Cleanup: removing trailing incomplete tool_use assistant message"
-                        );
+                        debug!("Cleanup: removing trailing incomplete tool_use assistant message");
                         self.messages.pop();
                         continue;
                     }
@@ -734,7 +733,7 @@ impl QueryEngine {
                         let prev = &self.messages[self.messages.len() - 2];
                         let prev_is_user = matches!(&prev.content, MessageContent::User { .. });
                         if prev_is_user {
-                            eprintln!("Cleanup: removing duplicate consecutive user message");
+                            debug!("Cleanup: removing duplicate consecutive user message");
                             self.messages.pop();
                             continue;
                         }
@@ -854,7 +853,7 @@ impl QueryEngine {
         let summary = match self.call_api_for_summary(&summary_prompt).await {
             Ok(s) => s,
             Err(e) => {
-                eprintln!(
+                warn!(
                     "Compact: summary API failed ({}), falling back to truncation",
                     e.message
                 );
@@ -934,7 +933,7 @@ impl QueryEngine {
             let event_result = tokio::select! {
                 r = stream.next() => r,
                 _ = crate::engine::wait_for_abort(self.abort_rx.clone()) => {
-                    eprintln!("Aborted during summary streaming");
+                    debug!("Aborted during summary streaming");
                     break;
                 }
             };
@@ -969,7 +968,7 @@ impl QueryEngine {
         }
 
         if summary_text.is_empty() {
-            eprintln!(
+            warn!(
                 "Compact: API returned empty summary (model: {})",
                 self.config.model
             );
@@ -1058,7 +1057,7 @@ impl QueryEngine {
                 let mut w = warmup.lock().await;
                 let result = w.warmup(&prompt_text, &intents).await;
                 if !result.matched_rules.is_empty() {
-                    eprintln!(
+                    debug!(
                         "Context warmup: rules={:?}, files={}, skills={:?}",
                         result.matched_rules,
                         result.warmed_files.len(),
@@ -1097,13 +1096,13 @@ impl QueryEngine {
             // instead (no API call needed).
             let msg_count = self.messages.len();
             if msg_count <= 500 {
-                eprintln!(
+                debug!(
                     "Pre-query auto-compact ({} messages, {} tokens)",
                     msg_count, initial_budget.1
                 );
                 match self.compact().await {
                     Ok(result) => {
-                        eprintln!(
+                        info!(
                             "Auto-compact: {} -> {} tokens (saved {})",
                             result.tokens_before, result.tokens_after, result.tokens_saved
                         );
@@ -1111,14 +1110,14 @@ impl QueryEngine {
                         self.compact_fail_count = 0;
                     }
                     Err(e) => {
-                        eprintln!("Auto-compact failed: {}, continuing anyway", e.message);
+                        warn!("Auto-compact failed: {}, continuing anyway", e.message);
                         self.compact_fail_count += 1;
                     }
                 }
             } else {
                 // Too many messages — session resume must have loaded too much.
                 // Do a quick session_memory_compact instead (no API call).
-                eprintln!("Pre-query: {} messages is too many for API compact, trying session_memory_compact", msg_count);
+                debug!("Pre-query: {} messages is too many for API compact, trying session_memory_compact", msg_count);
                 if let Some(ref sm) = self.config.session_memory {
                     if sm.is_available() {
                         let mut msgs = self.messages.to_vec();
@@ -1126,7 +1125,7 @@ impl QueryEngine {
                             pre_query_compacted = true;
                             self.messages = msgs;
                             sm.set_message_count(self.messages.len());
-                            eprintln!(
+                            info!(
                                 "Session-memory compact applied ({} messages remaining)",
                                 self.messages.len()
                             );
@@ -1135,7 +1134,7 @@ impl QueryEngine {
                         // Last resort: just keep last 100 messages
                         let tail: Vec<_> =
                             self.messages[self.messages.len().saturating_sub(100)..].to_vec();
-                        eprintln!(
+                        warn!(
                             "Emergency tail-trim: {} → {} messages",
                             msg_count,
                             tail.len()
@@ -1147,7 +1146,7 @@ impl QueryEngine {
                     // No session_memory at all — keep last 100
                     let tail: Vec<_> =
                         self.messages[self.messages.len().saturating_sub(100)..].to_vec();
-                    eprintln!(
+                    warn!(
                         "Emergency tail-trim (no session_memory): {} → {} messages",
                         msg_count,
                         tail.len()

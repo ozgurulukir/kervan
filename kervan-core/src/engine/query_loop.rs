@@ -1,6 +1,7 @@
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
 
 use crate::api::fallback::FallbackController;
 use crate::config::KervanConfig;
@@ -81,7 +82,7 @@ async fn apply_retry_delay(action: LoopAction) {
 async fn append_transcript(writer: &mut Option<TranscriptWriter>, entry: &TranscriptEntry) {
     if let Some(w) = writer.as_mut() {
         if let Err(e) = w.append(entry).await {
-            eprintln!(
+            warn!(
                 "[transcript] WARNING: append failed: {} (entry type: {:?})",
                 e, entry.entry_type
             );
@@ -108,7 +109,7 @@ async fn await_index_task<T>(
     task: tokio::task::JoinHandle<Result<T, String>>,
 ) -> Result<T, String> {
     task.await.unwrap_or_else(|error| {
-        eprintln!("[cross-session] WARNING: index task join failed: {}", error);
+        warn!("[cross-session] WARNING: index task join failed: {}", error);
         Err(format!("index task join failed: {}", error))
     })
 }
@@ -163,7 +164,7 @@ pub async fn run_query_loop(
             match res {
                 Ok(w) => Some(w),
                 Err(e) => {
-                    eprintln!("[transcript] WARNING: could not open transcript for session {}: {} — transcript will be missing", sid, e);
+                    warn!("[transcript] WARNING: could not open transcript for session {}: {} — transcript will be missing", sid, e);
                     None
                 }
             }
@@ -205,7 +206,7 @@ pub async fn run_query_loop(
         }))
         .await
         {
-            eprintln!("[cross-session] WARNING: session not indexed: {}", e);
+            warn!("[cross-session] WARNING: session not indexed: {}", e);
         }
     }
 
@@ -238,7 +239,7 @@ pub async fn run_query_loop(
                 }))
                 .await
                 {
-                    eprintln!("[cross-session] WARNING: user message not indexed: {}", e);
+                    warn!("[cross-session] WARNING: user message not indexed: {}", e);
                 }
             }
         }
@@ -274,14 +275,14 @@ pub async fn run_query_loop(
         // billed model calls and running file-mutating tools that nobody
         // will ever see, until a budget trips (issue #414 defect 3).
         if tx.is_closed() {
-            eprintln!(
+            warn!(
                 "[query_loop] event channel closed by consumer — stopping before turn {}",
                 turn_id_counter + 1
             );
             // Keep the history API-legal for the next query (mirrors abort).
             let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
             if fixed > 0 {
-                eprintln!(
+                debug!(
                     "Cleaned up {} orphan tool_use block(s) after channel close",
                     fixed
                 );
@@ -317,7 +318,7 @@ pub async fn run_query_loop(
             // message history stays API-legal for the next query.
             let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
             if fixed > 0 {
-                eprintln!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
+                debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
             }
             record_query_trajectory(
                 &config,
@@ -650,7 +651,7 @@ pub async fn run_query_loop(
                     return;
                 }
                 let count = state.truncated_stream_retries();
-                eprintln!(
+                warn!(
                     "Truncated stream (attempt {}/{}): {}, retrying...",
                     count, MAX_TRUNCATED_STREAM_RETRIES, err.message
                 );
@@ -787,7 +788,7 @@ pub async fn run_query_loop(
                             messages.pop();
                         }
                     }
-                    eprintln!(
+                    warn!(
                         "Empty stream from model (attempt {}/{}), retrying...",
                         count, MAX_EMPTY_STREAM_RETRIES
                     );
@@ -957,7 +958,7 @@ async fn check_query_resource_budget(
             tokens_used,
             config.max_tokens_budget.unwrap_or(0)
         );
-        eprintln!("⚠ {message}");
+        warn!("⚠ {message}");
         let _ = tx.send(EngineEvent::SystemWarning { message }).await;
     }
     if let Some(level) = config.max_budget_usd.filter(|b| *b > 0.0).and_then(|b| {
@@ -970,7 +971,7 @@ async fn check_query_resource_budget(
             cost_tracker.current_query_cost(),
             config.max_budget_usd.unwrap_or(0.0)
         );
-        eprintln!("⚠ {message}");
+        warn!("⚠ {message}");
         let _ = tx.send(EngineEvent::SystemWarning { message }).await;
     }
 
@@ -997,7 +998,7 @@ async fn check_query_resource_budget(
             })
         }
         BudgetAction::InjectGrace => {
-            eprintln!(
+            warn!(
                 "⚠ Budget limit reached (${:.4}, {} tokens) — forcing final response",
                 cost_tracker.current_query_cost(),
                 tokens_used
@@ -1030,7 +1031,7 @@ fn inject_iteration_budget_exhaustion(
     turn_count: u32,
     max_turns: u32,
 ) {
-    eprintln!(
+    warn!(
         "⚠ Iteration budget reached ({}/{}) — forcing final response",
         turn_count, max_turns
     );
@@ -1119,13 +1120,13 @@ async fn enforce_token_budget(
 ) {
     match budget_status {
         BudgetStatus::Warning => {
-            eprintln!(
+            warn!(
                 "Token budget warning: {} tokens (approaching limit)",
                 current_tokens
             );
         }
         BudgetStatus::Blocking | BudgetStatus::Compact if messages.len() > 5 => {
-            eprintln!(
+            info!(
                 "Token budget {} ({} tokens), auto-compacting mid-loop",
                 if budget_status == BudgetStatus::Blocking {
                     "BLOCKING"
@@ -1141,7 +1142,7 @@ async fn enforce_token_budget(
 
             // Circuit breaker: skip compact after too many consecutive failures.
             if config.compact_fail_count >= crate::engine::failover::MAX_COMPACT_FAILURES {
-                eprintln!(
+                warn!(
                     "Compact circuit breaker: {} consecutive failures, skipping",
                     config.compact_fail_count
                 );
@@ -1165,11 +1166,11 @@ async fn enforce_token_budget(
                                 messages,
                                 tokens_before,
                             );
-                            eprintln!("Mid-loop auto-compact succeeded");
+                            info!("Mid-loop auto-compact succeeded");
                             config.compact_fail_count = 0;
                         }
                         Err(e) => {
-                            eprintln!(
+                            warn!(
                                 "Mid-loop auto-compact failed: {}, continuing anyway",
                                 e.message
                             );
@@ -1263,7 +1264,7 @@ async fn record_assistant_turn(
             }))
             .await
             {
-                eprintln!(
+                warn!(
                     "[cross-session] WARNING: assistant message not indexed: {}",
                     e
                 );
@@ -1626,7 +1627,7 @@ fn record_telemetry_turn(
         duration_ms,
         tool_names,
     ) {
-        eprintln!("Telemetry record_turn failed: {}", e);
+        warn!("Telemetry record_turn failed: {}", e);
     }
 }
 

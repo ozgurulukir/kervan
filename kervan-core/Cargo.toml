@@ -20,6 +20,8 @@ path = "src/bin/kervan-team.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 interprocess = { version = "2.4", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

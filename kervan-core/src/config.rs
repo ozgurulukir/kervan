@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
+use tracing::warn;
 
 struct RedactedSecret<'a>(&'a Option<String>);
 
@@ -1358,7 +1359,7 @@ pub fn set_bash_env_allowlist(extra: Vec<String>) {
     let normalized = normalize_bash_env_allowlist_names(&extra);
     let ignored = ignored_bash_env_allowlist_names(&normalized);
     if !ignored.is_empty() {
-        eprintln!(
+        warn!(
             "warning: bash_env_allowlist names variables that are never inherited and will have no effect: {}",
             ignored.join(", ")
         );
@@ -1500,7 +1501,7 @@ pub fn warn_unknown_config_keys(config: &KervanConfig) {
     }
     let mut names: Vec<&str> = config.extra.keys().map(String::as_str).collect();
     names.sort_unstable();
-    eprintln!(
+    warn!(
         "Warning: unrecognised configuration key(s): {}. A misspelled key leaves its setting at the default.",
         names.join(", ")
     );
@@ -1526,7 +1527,7 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
                 config
             }
             Err(e) => {
-                eprintln!(
+                warn!(
                     "Warning: invalid config JSON at {}: {}, using defaults",
                     path.display(),
                     e
@@ -1538,7 +1539,7 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             // Create default config file (skipped under the config mutex).
             if create_default_if_missing {
                 if let Err(write_err) = save_default_config_to(path) {
-                    eprintln!(
+                    warn!(
                         "Warning: could not create default config at {}: {}",
                         path.display(),
                         write_err
@@ -1548,7 +1549,7 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             KervanConfig::default()
         }
         Err(e) => {
-            eprintln!(
+            warn!(
                 "Warning: could not read config at {}: {}, using defaults",
                 path.display(),
                 e
@@ -1770,7 +1771,7 @@ impl KervanConfig {
     /// (never the value).
     pub fn merge_project_override(&mut self, project_json: &serde_json::Value) {
         let Some(obj) = project_json.as_object() else {
-            eprintln!("[config] Warning: project config must be a JSON object, ignoring");
+            warn!("[config] Warning: project config must be a JSON object, ignoring");
             return;
         };
 
@@ -1793,14 +1794,14 @@ impl KervanConfig {
                         if PROJECT_OVERRIDABLE_KEYS.contains(&qualified.as_str()) {
                             apply_project_key(self, &qualified, sv);
                         } else {
-                            eprintln!(
+                            warn!(
                                 "[config] Warning: project config key '{}' is not permitted and was ignored",
                                 qualified
                             );
                         }
                     }
                 } else {
-                    eprintln!(
+                    warn!(
                         "[config] Warning: project config key '{k}' is not permitted and was ignored"
                     );
                 }
@@ -1808,7 +1809,7 @@ impl KervanConfig {
                 if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
                     apply_project_key(self, k, v);
                 } else {
-                    eprintln!(
+                    warn!(
                         "[config] Warning: project config key '{}' is not permitted and was ignored",
                         k
                     );
@@ -1816,7 +1817,7 @@ impl KervanConfig {
             } else if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
                 apply_project_key(self, k, v);
             } else {
-                eprintln!(
+                warn!(
                     "[config] Warning: project config key '{}' is not permitted and was ignored",
                     k
                 );
@@ -1845,7 +1846,7 @@ fn apply_project_key(cfg: &mut KervanConfig, key: &str, val: &serde_json::Value)
                     cfg.primary_profile = Some(s.to_string());
                     sync_profiles_to_legacy(cfg);
                 } else {
-                    eprintln!(
+                    warn!(
                         "[config] Warning: project config primary_profile '{}' does not exist in global profiles and was ignored",
                         s
                     );
@@ -1904,7 +1905,7 @@ fn apply_project_key(cfg: &mut KervanConfig, key: &str, val: &serde_json::Value)
                 match s {
                     "commit" => cfg.teams.git_merge_strategy = GitMergeStrategy::Commit,
                     "squash" => cfg.teams.git_merge_strategy = GitMergeStrategy::Squash,
-                    _ => eprintln!(
+                    _ => warn!(
                         "[config] Warning: unknown git_merge_strategy '{}' in project config was ignored",
                         s
                     ),
@@ -1920,7 +1921,7 @@ fn apply_project_key(cfg: &mut KervanConfig, key: &str, val: &serde_json::Value)
                 cfg.catalog.fleet_visibility =
                     crate::engine::catalog::store::FleetVisibility::LocalOnly;
             } else {
-                eprintln!(
+                warn!(
                     "[config] Warning: project config key 'catalog.fleet_visibility' only accepts 'local-only' and was ignored"
                 );
             }
@@ -1950,7 +1951,7 @@ pub fn workspace_fleet_visibility_override(
         return None;
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
-        eprintln!(
+        warn!(
             "[config] Warning: invalid JSON in workspace config at {}, ignoring fleet visibility override",
             path.display()
         );
@@ -1967,7 +1968,7 @@ pub fn workspace_fleet_visibility_override(
     if raw.as_str() == Some("local-only") {
         Some(crate::engine::catalog::store::FleetVisibility::LocalOnly)
     } else {
-        eprintln!(
+        warn!(
             "[config] Warning: workspace {} fleet_visibility override only accepts 'local-only' and was ignored",
             cwd.display()
         );
@@ -2079,7 +2080,7 @@ pub fn load_hierarchical_config(
                     cfg.merge_project_override(&val);
                 }
                 Err(e) => {
-                    eprintln!(
+                    warn!(
                         "[config] Warning: invalid JSON in project config at {}: {}",
                         project_cfg_path.display(),
                         e
@@ -2087,7 +2088,7 @@ pub fn load_hierarchical_config(
                 }
             },
             Err(e) => {
-                eprintln!(
+                warn!(
                     "[config] Warning: could not read project config at {}: {}",
                     project_cfg_path.display(),
                     e
@@ -2106,7 +2107,7 @@ pub fn load_hierarchical_config(
                 cfg.primary_profile = Some(prof.clone());
                 sync_profiles_to_legacy(&mut cfg);
             } else {
-                eprintln!(
+                warn!(
                     "[config] Warning: CLI --profile '{}' does not exist in model_profiles",
                     prof
                 );
@@ -2513,13 +2514,13 @@ pub fn apply_project_and_env_overrides(config: &mut KervanConfig, cwd: Option<&s
         match std::fs::read_to_string(&project_cfg_path) {
             Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
                 Ok(val) => config.merge_project_override(&val),
-                Err(e) => eprintln!(
+                Err(e) => warn!(
                     "[config] Warning: invalid JSON in project config at {}: {}",
                     project_cfg_path.display(),
                     e
                 ),
             },
-            Err(e) => eprintln!(
+            Err(e) => warn!(
                 "[config] Warning: could not read project config at {}: {}",
                 project_cfg_path.display(),
                 e

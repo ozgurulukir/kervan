@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Mutex};
+use tracing::{error, info, warn};
 
 const CRON_FILE: &str = "cron.json";
 /// How often the scheduler wakes up to check whether jobs are due.
@@ -104,7 +105,7 @@ impl CronManager {
         // not leak cron state into the real home.
         let config_path = crate::brand::home().join(CRON_FILE);
         let manager = Self::new_with_path(config_path);
-        eprintln!("Cron: loaded jobs from {}", manager.config_path.display());
+        info!("Cron: loaded jobs from {}", manager.config_path.display());
         manager
     }
 
@@ -211,7 +212,7 @@ impl CronManager {
         };
         if removed {
             if let Err(error) = self.save_jobs(&snapshot).await {
-                eprintln!("Cron: failed to persist removed job: {error}");
+                error!("Cron: failed to persist removed job: {error}");
             }
         }
         removed
@@ -234,7 +235,7 @@ impl CronManager {
         };
         if result.is_some() {
             if let Err(error) = self.save_jobs(&snapshot).await {
-                eprintln!("Cron: failed to persist toggled job: {error}");
+                error!("Cron: failed to persist toggled job: {error}");
             }
         }
         result
@@ -263,7 +264,7 @@ impl CronManager {
         };
         if updated {
             if let Err(error) = self.save_jobs(&snapshot).await {
-                eprintln!("Cron: failed to persist job result: {error}");
+                error!("Cron: failed to persist job result: {error}");
             }
         }
     }
@@ -271,7 +272,7 @@ impl CronManager {
     fn load_jobs(path: &PathBuf) -> Vec<CronJob> {
         match std::fs::read_to_string(path) {
             Ok(content) => serde_json::from_str(&content).unwrap_or_else(|error| {
-                eprintln!(
+                warn!(
                     "Cron: cannot load {} because the state is malformed: {}. No jobs loaded.",
                     path.display(),
                     error
@@ -280,7 +281,7 @@ impl CronManager {
             }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => {
-                eprintln!(
+                warn!(
                     "Cron: cannot load {} because the state file could not be read: {}. No jobs loaded.",
                     path.display(),
                     error
@@ -310,7 +311,7 @@ impl CronManager {
         let _persist = self.persist_lock.lock().await;
         let jobs = self.jobs.lock().await.clone();
         if let Err(error) = self.save_jobs(&jobs).await {
-            eprintln!("[cron] flush failed: {error}");
+            error!("[cron] flush failed: {error}");
         }
     }
 
@@ -323,7 +324,7 @@ impl CronManager {
             dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync,
         >,
     ) {
-        eprintln!("Cron: scheduler started");
+        info!("Cron: scheduler started");
         let mut last_check: std::collections::HashMap<String, Instant> =
             std::collections::HashMap::new();
         let in_flight: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
@@ -385,7 +386,7 @@ impl CronManager {
                 // per-job in-flight guard, many due jobs in one tick would
                 // spawn unbounded sessions; refuse beyond the cap.
                 if should_run && in_flight.lock().await.len() >= MAX_CONCURRENT_CRON_RUNS {
-                    eprintln!(
+                    warn!(
                         "Cron: skipping job '{}' this tick - concurrent run cap ({}) reached",
                         job.name, MAX_CONCURRENT_CRON_RUNS
                     );
@@ -402,7 +403,7 @@ impl CronManager {
                         None => {
                             last_check.insert(job.id.clone(), Instant::now());
                             let error = format!("Job '{}' has no working directory; schedule it with an explicit cwd.", job.name);
-                            eprintln!("Cron: {}", error);
+                            error!("Cron: {}", error);
                             self.update_job_result(&job.id, &error).await;
                             continue;
                         }
@@ -420,7 +421,7 @@ impl CronManager {
                                     "Job '{}' working directory is missing or unreadable: {}",
                                     job.name, dir
                                 );
-                                eprintln!("Cron: {}", error);
+                                error!("Cron: {}", error);
                                 self.update_job_result(&job.id, &error).await;
                                 continue;
                             }
@@ -436,7 +437,7 @@ impl CronManager {
                         }
                     }
                     last_check.insert(job.id.clone(), Instant::now());
-                    eprintln!("Cron: firing job '{}' ({})", job.name, job.id);
+                    info!("Cron: firing job '{}' ({})", job.name, job.id);
 
                     let job_clone = job.clone();
                     let self_clone = Arc::clone(&self);

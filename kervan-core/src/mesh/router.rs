@@ -39,6 +39,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Notify, RwLock, Semaphore};
 use tokio_util::codec::Framed;
+use tracing::{debug, info, warn};
 
 /// Default wall-clock ceiling for one cross-host meta-tool call (sub-agent
 /// runs are long; the caller-side abort frame is the early-exit path).
@@ -370,7 +371,7 @@ impl MeshStreamRouter {
         if let Some(ref mailbox) = self.mailbox.read().await.clone() {
             let outcome = mailbox.on_peer_connected(peer_node_id).await;
             if outcome.flushed > 0 || outcome.delivered > 0 {
-                eprintln!(
+                debug!(
                     "[mesh-router] mailbox: flushed {} queued envelope(s) to '{peer_node_id}', drained {} inbound",
                     outcome.flushed, outcome.delivered
                 );
@@ -624,14 +625,14 @@ impl MeshStreamRouter {
         let plaintext = match session.decrypt(payload) {
             Ok(pt) => pt,
             Err(e) => {
-                eprintln!("[mesh-router] {stream_label} decrypt failed from peer '{node_id}': {e}");
+                warn!("[mesh-router] {stream_label} decrypt failed from peer '{node_id}': {e}");
                 return None;
             }
         };
         match serde_json::from_slice::<T>(&plaintext) {
             Ok(val) => Some(val),
             Err(e) => {
-                eprintln!("[mesh-router] {stream_label} parse failed from peer '{node_id}': {e}");
+                warn!("[mesh-router] {stream_label} parse failed from peer '{node_id}': {e}");
                 None
             }
         }
@@ -658,7 +659,7 @@ impl MeshStreamRouter {
         };
         let requester = self.registry.read().await.get_peer(node_id).cloned();
         let Some(peer) = requester else {
-            eprintln!(
+            warn!(
                 "[mesh-router] [warn] abort for execution '{}' from unpinned peer '{node_id}' refused (fail-closed)",
                 signal.execution_id
             );
@@ -671,7 +672,7 @@ impl MeshStreamRouter {
             .find_peer_id(&signal.originating_node_urn)
         {
             if claimed_id != node_id {
-                eprintln!(
+                warn!(
                     "[mesh-router] [warn] abort for execution '{}' from peer '{node_id}' claims originating URN '{}' owned by '{claimed_id}' — refused (spoof guard)",
                     signal.execution_id, signal.originating_node_urn
                 );
@@ -684,13 +685,13 @@ impl MeshStreamRouter {
             .await
         {
             super::abort::AbortOutcome::Delivered => {
-                eprintln!(
+                info!(
                     "[mesh-router] Abort propagated from peer '{node_id}' for execution '{}'",
                     signal.execution_id
                 );
             }
             super::abort::AbortOutcome::Refused { reason } => {
-                eprintln!(
+                warn!(
                     "[mesh-router] [warn] abort for execution '{}' from peer '{node_id}' refused: {reason}",
                     signal.execution_id
                 );
@@ -785,14 +786,14 @@ impl MeshStreamRouter {
         };
         let peer = self.registry.read().await.get_peer(node_id).cloned();
         let Some(peer) = peer else {
-            eprintln!(
+            warn!(
                 "[mesh-router] Dropping federated search from unpinned peer '{node_id}' (tenant boundary, fail-closed)"
             );
             return;
         };
 
         if let Err(msg) = self.gate_inbound_search(node_id, &peer, &request) {
-            eprintln!("[mesh-router] [warn] {msg}");
+            warn!("[mesh-router] [warn] {msg}");
             self.send_empty_search_response(node_id, &request).await;
             return;
         }
@@ -1195,7 +1196,7 @@ impl MeshStreamRouter {
         let plaintext = match session.decrypt(&frame.payload) {
             Ok(pt) => pt,
             Err(e) => {
-                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                warn!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
                 return;
             }
         };
@@ -1218,12 +1219,12 @@ impl MeshStreamRouter {
         let request = match serde_json::from_slice::<MetaToolRpcRequest>(&plaintext) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("[mesh-router] inbound MetaToolRpcRequest parse failed from peer '{node_id}': {e}");
+                warn!("[mesh-router] inbound MetaToolRpcRequest parse failed from peer '{node_id}': {e}");
                 return;
             }
         };
         let Some(permit) = self.claim_inbound_permit().await else {
-            eprintln!("[mesh-router] rejecting inbound MetaToolRpc: saturated (exceeded inbound permit concurrency)");
+            warn!("[mesh-router] rejecting inbound MetaToolRpc: saturated (exceeded inbound permit concurrency)");
             let _ = self
                 .send_attested_error(
                     node_id,

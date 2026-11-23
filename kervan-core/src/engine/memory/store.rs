@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use tracing::{error, info, warn};
 
 use crate::engine::memory::apply_decay;
 use crate::engine::memory::archive::{ArchiveResult, MemoryArchive};
@@ -171,7 +172,7 @@ impl MemoryStore {
     /// never touch the user's real `~/.kervan/memory.jsonl`.
     pub fn load_with_path(file_path: PathBuf) -> Self {
         let entries = Self::read_file(&file_path);
-        eprintln!(
+        info!(
             "Loaded {} long-term memories from {}",
             entries.len(),
             file_path.display()
@@ -213,7 +214,7 @@ impl MemoryStore {
             Self::default_memory_path()
         };
         let entries = Self::read_file(&file_path);
-        eprintln!(
+        info!(
             "Loaded {} project memories from {}",
             entries.len(),
             file_path.display()
@@ -247,7 +248,7 @@ impl MemoryStore {
             PathBuf::from(&home).join(".kervan").join(MEMORY_FILE)
         };
         let new_entries = Self::read_file_async(&new_path).await;
-        eprintln!(
+        info!(
             "Switched memory to {} ({} entries)",
             new_path.display(),
             new_entries.len()
@@ -269,7 +270,7 @@ impl MemoryStore {
                     // from the pre-store MemoryTool that appended blindly)
                     // renders twice in every prompt; keep the first occurrence.
                     if !seen.insert(e.content.clone()) {
-                        eprintln!(
+                        warn!(
                             "WARNING: duplicate memory entry at line {} in {} skipped",
                             line_no,
                             path.display()
@@ -280,7 +281,7 @@ impl MemoryStore {
                 }
                 Err(e) => {
                     // Log corrupted line but don't abort reading (degraded mode: skip + warn)
-                    eprintln!(
+                    warn!(
                         "WARNING: corrupted memory entry at line {} in {}: {}",
                         line_no,
                         path.display(),
@@ -455,7 +456,7 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
-                eprintln!("ERROR: memory write failed for entry {}: {}", entry.id, e);
+                error!("ERROR: memory write failed for entry {}: {}", entry.id, e);
                 Err(e)
             }
         }
@@ -501,7 +502,7 @@ impl MemoryStore {
 
             let fp = self.file_path.lock().await.clone();
             if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-                eprintln!("ERROR: memory decision upsert rewrite failed: {}", e);
+                error!("ERROR: memory decision upsert rewrite failed: {}", e);
                 return Err(e);
             }
 
@@ -549,7 +550,7 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
-                eprintln!(
+                error!(
                     "ERROR: memory decision append failed for entry {}: {}",
                     entry.id, e
                 );
@@ -600,7 +601,7 @@ impl MemoryStore {
 
             let fp = self.file_path.lock().await.clone();
             if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-                eprintln!("ERROR: memory incident upsert rewrite failed: {}", e);
+                error!("ERROR: memory incident upsert rewrite failed: {}", e);
                 return Err(e);
             }
 
@@ -648,7 +649,7 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
-                eprintln!(
+                error!(
                     "ERROR: memory incident append failed for entry {}: {}",
                     entry.id, e
                 );
@@ -711,7 +712,7 @@ impl MemoryStore {
         let fp = self.file_path.lock().await.clone();
         // Asynchronous whole-file atomic rewrite — entries lock already released
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            eprintln!("ERROR: memory delete write failed: {}", e);
+            error!("ERROR: memory delete write failed: {}", e);
             return Err(e);
         }
         Ok(true)
@@ -881,7 +882,7 @@ impl MemoryStore {
                     let latest = entries.lock().await.clone();
                     let fp = file_path.lock().await.clone();
                     if let Err(e) = Self::write_all_async(&fp, &latest).await {
-                        eprintln!("ERROR: memory recall trailing persist failed: {}", e);
+                        error!("ERROR: memory recall trailing persist failed: {}", e);
                     }
                     *last_write_clock.lock().await = Some(std::time::Instant::now());
                 }));
@@ -892,7 +893,7 @@ impl MemoryStore {
 
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-            eprintln!("ERROR: memory recall persist failed: {}", e);
+            error!("ERROR: memory recall persist failed: {}", e);
         }
     }
 
@@ -942,7 +943,7 @@ impl MemoryStore {
         // Write updated memory file
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            eprintln!(
+            error!(
                 "ERROR: memory file rewrite during archive_low_importance failed: {}",
                 e
             );
@@ -951,7 +952,7 @@ impl MemoryStore {
         // Add to archive
         let result = archive.archive_memories(to_archive).await;
 
-        eprintln!(
+        info!(
             "Archived {} low-importance memories",
             result.archived_ids.len()
         );
@@ -977,7 +978,7 @@ impl MemoryStore {
     ) -> Option<MemoryEntry> {
         let id_prefix = id_prefix.trim();
         if id_prefix.len() < 8 {
-            eprintln!("archive_by_id rejected: prefix '{id_prefix}' is under 8 characters");
+            warn!("archive_by_id rejected: prefix '{id_prefix}' is under 8 characters");
             return None;
         }
         let _persist = self.persist.lock().await;
@@ -991,7 +992,7 @@ impl MemoryStore {
                 .collect();
             if matching_indices.len() != 1 {
                 if matching_indices.len() > 1 {
-                    eprintln!(
+                    warn!(
                         "archive_by_id rejected: ambiguous prefix '{id_prefix}' matches {} entries",
                         matching_indices.len()
                     );
@@ -1005,7 +1006,7 @@ impl MemoryStore {
         // Write updated memory file
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            eprintln!(
+            error!(
                 "ERROR: memory file rewrite during archive_by_id failed: {}",
                 e
             );
@@ -1014,7 +1015,7 @@ impl MemoryStore {
         // Add to archive
         let archived = archive.archive_memory(memory).await;
 
-        eprintln!("Manually archived memory {}", id_prefix);
+        info!("Manually archived memory {}", id_prefix);
         Some(archived)
     }
 
@@ -1045,7 +1046,7 @@ impl MemoryStore {
         let line = match serde_json::to_string(&memory) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!(
+                error!(
                     "ERROR: failed to serialize restored memory {}: {}",
                     id_prefix, e
                 );
@@ -1070,21 +1071,21 @@ impl MemoryStore {
         {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(format!("{}\n", line).as_bytes()).await {
-                    eprintln!("ERROR: memory restore write failed: {}", e);
+                    error!("ERROR: memory restore write failed: {}", e);
                 } else {
                     let _ = f.flush().await;
                     ensure_private_perms_async(&fp).await;
                 }
             }
             Err(e) => {
-                eprintln!(
+                error!(
                     "ERROR: failed to open memory file for restore of {}: {}",
                     id_prefix, e
                 );
             }
         }
 
-        eprintln!("Restored memory {} from archive", id_prefix);
+        info!("Restored memory {} from archive", id_prefix);
         Some(memory)
     }
 
@@ -1106,7 +1107,7 @@ impl MemoryStore {
         archive: &MemoryArchive,
         config: &DecayConfig,
     ) -> ArchiveResult {
-        eprintln!("Running memory maintenance...");
+        info!("Running memory maintenance...");
 
         // Archive low-importance memories
         let result = self.archive_low_importance(archive, config).await;
@@ -1114,7 +1115,7 @@ impl MemoryStore {
         // Run archive cleanup
         let cleanup_count = archive.cleanup().await;
 
-        eprintln!(
+        info!(
             "Maintenance complete: {} archived, {} cleaned up",
             result.archived_ids.len(),
             cleanup_count
