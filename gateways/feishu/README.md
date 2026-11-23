@@ -77,6 +77,19 @@ never parked for long. The daemon-side timeout is configurable — see
 `start.sh` checks for `lark-cli` before launching and refuses to start with a
 pointer to the install instructions above.
 
+## Daemon-loss reconnect
+
+If the daemon socket drops, the gateway retries in place with exponential
+backoff (shared `retryDelayMs` schedule plus jitter, up to 8 attempts and a
+30 s cap) instead of exiting immediately. Each successful reconnect
+re-attaches the control channel and the `stream/event` subscription; an
+in-flight turn is released so it can be retried. A workspace-trust denial
+fails closed immediately — no retries, just the remediation message — since
+the daemon refuses every attempt anyway. Only when the retry budget is
+exhausted does the gateway log an operator-facing failure, stop the
+lark-cli children, remove the PID file, and exit so a wrapper or human can
+restart it.
+
 ## Development
 
 ```bash

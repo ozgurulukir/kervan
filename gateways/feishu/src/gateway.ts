@@ -38,6 +38,7 @@ import {
 import { loadConfig } from "kervan-ipc/config";
 import { isOwnStreamEvent } from "kervan-ipc/gateway";
 import { isAllowedChat, isAllowedSender } from "./authorization.js";
+import { reconnectToDaemon } from "./reconnect.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
 import {
   parseCommand,
@@ -398,6 +399,12 @@ export class DaemonBridge {
     this.client = client;
     this.info = info;
     this.ownClientId = clientId ?? null;
+    // A reconnect replaces the dropped connection's control channel; close
+    // the stale one first so it cannot linger daemon-side.
+    if (this.control) {
+      await this.control.close().catch(() => {});
+      this.control = null;
+    }
     // Abort must not wait behind an in-flight turn on the serial main
     // connection — deliver it via the dedicated control channel, joining
     // the same session the main connection just initialized.
@@ -406,6 +413,12 @@ export class DaemonBridge {
       initParams: buildDaemonInitParams(info, sharedSessionId),
       fallbackClient: client,
     });
+    // The main socket can drop while the control channel is being attached;
+    // a dead client never fires onDisconnect again, so reporting success
+    // would leave the gateway running with no disconnect detection.
+    if (!client.connected) {
+      throw new Error("Daemon connection dropped during connect setup");
+    }
     setDaemonInfo({
       pid: info.pid,
       session_id: info.session_id,
@@ -581,6 +594,15 @@ export class DaemonBridge {
     this.interactionResolve();
   }
 
+  /** Release an in-flight turn whose daemon vanished so the slot is reusable. */
+  resetForDaemonLoss(): void {
+    if (!this.processing) return;
+    this.interactionError = new Error(
+      "Daemon connection lost during the turn — please retry.",
+    );
+    this.finishTurn();
+  }
+
   /** Submit message to daemon and wait for stream to complete */
   async submitMessage(chatId: string, text: string): Promise<string> {
     if (!this.client) throw new Error("Not connected to daemon");
@@ -655,9 +677,16 @@ export class DaemonBridge {
   get controlChannel(): ControlChannel | null {
     return this.control;
   }
-  /** Register a daemon-loss callback (IpcClient supports multiple handlers). */
+  /**
+   * Register a daemon-loss callback (IpcClient supports multiple handlers).
+   * If the link already dropped before registration — connect() is followed
+   * by multi-second setup awaits — invoke the handler immediately: a dead
+   * client will never fire it.
+   */
   onDisconnect(handler: () => void): void {
-    this.client?.onDisconnect(handler);
+    if (!this.client) return;
+    this.client.onDisconnect(handler);
+    if (!this.client.connected) handler();
   }
   getReconnectCount(): number {
     return this.connector.reconnectCount;
@@ -832,25 +861,6 @@ async function handleMessage(event: FeishuEvent): Promise<void> {
   }
 }
 
-// ── Daemon loss ────────────────────────────────────────────────────────────
-
-/**
- * Operator-facing daemon-loss response. Nothing reconnects the Feishu
- * client and nothing supervises this surface (see deploy/systemd/README.md),
- * so limping along with a dead connection would turn every message into a
- * raw error while the PID file and lark-cli children linger. Log
- * operator-facing, then tear down via the caller's cleanup and exit.
- */
-export function handleDaemonDisconnect(
-  log: { error(message: string): void },
-  cleanup: () => void,
-): void {
-  log.error(
-    "Daemon connection lost — Feishu surface is down. This gateway has no reconnect loop; restart it (a systemd unit is not configured; see deploy/systemd/README.md).",
-  );
-  cleanup();
-}
-
 // ── Main ───────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -988,15 +998,38 @@ async function main() {
     );
   });
 
-  // Daemon loss: nothing reconnects and nothing supervises this surface, so
-  // limping along with a dead client just turns every message into an error.
-  // Log operator-facing, tear down children + PID file, and exit so a
-  // wrapper (or a human) restarts cleanly (see deploy/systemd/README.md).
-  bridge.onDisconnect(() => {
-    handleDaemonDisconnect(logger, () => cleanup(1));
-  });
+  // Daemon loss: retry in place with bounded exponential backoff. Each new
+  // client gets its own disconnect handler, so a later drop starts a fresh
+  // budget; only a spent budget tears down children + PID file and exits.
+  let reconnecting = false;
+  function onDaemonLost(): void {
+    if (cleaningUp || reconnecting) return;
+    reconnecting = true;
+    bridge.resetForDaemonLoss();
+    void reconnectToDaemon({
+      log: logger,
+      connect: async () => {
+        await bridge.connect();
+        bridge.onDisconnect(onDaemonLost);
+        setDaemonMetrics({
+          reconnectCount: bridge.getReconnectCount(),
+          lastConnectAt: bridge.getLastConnectAt(),
+        });
+      },
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      cleanup: () => cleanup(1),
+    }).finally(() => {
+      reconnecting = false;
+    });
+  }
+  bridge.onDisconnect(onDaemonLost);
 
-  logger.info("✅ Gateway ready — waiting for Feishu messages...");
+  if (bridge.ipcClient?.connected) {
+    logger.info("✅ Gateway ready — waiting for Feishu messages...");
+  } else {
+    // onDisconnect's immediate kick already started recovery above.
+    logger.warn("⚠️ Daemon link dropped during startup — reconnecting...");
+  }
 }
 
 const isMainEntry = (() => {
