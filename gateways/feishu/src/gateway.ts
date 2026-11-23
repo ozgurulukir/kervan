@@ -36,7 +36,7 @@ import {
   workspaceUntrustedMessage,
 } from "kervan-ipc/trust";
 import { loadConfig } from "kervan-ipc/config";
-import { isOwnStreamEvent } from "kervan-ipc/gateway";
+import { TurnSession, type TurnEvent } from "kervan-ipc/gateway";
 import { isAllowedChat, isAllowedSender } from "./authorization.js";
 import { reconnectToDaemon } from "./reconnect.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
@@ -374,20 +374,27 @@ export class DaemonBridge {
   private connector = createDaemonConnector();
   private control: ControlChannel | null = null;
 
-  // Per-chat interaction state
-  private accumulators = new Map<string, string>();
-  private activeChat: string | null = null;
-  private interactionResolve: () => void = () => {};
-  private interactionError: Error | null = null;
-  /** Monotonic turn id; a stale watchdog must not release a newer turn. */
-  private turnSeq = 0;
-  private processing = false;
-  /** Backstop for a lost terminal stream/event (#599): a dropped `result`
-   *  must not wedge the single-turn slot forever. */
-  private turnWatchdogMs = 10 * 60 * 1000;
-  private turnWatchdog: ReturnType<typeof setTimeout> | null = null;
+  // Turn concurrency (slot, watchdog, RPC backstop, stream correlation) lives
+  // in the shared SDK. This bridge only adapts IPC and Feishu transport
+  // concerns: permission cards, tool notices and reply formatting.
+  private session = new TurnSession<string>({
+    submit: (text) =>
+      this.client!.request("submitMessage", {
+        prompt: text,
+        uuid: randomUUID(),
+      }),
+    watchdogMs: 10 * 60 * 1000,
+    onEvent: (chatId, event) => this.handleGatewayEvent(chatId, event),
+    onWatchdog: (chatId) => {
+      logger.warn(
+        `Turn for chat=${chatId} timed out — releasing the slot (lost terminal event)`,
+      );
+      // Best effort: stop the abandoned daemon turn so its late terminal
+      // event is less likely to be mistaken for the next turn's (#617).
+      void this.control?.request("abort").catch(() => {});
+    },
+  });
   private permissionManager = new PermissionManager();
-  private ownClientId: number | null = null;
 
   async connect(): Promise<void> {
     const sharedSessionId = "feishu";
@@ -398,7 +405,7 @@ export class DaemonBridge {
     );
     this.client = client;
     this.info = info;
-    this.ownClientId = clientId ?? null;
+    this.session.setClientId(clientId ?? null);
     // A reconnect replaces the dropped connection's control channel; close
     // the stale one first so it cannot linger daemon-side.
     if (this.control) {
@@ -436,7 +443,7 @@ export class DaemonBridge {
 
     client.onNotification("client_id_changed", (params: unknown) => {
       const next = (params as { client_id?: number })?.client_id ?? null;
-      this.ownClientId = next;
+      this.session.setClientId(next);
     });
 
     client.onNotification("stream/event", (params: unknown) => {
@@ -444,20 +451,27 @@ export class DaemonBridge {
     });
   }
 
+  /** Feed an IPC stream/event into the shared turn session. */
   private handleStreamEvent(params: unknown): void {
-    if (!isOwnStreamEvent(params, this.ownClientId)) return;
-    const event = params as StreamEvent;
-    if (!event?.type) return;
-    const chatId = this.activeChat;
-    if (!chatId) return;
+    this.session.handleStreamEvent(params);
+  }
 
+  /**
+   * Feishu-local handling of non-terminal stream events. Accumulation,
+   * terminal correlation, the watchdog and the RPC backstop belong to
+   * TurnSession; only transport notices and permission cards stay here.
+   */
+  private handleGatewayEvent(chatId: string, raw: TurnEvent): void {
+    const event = raw as StreamEvent;
     switch (event.type) {
-      case "assistant_chunk": {
-        const acc =
-          (this.accumulators.get(chatId) || "") + (event.content || "");
-        this.accumulators.set(chatId, acc);
-        break;
-      }
+      case "assistant_chunk":
+        return; // accumulated by TurnSession
+      case "result":
+        logger.info(`Interaction completed for chat=${chatId}`);
+        return; // settled by TurnSession
+      case "error":
+        logger.error(`Interaction error: ${event.message || "unknown"}`);
+        return; // settled by TurnSession
       case "tool_use": {
         const tn = event.tool_name || "?";
         logger.info(`Tool use: ${tn}`);
@@ -569,94 +583,23 @@ export class DaemonBridge {
         }
         break;
       }
-      case "result": {
-        logger.info(`Interaction completed for chat=${chatId}`);
-        this.finishTurn();
-        break;
-      }
-      case "error": {
-        logger.error(`Interaction error: ${event.message || "unknown"}`);
-        this.interactionError = new Error(event.message || "Unknown error");
-        this.finishTurn();
-        break;
-      }
     }
   }
 
-  /** Release the in-flight turn, its watchdog and the waiting submitter. */
-  private finishTurn(): void {
-    if (this.turnWatchdog) {
-      clearTimeout(this.turnWatchdog);
-      this.turnWatchdog = null;
-    }
-    this.processing = false;
-    this.activeChat = null;
-    this.interactionResolve();
-  }
-
-  /** Release an in-flight turn whose daemon vanished so the slot is reusable. */
+  /**
+   * Release an in-flight turn whose daemon vanished so the slot is reusable.
+   * TurnSession settles the pending run (rejecting its awaiter) and clears
+   * the watchdog; the reconnect loop then re-attaches a fresh connection.
+   */
   resetForDaemonLoss(): void {
-    if (!this.processing) return;
-    this.interactionError = new Error(
-      "Daemon connection lost during the turn — please retry.",
-    );
-    this.finishTurn();
+    this.session.dispose();
   }
 
-  /** Submit message to daemon and wait for stream to complete */
+  /** Submit a message to the daemon and wait for the shared session turn. */
   async submitMessage(chatId: string, text: string): Promise<string> {
     if (!this.client) throw new Error("Not connected to daemon");
-    if (this.processing)
-      throw new Error("Daemon busy — another request in flight");
-
-    this.processing = true;
-    this.activeChat = chatId;
-    this.interactionError = null;
-    this.accumulators.set(chatId, "");
-    const seq = ++this.turnSeq;
-
-    const done = new Promise<void>((resolve) => {
-      this.interactionResolve = resolve;
-    });
-
-    // Backstop (#599): without a terminal event the slot stayed locked and
-    // every later message was rejected as "busy". Release it on a timeout.
-    this.turnWatchdog = setTimeout(() => {
-      if (!this.processing || seq !== this.turnSeq) return;
-      logger.warn(
-        `Turn for chat=${chatId} timed out after ${this.turnWatchdogMs}ms — releasing the slot (lost terminal event)`,
-      );
-      // Best effort: stop the abandoned daemon turn so its late terminal
-      // event is less likely to be mistaken for the next turn's.
-      void this.control?.request("abort").catch(() => {});
-      this.interactionError = new Error(
-        "Turn timed out waiting for the daemon response — please retry.",
-      );
-      this.finishTurn();
-    }, this.turnWatchdogMs);
-    this.turnWatchdog.unref?.();
-
-    try {
-      await this.client.request("submitMessage", {
-        prompt: text,
-        uuid: randomUUID(),
-      });
-      await done;
-    } catch (err) {
-      // No terminal event is coming from a failed submit RPC — release the
-      // slot so the next message is not rejected as "busy". Drop any error
-      // recorded for this turn; the RPC failure is the cause to surface.
-      this.interactionError = null;
-      this.finishTurn();
-      throw err;
-    }
-
-    if (this.interactionError) {
-      const err = this.interactionError;
-      this.interactionError = null;
-      throw err;
-    }
-    return this.accumulators.get(chatId) || "";
+    const result = await this.session.run(chatId, text);
+    return result.text;
   }
 
   /** Send arbitrary JSON-RPC to daemon */
@@ -695,7 +638,12 @@ export class DaemonBridge {
     return this.connector.lastConnectAt;
   }
   get isProcessing(): boolean {
-    return this.processing;
+    return this.session.isProcessing;
+  }
+
+  /** Cancel turn timers on shutdown. */
+  dispose(): void {
+    this.session.dispose();
   }
 
   /** Public access for the standalone handleMessage interceptor. */
@@ -979,6 +927,7 @@ async function main() {
     if (cleaningUp) return;
     cleaningUp = true;
     logger.info("Shutting down...");
+    bridge.dispose();
     bridge.permissions.cleanup();
     cardConsumer?.kill("SIGTERM");
     consumer.kill("SIGTERM");

@@ -1,0 +1,69 @@
+/**
+ * Public types for the shared turn-session protocol (`turnSession.ts`):
+ * results, the busy error, the timer seam and the session options.
+ */
+
+export interface TurnEvent {
+  type: string;
+  content?: string;
+  message?: string;
+  [field: string]: unknown;
+}
+
+/** How a turn stopped waiting for its terminal event. */
+export type TurnSettleReason =
+  "terminal" | "backstop" | "watchdog" | "rpc_error" | "disposed";
+
+export interface TurnResult {
+  text: string;
+  error?: Error;
+  reason: TurnSettleReason;
+}
+
+export class TurnBusyError extends Error {
+  constructor() {
+    super("Daemon busy — another request is in flight");
+    this.name = "TurnBusyError";
+  }
+}
+
+export interface TurnSessionTimers {
+  setTimeout(fn: () => void, ms: number): { unref?(): void };
+  clearTimeout(handle: unknown): void;
+}
+
+export const DEFAULT_TIMERS: TurnSessionTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) =>
+    clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+export interface TurnSessionOptions<TKey> {
+  /** Send a prompt to the daemon. A rejection releases the slot (backstop). */
+  submit: (text: string, key: TKey) => Promise<unknown>;
+  /** Max queued messages per key. Default 5. */
+  maxQueueLength?: number;
+  /** Watchdog delay in ms; 0 disables it. Mutable at runtime. Default 0. */
+  watchdogMs?: number;
+  /** Backoff base/cap for client_id_changed waiting-set retries. */
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+  /** This connection's client id (null = legacy accept-all daemon). */
+  ownClientId?: number | null;
+  /**
+   * Called for each own stream event while a turn is pending. For
+   * `assistant_chunk` the accumulated text excludes this chunk (the chunk's
+   * own text is in `event.content`).
+   */
+  onEvent?: (key: TKey, event: TurnEvent, accumulated: string) => void;
+  /** Called when the watchdog releases a wedged turn (e.g. send abort). */
+  onWatchdog?: (key: TKey) => void;
+  /** Called when a key is parked because another key holds the slot. */
+  onBusy?: (key: TKey) => void;
+  /**
+   * A queued turn failed in queue mode (`submit()`), which has no caller to
+   * reject into. Defaults to logging the error so it is never swallowed.
+   */
+  onTurnError?: (key: TKey, error: Error) => void;
+  timers?: TurnSessionTimers;
+}
