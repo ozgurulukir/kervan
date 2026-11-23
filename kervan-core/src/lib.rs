@@ -3,6 +3,7 @@
 pub mod api;
 pub mod brand;
 pub mod config;
+pub mod config_keys;
 pub mod discovery;
 pub mod doc_upload;
 mod docx_extract;

@@ -1726,32 +1726,29 @@ where
     Ok((config, result))
 }
 
-/// Single source of truth (SSOT) allowlist of configuration keys that an
-/// untrusted repo-local `<cwd>/.kervan/config.json` is permitted to override.
+/// Keys an untrusted repo-local `<cwd>/.kervan/config.json` may override.
 ///
-/// Security boundary: All security-sensitive, operational, network, wake,
-/// credential, permission, author, and MCP fields are strictly denied by construction.
-pub const PROJECT_OVERRIDABLE_KEYS: &[&str] = &[
-    // NOTE (#458): `mcp_allow_project_scope` is deliberately NOT here — a
-    // repo-local config must not be able to authorize executing its own
-    // MCP servers.
-    "model",
-    "primary_profile",
-    "max_turns",
-    "max_budget_usd",
-    "teams.default_turn_limit",
-    "teams.turn_limit",
-    "teams.max_subagents_per_team",
-    "teams.max_total_budget_usd",
-    "teams.max_cost_per_agent",
-    "teams.isolate_worktrees",
-    "teams.git_merge_strategy",
-    "teams.merge_strategy",
-    // #208 W7: a workspace may only hide ITSELF from the fleet — the
-    // override arm below refuses anything but "local-only" so an
-    // untrusted repo-local config can never widen fleet exposure.
-    "catalog.fleet_visibility",
-];
+/// Derived from the registry in `config_keys.rs` — the single source of truth
+/// for key classification and tier authority (issue #601). Security-sensitive,
+/// operational, network, wake, credential, permission, author and MCP fields
+/// are absent by construction; `mcp_allow_project_scope` in particular must
+/// never appear here (#458).
+pub use crate::config_keys::PROJECT_OVERRIDABLE_KEYS;
+
+/// Warn when a project config key is ignored. A key known to the registry but
+/// owned by another tier gets a precise message; a genuinely unknown key keeps
+/// the original wording (issue #601 — silent ignores become loud).
+fn warn_project_key_ignored(key: &str) {
+    let tiers = writable_tier_names(key);
+    if tiers.is_empty() {
+        warn!("[config] Warning: project config key '{key}' is not permitted and was ignored");
+    } else {
+        warn!(
+            "[config] Warning: config key '{key}' is writable only via the {}; a project config cannot set it and it was ignored",
+            tiers.join(", ")
+        );
+    }
+}
 
 impl KervanConfig {
     /// Save this configuration to ~/.kervan/config.json.
@@ -1794,34 +1791,38 @@ impl KervanConfig {
                         if PROJECT_OVERRIDABLE_KEYS.contains(&qualified.as_str()) {
                             apply_project_key(self, &qualified, sv);
                         } else {
-                            warn!(
-                                "[config] Warning: project config key '{}' is not permitted and was ignored",
-                                qualified
-                            );
+                            warn_project_key_ignored(&qualified);
                         }
                     }
                 } else {
-                    warn!(
-                        "[config] Warning: project config key '{k}' is not permitted and was ignored"
-                    );
+                    warn_project_key_ignored(k);
                 }
             } else if k.starts_with("teams.") || k.starts_with("catalog.") {
                 if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
                     apply_project_key(self, k, v);
                 } else {
-                    warn!(
-                        "[config] Warning: project config key '{}' is not permitted and was ignored",
-                        k
-                    );
+                    warn_project_key_ignored(k);
                 }
             } else if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
                 apply_project_key(self, k, v);
             } else {
-                warn!(
-                    "[config] Warning: project config key '{}' is not permitted and was ignored",
-                    k
-                );
+                warn_project_key_ignored(k);
             }
+        }
+    }
+}
+
+/// Set the active model and mirror it into the active profile. With profiles
+/// in use the profile is the source of truth, so every writer of `model` must
+/// perform this reverse sync (issue #601 — formerly copy-pasted per tier).
+fn set_model_and_mirror(cfg: &mut KervanConfig, model: &str) {
+    if model.is_empty() {
+        return;
+    }
+    cfg.model = model.to_string();
+    if let Some(ref p_name) = cfg.primary_profile {
+        if let Some(p) = cfg.model_profiles.get_mut(p_name) {
+            p.model = model.to_string();
         }
     }
 }
@@ -1830,14 +1831,7 @@ fn apply_project_key(cfg: &mut KervanConfig, key: &str, val: &serde_json::Value)
     match key {
         "model" => {
             if let Some(s) = val.as_str() {
-                if !s.is_empty() {
-                    cfg.model = s.to_string();
-                    if let Some(ref p_name) = cfg.primary_profile {
-                        if let Some(p) = cfg.model_profiles.get_mut(p_name) {
-                            p.model = s.to_string();
-                        }
-                    }
-                }
+                set_model_and_mirror(cfg, s);
             }
         }
         "primary_profile" => {
@@ -1992,23 +1986,9 @@ pub fn apply_env_override(config: &mut KervanConfig) {
     }
 
     if let Ok(model) = std::env::var("KERVAN_MODEL") {
-        if !model.is_empty() {
-            config.model = model.clone();
-            if let Some(ref p_name) = config.primary_profile {
-                if let Some(p) = config.model_profiles.get_mut(p_name) {
-                    p.model = model;
-                }
-            }
-        }
+        set_model_and_mirror(config, &model);
     } else if let Ok(model) = std::env::var("ANTHROPIC_MODEL") {
-        if !model.is_empty() {
-            config.model = model.clone();
-            if let Some(ref p_name) = config.primary_profile {
-                if let Some(p) = config.model_profiles.get_mut(p_name) {
-                    p.model = model;
-                }
-            }
-        }
+        set_model_and_mirror(config, &model);
     }
 
     if let Ok(api_type) = std::env::var("KERVAN_API_TYPE") {
@@ -2138,6 +2118,8 @@ pub enum ConfigMutationError {
     SecretNotAllowed,
     #[error("Unknown or unmodifiable configuration key '{0}'")]
     UnknownKey(String),
+    #[error("Configuration key '{key}' exists but is writable only via the {tier}; it cannot be changed through config.set")]
+    NotSettable { key: String, tier: String },
     #[error("Modifying privileged key '{0}' requires confirm: true")]
     ConfirmationRequired(String),
     #[error("Invalid value for key '{key}': {detail}")]
@@ -2164,84 +2146,41 @@ pub struct ReloadOutcome {
 }
 
 /// Returns true if a key name contains secret credentials that should never be
-/// accepted or displayed via dynamic IPC mutation.
+/// accepted or displayed via dynamic IPC mutation. Delegates to the registry.
 pub fn is_secret_config_key(key: &str) -> bool {
-    let lower = key.to_lowercase();
-    lower.contains("api_key")
-        || lower.contains("apikey")
-        || lower.contains("api-key")
-        || lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("password")
+    crate::config_keys::class_of(key) == crate::config_keys::ConfigKeyClass::Secret
 }
 
 /// Returns true if modifying the key requires explicit operator confirmation (`confirm: true`).
 pub fn is_privileged_config_key(key: &str) -> bool {
-    let lower = key.to_lowercase();
-    lower.starts_with("permissions.")
-        || lower == "permissions"
-        || lower.starts_with("network.")
-        || lower == "network"
-        || lower.starts_with("wake.webhook_bind")
-        || lower == "teams.tool_permissions"
-        || lower.starts_with("mesh.")
-        || lower == "mesh"
-        || lower == "bash_env_allowlist"
+    crate::config_keys::class_of(key) == crate::config_keys::ConfigKeyClass::Privileged
 }
 
-/// Returns true if the key is recognized and allowed to be mutated.
+/// Returns true if the key is recognized and may be written via `config.set`.
 pub fn is_allowed_config_key(key: &str) -> bool {
-    let lower = key.to_lowercase();
-    if is_secret_config_key(&lower) {
-        return false;
-    }
-    matches!(
-        lower.as_str(),
-        "model"
-            | "max_turns"
-            | "max_budget_usd"
-            | "max_tokens"
-            | "context_window"
-            | "auto_compact_threshold_ratio"
-            | "max_retries_per_model"
-            | "tool_output_threshold_chars"
-            | "project_instructions_max_total_bytes"
-            | "project_instructions_max_file_bytes"
-            | "bash_max_timeout_ms"
-            // Env pass-through for Bash children. Allowed so it is hot-reloadable
-            // instead of needing a restart, but privileged below: it widens what
-            // a subprocess can see, so a silent agent-driven change is not ok.
-            // Scope of that gate: the IPC (config.set) path only. Anyone who can
-            // write config.json and trigger a reload applies it regardless —
-            // true of every privileged key, not just this one.
-            | "bash_env_allowlist"
-            | "max_parallel_tools"
-            | "primary_profile"
-            | "telemetry_enabled"
-            | "mcp_enabled"
-            | "mcp_startup_timeout_secs"
-            | "mcp_call_timeout_secs"
-            | "mcp_max_restarts"
-            | "micro_compact_min_age_secs"
-            | "micro_compact_min_chars"
-            | "system_prompt"
-            | "openai_base_url"
-            | "api_type"
-            | "teams.tool_permissions"
-            | "wake.webhook_bind"
-            // The bare block key (set/replace the whole permissions object);
-            // is_privileged_config_key already requires confirm: true for it.
-            | "permissions"
-    ) || lower.starts_with("catalog.")
-        || lower.starts_with("teams.")
-        || lower.starts_with("search.")
-        || lower.starts_with("image.")
-        || lower.starts_with("memory.")
-        || lower.starts_with("network.")
-        || lower.starts_with("permissions.")
-        || lower.starts_with("gateways.")
-        || lower.starts_with("wake.")
-        || lower.starts_with("mesh.")
+    crate::config_keys::tier_allows(key, crate::config_keys::TIER_SET)
+}
+
+/// True when a key is known to the registry but a given tier may not write it.
+/// Used to turn a silent "unknown key" into a precise, actionable error.
+pub fn is_known_config_key(key: &str) -> bool {
+    crate::config_keys::descriptor_for(key).is_some()
+}
+
+/// Human-readable names of every tier that may write a known key, in tier
+/// order — diagnostics must list all of them, not just the first, so a key
+/// that is global-file- and `config.set`-writable is never described as
+/// global-only. Empty when the key is unknown.
+pub fn writable_tier_names(key: &str) -> Vec<&'static str> {
+    use crate::config_keys::{tier_name, TIER_ENV, TIER_GLOBAL, TIER_PROJECT, TIER_SET};
+    let Some(d) = crate::config_keys::descriptor_for(key) else {
+        return Vec::new();
+    };
+    [TIER_GLOBAL, TIER_PROJECT, TIER_ENV, TIER_SET]
+        .into_iter()
+        .filter(|t| d.tiers & t != 0)
+        .map(tier_name)
+        .collect()
 }
 
 /// Insert or update a value in a nested JSON structure via dot-separated path.
@@ -2363,6 +2302,19 @@ pub fn apply_config_mutation(
         return Err(ConfigMutationError::SecretNotAllowed);
     }
     if !is_allowed_config_key(key) {
+        // A key that exists in the registry but is not writable through this
+        // tier gets a precise error instead of the old silent "unknown key"
+        // (issue #601). Truly unknown keys keep the existing error.
+        if is_known_config_key(key) {
+            let mut tiers = writable_tier_names(key);
+            if tiers.is_empty() {
+                tiers.push("global config file");
+            }
+            return Err(ConfigMutationError::NotSettable {
+                key: key.to_string(),
+                tier: tiers.join(", "),
+            });
+        }
         return Err(ConfigMutationError::UnknownKey(key.to_string()));
     }
     if is_privileged_config_key(key) && !confirm {
@@ -2998,7 +2950,7 @@ pub(crate) mod tests {
     #[test]
     fn trust_gate_keys_are_not_project_overridable() {
         assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"trust_gate.allow_skill_scripts"));
-        for key in PROJECT_OVERRIDABLE_KEYS {
+        for key in PROJECT_OVERRIDABLE_KEYS.iter() {
             assert!(
                 !key.starts_with("trust_gate."),
                 "no trust_gate key may be project-overridable: {key}"
@@ -3260,5 +3212,46 @@ mod unknown_config_key_tests {
         // named on stderr rather than silently ignored (#457 finding 6).
         warn_unknown_config_keys(&config);
         warn_unknown_config_keys(&KervanConfig::default());
+    }
+}
+
+#[cfg(test)]
+mod config_key_registry_tests {
+    use super::*;
+    use crate::config_keys::{ConfigValueKind, CONFIG_KEY_DESCRIPTORS};
+
+    /// A project-tier key with no working `apply_project_key` arm is the exact
+    /// silent-ignore failure mode #601 calls out. Pin every such key here.
+    #[test]
+    fn every_project_tier_key_has_a_working_apply_arm() {
+        use ConfigValueKind::*;
+        for d in CONFIG_KEY_DESCRIPTORS {
+            if d.tiers & crate::config_keys::TIER_PROJECT == 0 || d.path.ends_with(".*") {
+                continue;
+            }
+            let value = match d.value {
+                String => serde_json::json!("x"),
+                U32 | U64 => serde_json::json!(3),
+                F64 => serde_json::json!(1.5),
+                Bool => serde_json::json!(true),
+                Enum if d.path.contains("merge_strategy") => serde_json::json!("squash"),
+                Enum if d.path.contains("fleet_visibility") => serde_json::json!("local-only"),
+                Enum => panic!("no sample value for enum {}", d.path),
+                Opaque => panic!("project key {} must not be opaque", d.path),
+            };
+            let mut cfg = KervanConfig::default();
+            cfg.model_profiles.insert(
+                "x".to_string(),
+                serde_json::from_str(r#"{"model":"m","api_type":"anthropic"}"#).unwrap(),
+            );
+            let before = serde_json::to_value(&cfg).unwrap();
+            apply_project_key(&mut cfg, d.path, &value);
+            let after = serde_json::to_value(&cfg).unwrap();
+            assert_ne!(
+                before, after,
+                "project key '{}' was silently ignored",
+                d.path
+            );
+        }
     }
 }

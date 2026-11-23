@@ -446,7 +446,7 @@ fn test_tier5_cli_flags_override_all() {
 fn test_project_overridable_keys_constant_contents() {
     // Assert the exact SSOT allowlist
     assert_eq!(
-        PROJECT_OVERRIDABLE_KEYS,
+        PROJECT_OVERRIDABLE_KEYS.as_slice(),
         &[
             "model",
             "primary_profile",
