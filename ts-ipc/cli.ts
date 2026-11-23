@@ -5,9 +5,10 @@
  */
 import * as readline from "readline";
 import * as path from "path";
-import { execFileSync } from "child_process";
 import { getCliLogLevel } from "./logger.js";
 import { startSpinner, stopSpinner, setSpinnerMessage } from "./cli/spinner.js";
+import { attachPasteHandler } from "./cli/pasteInput.js";
+import { runVoiceInput } from "./cli/voiceCommand.js";
 import { extractAndSaveImages } from "./cli/imageExtract.js";
 import {
   ESC,
@@ -65,9 +66,7 @@ import { runCompletionCommand } from "./cli/completion.js";
 import { buildCommandTable } from "./cli/commandTable.js";
 import { oneShotHelpText, wantsHelp } from "./cli/oneShotCommands.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
-import { startVoiceRecorder } from "./cli/voiceRecorder.js";
 import * as fs from "fs";
-import * as os from "os";
 import { loadConfig, resolveApiKey } from "./config.js";
 import { runOnboard } from "./onboard.js";
 import { resolveCoreBinary } from "./coreBinary.js";
@@ -1095,9 +1094,6 @@ async function main() {
 
   rl.prompt();
 
-  // Paste detection: accumulate lines arriving within 50ms into a single input
-  let pasteBuffer: string[] = [];
-  let pasteTimer: ReturnType<typeof setTimeout> | null = null;
   let processingInput = false;
   const inputQueue: string[] = [];
 
@@ -1121,163 +1117,9 @@ async function main() {
     }
   }
 
-  rl.on("line", (line: string) => {
-    pasteBuffer.push(line);
-    if (pasteTimer) clearTimeout(pasteTimer);
-    pasteTimer = setTimeout(async () => {
-      // Flush any remaining text the user is still editing on the readline prompt line.
-      // When pasting multi-line content, the last line often stays in readline's
-      // internal buffer without triggering a 'line' event (no trailing \n).
-      const pendingLine = (rl as any).line;
-      if (typeof pendingLine === "string" && pendingLine.length > 0) {
-        pasteBuffer.push(pendingLine);
-        // Clear readline's internal buffer and refresh the prompt line
-        (rl as any).line = "";
-        (rl as any).cursor = 0;
-        readline.moveCursor(process.stdout, 0, 0);
-        readline.clearLine(process.stdout, 0);
-      }
-
-      const lines = pasteBuffer;
-      pasteBuffer = [];
-      pasteTimer = null;
-
-      // If single line, process normally
-      if (lines.length === 1) {
-        const input = lines[0].trim();
-        if (!input) {
-          rl.prompt();
-          return;
-        }
-        // Clear readline's native echo to avoid double-display
-        readline.moveCursor(process.stdout, 0, -1);
-        readline.clearLine(process.stdout, 0);
-        process.stdout.write("\r");
-        await handleInput(input);
-        return;
-      }
-
-      // Multi-line paste — clear readline's native echo of the first line to avoid
-      // double-display (readline already echoed it, and handleLine will print "You …" again)
-      readline.moveCursor(process.stdout, 0, -(lines.length > 1 ? 1 : 0));
-      for (let i = 0; i < lines.length; i++) {
-        readline.clearLine(process.stdout, 0);
-        readline.moveCursor(process.stdout, 0, -1);
-      }
-      readline.moveCursor(process.stdout, 0, 1);
-      process.stdout.write("\r");
-
-      const combined = lines.join("\n").trim();
-      if (!combined) {
-        rl.prompt();
-        return;
-      }
-
-      // ── Threshold for summarizing paste (≥5 lines or ≥2KB) ──
-      const PASTE_LINE_THRESHOLD = 5;
-      const PASTE_SIZE_THRESHOLD = 2048;
-
-      if (
-        lines.length >= PASTE_LINE_THRESHOLD ||
-        combined.length >= PASTE_SIZE_THRESHOLD
-      ) {
-        const totalLines = lines.length;
-        const totalBytes = Buffer.byteLength(combined, "utf-8");
-        const sizeStr =
-          totalBytes >= 1024
-            ? `${(totalBytes / 1024).toFixed(1)}KB`
-            : `${totalBytes}B`;
-
-        // Detect content type for better summary
-        const firstLine = lines[0].trim();
-        let contentType = "text";
-        if (firstLine.startsWith("{") || firstLine.startsWith("["))
-          contentType = "JSON";
-        else if (
-          firstLine.startsWith("<") ||
-          firstLine.startsWith("<?xml") ||
-          firstLine.startsWith("<!DOCTYPE")
-        )
-          contentType = "XML/HTML";
-        else if (
-          firstLine.startsWith("#!") ||
-          firstLine.startsWith("import ") ||
-          firstLine.startsWith("use ") ||
-          firstLine.startsWith("fn ") ||
-          firstLine.startsWith("function ") ||
-          firstLine.startsWith("const ") ||
-          firstLine.startsWith("pub ")
-        )
-          contentType = "code";
-        else if (
-          firstLine.startsWith("diff --git") ||
-          firstLine.startsWith("---") ||
-          firstLine.startsWith("+++")
-        )
-          contentType = "git diff";
-        else if (
-          firstLine.startsWith("commit ") ||
-          firstLine.startsWith("Author:")
-        )
-          contentType = "git log";
-        else if (
-          lines.some(
-            (l) =>
-              l.trim().startsWith("error") ||
-              l.trim().startsWith("Error") ||
-              l.trim().startsWith("panic"),
-          )
-        )
-          contentType = "error log";
-        else if (lines.some((l) => /^\s*\d{4}-\d{2}-\d{2}/.test(l.trim())))
-          contentType = "log";
-
-        const head = lines.slice(0, 2).join("\n");
-        const tail = lines.slice(-1).join("\n");
-        const headPreview = head.length > 80 ? head.slice(0, 80) + "…" : head;
-        const tailPreview =
-          totalLines > 3 && tail.length > 60
-            ? "…\n" + tail.slice(0, 60) + "…"
-            : "";
-
-        // Show paste summary
-        console.log("");
-        console.log(
-          `  ${FG_YELLOW}📋 Pasted ${totalLines} lines (${sizeStr}) of ${contentType}${RESET}`,
-        );
-        if (headPreview) console.log(`  ${DIM}${headPreview}${RESET}`);
-        if (tailPreview) console.log(`  ${DIM}${tailPreview}${RESET}`);
-        console.log(
-          `  ${DIM}─── Enter additional instructions (or press Enter to send as-is) ───${RESET}`,
-        );
-
-        // Ask for additional instructions on the main readline: a second
-        // interface on the same stdin (even with rl.pause()) leaks every line
-        // into the REPL's line handler, submitting it as a separate message.
-        const extraInput: string = await new Promise((resolve) => {
-          rl.question(`  ${FG_CYAN}➤${RESET} `, (answer: string) => {
-            resolve(answer.trim());
-          });
-        });
-
-        // Build final message: summary header + full content + extra instructions
-        let finalMessage = `[User pasted ${totalLines} lines (${sizeStr}) of ${contentType}]\n\n${combined}`;
-        if (extraInput) {
-          finalMessage += `\n\n[User's additional instruction: ${extraInput}]`;
-          console.log(
-            `  ${DIM}✓ Appended instruction: "${extraInput.slice(0, 80)}${extraInput.length > 80 ? "…" : ""}"${RESET}`,
-          );
-        } else {
-          console.log(`  ${DIM}✓ Sending paste content as-is${RESET}`);
-        }
-        console.log("");
-        await handleInput(finalMessage);
-      } else {
-        // Short paste: just join and send
-        await handleInput(combined);
-      }
-    }, 50);
-  });
+  // Paste detection: accumulate lines arriving within 50ms into a single
+  // input (accumulation state lives in the module).
+  attachPasteHandler(rl, handleInput);
 
   const modularRegistry = new CommandRegistry();
   for (const cmd of allModularCommands) {
@@ -1351,182 +1193,28 @@ async function main() {
     }
 
     const cmd_voice = async (): Promise<void> => {
-      // Voice input: record audio via arecord, transcribe via whisper-cli
-      const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
-      const whisperModel =
-        process.env.WHISPER_MODEL ||
-        path.join(os.homedir(), ".kervan", "models", "ggml-base.bin");
-
-      // Check if whisper-cli is available
-      try {
-        execFileSync("which", [whisperBin], {
-          stdio: "ignore",
-        });
-      } catch {
-        console.log(`\n${FG_YELLOW}whisper-cli not found.${RESET}`);
-        console.log(
-          `${DIM}Install whisper.cpp and ensure 'whisper-cli' is in PATH.${RESET}`,
-        );
-        console.log(
-          `${DIM}Or set WHISPER_CLI env var to the binary path.${RESET}`,
-        );
-        console.log(`${DIM}Model path: ${whisperModel}${RESET}`);
-        console.log(`${DIM}  Set WHISPER_MODEL env var to override.${RESET}\n`);
-        rl.prompt();
-        return;
-      }
-
-      // Check if model file exists
-      if (!fs.existsSync(whisperModel)) {
-        console.log(
-          `\n${FG_YELLOW}Whisper model not found at: ${whisperModel}${RESET}`,
-        );
-        console.log(`${DIM}Download a model:${RESET}`);
-        console.log(`${DIM}  mkdir -p ~/.kervan/models${RESET}`);
-        console.log(
-          `${DIM}  curl -L -o ~/.kervan/models/ggml-base.bin \\${RESET}`,
-        );
-        console.log(
-          `${DIM}    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin${RESET}`,
-        );
-        console.log(
-          `${DIM}Or set WHISPER_MODEL env var to your model path.${RESET}\n`,
-        );
-        rl.prompt();
-        return;
-      }
-
-      const tmpWav = path.join(os.tmpdir(), `kervan-voice-${Date.now()}.wav`);
-
-      console.log(
-        `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
-      );
-
-      // Start recording with arecord (Linux) or sox/rec (fallback). A recorder
-      // that spawns then exits immediately (no device) is handled by the helper.
-      const recorderProc = await startVoiceRecorder(tmpWav);
-
-      if (!recorderProc) {
-        console.log(
-          `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
-        );
-        rl.prompt();
-        return;
-      }
-      const recProc = recorderProc;
-
-      // Wait for Enter to stop recording
-      await new Promise<void>((resolve) => {
-        const stopRl = readline.createInterface({
-          input: process.stdin,
-          output: process.stdout,
-        });
-        stopRl.once("line", () => {
-          stopRl.close();
-          recProc.kill("SIGTERM");
-          resolve();
-        });
-      });
-
-      // Wait for process to exit
-      await new Promise<void>((resolve) => {
-        recProc.on("close", () => resolve());
-        setTimeout(() => {
-          recProc.kill("SIGKILL");
-          resolve();
-        }, 2000);
-      });
-
-      if (!fs.existsSync(tmpWav) || fs.statSync(tmpWav).size < 100) {
-        console.log(`${FG_YELLOW}Recording too short or failed.${RESET}\n`);
-        try {
-          fs.unlinkSync(tmpWav);
-        } catch {}
-        rl.prompt();
-        return;
-      }
-
-      // Transcribe with whisper-cli
-      startSpinner("Transcribing...");
-      try {
-        const result = execFileSync(
-          whisperBin,
-          [
-            "-m",
-            whisperModel,
-            "-f",
-            tmpWav,
-            "-l",
-            "auto",
-            "--no-timestamps",
-            "-otxt",
-          ],
-          {
-            encoding: "utf-8",
-            timeout: 30000,
-            stdio: ["ignore", "pipe", "ignore"],
-          },
-        ).trim();
-
-        stopSpinner();
-
-        // Also check for .txt output file (whisper-cli sometimes writes to file)
-        let transcript = result;
-        const txtFile = tmpWav + ".txt";
-        if ((!transcript || transcript.length < 2) && fs.existsSync(txtFile)) {
-          transcript = fs.readFileSync(txtFile, "utf-8").trim();
-          try {
-            fs.unlinkSync(txtFile);
-          } catch {}
-        }
-
-        if (!transcript || transcript.length < 2) {
-          console.log(`${FG_YELLOW}Could not transcribe audio.${RESET}\n`);
-        } else {
-          console.log(`${FG_GREEN}📝 ${transcript}${RESET}\n`);
-
-          // Submit the transcribed text as a message
-          console.log(`${FG_BRIGHT_WHITE}${BOLD}You${RESET} ${transcript}`);
+      await runVoiceInput({
+        client,
+        prompt: () => rl.prompt(),
+        beginTurn: () => {
           currentText = "";
           isStreaming = false;
           toolCount = 0;
           queryStartTime = Date.now();
           startSpinner("Thinking...");
-          // Debug: record submit time
+        },
+        markSubmit: () => {
           if (debugMode && !firstQueryDone) {
             resetDebugTimers();
             debugSubmitTime = Date.now();
           }
-          try {
-            // Voice submissions honor staged /doc attachments too.
-            const voicePayload = applyPendingAttachments(
-              { prompt: transcript },
-              pendingAttachments,
-            );
-            if (pendingAttachments.length > 0) {
-              console.log(
-                `${DIM}  📎 Including ${pendingAttachments.length} pending attachment(s) from /doc${RESET}`,
-              );
-              pendingAttachments = [];
-            }
-            await client.request("submitMessage", voicePayload);
-          } catch (err) {
-            stopSpinner();
-            console.error(`${FG_RED}Request failed: ${err}${RESET}`);
-          }
-        }
-      } catch (err) {
-        stopSpinner();
-        console.error(`${FG_RED}Transcription failed: ${err}${RESET}`);
-      }
-
-      // Cleanup
-      try {
-        fs.unlinkSync(tmpWav);
-      } catch {}
-
-      rl.prompt();
-      return;
+        },
+        takePendingAttachments: () => {
+          const pending = pendingAttachments;
+          pendingAttachments = [];
+          return pending;
+        },
+      });
     };
 
     const cmd_help = async (): Promise<void> => {
