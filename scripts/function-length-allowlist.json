@@ -4,12 +4,8 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "gateways/telegram/src/gateway.ts::main": {
-    "max": 1092,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
-  },
-  "gateways/telegram/src/handlers.ts::createCommandHandlers": {
-    "max": 685,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 1097,
+    "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#12": {
     "max": 543,
@@ -20,7 +16,7 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
-    "max": 843,
+    "max": 812,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/engine/team/deliverables.rs::maybe_persist_agent_artifact": {
