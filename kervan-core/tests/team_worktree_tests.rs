@@ -445,16 +445,41 @@ async fn test_worktree_sanitizes_identifiers_and_prevents_traversal() {
     let repo_dir = init_test_git_repo().await;
     let repo = repo_dir.path();
 
-    // Verify sanitize_identifier logic directly
+    // Verify sanitize_identifier logic directly. Sanitization that changes
+    // the id appends a digest of the original (#641), so distinct raw ids
+    // (`reviewer:1` vs `reviewer_1`) can no longer collide on one worktree
+    // path/branch while the value stays filesystem- and branch-safe.
+    let slashed = WorktreeManager::sanitize_identifier("agent/with/slashes");
+    assert!(
+        slashed.starts_with("agent_with_slashes-"),
+        "digest suffix expected: {slashed}"
+    );
+    assert!(!slashed.contains('/') && !slashed.contains(".."));
+    let traversal = WorktreeManager::sanitize_identifier("../../traversal..");
+    assert!(traversal.starts_with("______traversal__-"));
+    assert!(
+        !traversal.contains(".."),
+        "no traversal residue: {traversal}"
+    );
+    // The empty id's "unnamed" substitution counts as a change, so it also
+    // carries the digest — a literal `unnamed` id stays suffix-free.
+    let empty = WorktreeManager::sanitize_identifier("");
+    assert!(empty.starts_with("unnamed-"));
+
+    // Injective mapping: distinct raw ids never share a sanitized value.
+    assert_ne!(
+        WorktreeManager::sanitize_identifier("reviewer:1"),
+        WorktreeManager::sanitize_identifier("reviewer_1")
+    );
+    // Unchanged ids carry no suffix and stay stable across calls.
+    assert_eq!(
+        WorktreeManager::sanitize_identifier("clean-id_2"),
+        "clean-id_2"
+    );
     assert_eq!(
         WorktreeManager::sanitize_identifier("agent/with/slashes"),
-        "agent_with_slashes"
+        slashed
     );
-    assert_eq!(
-        WorktreeManager::sanitize_identifier("../../traversal.."),
-        "______traversal__"
-    );
-    assert_eq!(WorktreeManager::sanitize_identifier(""), "unnamed");
 
     // Create worktree with potentially hazardous identifiers
     let wt = WorktreeManager::create_worktree(repo, "team/dangerous", "worker..bad", None)

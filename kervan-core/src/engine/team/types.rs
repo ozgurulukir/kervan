@@ -526,15 +526,23 @@ impl AgentTeam {
     }
 
     /// Create parallel agents with the same prompt.
-    pub fn create_parallel_agents(&mut self, count: usize, prompt_prefix: &str) {
+    ///
+    /// Returns the duplicate-id error instead of panicking (#641): this is a
+    /// recoverable validation error and a panic in a `panic = "abort"`
+    /// binary takes the daemon down.
+    pub fn create_parallel_agents(
+        &mut self,
+        count: usize,
+        prompt_prefix: &str,
+    ) -> Result<(), String> {
         for i in 0..count {
             let agent = SubAgent::new(
                 format!("agent-{}", i),
                 format!("{} (part {})", prompt_prefix, i + 1),
             );
-            self.add_agent(agent)
-                .expect("generated agent ids are unique");
+            self.add_agent(agent)?;
         }
+        Ok(())
     }
 
     /// Bind deterministic session IDs (`team-{team_id}-{agent_id}`) to all sub-agents that lack one.
@@ -764,7 +772,7 @@ mod tests {
     #[test]
     fn test_agent_team_create_parallel_agents() {
         let mut team = AgentTeam::new("team-1", "Task");
-        team.create_parallel_agents(3, "Analyze module");
+        team.create_parallel_agents(3, "Analyze module").unwrap();
 
         assert_eq!(team.agents.len(), 3);
         assert_eq!(team.agents[0].id, "agent-0");

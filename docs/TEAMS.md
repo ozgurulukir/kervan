@@ -285,7 +285,7 @@ When upstream deliverables change across project boundaries or when an agent enc
 
 ### 3.8 Ephemeral Git Worktree Team Workspaces
 
-When executing parallel waves or multi-agent DAGs, parallel workers can run into filesystem conflicts, concurrent compiler lockups (`cargo build`, `npm run build`), or dirty working tree collisions. Kervan provides **Ephemeral Git Worktree Isolation** to sandbox concurrent sub-agents:
+When executing parallel waves, multi-agent DAGs, or sequence chains, parallel workers can run into filesystem conflicts, concurrent compiler lockups (`cargo build`, `npm run build`), or dirty working tree collisions. Kervan provides **Ephemeral Git Worktree Isolation** to sandbox concurrent sub-agents:
 
 ```json
 {
@@ -327,7 +327,7 @@ When executing parallel waves or multi-agent DAGs, parallel workers can run into
 
 #### Isolation Architecture:
 
-1. **Per-Agent Sandboxing**: For each agent in a parallel wave, `WorktreeManager` allocates a detached worktree under `.kervan/worktrees/<team_id>-<agent_id>/` branched from `HEAD`.
+1. **Per-Agent Sandboxing**: For each agent in a parallel wave, `WorktreeManager` allocates a detached worktree under `.kervan/worktrees/<team_id>-<agent_id>/` branched from `HEAD`. Sequence-mode teams get the same contract (#641): each local agent runs in its own worktree, commits merge into the target branch at the end of the chain, and an unresolvable target fails loudly at pre-flight instead of silently running unisolated. Agent identifiers are sanitized with a digest of the original when characters are replaced, so two ids that differ only in punctuation (`reviewer:1` vs `reviewer_1`) cannot collide on one worktree path or branch.
 2. **Tool Jail**: Sub-agent tool executions (`BashTool`, `FileWriteTool`, `FileEditTool`) run inside the agent's dedicated worktree directory as `cwd`.
 3. **Hermetic Task Commits**: On task success, uncommitted deliverables and modifications are committed using the resolved author identity. If the commit itself fails (hook refusal, lock contention, signing failure), the agent fails loudly and the worktree is preserved with all uncommitted work intact — it is never silently reported as success.
 4. **Wave Barrier Atomic Integration**:

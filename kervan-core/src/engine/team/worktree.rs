@@ -908,7 +908,12 @@ impl WorktreeManager {
         }
     }
 
-    /// Sanitize an identifier for safe filesystem path and git branch name usage.
+    /// Sanitize an identifier for safe filesystem path and git branch name
+    /// usage. The mapping is injective for all practical purposes (#641):
+    /// when sanitization changed the raw value, a short digest of the
+    /// original is appended, so `reviewer:1` and `reviewer_1` no longer map
+    /// to the same worktree path and branch (the second creation used to
+    /// archive the first agent's live checkout out from under it).
     pub fn sanitize_identifier(raw: &str) -> String {
         let cleaned: String = raw
             .chars()
@@ -920,11 +925,21 @@ impl WorktreeManager {
                 }
             })
             .collect();
-        if cleaned.is_empty() {
+        let mut out = if cleaned.is_empty() {
             "unnamed".to_string()
         } else {
             cleaned
+        };
+        if out != raw {
+            // Deterministic across processes (fixed keys), stable on disk
+            // for worktree paths and branch names that outlive a daemon run.
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            raw.hash(&mut hasher);
+            out.push_str(&format!("-{:016x}", hasher.finish()));
         }
+        out
     }
 
     fn extract_conflicts(stdout: &str, stderr: &str) -> Vec<String> {
