@@ -11,6 +11,7 @@ import { handleGatewayMesh } from "./commands/mesh.js";
 import { handleGatewayCatalog } from "./commands/catalog.js";
 import type {
   BackgroundTaskPayload,
+  CronAddResult,
   CronJobPayload,
   CronListResult,
   MemoryAddResult,
@@ -134,8 +135,8 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     usage: "/back",
   },
   "/task": {
-    description: "Create or stop a background task",
-    usage: "/task <description> | /task stop <id>",
+    description: "Background tasks: create, list, status, stop",
+    usage: "/task <description> | run|list|status|stop",
   },
   "/tasks": { description: "List background tasks" },
   "/task_stop": {
@@ -167,7 +168,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   },
   "/spec": {
     description: "Spec-driven development workflow",
-    usage: "/spec list|new|show|status|run",
+    usage: "/spec list|new|show|status|run|edit",
   },
   "/team": {
     description: "Multi-agent team workflow orchestration",
@@ -1209,11 +1210,41 @@ export class GatewayCommandBridge {
     if (!trimmed) {
       return this.formatError(
         "Missing argument",
-        `Usage: ${this.formatter.code("/task <description> | /task stop <id>")}`,
+        `Usage: ${this.formatter.code("/task <description> | /task run|list|status|stop")}`,
       );
     }
     const tokens = trimmed.split(/\s+/);
-    if (tokens[0].toLowerCase() === "stop" && tokens.length <= 2) {
+    const sub = tokens[0].toLowerCase();
+
+    // Read subcommands (parity with the CLI's run|list|status|stop). Without
+    // these, `/task list` fell through to taskCreate and silently created a
+    // background task described "list". Multi-word text keeps creating so a
+    // description like "stop watching logs" still becomes a task.
+    if (sub === "list" && tokens.length === 1) return this.handleTasks();
+    if (sub === "status") {
+      const id = tokens[1];
+      if (!id) {
+        return this.formatError(
+          "Missing argument",
+          `Usage: ${this.formatter.code("/task status <id>")}`,
+        );
+      }
+      if (tokens.length === 2) return this.formatTaskStatus(id);
+    }
+    if (sub === "run") {
+      const desc = tokens
+        .slice(1)
+        .join(" ")
+        .replace(/^["']|["']$/g, "");
+      if (!desc) {
+        return this.formatError(
+          "Missing argument",
+          `Usage: ${this.formatter.code('/task run "description"')}`,
+        );
+      }
+      return this.createTask(desc);
+    }
+    if (sub === "stop" && tokens.length <= 2) {
       if (tokens.length === 1) {
         return this.formatError(
           "Missing argument",
@@ -1222,14 +1253,31 @@ export class GatewayCommandBridge {
       }
       return this.handleTaskStop(tokens[1]);
     }
+    return this.createTask(trimmed);
+  }
+
+  private async createTask(description: string): Promise<string> {
     const result = await this.client.request<{ task_id: string }>(
       "taskCreate",
       {
-        description: trimmed,
-        prompt: trimmed,
+        description,
+        prompt: description,
       },
     );
     return `🚀 ${this.formatter.bold("Task Created")}\n\nID: ${this.formatter.code(result.task_id)}`;
+  }
+
+  private async formatTaskStatus(taskId: string): Promise<string> {
+    const t = await this.client.request<BackgroundTaskPayload>("taskStatus", {
+      task_id: taskId,
+    });
+    const statusStr =
+      typeof t.status === "string" ? t.status : `Failed: ${t.status.Failed}`;
+    let out = `📋 ${this.formatter.bold(`Task ${t.id}`)}\n`;
+    out += `Status: ${statusStr}\n`;
+    out += `Description: ${t.description}`;
+    if (t.completed_at) out += `\nCompleted: ${t.completed_at}`;
+    return out;
   }
 
   async handleTasks(): Promise<string> {
@@ -1265,6 +1313,28 @@ export class GatewayCommandBridge {
       const res = await this.client.request<CronListResult>("cronList");
       const crons = res?.jobs ?? [];
       return this.formatCronList(crons);
+    }
+
+    if (sub === "add") {
+      // /cron add "job name" "every 1h" <prompt>
+      const match = args.match(/add\s+"([^"]+)"\s+"([^"]+)"\s+(.+)/i);
+      if (!match) {
+        return this.formatError(
+          "Invalid arguments",
+          `Usage: ${this.formatter.code('/cron add "job name" "every 1h" <prompt>')}`,
+        );
+      }
+      const result = await this.client.request<CronAddResult>("cronAdd", {
+        name: match[1],
+        schedule: match[2],
+        prompt: match[3],
+      });
+      return (
+        `✅ ${this.formatter.bold("Cron Job Created")}\n\n` +
+        `ID: ${this.formatter.code(result.job.id)}\n` +
+        `Name: ${result.job.name}\n` +
+        `Schedule: ${this.formatter.code(result.job.schedule)}`
+      );
     }
 
     if (sub === "remove" || sub === "rm") {
@@ -1305,6 +1375,7 @@ export class GatewayCommandBridge {
     return (
       `⏰ ${this.formatter.bold("Cron Commands")}\n\n` +
       `• ${this.formatter.code("/cron list")} — list scheduled jobs\n` +
+      `• ${this.formatter.code('/cron add "name" "every 1h" prompt')} — schedule a job\n` +
       `• ${this.formatter.code("/cron toggle <id>")} — enable/pause a job\n` +
       `• ${this.formatter.code("/cron remove <id>")} — delete a job`
     );
@@ -1424,6 +1495,24 @@ export class GatewayCommandBridge {
         );
         return `✅ ${this.formatter.bold("Spec Created")}\n\nName: ${result.feature_name}\nWorkflow: ${result.config?.workflow}\nPhase: ${result.config?.phase}`;
       }
+      case "edit": {
+        const name = parts[1];
+        if (!name) {
+          return this.formatError(
+            "Missing argument",
+            `Usage: ${this.formatter.code("/spec edit <name> [requirements|design|tasks]")}`,
+          );
+        }
+        const phase = parts[2] || "requirements";
+        const result = await this.client.request<{ content?: string }>(
+          "specEdit",
+          { feature_name: name, phase },
+        );
+        const content = result?.content ?? "";
+        return content.trim()
+          ? this.formatter.truncate(content)
+          : `No content for ${this.formatter.code(name)} (phase: ${phase}).`;
+      }
       case "show": {
         const name = parts[1];
         if (!name) {
@@ -1475,7 +1564,8 @@ export class GatewayCommandBridge {
           `• ${this.formatter.code("/spec new <name> [design] [bugfix]")} — create a new spec\n` +
           `• ${this.formatter.code("/spec show <name>")} — view spec summary\n` +
           `• ${this.formatter.code("/spec status <name>")} — task progress counts\n` +
-          `• ${this.formatter.code("/spec run <name> [task_id]")} — show next pending task`
+          `• ${this.formatter.code("/spec run <name> [task_id]")} — show next pending task\n` +
+          `• ${this.formatter.code("/spec edit <name> [phase]")} — view phase doc content`
         );
     }
   }

@@ -776,8 +776,8 @@
     "reason": "add initParamsOverride hook and expose effective init params/result for gateway surfaces (#598)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 2335,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2425,
+    "reason": "reviewed and merged growth from the PR stack #540 through #547; /task and /cron and /spec subcommands restored to the shared bridge (#628)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,

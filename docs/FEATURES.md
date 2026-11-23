@@ -358,7 +358,7 @@ The following CLI commands are also available in Telegram:
 | `/history [n]`                | Recent conversation                                     |
 | `/search <query>`             | Search conversation history                             |
 | `/export`                     | Export conversation as Markdown or PDF                  |
-| `/spec`                       | Spec workflow: list, new, show, status, run             |
+| `/spec`                       | Spec workflow: list, new, show, status, run, edit       |
 | `/rate`                       | Rate the last reply                                     |
 | `/start`                      | Show the welcome message                                |
 | `/clear`                      | Clear the conversation history                          |
