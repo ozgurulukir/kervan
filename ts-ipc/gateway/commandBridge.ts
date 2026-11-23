@@ -33,21 +33,34 @@ import {
 } from "./commands/tasks.js";
 import { formatCronListMarkdown, handleGatewayCron } from "./commands/cron.js";
 import { formatWakeListMarkdown, handleGatewayWake } from "./commands/wake.js";
+import { handleGatewaySpec } from "./commands/spec.js";
+import {
+  formatSpecListMarkdown,
+  formatSpecRunMarkdown,
+  formatSpecShowMarkdown,
+  formatSpecStatusMarkdown,
+} from "./commands/spec.js";
+import {
+  handleGatewayConfig,
+  handleGatewaySession,
+  handleGatewayShutdown,
+} from "./commands/session.js";
+import { handleGatewayTrust } from "./commands/trust.js";
+import {
+  handleGatewayCatalogHistory,
+  handleGatewayCatalogInspect,
+  handleGatewayCatalogStatus,
+  handleGatewayCatalogWhy,
+} from "./commands/catalogDetail.js";
 import type {
   BackgroundTaskPayload,
   CronJobPayload,
   RecentTeamSummary,
-  SpecListResult,
-  SpecNewResult,
   SpecRunResult,
-  SpecShowResult,
-  SpecStatusResult,
   SpecSummaryPayload,
   SpecTaskProgress,
   TeamResultsResult,
   TeamSpawnAndRunResult,
-  TrustListResult,
-  TrustWorkspace,
   WakeSubscriptionPayload,
 } from "../protocol/payloads.js";
 import type {
@@ -73,8 +86,6 @@ import {
   formatMcpServers,
   formatSearchResults as formatSearchResultsShared,
   formatToolHealth,
-  type CatalogHistoryResult,
-  type CatalogWhyResult,
   type McpServerList,
   type SearchResult,
   type ToolHealthData,
@@ -557,46 +568,19 @@ export class GatewayCommandBridge {
   }
 
   formatSpecList(specs: SpecSummaryPayload[]): string {
-    if (specs.length === 0) return "No specs found.";
-    let out = `📋 ${this.formatter.bold("Specs")} (${specs.length})\n\n`;
-    for (const s of specs) {
-      // SpecSummary serializes feature_name/spec_type (snake_case unit
-      // enums) — the old s.name/s.type reads rendered blank labels.
-      out += `• ${this.formatter.bold(s.feature_name)}\n`;
-      out += `  Workflow: ${s.workflow}\n`;
-      out += `  Type: ${s.spec_type}\n`;
-      if (s.task_progress) {
-        out += `  Progress: ${s.task_progress.completed}/${s.task_progress.total} done (${s.task_progress.in_progress} in progress)\n`;
-      }
-      out += "\n";
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatSpecListMarkdown(specs, this.formatter);
   }
 
   formatSpecShow(spec: SpecSummaryPayload): string {
-    let out = `📋 ${this.formatter.bold(`Spec: ${spec.feature_name}`)}\n\n`;
-    out += `Workflow: ${spec.workflow}\n`;
-    out += `Phase: ${spec.phase}\n`;
-    if (spec.task_progress) {
-      out += `Tasks: ${spec.task_progress.completed}/${spec.task_progress.total} completed\n`;
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatSpecShowMarkdown(spec, this.formatter);
   }
 
   formatSpecStatus(name: string, progress: SpecTaskProgress): string {
-    return (
-      `📊 ${this.formatter.bold(`Spec Status: ${name}`)}\n\n` +
-      `Total: ${progress.total}\n` +
-      `✅ Completed: ${progress.completed}\n` +
-      `🔄 In progress: ${progress.in_progress}`
-    );
+    return formatSpecStatusMarkdown(name, progress, this.formatter);
   }
 
   formatSpecRun(result: SpecRunResult): string {
-    if (result.status === "all_complete") {
-      return `🚀 ${this.formatter.bold("Spec Execution")}\n\n${result.message}`;
-    }
-    return `🚀 ${this.formatter.bold("Next Task")}\n\nTask ID: ${this.formatter.code(result.task_id)}${`\n\n${result.task_description}`}`;
+    return formatSpecRunMarkdown(result, this.formatter);
   }
 
   formatError(title: string, detail?: string): string {
@@ -950,105 +934,12 @@ export class GatewayCommandBridge {
   }
 
   async handleSpec(args = ""): Promise<string> {
-    const parts = args.trim().split(/\s+/).filter(Boolean);
-    const sub = parts[0]?.toLowerCase();
-
-    switch (sub) {
-      case "list": {
-        const result = await this.client.request<SpecListResult>("specList");
-        const specs = result?.specs ?? [];
-        return this.formatSpecList(specs);
-      }
-      case "new": {
-        const name = parts[1];
-        if (!name) {
-          return this.formatError(
-            "Missing argument",
-            `Usage: ${this.formatter.code("/spec new <name> [design] [bugfix]")}`,
-          );
-        }
-        const params: Record<string, string> = { feature_name: name };
-        if (parts.slice(1).includes("design")) params.workflow = "design";
-        if (parts.slice(1).includes("bugfix")) params.spec_type = "bugfix";
-        const result = await this.client.request<SpecNewResult>(
-          "specNew",
-          params,
-        );
-        return `✅ ${this.formatter.bold("Spec Created")}\n\nName: ${result.feature_name}\nWorkflow: ${result.config?.workflow}\nPhase: ${result.config?.phase}`;
-      }
-      case "edit": {
-        const name = parts[1];
-        if (!name) {
-          return this.formatError(
-            "Missing argument",
-            `Usage: ${this.formatter.code("/spec edit <name> [requirements|design|tasks]")}`,
-          );
-        }
-        const phase = parts[2] || "requirements";
-        const result = await this.client.request<{ content?: string }>(
-          "specEdit",
-          { feature_name: name, phase },
-        );
-        const content = result?.content ?? "";
-        return content.trim()
-          ? this.formatter.truncate(content)
-          : `No content for ${this.formatter.code(name)} (phase: ${phase}).`;
-      }
-      case "show": {
-        const name = parts[1];
-        if (!name) {
-          return this.formatError(
-            "Missing argument",
-            `Usage: ${this.formatter.code("/spec show <name>")}`,
-          );
-        }
-        const result = await this.client.request<SpecShowResult>("specShow", {
-          feature_name: name,
-        });
-        return this.formatSpecShow(result);
-      }
-      case "status": {
-        const name = parts[1];
-        if (!name) {
-          return this.formatError(
-            "Missing argument",
-            `Usage: ${this.formatter.code("/spec status <name>")}`,
-          );
-        }
-        const result = await this.client.request<SpecStatusResult>(
-          "specStatus",
-          { feature_name: name },
-        );
-        return this.formatSpecStatus(name, result);
-      }
-      case "run": {
-        const name = parts[1];
-        if (!name) {
-          return this.formatError(
-            "Missing argument",
-            `Usage: ${this.formatter.code("/spec run <name> [task_id]")}`,
-          );
-        }
-        const taskId = parts[2];
-        const params: Record<string, string> = { feature_name: name };
-        if (taskId) params.task_id = taskId;
-        const result = await this.client.request<SpecRunResult>(
-          "specRun",
-          params,
-        );
-        return this.formatSpecRun(result);
-      }
-      default:
-        return (
-          `📋 ${this.formatter.bold("Spec Commands")}\n\n` +
-          `• ${this.formatter.code("/spec list")} — list all specs\n` +
-          `• ${this.formatter.code("/spec new <name> [design] [bugfix]")} — create a new spec\n` +
-          `• ${this.formatter.code("/spec show <name>")} — view spec summary\n` +
-          `• ${this.formatter.code("/spec status <name>")} — task progress counts\n` +
-          `• ${this.formatter.code("/spec run <name> [task_id]")} — show next pending task\n` +
-          `• ${this.formatter.code("/spec edit <name> [phase]")} — view phase doc content`
-        );
-    }
+    return handleGatewaySpec(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 
   async handleMemory(args = ""): Promise<string> {
@@ -1116,33 +1007,12 @@ export class GatewayCommandBridge {
       if (!target) {
         return "Usage: /catalog status <urn_or_path>";
       }
-      try {
-        const report = await this.client.request<any>("catalogFreshness", {
-          urn_or_path: target,
-        });
-        const statusStr =
-          typeof report.status === "object"
-            ? report.status.status
-            : report.status;
-        const icon =
-          statusStr === "fresh"
-            ? "🟢"
-            : statusStr === "expired"
-              ? "🟡"
-              : statusStr === "missing"
-                ? "⚪"
-                : "🔴";
-        let out = `${icon} ${this.formatter.bold("Catalog Freshness")}: ${this.formatter.code(target)}\n\n`;
-        out += `• Status: ${this.formatter.bold(String(statusStr).toUpperCase())}\n`;
-        if (report.message) out += `• Details: ${report.message}\n`;
-        if (report.checked_at) out += `• Checked: ${report.checked_at}\n`;
-        return out;
-      } catch (err: any) {
-        return this.formatError(
-          "Freshness check failed",
-          err?.message || String(err),
-        );
-      }
+      return handleGatewayCatalogStatus(
+        target,
+        this.client,
+        this.formatter,
+        this.formatError.bind(this),
+      );
     }
 
     if (subcmd === "get" || subcmd === "inspect") {
@@ -1150,31 +1020,15 @@ export class GatewayCommandBridge {
       if (!target) {
         return "Usage: /catalog inspect <urn_or_path>";
       }
-      try {
-        const entry = await this.client.request<any>("catalogGet", {
-          urn_or_path: target,
-        });
-        let out = `📋 ${this.formatter.bold("Catalog Entry")}: ${entry.name}\n\n`;
-        out += `• URN: ${this.formatter.code(entry.urn)}\n`;
-        out += `• Category: ${entry.category}\n`;
-        out += `• Path: ${entry.relative_path}\n`;
-        out += `• Size: ${entry.size_bytes} bytes\n`;
-        if (entry.provenance?.project_slug) {
-          out += `• Project: ${entry.provenance.project_slug}\n`;
-        }
-        if (entry.provenance?.generator_model) {
-          out += `• Model: ${entry.provenance.generator_model}\n`;
-        }
-        return out;
-      } catch (err: any) {
-        return this.formatError(
-          "Catalog inspect failed",
-          err?.message || String(err),
-        );
-      }
+      return handleGatewayCatalogInspect(
+        target,
+        this.client,
+        this.formatter,
+        this.formatError.bind(this),
+      );
     }
 
-    if (subcmd === "history") {
+    if (subcmd === "history" || subcmd === "why") {
       let target: string | undefined;
       let at: string | undefined;
 
@@ -1188,108 +1042,26 @@ export class GatewayCommandBridge {
       }
 
       if (!target) {
-        return "Usage: /catalog history <urn_or_path> [--at <spec>]";
+        return subcmd === "history"
+          ? "Usage: /catalog history <urn_or_path> [--at <spec>]"
+          : "Usage: /catalog why <urn_or_path> [--at <spec>]";
       }
 
-      try {
-        const result = await this.client.request<CatalogHistoryResult>(
-          "catalogHistory",
-          {
-            urn_or_path: target,
+      return subcmd === "history"
+        ? handleGatewayCatalogHistory(
+            target,
             at,
-            limit: 25,
-          },
-        );
-
-        if (!result.events || result.events.length === 0) {
-          return `📜 No historical events recorded for ${this.formatter.code(target)}.`;
-        }
-
-        let out = `📜 ${this.formatter.bold("Catalog History")}: ${this.formatter.code(result.urn)} (${result.count} events)\n\n`;
-        for (const ev of result.events) {
-          out += `• ${this.formatter.bold(`[seq ${ev.seq}]`)} ${ev.event_type} (${ev.recorded_at})\n`;
-          out += `  ${ev.summary}`;
-          if (ev.causation_id) {
-            out += ` [cause: ${ev.causation_id}]`;
-          }
-          out += "\n";
-        }
-        return this.formatter.truncate(out.trimEnd());
-      } catch (err: any) {
-        return this.formatError(
-          "Catalog history failed",
-          err?.message || String(err),
-        );
-      }
-    }
-
-    if (subcmd === "why") {
-      let target: string | undefined;
-      let at: string | undefined;
-
-      for (let i = 1; i < parts.length; i++) {
-        if (parts[i] === "--at" && i + 1 < parts.length) {
-          at = parts[i + 1];
-          i++;
-        } else if (!target && !parts[i].startsWith("--")) {
-          target = parts[i];
-        }
-      }
-
-      if (!target) {
-        return "Usage: /catalog why <urn_or_path> [--at <spec>]";
-      }
-
-      try {
-        const result = await this.client.request<CatalogWhyResult>(
-          "catalogWhy",
-          {
-            urn_or_path: target,
+            this.client,
+            this.formatter,
+            this.formatError.bind(this),
+          )
+        : handleGatewayCatalogWhy(
+            target,
             at,
-          },
-        );
-
-        const icon = result.is_stale ? "🔴" : "🟢";
-        const statusText = result.is_stale ? "STALE" : "FRESH";
-        let out = `${icon} ${this.formatter.bold("Causality & Staleness Explanation")}: ${this.formatter.code(result.target_urn)}\n\n`;
-        out += `• Status: ${this.formatter.bold(statusText)}\n`;
-
-        if (result.root_cause) {
-          let rootDetails = result.root_cause;
-          if (result.root_seq != null) {
-            rootDetails += ` (at seq ${result.root_seq})`;
-          }
-          if (result.root_causation_id) {
-            rootDetails += ` [causation: ${result.root_causation_id}]`;
-          }
-          out += `• Root Cause: ${rootDetails}\n`;
-        }
-
-        if (result.chain && result.chain.length > 0) {
-          out += `• Causal Invalidation Chain:\n`;
-          for (const step of result.chain) {
-            const seqTag = step.seq != null ? `[seq ${step.seq}] ` : "";
-            out += `  ↳ ${seqTag}${step.relation} -> ${this.formatter.code(step.node)}: ${step.description}`;
-            if (step.causation_id) {
-              out += ` (cause: ${step.causation_id})`;
-            }
-            out += "\n";
-          }
-        }
-
-        if (result.notes && result.notes.length > 0) {
-          for (const note of result.notes) {
-            out += `• Note: ${note}\n`;
-          }
-        }
-
-        return this.formatter.truncate(out.trimEnd());
-      } catch (err: any) {
-        return this.formatError(
-          "Causality analysis failed",
-          err?.message || String(err),
-        );
-      }
+            this.client,
+            this.formatter,
+            this.formatError.bind(this),
+          );
     }
 
     return handleGatewayCatalog(
@@ -1301,136 +1073,26 @@ export class GatewayCommandBridge {
   }
 
   async handleShutdown(): Promise<string> {
-    await this.client.request("shutdown");
-    return "🛑 Daemon shutdown requested.";
+    return handleGatewayShutdown(this.client);
   }
 
   async handleSession(args: string = ""): Promise<string> {
-    const trimmed = args.trim().toLowerCase();
-    if (trimmed === "list") {
-      try {
-        const res = await this.client.request<
-          { projects: ProjectInfo[] } | ProjectInfo[]
-        >("projectsList");
-        const projects = Array.isArray(res) ? res : (res?.projects ?? []);
-        if (projects.length === 0) {
-          return "No active sessions found.";
-        }
-        let out = `📋 ${this.formatter.bold("Active Sessions")} (${projects.length})\n\n`;
-        for (const p of projects) {
-          const isCurrent =
-            p.session_id === this.currentSessionId ||
-            p.id === this.currentSessionId;
-          const mark = isCurrent ? "▶ " : "• ";
-          const name = p.name || p.id;
-          out += `${mark}${this.formatter.bold(name)}`;
-          if (p.session_id) {
-            out += ` (${this.formatter.code(p.session_id)})`;
-          }
-          out += "\n";
-          if (p.cwd || p.path) {
-            out += `  Path: ${this.formatter.code(p.cwd ?? p.path ?? "")}\n`;
-          }
-          if (p.last_accessed) {
-            out += `  Last Active: ${p.last_accessed}\n`;
-          }
-        }
-        out += `\nUse ${this.formatter.code("/project focus <id|idx>")} to switch sessions.`;
-        return out;
-      } catch (err: any) {
-        return this.formatError(
-          "Failed to list sessions",
-          err?.message || String(err),
-        );
-      }
-    }
-
-    try {
-      const info = await this.client.request<any>("session.info", {});
-      let out = `🔧 ${this.formatter.bold("Session Info")}\n\n`;
-      out += `• ${this.formatter.bold("ID")}: ${this.formatter.code(info.session_id ?? this.currentSessionId ?? "?")}\n`;
-      if (info.cwd) {
-        out += `• ${this.formatter.bold("Working Dir")}: ${this.formatter.code(info.cwd)}\n`;
-      }
-      if (info.model) {
-        out += `• ${this.formatter.bold("Model")}: ${this.formatter.code(info.model)}\n`;
-      }
-      if (info.message_count !== undefined) {
-        out += `• ${this.formatter.bold("Turns")}: ${info.message_count}\n`;
-      }
-      if (info.client_count !== undefined) {
-        out += `• ${this.formatter.bold("Active Clients")}: ${info.client_count}\n`;
-      }
-      if (info.created_at) {
-        out += `• ${this.formatter.bold("Created At")}: ${info.created_at}\n`;
-      }
-      out += `\nUse ${this.formatter.code("/session list")} to list all sessions.`;
-      return out;
-    } catch (err: any) {
-      return this.formatError(
-        "Failed to fetch session info",
-        err?.message || String(err),
-      );
-    }
+    return handleGatewaySession(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+      this.sessionState,
+    );
   }
 
   async handleConfig(args: string = ""): Promise<string> {
-    const trimmed = args.trim();
-    const parts = trimmed.split(/\s+/);
-    const sub = parts[0]?.toLowerCase();
-
-    if (sub === "reload") {
-      try {
-        const res = await this.client.request<any>("config.reload", {});
-        if (res && typeof res.success === "boolean" && !res.success) {
-          return this.formatError(
-            "Failed to reload configuration",
-            "daemon reported an unsuccessful reload",
-          );
-        }
-        let out = `✓ ${this.formatter.bold("Configuration reloaded successfully")}`;
-        if (
-          Array.isArray(res?.non_reloadable_ignored) &&
-          res.non_reloadable_ignored.length > 0
-        ) {
-          out += `\n\n⚠ Ignored (requires daemon restart):\n`;
-          for (const item of res.non_reloadable_ignored) {
-            out += `  • ${this.formatter.code(item)}\n`;
-          }
-        }
-        return out.trim();
-      } catch (err: any) {
-        return this.formatError(
-          "Failed to reload configuration",
-          err?.message || String(err),
-        );
-      }
-    }
-
-    if (sub === "show" || sub === "" || sub === "info") {
-      try {
-        const cfg = await this.client.request<any>("config.show", {});
-        let out = `⚙️ ${this.formatter.bold("Configuration Overview")}\n\n`;
-        if (cfg?.model) {
-          out += `• ${this.formatter.bold("Model")}: ${this.formatter.code(cfg.model)}\n`;
-        }
-        if (cfg?.primary_profile) {
-          out += `• ${this.formatter.bold("Profile")}: ${this.formatter.code(cfg.primary_profile)}\n`;
-        }
-        if (cfg?.mesh) {
-          out += `• ${this.formatter.bold("Mesh Enabled")}: ${cfg.mesh.enabled ? "yes" : "no"}\n`;
-        }
-        out += `\nUse ${this.formatter.code("/config reload")} to reload configuration from disk.`;
-        return out;
-      } catch (err: any) {
-        return this.formatError(
-          "Failed to read configuration",
-          err?.message || String(err),
-        );
-      }
-    }
-
-    return `Usage: ${this.formatter.code("/config [reload|show]")}`;
+    return handleGatewayConfig(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 
   /**
@@ -1443,113 +1105,11 @@ export class GatewayCommandBridge {
    * typed commands, not reflexive taps.
    */
   async handleTrust(args: string = ""): Promise<string> {
-    const parts = args.trim().split(/\s+/).filter(Boolean);
-    const sub = parts[0]?.toLowerCase();
-    try {
-      if (sub === "list" || !sub) {
-        const res = await this.client.request<TrustListResult>(
-          "trust.list",
-          {},
-        );
-        const enabled = Boolean(res.enabled);
-        const workspaces: TrustWorkspace[] = Array.isArray(res.workspaces)
-          ? res.workspaces
-          : [];
-        let out = `🛡 ${this.formatter.bold("Workspace Trust")}\n\n`;
-        out += `• ${this.formatter.bold("Gate")}: ${
-          enabled ? "enforced" : "shadow (enabled=false)"
-        }\n`;
-        if (workspaces.length === 0) {
-          out += `\nNo trusted workspaces. Add one on the host:\n`;
-          out += `${this.formatter.code("kervan trust add <path> [--scope full]")}\n`;
-          return out;
-        }
-        out += "\n";
-        for (const ws of workspaces) {
-          const shaPrefix = String(ws.path_sha256 || "").slice(0, 12);
-          out += `• ${this.formatter.code(ws.canonical_path)}\n`;
-          out += `  scope=${this.formatter.code(ws.scope)} via=${this.formatter.code(ws.via)} sha256=${this.formatter.code(shaPrefix + "…")}\n`;
-        }
-        return out;
-      }
-
-      if (sub === "add") {
-        // /trust add <path> [--scope full|read-only]
-        const rest = parts.slice(1);
-        const scopeFlagIdx = rest.findIndex(
-          (t) =>
-            t === "--scope" ||
-            t === "--scope=full" ||
-            t === "--scope=read-only",
-        );
-        let scope: "full" | "read-only" | undefined;
-        let pathParts = rest;
-        if (scopeFlagIdx >= 0) {
-          const flag = rest[scopeFlagIdx];
-          if (flag.includes("=")) {
-            scope = flag.split("=")[1] as "full" | "read-only";
-            pathParts = rest.filter((_, i) => i !== scopeFlagIdx);
-          } else {
-            const value = rest[scopeFlagIdx + 1];
-            // A dangling `--scope` must not silently fall back to the
-            // default: an operator typing an incomplete command gets the
-            // usage line, not an unintended (narrower) grant.
-            if (!value || value.startsWith("--")) {
-              return `Usage: ${this.formatter.code("/trust add <path> [--scope full|read-only]")}`;
-            }
-            scope = value as "full" | "read-only";
-            pathParts = rest.filter(
-              (_, i) => i !== scopeFlagIdx && i !== scopeFlagIdx + 1,
-            );
-          }
-          if (scope !== "full" && scope !== "read-only") {
-            return `Invalid scope ${this.formatter.code(String(scope))}: use ${this.formatter.code("full")} or ${this.formatter.code("read-only")}`;
-          }
-        }
-        const path = pathParts.join(" ");
-        if (!path) {
-          return `Usage: ${this.formatter.code("/trust add <path> [--scope full|read-only]")}`;
-        }
-        const res = await this.client.request<any>("trust.add", {
-          path,
-          ...(scope ? { scope } : {}),
-          via: "gateway",
-        });
-        const entry = res?.entry;
-        return [
-          `✓ ${this.formatter.bold("Workspace trusted")}`,
-          entry ? `  path: ${this.formatter.code(entry.canonical_path)}` : "",
-          entry ? `  scope: ${this.formatter.code(entry.scope)}` : "",
-          entry
-            ? `  sha256: ${this.formatter.code(String(entry.path_sha256).slice(0, 12) + "…")}`
-            : "",
-          // The daemon flags a grant whose canonical path does not exist on
-          // this host — surface it, a phantom entry can never match.
-          res?.warning ? `  ⚠ ${res.warning}` : "",
-          `  ${res?.hint || ""}`.trimEnd(),
-        ]
-          .filter(Boolean)
-          .join("\n");
-      }
-
-      if (sub === "revoke") {
-        const target = parts.slice(1).join(" ");
-        if (!target) {
-          return `Usage: ${this.formatter.code("/trust revoke <path|sha256>")}`;
-        }
-        const res = await this.client.request<any>("trust.revoke", { target });
-        if (!res?.removed) {
-          return `No matching trusted workspace for ${this.formatter.code(target)}.`;
-        }
-        return `✓ Trust revoked for ${this.formatter.code(res.removed.canonical_path)}`;
-      }
-
-      return `Usage: ${this.formatter.code("/trust list | add <path> [--scope full|read-only] | revoke <path|sha256>")}`;
-    } catch (err: any) {
-      return this.formatError(
-        "Trust command failed",
-        err?.message || String(err),
-      );
-    }
+    return handleGatewayTrust(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 }
