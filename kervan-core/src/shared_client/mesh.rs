@@ -74,6 +74,21 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (0, 0, 0)
     };
 
+    // Elevated inbound executions awaiting operator consent (#636), read
+    // through the router's consent gate when the daemon runs one.
+    let pending_tool_consents = if let Some(ref srv) = shared.mesh_server {
+        let router = srv.state.stream_router.read().await.clone();
+        match router {
+            Some(router) => match router.consent_gate().await {
+                Some(gate) => gate.list_pending().await,
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
     let status = MeshStatus {
         enabled: cfg.enabled,
         node_id,
@@ -89,6 +104,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         bridge_active_peer_count: bridge_active,
         bridge_forwarded_event_count: bridge_fwd,
         bridge_received_event_count: bridge_recv,
+        pending_tool_consents,
     };
 
     let mut guard = writer.lock().await;
@@ -275,6 +291,30 @@ pub(super) async fn scm_mesh_approve_consent(
         .and_then(|s| s.parse::<TrustTier>().ok())
         .unwrap_or(TrustTier::Worker);
 
+    // Tool-consent requests (#636) resolve first: an elevated inbound
+    // execution waiting on the cross-node Consent Gate is decided by exact
+    // request id or by an unambiguous node identifier.
+    if let Some(ref srv) = shared.mesh_server {
+        let router = srv.state.stream_router.read().await.clone();
+        if let Some(router) = router {
+            match router.decide_tool_consent(&node_id, true).await {
+                Ok(Some(req)) => {
+                    let mut guard = writer.lock().await;
+                    let _ = guard
+                        .send_response(id, json!({ "status": "approved", "tool_consent": req }))
+                        .await;
+                    return;
+                }
+                Err(msg) => {
+                    let mut guard = writer.lock().await;
+                    let _ = guard.send_error(Some(id), -32000, msg).await;
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+    }
+
     if let Some(ref srv) = shared.mesh_server {
         match srv.approve_consent_flexible(&node_id, tier).await {
             Ok(peer) => {
@@ -352,6 +392,30 @@ pub(super) async fn scm_mesh_reject_consent(
     node_id: String,
 ) {
     let mut dropped = false;
+
+    // Tool-consent requests (#636) resolve first — same precedence as the
+    // approve path.
+    if let Some(ref srv) = shared.mesh_server {
+        let router = srv.state.stream_router.read().await.clone();
+        if let Some(router) = router {
+            match router.decide_tool_consent(&node_id, false).await {
+                Ok(Some(req)) => {
+                    let mut guard = writer.lock().await;
+                    let _ = guard
+                        .send_response(id, json!({ "status": "rejected", "tool_consent": req }))
+                        .await;
+                    return;
+                }
+                Err(msg) => {
+                    let mut guard = writer.lock().await;
+                    let _ = guard.send_error(Some(id), -32000, msg).await;
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+    }
+
     if let Some(ref srv) = shared.mesh_server {
         match srv.reject_consent_flexible(&node_id).await {
             Ok(d) => dropped = d,

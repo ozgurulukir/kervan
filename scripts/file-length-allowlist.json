@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1944,
-    "reason": "credential pattern scrubber wiring (#643) and model_routing.json + budget wiring (#639)"
+    "max": 1955,
+    "reason": "credential pattern scrubber (#643), model_routing.json (#639), and cross-node consent gate (#636)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -524,8 +524,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 2658,
-    "reason": "pre-sign scrub in send_attested_error (#643)"
+    "max": 3046,
+    "reason": "pre-sign scrub in send_attested_error (#643) and cross-node consent gate (#636)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 363,
@@ -544,8 +544,8 @@
     "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 716,
-    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
+    "max": 824,
+    "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 837,
@@ -576,8 +576,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/shared_client/mesh.rs": {
-    "max": 1296,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1357,
+    "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
     "max": 978,
@@ -716,8 +716,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3439,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559); raised because explicit always_ask_rules must force a prompt for read-only tools and the Ask cause has to be classified and threaded through the resolver (#635)"
+    "max": 3454,
+    "reason": "explicit always_ask_rules (#635) and cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/tools/executor_ask_rule_tests.rs": {
     "max": 344,

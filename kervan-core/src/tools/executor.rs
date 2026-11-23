@@ -453,10 +453,19 @@ async fn prompt_and_resolve_ask(
         .bridge
         .gate
         .request(&permission.bridge.session_id, &tool_use_id);
-    let decision = match tokio::time::timeout(ask_timeout, rx).await {
-        Ok(Ok(decision)) => decision,
-        Ok(Err(_)) | Err(_) => PermissionDecision::Deny,
+    let (decision, timed_out) = match tokio::time::timeout(ask_timeout, rx).await {
+        Ok(Ok(decision)) => (decision, false),
+        // Denied either by the ask timeout or by a closed channel; retire
+        // the pending prompt either way so the gate does not leak entries
+        // and a late operator answer has nowhere stale to land (#636).
+        Ok(Err(_)) | Err(_) => (PermissionDecision::Deny, true),
     };
+    if timed_out {
+        permission
+            .bridge
+            .gate
+            .cancel(&permission.bridge.session_id, &tool_use_id);
+    }
 
     match &decision {
         PermissionDecision::Allow => {
@@ -1655,6 +1664,12 @@ mod tests {
         assert!(result.is_error);
         assert_eq!(result.output.as_str().unwrap(), "Permission denied by user");
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        // #636: the expired prompt must be retired, not left pending forever.
+        assert_eq!(channels.bridge.gate.pending_count(), 0);
+        assert!(!channels
+            .bridge
+            .gate
+            .respond("", "req-gate-3", PermissionDecision::Allow));
     }
 
     // ── Workspace trust scope (Phase 2) ──

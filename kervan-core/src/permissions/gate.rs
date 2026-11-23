@@ -80,6 +80,16 @@ impl PermissionGate {
         }
     }
 
+    /// Retire a pending prompt without a decision — the ask timeout expired
+    /// and the executor has already resolved to Deny. Without this the
+    /// sender stays in the map forever (#636): the prompt keeps counting as
+    /// pending and a late operator response is delivered to nobody.
+    /// Returns true if a pending prompt was removed.
+    pub fn cancel(&self, session_id: &str, tool_use_id: &str) -> bool {
+        let key = (session_id.to_string(), tool_use_id.to_string());
+        self.write_pending().remove(&key).is_some()
+    }
+
     /// Returns the number of pending permission requests.
     pub fn pending_count(&self) -> usize {
         self.read_pending().len()
@@ -240,6 +250,23 @@ mod tests {
         let json = serde_json::to_value(&always).unwrap();
         assert_eq!(json["type"], "allow_always");
         assert_eq!(json["rule"], "Bash");
+    }
+
+    #[tokio::test]
+    async fn cancel_retires_only_the_targeted_prompt() {
+        let gate = PermissionGate::new();
+        let rx = gate.request("s1", "tu_cancel");
+        let _other = gate.request("s1", "tu_keep");
+
+        assert!(gate.cancel("s1", "tu_cancel"));
+        assert_eq!(gate.pending_count(), 1);
+
+        // A late operator decision has nowhere stale to land.
+        assert!(!gate.respond("s1", "tu_cancel", PermissionDecision::Allow));
+        drop(rx);
+
+        assert!(!gate.cancel("s1", "tu_cancel"), "second cancel is a no-op");
+        assert!(gate.cancel("s1", "tu_keep"), "the other prompt survives");
     }
 
     #[tokio::test]

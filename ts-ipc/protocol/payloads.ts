@@ -999,6 +999,21 @@ export interface MeshStatusResult {
   bridge_active_peer_count?: number;
   bridge_forwarded_event_count?: number;
   bridge_received_event_count?: number;
+  /** Elevated inbound tool executions awaiting operator consent (#636). */
+  pending_tool_consents?: MeshToolConsentRequest[];
+}
+
+export interface MeshToolConsentRequest {
+  request_id: string;
+  originating_node_id: string;
+  executing_node_id: string;
+  agent_name: string;
+  tool_name: string;
+  command_summary: string;
+  /** Externally tagged: "Local" or { Remote: { node_urn, node_alias, owner_pubkey_hex } }. */
+  locality?: string | { Remote: Record<string, string> };
+  risk_tier: "low" | "medium" | "high" | "critical";
+  requested_at: number;
 }
 
 export interface MeshPeer {

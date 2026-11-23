@@ -25,10 +25,13 @@ use super::search::{
 use super::transport::MeshClient;
 use super::wire_scrubber::WireScrubber;
 use super::worker::MeshWorker;
+use crate::permissions::distributed_gate::{
+    ConsentDecision, CrossNodeConsentRequest, DistributedConsentError, DistributedConsentGate,
+};
 use crate::tools::builtins::remote_proxy::{
     MetaToolRpcRequest, MetaToolRpcResponse, RemoteToolDispatcher,
 };
-use crate::tools::trait_def::{ToolContext, ToolError, ToolResult};
+use crate::tools::trait_def::{ExecutionLocality, ToolContext, ToolError, ToolResult};
 use futures::future::BoxFuture;
 use futures::{SinkExt, StreamExt};
 use std::collections::HashMap;
@@ -165,6 +168,12 @@ pub struct MeshStreamRouter {
     /// `ExtractionGuard` passes still run); production installs one shared
     /// instance built with the daemon's real secret set.
     wire_scrubber: RwLock<Option<Arc<WireScrubber>>>,
+    /// Cross-node Consent Gate (#636): elevated inbound executions suspend
+    /// until the operator approves, denies, or the 120s ceiling elapses.
+    /// `None` keeps the legacy behaviour only for tools that classify below
+    /// the elevated tier; an elevated request with no gate installed is
+    /// refused (fail-closed, mirroring `RemoteToolProxy`).
+    consent_gate: RwLock<Option<Arc<DistributedConsentGate>>>,
     search_scatter: RwLock<Option<Arc<FederatedSearchScatter>>>,
     search_handler: RwLock<Option<Arc<FederatedSearchHandler>>>,
     search_local: RwLock<Option<LocalFederatedSearch>>,
@@ -206,6 +215,7 @@ impl MeshStreamRouter {
             abort: DistributedAbortHandler::new(),
             sandbox_base,
             wire_scrubber: RwLock::new(None),
+            consent_gate: RwLock::new(None),
             search_scatter: RwLock::new(None),
             search_handler: RwLock::new(None),
             search_local: RwLock::new(None),
@@ -241,6 +251,148 @@ impl MeshStreamRouter {
     /// before encryption (#643). One shared instance with the mesh server.
     pub async fn set_wire_scrubber(&self, scrubber: Arc<WireScrubber>) {
         *self.wire_scrubber.write().await = Some(scrubber);
+    }
+
+    /// Installs the Cross-node Consent Gate consulted by inbound meta-tool
+    /// executions (#636). One gate instance is shared with the operator
+    /// decision surface (`meshStatus` pending list,
+    /// `meshApproveConsent`/`meshRejectConsent`).
+    pub async fn set_consent_gate(&self, gate: Arc<DistributedConsentGate>) {
+        *self.consent_gate.write().await = Some(gate);
+    }
+
+    /// The installed consent gate, if any (used by the operator decision
+    /// surface in the bin crate).
+    pub async fn consent_gate(&self) -> Option<Arc<DistributedConsentGate>> {
+        self.consent_gate.read().await.clone()
+    }
+
+    /// Resolves a pending tool-consent request by identifier (#636). An exact
+    /// `request_id` names one request; otherwise the identifier must match
+    /// exactly one pending request's originating or executing node id —
+    /// ambiguous or missing matches follow the #412 discipline. `Ok(None)`
+    /// means "no tool-consent request matched", so the caller can fall
+    /// through to the peer-pairing consent flow; `Err` names the ambiguity.
+    pub async fn decide_tool_consent(
+        &self,
+        identifier: &str,
+        approve: bool,
+    ) -> Result<Option<CrossNodeConsentRequest>, String> {
+        let Some(gate) = self.consent_gate().await else {
+            return Ok(None);
+        };
+        let pending = gate.list_pending().await;
+        let mut matched = if let Some(req) = pending.iter().find(|r| r.request_id == identifier) {
+            vec![req.clone()]
+        } else {
+            pending
+                .iter()
+                .filter(|r| {
+                    r.originating_node_id == identifier || r.executing_node_id == identifier
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let req = match matched.len() {
+            0 => return Ok(None),
+            1 => matched.remove(0),
+            _ => {
+                return Err(format!(
+                    "identifier '{identifier}' matches {} pending tool-consent requests ({}); \
+                     approve by exact request id",
+                    matched.len(),
+                    matched
+                        .iter()
+                        .map(|r| r.request_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            }
+        };
+
+        let decision = if approve {
+            ConsentDecision::AllowOnce
+        } else {
+            ConsentDecision::Deny {
+                reason: "rejected by operator via mesh consent IPC".to_string(),
+            }
+        };
+        if !gate.respond(&req.request_id, decision).await {
+            return Err(format!(
+                "tool-consent request '{}' expired before a decision was recorded",
+                req.request_id
+            ));
+        }
+        Ok(Some(req))
+    }
+
+    /// Consent-Gate check for one inbound meta-tool execution (#636). The
+    /// sanctioned `subagent_task` dispatch channel is exempt — it already
+    /// carries its own guard stack (Director-tier floor, tenant boundary,
+    /// worktree containment, prompt sanitization, headless fail-closed
+    /// permissions) and interactive gating would strand unattended
+    /// cross-host team runs. Everything else executes only after the
+    /// operator approves an elevated request.
+    async fn consent_check_inbound(
+        &self,
+        worker: &MeshWorker,
+        caller_node_id: &str,
+        request: &MetaToolRpcRequest,
+    ) -> Result<(), String> {
+        if request.tool_name == "subagent_task" {
+            return Ok(());
+        }
+        let Some(risk) = worker
+            .consent_risk(&request.tool_name, &request.input)
+            .await
+        else {
+            return Ok(()); // unknown tool: the worker refuses it with a clear error
+        };
+        if !risk.is_elevated() {
+            return Ok(());
+        }
+        let Some(gate) = self.consent_gate().await else {
+            return Err(format!(
+                "tool '{}' is not read-only and no consent gate is installed; refusing (fail-closed)",
+                request.tool_name
+            ));
+        };
+
+        let mut summary = format!(
+            "{} {}",
+            request.tool_name,
+            serde_json::to_string(&request.input).unwrap_or_default()
+        );
+        if summary.len() > 200 {
+            summary.truncate(200);
+            summary.push('…');
+        }
+        gate.check_or_request_consent(
+            caller_node_id,
+            &self.identity.node_urn,
+            "remote-peer",
+            &request.tool_name,
+            ExecutionLocality::Local,
+            &summary,
+            risk,
+        )
+        .await
+        .map_err(|e| match e {
+            DistributedConsentError::Denied(reason) => {
+                format!(
+                    "operator denied consent for '{}': {reason}",
+                    request.tool_name
+                )
+            }
+            DistributedConsentError::Timeout(secs) => format!(
+                "operator consent for '{}' timed out after {secs}s (fail-closed)",
+                request.tool_name
+            ),
+            DistributedConsentError::ChannelClosed => format!(
+                "consent channel closed before an operator decision for '{}'",
+                request.tool_name
+            ),
+        })
     }
 
     /// Binds the federated search leg: inbound Stream 0x08 queries are served
@@ -1279,6 +1431,17 @@ impl MeshStreamRouter {
         // (issue #412): trust tier first, then the tenant boundary. Neither
         // gate keys on the tool name.
         if let Err(msg) = self.gate_inbound_execution(node_id, &request).await {
+            self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
+            let _ = self
+                .send_attested_error(node_id, &request.call_id, &msg)
+                .await;
+            return;
+        }
+
+        // Cross-node Consent Gate (#636): elevated (non read-only) tool
+        // executions for a peer suspend until the operator approves, denies,
+        // or the 120s ceiling elapses. Fails closed.
+        if let Err(msg) = self.consent_check_inbound(&worker, node_id, &request).await {
             self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
             let _ = self
                 .send_attested_error(node_id, &request.call_id, &msg)
@@ -2597,6 +2760,114 @@ mod tests {
         );
     }
 
+    // ── Cross-node Consent Gate (#636) ──
+
+    use crate::tools::trait_def::Tool;
+    use serde_json::Value;
+
+    /// Mutating stub: neither read-only nor destructive → Medium risk.
+    struct ConsentStubTool {
+        read_only: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ConsentStubTool {
+        fn name(&self) -> &str {
+            "consent_stub"
+        }
+        fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
+            crate::tools::trait_def::JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: Some("consent-gate fixture".to_string()),
+            }
+        }
+        fn is_read_only(&self, _input: &Value) -> bool {
+            self.read_only
+        }
+        fn prompt(&self) -> String {
+            "consent-gate fixture tool".to_string()
+        }
+        async fn call(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+            _progress: &dyn crate::tools::trait_def::ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            Ok(ToolResult {
+                data: serde_json::json!({ "ok": true }),
+                is_error: false,
+            })
+        }
+    }
+
+    async fn consent_router(alias: &str, read_only: bool) -> Arc<MeshStreamRouter> {
+        let router = test_router(alias);
+        let worker = MeshWorker::new(router.identity.clone(), None);
+        worker
+            .register_tool(Arc::new(ConsentStubTool { read_only }))
+            .await;
+        router.set_worker(Some(Arc::new(worker))).await;
+        router
+    }
+
+    fn elevated_request() -> MetaToolRpcRequest {
+        let mut req = meta_request("consent_stub", Some("proj"));
+        req.caller_node_urn = "urn:kervan:node:elevated-caller".to_string();
+        req
+    }
+
+    #[tokio::test]
+    async fn elevated_inbound_execution_times_out_without_operator_consent() {
+        let router = consent_router("consent-timeout", false).await;
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_millis(80)));
+        router.set_consent_gate(gate.clone()).await;
+
+        let err = router
+            .consent_check_inbound(
+                router.worker.read().await.as_ref().unwrap(),
+                "urn:kervan:node:caller-a",
+                &elevated_request(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("timed out"), "timeout must fail closed: {err}");
+        assert_eq!(gate.pending_count().await, 0, "expired entry is removed");
+    }
+
+    #[tokio::test]
+    async fn operator_approval_lets_elevated_inbound_execution_proceed() {
+        let router = consent_router("consent-allow", false).await;
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(5)));
+        let responder_gate = gate.clone();
+        tokio::spawn(async move {
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let pending = responder_gate.list_pending().await;
+                if let Some(req) = pending.first() {
+                    responder_gate
+                        .respond(&req.request_id, ConsentDecision::AllowOnce)
+                        .await;
+                    return;
+                }
+            }
+        });
+        router.set_consent_gate(gate).await;
+
+        assert!(
+            router
+                .consent_check_inbound(
+                    router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-b",
+                    &elevated_request(),
+                )
+                .await
+                .is_ok(),
+            "an approved elevated request must proceed"
+        );
+    }
+
     #[tokio::test]
     async fn cas_chunk_bytes_bypass_the_wire_scrubber() {
         let router = test_router("scrub-chunk");
@@ -2654,5 +2925,120 @@ mod tests {
             round_tripped.data_base64, chunk.data_base64,
             "CAS chunk bytes must not be mutated by the wire scrubber"
         );
+    }
+
+    #[tokio::test]
+    async fn elevated_inbound_without_gate_fails_closed_but_read_only_passes() {
+        // Mutating tool, no gate installed → refuse.
+        let router = consent_router("consent-no-gate", false).await;
+        let err = router
+            .consent_check_inbound(
+                router.worker.read().await.as_ref().unwrap(),
+                "urn:kervan:node:caller-c",
+                &elevated_request(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("no consent gate is installed"),
+            "absent gate must fail closed: {err}"
+        );
+
+        // Read-only tool, still no gate → no consent needed.
+        let router = consent_router("consent-readonly", true).await;
+        assert!(
+            router
+                .consent_check_inbound(
+                    router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-c",
+                    &elevated_request(),
+                )
+                .await
+                .is_ok(),
+            "read-only inbound execution needs no consent"
+        );
+    }
+
+    #[tokio::test]
+    async fn subagent_task_inbound_execution_is_exempt_from_the_consent_gate() {
+        let router = consent_router("consent-subagent", false).await;
+        let mut req = elevated_request();
+        req.tool_name = "subagent_task".to_string();
+        assert!(
+            router
+                .consent_check_inbound(
+                    router.worker.read().await.as_ref().unwrap(),
+                    "urn:kervan:node:caller-d",
+                    &req,
+                )
+                .await
+                .is_ok(),
+            "the sanctioned dispatch channel keeps its own guard stack"
+        );
+    }
+
+    fn pending_consent(originating: &str) -> CrossNodeConsentRequest {
+        CrossNodeConsentRequest {
+            request_id: format!("consent-{}", uuid::Uuid::new_v4()),
+            originating_node_id: originating.to_string(),
+            executing_node_id: "urn:kervan:node:self".to_string(),
+            agent_name: "remote-peer".to_string(),
+            tool_name: "consent_stub".to_string(),
+            locality: ExecutionLocality::Local,
+            command_summary: "consent_stub {}".to_string(),
+            risk_tier: crate::permissions::distributed_gate::RiskTier::Medium,
+            requested_at: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn decide_tool_consent_matches_requests_with_exact_one_discipline() {
+        let router = test_router("consent-decide");
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(5)));
+        router.set_consent_gate(gate.clone()).await;
+
+        // No gate match → fall through to the pairing flow.
+        assert!(router
+            .decide_tool_consent("consent-xyz", true)
+            .await
+            .unwrap()
+            .is_none());
+
+        let single = pending_consent("urn:kervan:node:caller-e");
+        // The receiver must stay alive: the awaiting executor holds it in
+        // production, and a dropped receiver means nobody can be told the
+        // decision.
+        let _rx_single = gate.register_request(single.clone()).await;
+
+        // Exact request id.
+        let by_id = router
+            .decide_tool_consent(&single.request_id, true)
+            .await
+            .unwrap()
+            .expect("matched by request id");
+        assert_eq!(by_id.request_id, single.request_id);
+
+        // Exact node id (one pending request for that node).
+        let second = pending_consent("urn:kervan:node:caller-f");
+        let _rx_second = gate.register_request(second.clone()).await;
+        let by_node = router
+            .decide_tool_consent("urn:kervan:node:caller-f", false)
+            .await
+            .unwrap()
+            .expect("matched by originating node id");
+        assert_eq!(by_node.request_id, second.request_id);
+
+        // Ambiguous node id → explicit refusal naming the candidates.
+        let _rx_g1 = gate
+            .register_request(pending_consent("urn:kervan:node:caller-g"))
+            .await;
+        let _rx_g2 = gate
+            .register_request(pending_consent("urn:kervan:node:caller-g"))
+            .await;
+        let err = router
+            .decide_tool_consent("urn:kervan:node:caller-g", true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("matches 2 pending"), "ambiguity named: {err}");
     }
 }
