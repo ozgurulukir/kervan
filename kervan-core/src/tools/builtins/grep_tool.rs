@@ -15,6 +15,11 @@ const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 4096;
 /// Cap on the sum of string bytes accumulated into a single result.
 const MAX_TOTAL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// Hard ceiling on caller-supplied `context_lines`. The context window is at
+/// most `2 * MAX_CONTEXT_LINES + 1` lines, so this bounds both the size of a
+/// result and the line arithmetic that computes it — an unbounded value used
+/// to overflow `usize` in `line_idx + context_lines + 1` and abort the daemon.
+const MAX_CONTEXT_LINES: u64 = 50;
 /// Rough allowance per match for JSON keys, line numbers and structure.
 const MATCH_OVERHEAD_BYTES: usize = 64;
 const TRUNCATION_MARKER: &str = "...[truncated]";
@@ -100,7 +105,7 @@ impl Tool for GrepTool {
                 },
                 "context_lines": {
                     "type": "integer",
-                    "description": "Number of context lines before and after each match (default 2)"
+                    "description": "Number of context lines before and after each match (default 2, max 50)"
                 }
             })),
             required: Some(vec!["pattern".to_string()]),
@@ -161,7 +166,8 @@ impl Tool for GrepTool {
         let context_lines = input
             .get("context_lines")
             .and_then(|v| v.as_u64())
-            .unwrap_or(2) as usize;
+            .unwrap_or(2)
+            .min(MAX_CONTEXT_LINES) as usize;
 
         // Offload synchronous filesystem I/O to blocking thread pool
         let search_path_clone = search_path.clone();
@@ -281,8 +287,14 @@ pub fn grep_search(
                 });
             }
 
+            // `context_lines` is clamped at the tool boundary, but this
+            // function is public and takes any `usize`: saturating both ends
+            // keeps the window computable and inside `lines` regardless.
             let start = line_idx.saturating_sub(context_lines);
-            let end = (line_idx + context_lines + 1).min(lines.len());
+            let end = line_idx
+                .saturating_add(context_lines)
+                .saturating_add(1)
+                .min(lines.len());
             let mut context = Vec::new();
             for (i, l) in lines[start..end].iter().enumerate() {
                 let ctx = truncate_line(&format!("{}: {}", start + i + 1, l));
@@ -528,6 +540,76 @@ mod tests {
 
         let result = tool.validate_input(&json!({"pattern": ""}), &ctx).await;
         assert!(matches!(result, ValidationResult::Invalid { .. }));
+    }
+
+    // Regression (issue #633): `context_lines` came straight from the tool
+    // input and fed `line_idx + context_lines + 1`, so `u64::MAX` overflowed
+    // `usize` and — with `overflow-checks = true` + `panic = "abort"` — killed
+    // the daemon.
+    #[tokio::test]
+    async fn test_grep_tool_huge_context_lines_does_not_overflow() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("body.txt"),
+            "line1\nline2\nline3\nMATCH\nline5\nline6\nline7\n",
+        )
+        .unwrap();
+
+        let tool = GrepTool::new();
+        let ctx = make_context(dir.path());
+
+        let result = tool
+            .call(
+                json!({"pattern": "MATCH", "context_lines": u64::MAX}),
+                &ctx,
+                &NoopProgress,
+            )
+            .await
+            .expect("huge context_lines must return a ToolResult, not abort");
+
+        assert!(!result.is_error);
+        assert_eq!(result.data["count"], 1);
+        let matches = result.data["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["line_number"], 4);
+        // The window is clamped, so it can only be the whole (7-line) file.
+        let context = matches[0]["context"].as_array().unwrap();
+        assert!(
+            context.len() <= 7,
+            "context window escaped the file: {} entries",
+            context.len()
+        );
+        assert_eq!(context.len(), 7);
+        assert!(context[0].as_str().unwrap().contains("line1"));
+        assert!(context[6].as_str().unwrap().contains("line7"));
+    }
+
+    // Regression (issue #633): `grep_search` is public and takes `context_lines`
+    // directly, so the saturating arithmetic must hold for any `usize`.
+    #[test]
+    fn test_grep_search_saturates_huge_context_lines() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("body.txt"), "hit\nsecond\nthird\n").unwrap();
+
+        let results = grep_search("hit", dir.path(), None, usize::MAX, 100).unwrap();
+        assert_eq!(results.matches.len(), 1);
+        assert_eq!(results.matches[0].line_number, 1);
+        // One match line, both neighbours inside the file — nothing past EOF.
+        assert_eq!(results.matches[0].context.len(), 3);
+        assert!(results.matches[0].context[2].contains("third"));
+    }
+
+    // Regression (issue #633): a huge `context_lines` on a file with no match
+    // (and on an empty file) must stay a plain empty result.
+    #[test]
+    fn test_grep_search_huge_context_lines_without_match() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("empty.txt"), "").unwrap();
+        std::fs::write(dir.path().join("body.txt"), "alpha\nbeta\n").unwrap();
+
+        let results = grep_search("absent", dir.path(), None, usize::MAX, 100).unwrap();
+        assert!(results.matches.is_empty());
+        assert!(!results.truncated);
     }
 
     #[test]

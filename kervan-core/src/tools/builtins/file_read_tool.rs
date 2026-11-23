@@ -7,6 +7,12 @@ use crate::tools::trait_def::*;
 use super::path_utils::resolve_and_validate_path;
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// Hard ceiling on the caller-supplied line window (`offset` and `limit`).
+/// Nothing legitimate reads a million lines in one call, and clamping at
+/// parse time keeps every downstream `usize` computation bounded no matter
+/// what the tool input (or a remote peer) sends — `u64::MAX` becomes a plain
+/// end-of-file read instead of an `usize` overflow.
+const MAX_LINE_WINDOW: u64 = 1_000_000;
 
 /// FileReadTool - reads file content with optional line range
 pub struct FileReadTool {
@@ -61,7 +67,7 @@ impl Tool for FileReadTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of lines to read"
+                    "description": "Maximum number of lines to read (capped at 1000000 by the tool)"
                 }
             })),
             required: Some(vec!["file_path".to_string()]),
@@ -116,8 +122,15 @@ impl Tool for FileReadTool {
             .map_err(ToolError::ExecutionFailed)?;
         reject_oversized_file(&resolved)?;
 
-        let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let limit = input.get("limit").and_then(|v| v.as_u64());
+        let offset = input
+            .get("offset")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(MAX_LINE_WINDOW) as usize;
+        let limit = input
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|l| l.min(MAX_LINE_WINDOW));
 
         // Check file cache for full-file reads (no offset/limit)
         if offset == 0 && limit.is_none() {
@@ -188,13 +201,18 @@ impl Tool for FileReadTool {
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
 
+        // Both bounds are clamped to `MAX_LINE_WINDOW` above and `start` is
+        // already bounded by `total_lines`, so this can never overflow; the
+        // saturating add keeps it true even if a future caller bypasses the
+        // parse-time clamp. `end >= start` always holds, so `lines_read` and
+        // the slice below stay well-formed.
         let start = offset.min(total_lines);
         let end = match limit {
-            Some(l) => (start + l as usize).min(total_lines),
+            Some(l) => start.saturating_add(l as usize).min(total_lines),
             None => total_lines,
         };
 
-        let selected: Vec<&str> = lines[start..end].to_vec();
+        let selected: &[&str] = lines.get(start..end).unwrap_or(&[]);
         let result_content = selected.join("\n");
 
         Ok(ToolResult {
@@ -202,7 +220,7 @@ impl Tool for FileReadTool {
                 "content": result_content,
                 "file_path": resolved.to_string_lossy(),
                 "total_lines": total_lines,
-                "lines_read": end - start,
+                "lines_read": end.saturating_sub(start),
                 "offset": start,
             }),
             is_error: false,
@@ -383,6 +401,152 @@ mod tests {
         assert_eq!(tool.name(), "FileRead");
         assert!(tool.is_read_only(&json!({})));
         assert!(tool.is_concurrency_safe(&json!({})));
+    }
+
+    /// Assert the payload is well-formed and internally consistent.
+    fn assert_sane_payload(data: &Value) {
+        let total_lines = data["total_lines"].as_u64().expect("total_lines") as usize;
+        let lines_read = data["lines_read"].as_u64().expect("lines_read") as usize;
+        let offset = data["offset"].as_u64().expect("offset") as usize;
+        assert!(
+            lines_read <= total_lines,
+            "lines_read {lines_read} exceeds total_lines {total_lines}"
+        );
+        assert!(
+            offset <= total_lines,
+            "offset {offset} past total_lines {total_lines}"
+        );
+        let content = data["content"].as_str().expect("content");
+        let delivered = if content.is_empty() {
+            0
+        } else {
+            content.lines().count()
+        };
+        assert_eq!(delivered, lines_read, "content/line-count mismatch");
+    }
+
+    // Regression (issue #633): `limit` came straight from the tool input and
+    // fed `start + limit`, so `limit: u64::MAX` overflowed `usize` and — with
+    // `overflow-checks = true` + `panic = "abort"` — killed the daemon.
+    #[tokio::test]
+    async fn test_read_huge_limit_does_not_overflow() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("five.txt");
+        std::fs::write(&file_path, "a\nb\nc\nd\ne").unwrap();
+
+        let tool = FileReadTool::new(vec![]);
+        let ctx = make_context(dir.path());
+
+        let result = tool
+            .call(
+                json!({
+                    "file_path": file_path.to_str().unwrap(),
+                    "offset": 1,
+                    "limit": u64::MAX,
+                }),
+                &ctx,
+                &NoopProgress,
+            )
+            .await
+            .expect("huge limit must return a ToolResult, not abort");
+
+        assert!(!result.is_error);
+        assert_eq!(result.data["content"], "b\nc\nd\ne");
+        assert_eq!(result.data["lines_read"], 4);
+        assert_eq!(result.data["offset"], 1);
+        assert_eq!(result.data["total_lines"], 5);
+        assert_sane_payload(&result.data);
+    }
+
+    // Regression (issue #633): `offset` is caller-supplied too; a value past
+    // EOF must clamp to EOF and yield an empty window, not a panic or a slice
+    // out of bounds.
+    #[tokio::test]
+    async fn test_read_offset_past_eof_is_empty() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("three.txt");
+        std::fs::write(&file_path, "a\nb\nc").unwrap();
+
+        let tool = FileReadTool::new(vec![]);
+        let ctx = make_context(dir.path());
+
+        for offset in [3u64, 4, u64::MAX] {
+            let result = tool
+                .call(
+                    json!({
+                        "file_path": file_path.to_str().unwrap(),
+                        "offset": offset,
+                        "limit": u64::MAX,
+                    }),
+                    &ctx,
+                    &NoopProgress,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("offset {offset} errored: {e}"));
+
+            assert!(!result.is_error);
+            assert_eq!(result.data["content"], "", "offset {offset}");
+            assert_eq!(result.data["lines_read"], 0, "offset {offset}");
+            assert_eq!(result.data["total_lines"], 3, "offset {offset}");
+            assert_sane_payload(&result.data);
+        }
+    }
+
+    // Regression (issue #633): `limit: 0` must deliver zero lines while still
+    // reporting the file's real line count (it also bypasses the full-file
+    // cache path, which keys off `limit.is_none()`).
+    #[tokio::test]
+    async fn test_read_zero_limit_is_empty() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("three.txt");
+        std::fs::write(&file_path, "a\nb\nc").unwrap();
+
+        let tool = FileReadTool::new(vec![]);
+        let ctx = make_context(dir.path());
+
+        let result = tool
+            .call(
+                json!({
+                    "file_path": file_path.to_str().unwrap(),
+                    "limit": 0,
+                }),
+                &ctx,
+                &NoopProgress,
+            )
+            .await
+            .unwrap();
+
+        assert!(!result.is_error);
+        assert_eq!(result.data["content"], "");
+        assert_eq!(result.data["lines_read"], 0);
+        assert_eq!(result.data["offset"], 0);
+        assert_eq!(result.data["total_lines"], 3);
+        assert_sane_payload(&result.data);
+    }
+
+    // Regression (issue #633): a zero-line file must stay a sane empty read
+    // for both an absent and a huge `limit`.
+    #[tokio::test]
+    async fn test_read_empty_file_with_huge_limit() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("empty.txt");
+        std::fs::write(&file_path, "").unwrap();
+
+        let tool = FileReadTool::new(vec![]);
+        let ctx = make_context(dir.path());
+
+        for input in [
+            json!({"file_path": file_path.to_str().unwrap()}),
+            json!({"file_path": file_path.to_str().unwrap(), "limit": u64::MAX}),
+            json!({"file_path": file_path.to_str().unwrap(), "offset": u64::MAX}),
+        ] {
+            let result = tool.call(input.clone(), &ctx, &NoopProgress).await.unwrap();
+            assert!(!result.is_error, "input: {input}");
+            assert_eq!(result.data["content"], "", "input: {input}");
+            assert_eq!(result.data["lines_read"], 0, "input: {input}");
+            assert_eq!(result.data["total_lines"], 0, "input: {input}");
+            assert_sane_payload(&result.data);
+        }
     }
 
     // Regression (issue #415, defect 4): a cache hit returns a one-line stub,
