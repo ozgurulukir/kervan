@@ -113,4 +113,47 @@ mod tests {
         assert!(!tool.is_read_only(&json!({ "operation": "improve_skill" })));
         assert!(!tool.is_concurrency_safe(&json!({ "operation": "improve_skill" })));
     }
+
+    // Regression (#634): `improve_skill` reads the current version through the
+    // async `tokio::fs` path. If that read is dropped or never awaited, the
+    // version restarts at 1 instead of incrementing the file's own version.
+    #[tokio::test]
+    async fn test_evolve_tool_improve_skill_bumps_existing_version() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path().join(".kervan").join("skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(
+            skills.join("bump_me.md"),
+            "---\ndescription: old\nversion: 3\n---\n\nold body\n",
+        )
+        .unwrap();
+
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
+        let tool = EvolveTool::new(std::sync::Arc::new(engine));
+        let ctx = make_ctx(dir.path());
+        let progress = NoopProgress;
+
+        let result = tool
+            .call(
+                json!({
+                    "operation": "improve_skill",
+                    "skill_name": "bump_me",
+                    "content": "# New body",
+                    "scope": "project"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            result.data["version"], 4,
+            "existing version must be read and bumped"
+        );
+        let written = std::fs::read_to_string(skills.join("bump_me.md")).unwrap();
+        assert!(written.contains("version: 4"), "written skill: {written}");
+        assert!(written.contains("# New body"), "written skill: {written}");
+    }
 }

@@ -1,6 +1,7 @@
 //! Regression coverage for moving the glob walk onto tokio's blocking pool
-//! (issue #634). The inline unit tests next to the implementation cover the
-//! pure `glob_search` algorithm; these cover the `spawn_blocking` hop itself.
+//! (issue #634). The pure `glob_search` algorithm lives in
+//! `glob_search_tests.rs` and the tool-level `call` payloads in
+//! `glob_tool_call_tests.rs`; this module covers the `spawn_blocking` hop.
 
 use super::*;
 use serde_json::json;

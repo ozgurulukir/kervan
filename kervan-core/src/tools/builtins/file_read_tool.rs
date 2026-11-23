@@ -210,18 +210,14 @@ impl Tool for FileReadTool {
     }
 }
 
-/// Reject a file past the safety limit. Async on purpose: `call` runs on the
-/// shared runtime (AGENTS.md §3 D), so the stat goes through `tokio::fs`
-/// instead of a synchronous `std::fs` call on a worker thread.
+/// Async on purpose: `call` runs on the shared runtime (AGENTS.md §3 D).
 async fn reject_oversized_file(path: &std::path::Path) -> Result<(), ToolError> {
-    let size = tokio::fs::metadata(path)
+    let meta = tokio::fs::metadata(path)
         .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to inspect file: {}", e)))?
-        .len();
-    if size > MAX_FILE_BYTES {
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to inspect file: {}", e)))?;
+    if meta.len() > MAX_FILE_BYTES {
         return Err(ToolError::ExecutionFailed(format!(
-            "File exceeds the {} byte safety limit",
-            MAX_FILE_BYTES
+            "File exceeds the {MAX_FILE_BYTES} byte safety limit"
         )));
     }
     Ok(())
