@@ -32,7 +32,16 @@ describe("telegram authorization (#469)", () => {
   });
 
   test("privileged commands require a DM, others do not", () => {
-    for (const cmd of ["/trust", "/config", "/task", "/cron", "/team"]) {
+    for (const cmd of [
+      "/trust",
+      "/config",
+      "/task",
+      "/task_stop",
+      "/cron",
+      "/wake",
+      "/team",
+      "/mesh",
+    ]) {
       assert.equal(
         isPrivilegedCommandAllowed(cmd, false),
         false,

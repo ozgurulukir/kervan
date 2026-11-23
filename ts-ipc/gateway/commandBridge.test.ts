@@ -1355,3 +1355,172 @@ describe("/export argument forwarding (#471)", () => {
     assert.equal(bridge.lastProjectSession, "initial_session");
   });
 });
+
+describe("task/cron/spec subcommands never fall through to a mutation (#628)", () => {
+  it("/task list lists tasks instead of creating one", async () => {
+    const calls: string[] = [];
+    const mockClient = {
+      async request(method: string) {
+        calls.push(method);
+        return { tasks: [], count: 0 };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleTask("list");
+    assert.deepEqual(calls, ["taskList"]);
+    assert.match(output, /No background tasks/);
+  });
+
+  it("/task status <id> reads the task instead of creating one", async () => {
+    let seen: unknown;
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "taskStatus");
+        seen = params;
+        return {
+          id: "t-9",
+          description: "scan the logs",
+          status: "Running",
+          created_at: "2026-11-12T00:00:00Z",
+          completed_at: null,
+          result: null,
+          on_completion: null,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleTask("status t-9");
+    assert.deepEqual(seen, { task_id: "t-9" });
+    assert.match(output, /Running/);
+    assert.match(output, /scan the logs/);
+  });
+
+  it("/task status without an id shows usage and calls nothing", async () => {
+    let called = false;
+    const mockClient = {
+      async request() {
+        called = true;
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleTask("status");
+    assert.match(output, /Usage/);
+    assert.equal(called, false);
+  });
+
+  it('/task run "description" strips the verb and creates the task', async () => {
+    let seen: unknown;
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "taskCreate");
+        seen = params;
+        return { task_id: "t-1" };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    await bridge.handleTask('run "fix the parser"');
+    assert.deepEqual(seen, {
+      description: "fix the parser",
+      prompt: "fix the parser",
+    });
+  });
+
+  it("multi-word text starting with a subcommand word still creates a task", async () => {
+    let seen: unknown;
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "taskCreate");
+        seen = params;
+        return { task_id: "t-2" };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    await bridge.handleTask("list the pending invoices");
+    assert.deepEqual(seen, {
+      description: "list the pending invoices",
+      prompt: "list the pending invoices",
+    });
+  });
+
+  it("/cron add parses quoted name/schedule and forwards the prompt", async () => {
+    let seen: unknown;
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "cronAdd");
+        seen = params;
+        return {
+          job: {
+            id: "c-1",
+            name: "nightly",
+            prompt: "sweep logs",
+            schedule: "every 1h",
+            cwd: null,
+            enabled: true,
+            created_at: "2026-11-12T00:00:00Z",
+            last_run: null,
+            last_result: null,
+          },
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleCron(
+      'add "nightly" "every 1h" sweep logs',
+    );
+    assert.deepEqual(seen, {
+      name: "nightly",
+      schedule: "every 1h",
+      prompt: "sweep logs",
+    });
+    assert.match(output, /c-1/);
+    assert.match(output, /nightly/);
+  });
+
+  it("/cron add without quoted args shows usage and calls nothing", async () => {
+    let called = false;
+    const mockClient = {
+      async request() {
+        called = true;
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleCron("add nightly every hour");
+    assert.match(output, /Usage/);
+    assert.equal(called, false);
+  });
+
+  it("/spec edit forwards the phase and returns the doc content", async () => {
+    let seen: unknown;
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "specEdit");
+        seen = params;
+        return {
+          feature_name: "mesh",
+          phase: "design",
+          content: "# Design doc",
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleSpec("edit mesh design");
+    assert.deepEqual(seen, { feature_name: "mesh", phase: "design" });
+    assert.match(output, /Design doc/);
+  });
+
+  it("/spec edit without a name shows usage and calls nothing", async () => {
+    let called = false;
+    const mockClient = {
+      async request() {
+        called = true;
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleSpec("edit");
+    assert.match(output, /Usage/);
+    assert.equal(called, false);
+  });
+});

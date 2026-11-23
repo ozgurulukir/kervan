@@ -314,7 +314,7 @@ issue; a few slices remain partial by design and say so.
 | `/trust`                  | Workspace trust registry: list, add, revoke                       |
 | `/catalog`                | Catalog: list, status, inspect, search, history, why, decisions   |
 | `/session`, `/sessions`   | Session info and active-session list                              |
-| `/config [reload          | show]`                                                            | View or reload configuration |
+| `/config [reload\|show]`  | View or reload configuration                                      |
 | `/export [p]`             | Export transcript to Markdown                                     |
 | `/status`                 | Daemon connection & session overview                              |
 | `/voice`                  | Voice input (requires whisper.cpp)                                |
@@ -331,36 +331,50 @@ issue; a few slices remain partial by design and say so.
 
 The following CLI commands are also available in Telegram:
 
-| Command                       | Description                                      |
-| ----------------------------- | ------------------------------------------------ |
-| `/tools` `/skills` `/plugins` | List resources                                   |
-| `/mcp [refresh [server]]`     | MCP servers with live state · refresh            |
-| `/health [all]`               | Tool health status                               |
-| `/model [name]`               | Show or switch model                             |
-| `/think`                      | Toggle extended thinking                         |
-| `/compact`                    | Compress context                                 |
-| `/memory`                     | Manage memories                                  |
-| `/cron`                       | Manage scheduled tasks                           |
-| `/projects` `/project`        | Fleet management: list, focus, status, new, desc |
-| `/task`                       | Manage background tasks                          |
-| `/diff` `/commit` `/git`      | Git operations                                   |
-| `/history [n]`                | Recent conversation                              |
-| `/search <query>`             | Search conversation history                      |
-| `/export`                     | Export conversation as Markdown or PDF           |
-| `/spec`                       | Spec workflow: list, new, show, status, run      |
-| `/rate`                       | Rate the last reply                              |
-| `/start`                      | Show the welcome message                         |
-| `/clear`                      | Clear the conversation history                   |
-| `/abort`                      | Cancel current task                              |
-| `/status`                     | Gateway status                                   |
-| `/quit` `/shutdown`           | Disconnect gateway / shut down the daemon        |
-| `/help`                       | Show all commands                                |
-| 📎 Upload file                | Send PDF/DOCX/image for Q&A                      |
+| Command                       | Description                                             |
+| ----------------------------- | ------------------------------------------------------- |
+| `/tools` `/skills` `/plugins` | List resources                                          |
+| `/mcp [refresh [server]]`     | MCP servers with live state · refresh                   |
+| `/health [all]`               | Tool health status                                      |
+| `/model [name]`               | Show or switch model                                    |
+| `/think`                      | Extended thinking tips (informational)                  |
+| `/compact`                    | Compress context                                        |
+| `/memory`                     | Manage memories                                         |
+| `/cron`                       | Manage scheduled tasks                                  |
+| `/projects` `/project`        | Fleet management: list, focus, status, new, desc        |
+| `/task`                       | Manage background tasks                                 |
+| `/tasks`                      | List background tasks                                   |
+| `/task_stop <id>`             | Stop a background task by ID                            |
+| `/wake`                       | Event wake-ups: list, history, remove, toggle           |
+| `/home` `/back`               | Switch between Home HQ and the previous project session |
+| `/team`                       | Team orchestration: list, run, status, results, abort   |
+| `/find <query>`               | Omni-discovery across memory, decisions, deliverables   |
+| `/mesh`                       | Fleet mesh: status, peers, scan, pair, trust tiers      |
+| `/catalog`                    | Catalog: list, status, inspect, search, history, why    |
+| `/session` `/sessions`        | Session info and active-session list                    |
+| `/config`                     | View or reload configuration: `/config [reload\|show]`  |
+| `/trust`                      | Workspace trust registry: list, add, revoke             |
+| `/diff` `/commit` `/git`      | Git operations                                          |
+| `/history [n]`                | Recent conversation                                     |
+| `/search <query>`             | Search conversation history                             |
+| `/export`                     | Export conversation as Markdown or PDF                  |
+| `/spec`                       | Spec workflow: list, new, show, status, run, edit       |
+| `/rate`                       | Rate the last reply                                     |
+| `/start`                      | Show the welcome message                                |
+| `/clear`                      | Clear the conversation history                          |
+| `/abort`                      | Cancel current task                                     |
+| `/status`                     | Gateway status                                          |
+| `/quit` `/shutdown`           | Disconnect gateway / shut down the daemon               |
+| `/help`                       | Show all commands                                       |
+| 📎 Upload file                | Send PDF/DOCX/image for Q&A                             |
 
 The bot menu is synced from the gateway's own command registry at startup
 (`gateways/telegram/src/commands.ts`); messages starting with an unregistered
-slash command are passed to the model as plain text. Fleet-dispatch commands
-such as `/team`, `/find`, `/mesh`, and `/catalog` are CLI-side only.
+slash command are passed to the model as plain text. The registry is derived
+from the shared `CANONICAL_COMMAND_REGISTRY`, so fleet-dispatch commands such
+as `/team`, `/find`, `/mesh`, and `/catalog` work here just like on the CLI.
+Durable-state commands (`/trust`, `/config`, `/task`, `/task_stop`, `/cron`,
+`/wake`, `/team`, `/mesh`) are refused outside a direct message with the bot.
 
 ### Telegram Setup
 

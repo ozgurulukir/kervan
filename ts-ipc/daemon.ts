@@ -47,6 +47,17 @@ export interface DaemonConnectorOptions {
    * shared session (e.g. 'feishu', 'whatsapp').
    */
   sessionTag?: string;
+  /**
+   * Rewrite the initialize params just before they are sent. Gateways with
+   * per-surface cwd/session overrides (e.g. KERVAN_TELEGRAM_CWD) use this
+   * instead of forking the connect/retry loop. The rewritten params are also
+   * exposed via `lastInitParams` so control channels can reuse the same
+   * session key.
+   */
+  initParamsOverride?: (
+    params: Record<string, unknown>,
+    info: DaemonInfo,
+  ) => Record<string, unknown>;
 }
 
 // Back-compat re-export — the platform module is the single source.
@@ -233,9 +244,12 @@ export async function probeDaemonSocket(
 
 export class DaemonConnector {
   private readonly sessionTag: string;
+  private readonly initParamsOverride?: DaemonConnectorOptions["initParamsOverride"];
   private reconnectCountValue = 0;
   private lastDisconnectErrorValue: Error | null = null;
   private lastConnectAtValue: Date | null = null;
+  private lastInitParamsValue: Record<string, unknown> = {};
+  private lastInitResultValue: Record<string, unknown> = {};
   get reconnectCount(): number {
     return this.reconnectCountValue;
   }
@@ -253,8 +267,19 @@ export class DaemonConnector {
     return this.lastClientIdValue;
   }
 
+  /** Effective initialize params sent on the most recent connection. */
+  get lastInitParams(): Record<string, unknown> {
+    return this.lastInitParamsValue;
+  }
+
+  /** Full initialize response from the most recent connection. */
+  get lastInitResult(): Record<string, unknown> {
+    return this.lastInitResultValue;
+  }
+
   constructor(options: DaemonConnectorOptions = {}) {
     this.sessionTag = options.sessionTag ?? "home";
+    this.initParamsOverride = options.initParamsOverride;
   }
 
   /**
@@ -283,10 +308,15 @@ export class DaemonConnector {
       info,
       sharedSessionId ?? this.sessionTag,
     );
-    const initResult = await client.request<{ client_id?: number }>(
+    const effectiveParams = this.initParamsOverride
+      ? this.initParamsOverride(initParams, info)
+      : initParams;
+    this.lastInitParamsValue = effectiveParams;
+    const initResult = await client.request<Record<string, unknown>>(
       "initialize",
-      initParams,
+      effectiveParams,
     );
+    this.lastInitResultValue = initResult ?? {};
     this.lastClientIdValue =
       typeof initResult?.client_id === "number" ? initResult.client_id : null;
     return client;

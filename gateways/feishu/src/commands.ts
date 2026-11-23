@@ -296,8 +296,8 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
   },
   "/task": {
     name: "/task",
-    description: "Create background task",
-    usage: "/task <description>",
+    description: "Create, list, or inspect background tasks",
+    usage: "/task <description> | run|list|status|stop",
     handler: makeSharedHandler("/task"),
   },
   "/tasks": {
@@ -314,7 +314,7 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
   "/cron": {
     name: "/cron",
     description: "Manage cron jobs",
-    usage: "/cron [list|remove|toggle]",
+    usage: "/cron [list|add|remove|toggle]",
     handler: makeSharedHandler("/cron"),
   },
   "/help": {
@@ -342,7 +342,7 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
   "/spec": {
     name: "/spec",
     description: "Specification-driven development",
-    usage: "/spec [list|new|show|status|run]",
+    usage: "/spec [list|new|show|status|run|edit]",
     handler: makeSharedHandler("/spec"),
   },
 };

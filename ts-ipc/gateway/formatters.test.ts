@@ -4,7 +4,9 @@ import {
   plainFormatter,
   markdownFormatter,
   whatsappFormatter,
+  telegramHtmlFormatter,
   escapeHtml,
+  sanitizeTelegramHtml,
 } from "./formatters/index.js";
 
 describe("Gateway Formatters", () => {
@@ -76,6 +78,100 @@ describe("Gateway Formatters", () => {
       whatsappFormatter.link("Link", "https://example.com"),
       "Link (https://example.com)",
     );
+  });
+
+  describe("telegramHtmlFormatter", () => {
+    it("wraps fragments in Telegram HTML tags", () => {
+      assert.equal(telegramHtmlFormatter.bold("hello"), "<b>hello</b>");
+      assert.equal(telegramHtmlFormatter.italic("world"), "<i>world</i>");
+      assert.equal(telegramHtmlFormatter.code("foo()"), "<code>foo()</code>");
+      assert.equal(telegramHtmlFormatter.header("Title"), "<b>Title</b>");
+      assert.equal(telegramHtmlFormatter.bullet("Item"), "• Item");
+    });
+
+    it("escapes dynamic content before adding tags", () => {
+      assert.equal(
+        telegramHtmlFormatter.bold("<script>"),
+        "<b>&lt;script&gt;</b>",
+      );
+      assert.equal(
+        telegramHtmlFormatter.code("a & b"),
+        "<code>a &amp; b</code>",
+      );
+      assert.equal(
+        telegramHtmlFormatter.bullet("<img src=x>"),
+        "• &lt;img src=x&gt;",
+      );
+      assert.equal(telegramHtmlFormatter.escape(`"`), "&quot;");
+    });
+
+    it("renders code blocks with a language class and escaped body", () => {
+      assert.equal(
+        telegramHtmlFormatter.codeBlock("if (a < b) {}", "rust"),
+        '<pre><code class="language-rust">if (a &lt; b) {}</code></pre>',
+      );
+      assert.equal(
+        telegramHtmlFormatter.codeBlock("<b>"),
+        "<pre><code>&lt;b&gt;</code></pre>",
+      );
+    });
+
+    it("renders links with an escaped href", () => {
+      assert.equal(
+        telegramHtmlFormatter.link("Kervan", 'https://x.test/?a="b"'),
+        '<a href="https://x.test/?a=&quot;b&quot;">Kervan</a>',
+      );
+    });
+
+    it("truncates long output without escaping the generated suffix", () => {
+      const out = telegramHtmlFormatter.truncate("a".repeat(100), 40);
+      assert.ok(out.length <= 40);
+      assert.match(out, /\[truncated\]/);
+      assert.ok(out.includes("…"));
+    });
+  });
+
+  describe("sanitizeTelegramHtml", () => {
+    it("leaves formatter output untouched", () => {
+      const reply =
+        '<b>Registered Tools</b>\n<code>a &amp; b</code>\n<pre><code class="language-diff">x &lt; y</code></pre>';
+      assert.equal(sanitizeTelegramHtml(reply), reply);
+    });
+
+    it("escapes anchors smuggled in from daemon text (no live links)", () => {
+      const evil = 'see <a href="https://evil.test">https://bank.test</a> now';
+      const out = sanitizeTelegramHtml(evil);
+      assert.doesNotMatch(out, /<a\b/);
+      assert.match(out, /&lt;a href=&quot;https:\/\/evil\.test&quot;&gt;/);
+      assert.match(out, /https:\/\/bank\.test/);
+    });
+
+    it("escapes tags the formatter never emits", () => {
+      const out = sanitizeTelegramHtml(
+        '<s>struck</s><span class="tg-spoiler">x</span>',
+      );
+      assert.doesNotMatch(out, /<(?:s|span)\b/);
+      assert.match(out, /&lt;s&gt;struck&lt;\/s&gt;/);
+    });
+
+    it("escapes stray < > and bare & while keeping entities intact", () => {
+      assert.equal(sanitizeTelegramHtml("a < b"), "a &lt; b");
+      assert.equal(sanitizeTelegramHtml("x > y"), "x &gt; y");
+      assert.equal(sanitizeTelegramHtml("AT&T"), "AT&amp;T");
+      assert.equal(
+        sanitizeTelegramHtml("&amp; &lt; &gt; &quot;"),
+        "&amp; &lt; &gt; &quot;",
+      );
+    });
+
+    it("rejects attribute smuggling on otherwise allowed tags", () => {
+      const out = sanitizeTelegramHtml(
+        '<code class="a" onclick="x()">y</code>',
+      );
+      assert.doesNotMatch(out, /<code\b/);
+      assert.match(out, /&lt;code class=&quot;a&quot;/);
+      assert.match(out, /onclick/); // kept only as inert literal text
+    });
   });
 
   it("truncate limits output when string exceeds maximum", () => {

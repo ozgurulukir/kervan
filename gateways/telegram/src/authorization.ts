@@ -44,8 +44,11 @@ export const PRIVILEGED_COMMANDS: ReadonlySet<string> = new Set([
   "/trust",
   "/config",
   "/task",
+  "/task_stop",
   "/cron",
+  "/wake",
   "/team",
+  "/mesh",
 ]);
 
 /**
