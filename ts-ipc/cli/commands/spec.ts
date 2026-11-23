@@ -13,7 +13,7 @@ import type { CliCommand, CliContext } from "../types.js";
 export const specCommand: CliCommand = {
   name: "/spec",
   section: "Templates & Automation",
-  description: "Spec workflow: /spec list|new|show|status|run",
+  description: "Spec workflow: /spec list|new|edit|show|status|run",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const specArgs = args.trim();
     const parts = specArgs.split(/\s+/).filter(Boolean);
@@ -74,6 +74,43 @@ export const specCommand: CliCommand = {
         console.log(
           `\n${FG_GREEN}✓ Spec created:${RESET} ${FG_WHITE}${result.feature_name}${RESET}  ${DIM}[${result.config?.workflow} · ${result.config?.phase}]${RESET}\n`,
         );
+      } catch (err: any) {
+        console.error(`${FG_RED}${err?.message || err}${RESET}\n`);
+      }
+      ctx.rl.prompt();
+      return;
+    }
+
+    if (sub === "edit") {
+      // Read-only parity with the gateway `/spec edit` (#628/#632): print
+      // the phase document; editing happens via `/spec new` inputs or the
+      // workspace file.
+      const name = rest.split(/\s+/)[0];
+      if (!name) {
+        console.log(
+          `\n${FG_YELLOW}Usage: /spec edit <name> [requirements|design|tasks]${RESET}\n`,
+        );
+        ctx.rl.prompt();
+        return;
+      }
+      const phase = rest.split(/\s+/)[1] || "requirements";
+      try {
+        const result = await ctx.client.request<{ content?: string }>(
+          "specEdit",
+          { feature_name: name, phase },
+        );
+        const content = (result?.content ?? "").trim();
+        if (content) {
+          console.log(
+            `\n${FG_ORANGE}${BOLD}Spec${RESET} ${FG_WHITE}${name}${RESET} ${DIM}[${phase}]${RESET}\n`,
+          );
+          console.log(content);
+          console.log();
+        } else {
+          console.log(
+            `\n${DIM}No content for ${name} (phase: ${phase}).${RESET}\n`,
+          );
+        }
       } catch (err: any) {
         console.error(`${FG_RED}${err?.message || err}${RESET}\n`);
       }
@@ -145,6 +182,9 @@ export const specCommand: CliCommand = {
     );
     console.log(
       `  ${FG_WHITE}/spec new <name> [design] [bugfix]${RESET}  ${DIM}Create a spec${RESET}`,
+    );
+    console.log(
+      `  ${FG_WHITE}/spec edit <name> [requirements|design|tasks]${RESET}  ${DIM}Print a phase document${RESET}`,
     );
     console.log(
       `  ${FG_WHITE}/spec show <name>${RESET}             ${DIM}Show spec summary${RESET}`,

@@ -374,9 +374,16 @@ kervan-whatsapp         # long-running process
 /search      Search conversation history: /search <query> [limit]
 /find        Omni-discovery across memory, decisions, and deliverables: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]
 /export      Export transcript to Markdown: /export [path]
-/spec        Spec workflow: /spec list|new|show|status|run
+/spec        Spec workflow: /spec list|new|edit|show|status|run
 /status      Daemon connection & session overview
 /tasks       Full alias of /task (run|list|status|stop)
+
+**`/task` subcommand arity** (all surfaces, #628): the reserved words are
+recognized only at exact arity — `list` (1 token), `status <id>` (2), `stop <id>`
+(≤2), and `run <desc>` (≥2). Any other shape falls through to **task creation**,
+so `/task list` lists tasks while `/task list the pending invoices` creates a
+task titled "list the pending invoices". Quote or reword descriptions that
+begin with a reserved word.
 /clear       Clear conversation context (clears the terminal screen in the interactive CLI)
 /exit        (CLI-only) Exit terminal REPL
 ```
