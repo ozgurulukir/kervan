@@ -654,19 +654,31 @@ impl CatalogStore {
     }
 
     /// Spawn a background task to poll `PRAGMA data_version` and wake local watchers on external writes.
+    ///
+    /// `None` means "run for the daemon's lifetime" (stop via `JoinHandle::abort`),
+    /// not "spin on a dropped-sender channel" (#650): the fallback sender is
+    /// owned by the spawned task so the stop channel stays open.
     pub fn spawn_data_version_poller(
         &self,
         interval: std::time::Duration,
         stop_rx: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> tokio::task::JoinHandle<()> {
-        let rx = match stop_rx {
-            Some(r) => r,
-            None => {
-                let (_tx, r) = tokio::sync::watch::channel(false);
-                r
-            }
-        };
-        crate::engine::catalog::events::spawn_data_version_poller(self.log.clone(), interval, rx)
+        let (owned_tx, owned_rx) = tokio::sync::watch::channel(false);
+        let rx = stop_rx.unwrap_or(owned_rx);
+        let baseline_version = self.log.poll_data_version().unwrap_or(0u32);
+        let baseline_seq = self.log.last_seq().unwrap_or(0);
+        let log = self.log.clone();
+        tokio::spawn(async move {
+            let _keep_alive = owned_tx;
+            crate::engine::catalog::events::run_data_version_poller(
+                log,
+                interval,
+                rx,
+                baseline_version,
+                baseline_seq,
+            )
+            .await;
+        })
     }
 
     /// Flush pending debounced exports immediately.

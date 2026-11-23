@@ -226,35 +226,70 @@ impl EventWatcher {
 pub fn spawn_data_version_poller(
     log: CatalogEventLog,
     poll_interval: Duration,
-    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+    stop_rx: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let mut last_version = log.poll_data_version().unwrap_or(0);
-    let mut last_seen_seq = log.last_seq().unwrap_or(0);
+    // Baseline the version/seq at CALL time (synchronously, before the
+    // spawned task first polls): a baseline taken lazily inside the task
+    // would swallow any write committed between the call and the first
+    // poll, which is exactly what the poller exists to deliver.
+    let baseline_version = log.poll_data_version().unwrap_or(0u32);
+    let baseline_seq = log.last_seq().unwrap_or(0);
+    tokio::spawn(run_data_version_poller(
+        log,
+        poll_interval,
+        stop_rx,
+        baseline_version,
+        baseline_seq,
+    ))
+}
 
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep(poll_interval) => {
-                    let ver = log.poll_data_version_async().await.unwrap_or(last_version);
-                    let current_seq = log.last_seq_async().await.unwrap_or(last_seen_seq);
-                    if ver != last_version || current_seq > last_seen_seq {
-                        last_version = ver;
-                        if let Ok(new_events) = log.read_all_async(Some(last_seen_seq), None).await {
-                            for ev in new_events {
-                                if ev.seq > last_seen_seq {
-                                    last_seen_seq = ev.seq;
-                                    log.notify_event(Arc::new(ev));
-                                }
+/// Resolves when an explicit `true` is signalled on the stop channel OR the
+/// channel closes (all senders dropped). A closed channel must stop the
+/// poller: a dropped-sender receiver resolves `changed()` with
+/// `Err(Closed)` immediately and forever, and treating only `Ok(true)` as
+/// the stop condition left the select arm always-ready — the loop spun at
+/// ~190k iterations/s and the poll sleep was cancelled before its deadline
+/// every pass, so the poller never polled (#650).
+async fn stop_requested(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if rx.changed().await.is_err() {
+            break; // all senders dropped → stop
+        }
+        if *rx.borrow() {
+            break;
+        }
+    }
+}
+
+/// The poller body, split from `spawn_data_version_poller` so callers that
+/// need to keep a fallback stop channel alive for the task's whole lifetime
+/// can own the spawn themselves (the `None` case in
+/// `CatalogStore::spawn_data_version_poller`, #650).
+pub async fn run_data_version_poller(
+    log: CatalogEventLog,
+    poll_interval: Duration,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+    mut last_version: u32,
+    mut last_seen_seq: i64,
+) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(poll_interval) => {
+                let ver = log.poll_data_version_async().await.unwrap_or(last_version);
+                let current_seq = log.last_seq_async().await.unwrap_or(last_seen_seq);
+                if ver != last_version || current_seq > last_seen_seq {
+                    last_version = ver;
+                    if let Ok(new_events) = log.read_all_async(Some(last_seen_seq), None).await {
+                        for ev in new_events {
+                            if ev.seq > last_seen_seq {
+                                last_seen_seq = ev.seq;
+                                log.notify_event(Arc::new(ev));
                             }
                         }
                     }
                 }
-                _ = stop_rx.changed() => {
-                    if *stop_rx.borrow() {
-                        break;
-                    }
-                }
             }
+            _ = stop_requested(&mut stop_rx) => break,
         }
-    })
+    }
 }
