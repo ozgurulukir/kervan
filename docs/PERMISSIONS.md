@@ -9,7 +9,7 @@ This document describes Kervan's tool execution permission control mechanism, in
 3. [PermissionManager — Rule Matching Engine](#3-permissionmanager--rule-matching-engine)
 4. [PermissionGate — Async Decision Channel](#4-permissiongate--async-decision-channel)
 5. [ToolExecutor — Execution Pipeline](#5-toolexecutor--execution-pipeline)
-6. [RuleBasedPermissionGate — Engine-Level Rule Cache](#6-rulebasedpermissiongate--engine-level-rule-cache)
+6. [Built-in Guards — Live Path Deny, Command, and Fetch Checks](#6-built-in-guards--live-path-deny-command-and-fetch-checks)
 7. [Security Module — Dangerous Command Blocking](#7-security-module--dangerous-command-blocking)
 8. [Full Permission Check Flow](#8-full-permission-check-flow)
 9. [Configuration](#9-configuration)
@@ -47,9 +47,8 @@ The Kervan permission system consists of the following components (layered desig
 │                           │  └────────────────────────┘           │ │
 │                           └──────────────────────────────────────┘ │
 │  ┌─────────────────────────────────────────────────────────────┐  │
-│  │  RuleBasedPermissionGate (engine/permission_gate)           │  │
-│  │  - Built-in security rules (deny rm -rf, sudo, etc.)        │  │
-│  │  - Cached user grants (AllowSession / AllowPermanent)       │  │
+│  │  Built-in guards (hardcoded, not configurable)              │  │
+│  │  - permissions/path_deny.rs: .env / .git / .ssh writes      │  │
 │  └─────────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────────┐  │
 │  │  Security module (engine/security.rs)                       │  │
@@ -61,13 +60,13 @@ The Kervan permission system consists of the following components (layered desig
 
 ### File Inventory
 
-| File                                             | Responsibility                                                                     |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `kervan-core/src/permissions/manager.rs`         | `PermissionManager` + `PermissionMode` + `PermissionRule` + glob matching          |
-| `kervan-core/src/permissions/gate.rs`            | `PermissionGate` (pending request queue + oneshot channel) + `PermissionDecision`  |
-| `kervan-core/src/tools/executor.rs`              | `ToolExecutor` — tool execution pipeline, calls PermissionManager + PermissionGate |
-| `kervan-core/src/engine/permission_gate/gate.rs` | `RuleBasedPermissionGate` — engine-level rule policy + cache                       |
-| `kervan-core/src/engine/security.rs`             | Dangerous command blocking, SSRF protection, content validation                    |
+| File                                       | Responsibility                                                                     |
+| ------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `kervan-core/src/permissions/manager.rs`   | `PermissionManager` + `PermissionMode` + `PermissionRule` + glob matching          |
+| `kervan-core/src/permissions/gate.rs`      | `PermissionGate` (pending request queue + oneshot channel) + `PermissionDecision`  |
+| `kervan-core/src/tools/executor.rs`        | `ToolExecutor` — tool execution pipeline, calls PermissionManager + PermissionGate |
+| `kervan-core/src/permissions/path_deny.rs` | Built-in write-path deny (`.env`, `.git`, `.ssh`), evaluated by the manager        |
+| `kervan-core/src/engine/security.rs`       | Dangerous command blocking, SSRF protection, content validation                    |
 
 ---
 
@@ -138,7 +137,10 @@ pub enum PermissionResult {
 `check_permission(tool_name, input_description)` is evaluated in the following order (short-circuits on return):
 
 ```
-Step 1: deny rule check (highest priority)
+Step 0: built-in write-path deny (see section 6; unconditional)
+  → protected path (.env / .git / .ssh) → return Deny
+
+Step 1: deny rule check (highest priority of the configured rules)
   → match → return Deny
 
 Step 2: headless toolbelt overlay (runtime seeds, headless only)
@@ -160,9 +162,11 @@ Step 6: Plan mode
 Step 7: default → Ask
 ```
 
-**Key design**: deny rules are always checked first, and ask rules are checked
-before BypassPermissions, so neither a bypass mode nor a broad allow rule can
-skip a configured deny or ask. In Plan mode the decision uses the tool's
+**Key design**: the built-in path deny and the configured deny rules are
+checked first, and ask rules are checked before BypassPermissions, so neither a
+bypass mode nor a broad allow rule can skip a deny or a configured ask. The
+built-in path deny runs ahead of _everything_, including the headless toolbelt
+overlay and an all-inputs "Always allow" rule. In Plan mode the decision uses the tool's
 declared `is_read_only` property, never a substring of its name.
 
 **Shell chaining**: an allow or ask rule whose content is a glob may only
@@ -218,6 +222,7 @@ Two details the snippet simplifies:
 | `update_context(FnOnce(&mut ctx))`                            | Update the context via closure |
 | `get_context() -> ToolPermissionContext`                      | Get a context snapshot         |
 | `add_allow_always_rule(source, tool_name, rule_content)`      | Add an allow rule              |
+| `path_deny::denied_write_target(tool, input)`                 | Built-in path deny (step 0)    |
 
 ---
 
@@ -337,45 +342,74 @@ search/write directories) run exactly as interactively.
 
 ---
 
-## 6. RuleBasedPermissionGate — Engine-Level Rule Cache
+## 6. Built-in Guards — Live Path Deny, Command, and Fetch Checks
 
-**File**: `kervan-core/src/engine/permission_gate/gate.rs`
+There is exactly **one** permission engine: `PermissionManager` (section 3),
+reached from `execute_tool_with_permission` (section 5). An earlier second
+engine under `engine/permission_gate/` was never constructed and was deleted in
+#636; a rule added there could not have had any effect, so its advertised
+auto-denies were never a guarantee. What actually protects the credentials is a
+small set of hardcoded guards, each on the live path:
 
-This is a standalone permission policy engine used for rule management and session caching at the QueryEngine layer.
+| Guard                                    | Where it runs                                                        | Overridable? |
+| ---------------------------------------- | -------------------------------------------------------------------- | ------------ |
+| Write-path deny (`.env`, `.git`, `.ssh`) | `permissions/path_deny.rs`, evaluated as step 0 of the manager       | No           |
+| Dangerous-command blocking               | `engine/security.rs` `check_dangerous_command()`, from `BashTool`    | No           |
+| Outbound fetch SSRF guard                | `net_guard.rs`, on every `WebFetch`/template/image download          | No           |
+| Interactive prompt + timeout             | `permissions/gate.rs` `PermissionGate`, from the executor ask branch | —            |
 
-### Built-in default rules
+### 6.1 Write-path deny — `.env`, `.git`, `.ssh`
 
-| Tool                  | Pattern                                                          | Policy                  |
-| --------------------- | ---------------------------------------------------------------- | ----------------------- |
-| FileRead              | `*`                                                              | ✅ Always Allow         |
-| FileWrite             | `*.env`, `.git/*`, `*/.ssh/*`                                    | ❌ Auto Deny            |
-| FileWrite             | `*.md`                                                           | ✅ Allow                |
-| FileWrite             | `*` (everything else)                                            | ❓ Require Confirmation |
-| Bash                  | `rm -rf /`, `sudo `, `chmod 777`, `dd if=`, `mkfs.`, `> /dev/sd` | ❌ Auto Deny            |
-| Bash                  | `git status`, `git diff`, `ls `, `cat `, `grep `, `find `, `pwd` | ✅ Allow                |
-| Bash                  | `*` (everything else)                                            | ❓ Require Confirmation |
-| FileDelete / FileEdit | `*`                                                              | ❓ Require Confirmation |
-| WebFetch              | `localhost:*`, `127.*`, `10.*`                                   | ❌ Auto Deny            |
-| WebFetch              | `*` (external)                                                   | ❓ Require Confirmation |
-| WebSearch             | `*`                                                              | ✅ Allow                |
+**File**: `kervan-core/src/permissions/path_deny.rs`
 
-### Cached decision types
+`FileWrite`, `FileEdit` and `NotebookEditTool` carry a target path in their
+input (`file_path` / `notebook_path`). `denied_write_target()` inspects that
+path **lexically** — split into components on `/` and `\`, `.` dropped and
+`..` applied, no filesystem access — and denies writes to:
 
-```rust
-pub enum DecisionType {
-    AllowOnce,        // This time only (not cached)
-    AllowSession,     // Valid within the session (default TTL 24h)
-    AllowPermanent,   // Permanent
-    Deny,
-    AskUser,
-}
-```
+| Protected target                               | Rule                                                                        |
+| ---------------------------------------------- | --------------------------------------------------------------------------- |
+| `.env` credential files                        | file name ends in `.env` (`prod.env`), or is `.env`/`.env.<variant>`        |
+| `.env` placeholder templates                   | **allowed** for `.env.example`, `.env.sample`, `.env.template`, `.env.dist` |
+| the `.git` directory (metadata, hooks)         | any path component is exactly `.git`                                        |
+| the `.ssh` directory (keys, `authorized_keys`) | any path component is exactly `.ssh`                                        |
 
-### Evaluation order
+The verdict is **Deny**, not Ask, and it is evaluated as step 0 of
+`check_permission_with_read_only` — before the configured deny rules, the
+headless toolbelt overlay, the allow rules, the ask rules and the
+`BypassPermissions` short-circuit. Nothing widens it: not an all-inputs
+"Always allow" rule, not a headless team bridge, not bypass mode. A denial is
+an ordinary tool error whose message names the path, why it is protected, and
+what to do instead (write a template, or have the operator edit the file).
 
-1. **Check cache** — if there is a cached AllowSession/AllowPermanent grant → return immediately
-2. **Match rules in order** — the first matching rule wins
-3. **Default** → AskUser
+Deliberate consequences:
+
+- `.git/hooks/*` writes are refused as well. Installing a hook is an operator
+  action (or `git config core.hooksPath`), not an agent deliverable.
+- The deny is lexical, so a **symlink** pointing into a protected directory is
+  not caught here; the tools' own `resolve_and_validate_path` resolution
+  remains the guard for symlink escapes. The deny is an additional floor, not
+  the whole boundary.
+- Shell writes are out of scope: `Bash` takes a command, not a path, so
+  `echo x > .env` is not path-inspected. `check_dangerous_command()` (section
+  7.1) is the shell-level gate, and it does not enumerate these files.
+- Unknown tools (MCP bridges, remote proxies) declare no path field, so the
+  predicate cannot inspect them. Remote execution of a write on a peer node
+  also bypasses the local manager entirely (that is the consent-gate gap
+  tracked in #636, not a rule gap).
+
+### 6.2 Dangerous commands, SSRF, and the prompt flow
+
+- **Dangerous commands** — `engine/security.rs::check_dangerous_command()` is
+  called by `BashTool` on every invocation and hard-blocks the blocklist in
+  section 7.1 before any permission decision.
+- **SSRF** — `net_guard.rs` validates every outbound fetch (section 7.2).
+- **Interactive prompt** — an `Ask` verdict becomes
+  `EngineEvent::PermissionRequest`; the executor registers a
+  `PermissionGate` request keyed by `(session_id, tool_use_id)` and waits up to
+  `permissions.ask_timeout_secs` for `permissionResponse`, denying on timeout
+  or channel close (section 4). A headless bridge fails an uncovered `Ask`
+  closed immediately instead of waiting.
 
 ---
 
