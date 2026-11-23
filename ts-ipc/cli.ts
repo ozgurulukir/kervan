@@ -5,9 +5,27 @@
  */
 import * as readline from "readline";
 import * as path from "path";
-import { spawn, execFileSync } from "child_process";
+import { execFileSync } from "child_process";
 import { getCliLogLevel } from "./logger.js";
 import { startSpinner, stopSpinner, setSpinnerMessage } from "./cli/spinner.js";
+import { extractAndSaveImages } from "./cli/imageExtract.js";
+import {
+  ESC,
+  RESET,
+  BOLD,
+  DIM,
+  ITALIC,
+  FG_ORANGE,
+  FG_CYAN,
+  FG_GREEN,
+  FG_YELLOW,
+  FG_RED,
+  FG_MAGENTA,
+  FG_WHITE,
+  FG_GRAY,
+  FG_BRIGHT_WHITE,
+} from "./colors.js";
+import { startNewDaemon } from "./cli/daemonStartup.js";
 import {
   emitJsonFailure,
   executeOneShot,
@@ -52,128 +70,11 @@ import * as fs from "fs";
 import * as os from "os";
 import { loadConfig, resolveApiKey } from "./config.js";
 import { runOnboard } from "./onboard.js";
-import { resolveCoreBinary, verifyCoreBinary } from "./coreBinary.js";
+import { resolveCoreBinary } from "./coreBinary.js";
 // pdf-parse and mammoth are loaded dynamically for CJS compat; both
 // resolved lazily below, so this is not a static-import suppression point.
 let pdf: any;
 let mammoth: any;
-
-function turnPrefix(): string {
-  return "";
-}
-
-import {
-  ESC,
-  RESET,
-  BOLD,
-  DIM,
-  ITALIC,
-  FG_ORANGE,
-  FG_CYAN,
-  FG_GREEN,
-  FG_YELLOW,
-  FG_RED,
-  FG_MAGENTA,
-  FG_WHITE,
-  FG_GRAY,
-  FG_BRIGHT_WHITE,
-} from "./colors.js";
-import { saveBase64Image, displayIterm2Image } from "./images.js";
-
-/** Extract image content blocks from a tool_result output, save & display them.
- *  Returns the number of images found. */
-function extractAndSaveImages(output: unknown): number {
-  if (typeof output !== "object" || output === null) return 0;
-  const o = output as Record<string, unknown>;
-
-  let count = 0;
-
-  // Case 1: Top-level image (ImageGenTool format)
-  // { type: "image", source: { type: "base64", media_type: "...", data: "..." } }
-  if (o.type === "image" && typeof o.source === "object" && o.source !== null) {
-    const src = o.source as Record<string, unknown>;
-    if (
-      src.type === "base64" &&
-      typeof src.data === "string" &&
-      (src.data as string).length > 100
-    ) {
-      const mediaType =
-        typeof src.media_type === "string" ? src.media_type : "image/png";
-      const filePath = saveBase64Image(src.data as string, mediaType);
-      count++;
-      const prompt =
-        typeof o.prompt === "string"
-          ? ` (${(o.prompt as string).slice(0, 50)})`
-          : "";
-      console.log(
-        `${turnPrefix()}  📷 Image saved: ${FG_CYAN}${filePath}${RESET}${prompt}`,
-      );
-      displayIterm2Image(filePath);
-      return count;
-    }
-  }
-
-  // Case 2: Top-level MCP image { type: "image", data: "base64...", mimeType: "..." }
-  if (
-    o.type === "image" &&
-    typeof o.data === "string" &&
-    (o.data as string).length > 100
-  ) {
-    const mediaType = typeof o.mimeType === "string" ? o.mimeType : "image/png";
-    const filePath = saveBase64Image(o.data as string, mediaType);
-    count++;
-    console.log(
-      `${turnPrefix()}  📷 Image saved: ${FG_CYAN}${filePath}${RESET}`,
-    );
-    displayIterm2Image(filePath);
-    return count;
-  }
-
-  // Case 3: Content array format (MCP/Anthropic)
-  // { content: [{ type: "image", source: { type: "base64", data: "..." } }] }
-  const contentArrays: unknown[][] = [];
-  if (Array.isArray(o.content)) contentArrays.push(o.content);
-  if (Array.isArray(output)) contentArrays.push(output as unknown[]);
-
-  for (const arr of contentArrays) {
-    for (const block of arr) {
-      if (typeof block !== "object" || block === null) continue;
-      const b = block as Record<string, unknown>;
-      if (b.type !== "image") continue;
-
-      // Anthropic format: source.data
-      const src = b.source as Record<string, unknown> | undefined;
-      if (src && src.type === "base64" && typeof src.data === "string") {
-        const mediaType =
-          typeof src.media_type === "string" ? src.media_type : "image/png";
-        const filePath = saveBase64Image(src.data as string, mediaType);
-        count++;
-        console.log(
-          `${turnPrefix()}  📷 Image saved: ${FG_CYAN}${filePath}${RESET}`,
-        );
-        displayIterm2Image(filePath);
-        continue;
-      }
-
-      // MCP format: data at top level of block
-      if (typeof b.data === "string" && (b.data as string).length > 100) {
-        const mediaType =
-          typeof b.mimeType === "string"
-            ? b.mimeType
-            : typeof b.media_type === "string"
-              ? b.media_type
-              : "image/png";
-        const filePath = saveBase64Image(b.data as string, mediaType);
-        count++;
-        console.log(
-          `${turnPrefix()}  📷 Image saved: ${FG_CYAN}${filePath}${RESET}`,
-        );
-        displayIterm2Image(filePath);
-      }
-    }
-  }
-  return count;
-}
 
 // ═══════════════════════════════════════════════════════════════
 // Spinner
@@ -195,71 +96,6 @@ function hasApiKey(): boolean {
 // ═══════════════════════════════════════════════════════════════
 // Daemon launcher
 // ═══════════════════════════════════════════════════════════════
-async function startNewDaemon(
-  binaryPath: string,
-  sandboxMode?: string,
-): Promise<string> {
-  startSpinner("Starting Kervan engine...");
-
-  // Re-check immediately before spawn to narrow the TOCTOU window (#462).
-  verifyCoreBinary(binaryPath);
-
-  // Build daemon args: always include --daemon and --cwd; forward --sandbox if set
-  const daemonArgs: string[] = ["--daemon", "--cwd", process.cwd()];
-  if (sandboxMode) {
-    daemonArgs.push("--sandbox", sandboxMode);
-  }
-
-  const child = spawn(binaryPath, daemonArgs, {
-    cwd: process.cwd(),
-    stdio: ["ignore", "pipe", "pipe"],
-    env: process.env,
-    detached: true, // Survives parent exit
-  });
-
-  // Don't let the child keep the parent alive
-  child.unref();
-
-  // Prevent zombie: ensure daemon child is reaped even after we unref'd.
-  // Without this, if the daemon crashes, its zombie persists because
-  // we removed all listeners and the parent never waitpid()'s it.
-  child.on("exit", () => {});
-
-  let stderr = "";
-  child.stderr?.on("data", (d: Buffer) => {
-    stderr += d.toString();
-  });
-
-  const socketPath = await new Promise<string>((resolve, reject) => {
-    let buf = "";
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`Timeout waiting for engine startup.\n${stderr}`));
-    }, 60000);
-
-    child.stdout?.on("data", (data: Buffer) => {
-      buf += data.toString();
-      for (const line of buf.split("\n")) {
-        if (line.startsWith("SOCKET:")) {
-          clearTimeout(timer);
-          // Detach stdout after getting socket path
-          child.stdout?.removeAllListeners();
-          child.stderr?.removeAllListeners();
-          resolve(line.slice("SOCKET:".length).trim());
-          return;
-        }
-      }
-    });
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-  });
-
-  stopSpinner();
-  return socketPath;
-}
-
 // ═══════════════════════════════════════════════════════════════
 // Autocomplete
 // ═══════════════════════════════════════════════════════════════
