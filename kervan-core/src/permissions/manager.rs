@@ -308,6 +308,17 @@ fn find_matching_rule_in_list(
         .any(|rule| matches_rule(rule, tool_name, input_description, scope))
 }
 
+/// The scope ALLOW/ASK/headless rules are matched in: the tool's canonical
+/// action field when it declares one, otherwise the conservative allow-like
+/// scope (#545). Shared so the pre-check, the ASK step, and
+/// [`PermissionManager::matches_explicit_ask_rule`] cannot drift apart.
+fn allow_match_scope(permission_field: Option<&str>) -> InputMatchScope<'_> {
+    match permission_field {
+        Some(field) => InputMatchScope::CanonicalField(field),
+        None => InputMatchScope::AllowLike,
+    }
+}
+
 fn find_matching_rule_in_map(
     rules: &ToolPermissionRulesBySource,
     tool_name: &str,
@@ -397,10 +408,7 @@ impl PermissionManager {
         permission_field: Option<&str>,
         is_read_only: bool,
     ) -> PermissionResult {
-        let allow_scope = match permission_field {
-            Some(field) => InputMatchScope::CanonicalField(field),
-            None => InputMatchScope::AllowLike,
-        };
+        let allow_scope = allow_match_scope(permission_field);
         let ctx = self.read_context();
 
         // Step 0: Built-in write-path deny (#636). Unconditional by design:
@@ -622,6 +630,26 @@ impl PermissionManager {
     pub fn set_context(&self, context: ToolPermissionContext) {
         let mut ctx = self.write_context();
         *ctx = context;
+    }
+
+    /// Whether an operator-configured ASK rule matches this invocation.
+    ///
+    /// [`Self::check_permission_with_read_only`] answers `Ask` both when such
+    /// a rule matched and when the invocation merely fell through every rule
+    /// to the default (step 7), and those two must be treated differently:
+    /// the executor may skip the prompt for a read-only tool on the default
+    /// fall-through, but an explicit rule is the operator's decision point
+    /// and must always prompt (issue #635). Matching uses exactly the scope
+    /// of the ASK step, so the two can never disagree about the same input.
+    pub fn matches_explicit_ask_rule(
+        &self,
+        tool_name: &str,
+        input_description: Option<&str>,
+        permission_field: Option<&str>,
+    ) -> bool {
+        let scope = allow_match_scope(permission_field);
+        let ctx = self.read_context();
+        find_matching_rule_in_map(&ctx.always_ask_rules, tool_name, input_description, scope)
     }
 }
 

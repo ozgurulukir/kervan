@@ -556,8 +556,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 1321,
-    "reason": "evaluates the ported built-in write-path deny before every rule and mode, replacing the deleted engine (#636)"
+    "max": 1349,
+    "reason": "evaluates the ported built-in write-path deny (#636) and additive matches_explicit_ask_rule query (#635)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 720,
@@ -708,8 +708,12 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3387,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 3439,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559); raised because explicit always_ask_rules must force a prompt for read-only tools and the Ask cause has to be classified and threaded through the resolver (#635)"
+  },
+  "kervan-core/src/tools/executor_ask_rule_tests.rs": {
+    "max": 344,
+    "reason": "end-to-end executor ask-rule regression suite (#635)"
   },
   "kervan-core/src/trust_gate.rs": {
     "max": 520,
