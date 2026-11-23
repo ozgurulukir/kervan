@@ -516,8 +516,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/mailbox.rs": {
-    "max": 2890,
-    "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448)"
+    "max": 2915,
+    "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448); cap raised for the mandatory #633 regression test on with_ttl_secs saturation/clamp (+25 lines of tests only)"
   },
   "kervan-core/src/mesh/noise.rs": {
     "max": 510,
@@ -624,8 +624,8 @@
     "reason": "split unit tests into sibling test modules under 300 lines (#509)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
-    "max": 1429,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1505,
+    "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
     "max": 404,
@@ -640,16 +640,16 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
-    "max": 427,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 591,
+    "reason": "regression tests for the caller-supplied offset/limit overflow aborted by usize arithmetic (#633)"
   },
   "kervan-core/src/tools/builtins/glob_tool.rs": {
     "max": 552,
     "reason": "containment and output-bound tests for search tools (#570, #571)"
   },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
-    "max": 565,
-    "reason": "containment and output-bound tests for search tools (#570, #571)"
+    "max": 647,
+    "reason": "regression tests for the caller-supplied context_lines overflow aborted by usize arithmetic (#633)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 985,

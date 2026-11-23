@@ -671,6 +671,20 @@ exit, and spawns the command as its own process-group leader on unix so
 abort/timeout signal the whole tree (`kill(-pid, SIGKILL)`) rather than
 orphaning descendants like `make` or `a && b` (issue #416).
 
+**Bounded integer windows (issue #633):** integer tool inputs that drive
+slice indices are clamped at parse time and computed with saturating
+arithmetic, because the release profile keeps `overflow-checks = true` with
+`panic = "abort"` — an unchecked `usize` overflow is a daemon kill, and the
+same inputs arrive either from the model as a normal `tool_use` or from a
+remote mesh peer dispatching the tool to this node. `FileRead` clamps
+`offset` and `limit` to `MAX_LINE_WINDOW` (1,000,000 lines) and computes the
+window end with `start.saturating_add(limit).min(total_lines)`; `GrepTool`
+clamps `context_lines` to `MAX_CONTEXT_LINES` (50) and computes
+`line_idx.saturating_add(context_lines).saturating_add(1)`, which
+`grep_search` applies even for its public `usize` parameter. Absurd values
+therefore degrade to a plain end-of-file read or a whole-file context window
+instead of aborting the process.
+
 **Notebook write hardening (issue #425):** `NotebookEditTool` matches the
 FileWrite/FileEdit recovery contract — the on-disk notebook is copied to
 `.kervan/backups/` before any mutation, and the edited document replaces the

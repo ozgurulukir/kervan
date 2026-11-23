@@ -7,6 +7,27 @@ use crate::engine::catalog::federation::{find_project_by_slug, slug_for_cwd, Fed
 use crate::engine::catalog::{CatalogQuery, CatalogStore, IndexCategory, IndexEntry};
 use crate::tools::trait_def::*;
 
+/// Hard ceiling on the caller-supplied `limit` (issue #633).
+///
+/// Every catalog action either truncates a result list with this value or hands
+/// it to the hybrid search engine, which multiplies it (`fetch_k = limit * 3`).
+/// With `overflow-checks = true` + `panic = "abort"` an unbounded value is a
+/// daemon kill, not a bad answer, so it is clamped once at parse time.
+const CATALOG_MAX_LIMIT: usize = 200;
+
+/// Parse the caller's `limit`, clamped to `CATALOG_MAX_LIMIT`.
+///
+/// `default_limit` binds only when the key is absent (or not an unsigned
+/// integer), matching the pre-#633 `unwrap_or` semantics; an explicit `0` stays
+/// `0`, which every consumer already treats as "no truncation"/"no results".
+fn parse_limit(input: &Value, default_limit: Option<usize>) -> Option<usize> {
+    input
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.min(CATALOG_MAX_LIMIT as u64) as usize)
+        .or(default_limit)
+}
+
 /// Built-in tool for querying and discovering registered catalog items
 /// (artifacts, skills, prompts, plugins, memory) across projects.
 pub struct CatalogTool {
@@ -155,11 +176,7 @@ fn build_catalog_query(input: &Value, default_limit: Option<usize>) -> CatalogQu
             .get("content_sha256")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
-        limit: input
-            .get("limit")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
-            .or(default_limit),
+        limit: parse_limit(input, default_limit),
         ..Default::default()
     }
 }
@@ -255,11 +272,7 @@ async fn run_local_action(
             let target = CatalogTarget::from_input(input);
             target.require("history")?;
             let at = input.get("at").and_then(|v| v.as_str());
-            let limit = input
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize)
-                .unwrap_or(20);
+            let limit = parse_limit(input, Some(20)).unwrap_or(20);
 
             let target_urn = if let Some(urn_str) = target.urn {
                 urn_str.to_string()
@@ -312,11 +325,7 @@ async fn run_local_action(
         }
         // Default: keyword or hybrid search
         _ => {
-            let limit = input
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|l| l as usize)
-                .unwrap_or(20);
+            let limit = parse_limit(input, Some(20)).unwrap_or(20);
             // A sha-pinned query must stay on the exact-match structured
             // path: the hybrid engine matches keywords fuzzily and would
             // silently widen the identity lookup.
@@ -443,11 +452,7 @@ async fn run_cross_project_action(
             let target = CatalogTarget::from_input(input);
             target.require("history")?;
             let at = input.get("at").and_then(|v| v.as_str());
-            let limit = input
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize)
-                .unwrap_or(20);
+            let limit = parse_limit(input, Some(20)).unwrap_or(20);
 
             let (store, target_urn) = if let Some(urn_str) = target.urn {
                 let (store, entry) = fed.resolve_urn(urn_str).await.map_err(|e| {
@@ -598,7 +603,7 @@ impl Tool for CatalogTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of results to return (default 20)"
+                    "description": "Maximum number of results to return (default 20, max 200)"
                 }
             })),
             required: None,
@@ -719,6 +724,77 @@ mod tests {
             auto_compact_threshold_ratio: 0.7,
             locality: Default::default(),
             caller_node_urn: None,
+        }
+    }
+
+    // Regression (issue #633): `limit` came straight from the tool input and
+    // rode into the hybrid engine's `fetch_k = limit * 3`, so `u64::MAX`
+    // aborted the daemon (overflow checks on, `panic = "abort"`).
+    #[test]
+    fn test_parse_limit_clamps_every_site() {
+        // `u64::MAX` on the JSON tool path can never reach an unchecked cast.
+        assert_eq!(
+            parse_limit(&json!({ "limit": u64::MAX }), None),
+            Some(CATALOG_MAX_LIMIT)
+        );
+        assert_eq!(
+            parse_limit(&json!({ "limit": u64::MAX }), Some(20)),
+            Some(CATALOG_MAX_LIMIT)
+        );
+        // Ordinary values are untouched, an absent key keeps the default, and
+        // an explicit 0 keeps its "no rows" meaning.
+        assert_eq!(parse_limit(&json!({ "limit": 5 }), Some(20)), Some(5));
+        assert_eq!(parse_limit(&json!({}), Some(20)), Some(20));
+        assert_eq!(parse_limit(&json!({}), None), None);
+        assert_eq!(parse_limit(&json!({ "limit": 0 }), Some(20)), Some(0));
+    }
+
+    // Regression (issue #633), end-to-end through `Tool::call`: the hybrid
+    // branch is caller-selectable with `hybrid: true`, and it hands `limit`
+    // straight to `CatalogSearchEngine::search`.
+    #[tokio::test]
+    async fn test_search_huge_limit_through_tool_path_is_bounded() {
+        let engine = Arc::new(crate::engine::catalog::search::CatalogSearchEngine::new(
+            &crate::config::CatalogSearchConfig::default(),
+        ));
+        let store = Arc::new(CatalogStore::new_in_memory().with_search_engine(engine));
+        store
+            .insert(IndexEntry {
+                urn: "urn:kervan:artifact:test:audit".to_string(),
+                category: IndexCategory::Artifact,
+                name: "Audit Deliverable".to_string(),
+                relative_path: PathBuf::from("docs/audit.html"),
+                content_hash: "abcd".to_string(),
+                size_bytes: 200,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                provenance: Provenance::default(),
+                metadata: json!({}),
+            })
+            .await
+            .unwrap();
+
+        let tool = CatalogTool::new(store);
+        let ctx = make_test_context();
+        let prog = NoopProgress;
+
+        for input in [
+            json!({ "action": "search", "query": "audit", "hybrid": true, "limit": u64::MAX }),
+            json!({ "action": "search", "query": "audit", "cross_project": true, "hybrid": true, "limit": u64::MAX }),
+            json!({ "action": "history", "urn": "urn:kervan:artifact:test:audit", "limit": u64::MAX }),
+        ] {
+            let result = tool
+                .call(input.clone(), &ctx, &prog)
+                .await
+                .unwrap_or_else(|e| panic!("input {input} errored: {e}"));
+            assert!(!result.is_error, "input {input}");
+            if let Some(items) = result.data.as_array() {
+                assert!(
+                    items.len() <= CATALOG_MAX_LIMIT,
+                    "input {input} returned {} rows",
+                    items.len()
+                );
+            }
         }
     }
 
