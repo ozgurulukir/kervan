@@ -107,6 +107,7 @@ import type {
   TeamStatusResult,
   TeamSpawnAndRunParams,
   TeamSpawnParams,
+  TeamSpawnAndRunResult,
   UnifiedSearchParams,
   UnifiedSearchResult,
 } from "./types.js";
@@ -215,7 +216,10 @@ export interface IpcMethodMap {
   teamResults: { params: TeamParams; result: TeamResultsResult };
   teamAbort: { params: TeamParams; result: unknown };
   teamExecute: { params: TeamParams; result: unknown };
-  teamSpawnAndRun: { params: TeamSpawnAndRunParams; result: unknown };
+  teamSpawnAndRun: {
+    params: TeamSpawnAndRunParams;
+    result: TeamSpawnAndRunResult;
+  };
   teamPause: { params: TeamParams; result: TeamActionAck };
   teamResume: { params: TeamResumeParams; result: TeamActionAck };
   teamInjectState: { params: TeamInjectStateParams; result: unknown };

@@ -575,6 +575,18 @@ export interface TeamInjectStateParams {
   state: Record<string, unknown>;
 }
 
+/** Wire shape of `shared_client::team::scm_team_spawn_and_run` result. */
+export interface TeamSpawnAndRunResult {
+  team_id: string;
+  status: string;
+  success: boolean;
+  total_tokens?: number;
+  total_cost_usd?: number;
+  duration_ms?: number;
+  cwd?: string;
+  project?: string;
+}
+
 // ── Central Catalog & Freshness ──
 
 export interface CatalogListParams {

@@ -9,13 +9,20 @@ import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
 import { handleGatewayMesh } from "./commands/mesh.js";
 import { handleGatewayCatalog } from "./commands/catalog.js";
+import { handleGatewayTeam } from "./commands/team.js";
+import {
+  formatTeamCardMarkdown,
+  formatTeamListMarkdown,
+  formatTeamResultsMarkdown,
+  formatTeamRunResultMarkdown,
+} from "./commands/teamRender.js";
+import { handleGatewayFind } from "./commands/find.js";
+import { handleGatewayMemory, handleGatewayRate } from "./commands/memory.js";
 import type {
   BackgroundTaskPayload,
   CronAddResult,
   CronJobPayload,
   CronListResult,
-  MemoryAddResult,
-  MemoryClearResult,
   RecentTeamSummary,
   SpecListResult,
   SpecNewResult,
@@ -25,8 +32,8 @@ import type {
   SpecSummaryPayload,
   SpecTaskProgress,
   TaskListResult,
-  TeamActionAck,
   TeamResultsResult,
+  TeamSpawnAndRunResult,
   TrustListResult,
   TrustWorkspace,
   WakeListResult,
@@ -52,7 +59,6 @@ import type {
   TeamSummary,
   ToolInfo,
 } from "./types.js";
-import { teamProgressCounts } from "./types.js";
 import {
   formatMcpServers,
   formatSearchResults as formatSearchResultsShared,
@@ -60,7 +66,6 @@ import {
   type CatalogHistoryResult,
   type CatalogWhyResult,
   type McpServerList,
-  type MemoryListResult,
   type SearchResult,
   type ToolHealthData,
 } from "../index.js";
@@ -854,115 +859,12 @@ export class GatewayCommandBridge {
   }
 
   async handleFind(args: string): Promise<string> {
-    const trimmed = args.trim();
-    if (!trimmed) {
-      return this.formatError(
-        "Missing query",
-        `Usage: ${this.formatter.code("/find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]")}`,
-      );
-    }
-
-    let scope = "all";
-    let meshScope: string | undefined = undefined;
-    let crossProject = false;
-    let limit = 5;
-
-    const parts = trimmed.split(/\s+/);
-    const queryParts: string[] = [];
-
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i];
-      if (p === "--scope" && i + 1 < parts.length) {
-        scope = parts[++i];
-      } else if (p.startsWith("--scope=")) {
-        scope = p.slice("--scope=".length);
-      } else if (p === "--mesh") {
-        meshScope = "mesh";
-      } else if (p.startsWith("--mesh=")) {
-        meshScope = p.slice("--mesh=".length);
-      } else if (p === "--cross-project" || p === "--fleet") {
-        crossProject = true;
-      } else if (p === "--limit" && i + 1 < parts.length) {
-        const parsed = parseInt(parts[++i], 10);
-        if (!isNaN(parsed)) limit = parsed;
-      } else if (p.startsWith("--limit=")) {
-        const parsed = parseInt(p.slice("--limit=".length), 10);
-        if (!isNaN(parsed)) limit = parsed;
-      } else {
-        queryParts.push(p);
-      }
-    }
-
-    const query = queryParts.join(" ").trim();
-    if (!query) {
-      return this.formatError(
-        "Missing query",
-        `Usage: ${this.formatter.code("/find <query>")}`,
-      );
-    }
-
-    try {
-      const res = await this.client.request<{
-        count: number;
-        results: Array<{
-          kind: string;
-          badge: string;
-          title: string;
-          project: string;
-          reference: string;
-          score: number;
-          snippet: string;
-          freshness_badge?: string;
-          locality?:
-            | "Local"
-            | {
-                Remote: {
-                  node_urn: string;
-                  node_alias: string;
-                  owner_pubkey_hex: string;
-                };
-              };
-        }>;
-        summary?: string;
-      }>("unifiedSearch", {
-        query,
-        scope,
-        mesh_scope: meshScope,
-        cross_project: crossProject,
-        limit,
-      });
-
-      if (!res.results || res.results.length === 0) {
-        return `No results found for "${query}" (scope: ${scope}).`;
-      }
-
-      if (res.summary) {
-        return res.summary;
-      }
-
-      const lines = [
-        `### Unified Search Results (${res.results.length} found)`,
-      ];
-      for (const hit of res.results) {
-        const status = hit.freshness_badge ? ` ${hit.freshness_badge}` : "";
-        let localityBadge = "";
-        if (
-          hit.locality &&
-          typeof hit.locality === "object" &&
-          "Remote" in hit.locality
-        ) {
-          const remote = (hit.locality as { Remote: { node_alias: string } })
-            .Remote;
-          localityBadge = ` [Node: ${remote.node_alias}]`;
-        }
-        lines.push(
-          `- **${hit.badge}** ${hit.title}${localityBadge}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${hit.project}\` | *Ref*: \`${hit.reference}\`\n  > ${hit.snippet}`,
-        );
-      }
-      return lines.join("\n");
-    } catch (err: any) {
-      return this.formatError("Search failed", err.message || String(err));
-    }
+    return handleGatewayFind(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 
   async handleMesh(args: string): Promise<string> {
@@ -1571,410 +1473,59 @@ export class GatewayCommandBridge {
   }
 
   async handleMemory(args = ""): Promise<string> {
-    const parts = args.trim().split(/\s+/).filter(Boolean);
-    const sub = parts[0]?.toLowerCase();
-
-    if (!sub || sub === "list") {
-      // Wire shape is { memories, count } (scm_memory_list) — the old
-      // `entries` read made gateway /memory list always render empty.
-      const res = await this.client.request<MemoryListResult>("memoryList");
-      const entries = res?.memories ?? [];
-      if (entries.length === 0) return "No long-term memories stored.";
-      let out = `🧠 ${this.formatter.bold("Long-Term Memory")} (${entries.length})\n\n`;
-      for (const m of entries) {
-        out += `• [${m.category}] ${this.formatter.code(m.id)}: ${m.content}\n`;
-      }
-      return this.formatter.truncate(out.trimEnd());
-    }
-
-    if (sub === "add") {
-      const content = parts.slice(1).join(" ").trim();
-      if (!content) {
-        return this.formatError(
-          "Missing content",
-          `Usage: ${this.formatter.code("/memory add <text>")}`,
-        );
-      }
-      // Wire shape is { memory: entry, created } (scm_memory_add) — the
-      // old `res.id` read printed "ID: undefined".
-      const res = await this.client.request<MemoryAddResult>("memoryAdd", {
-        content,
-        category: "general",
-      });
-      return `🧠 ${this.formatter.bold("Memory Stored")}\n\nID: ${this.formatter.code(res?.memory?.id ?? "unknown")}`;
-    }
-
-    if (sub === "delete" || sub === "rm") {
-      const id = parts[1];
-      if (!id) {
-        return this.formatError(
-          "Missing ID",
-          `Usage: ${this.formatter.code("/memory delete <id>")}`,
-        );
-      }
-      const res = await this.client.request<{ deleted: boolean }>(
-        "memoryDelete",
-        { id },
-      );
-      return res?.deleted
-        ? `🗑️ ${this.formatter.bold("Memory Deleted")}\n\nID: ${id}`
-        : `⚠️ Memory ${id} not found.`;
-    }
-
-    if (sub === "clear") {
-      // Wire shape is { cleared: count } (scm_memory_clear) — a number, so
-      // truthiness treated a successful clear of an empty store (0) as
-      // failure.
-      const res = await this.client.request<MemoryClearResult>("memoryClear");
-      return `🗑️ ${this.formatter.bold("All Memories Cleared")} (${res?.cleared ?? 0})`;
-    }
-
-    if (sub === "stats") {
-      const res =
-        await this.client.request<Record<string, unknown>>("memoryStats");
-      return (
-        `🧠 ${this.formatter.bold("Memory Stats")}\n\n` +
-        this.formatter.codeBlock(JSON.stringify(res, null, 2), "json")
-      );
-    }
-
-    return (
-      `🧠 ${this.formatter.bold("Memory Commands")}\n\n` +
-      `• ${this.formatter.code("/memory list")} — list memories\n` +
-      `• ${this.formatter.code("/memory add <text>")} — add a memory\n` +
-      `• ${this.formatter.code("/memory delete <id>")} — delete by ID\n` +
-      `• ${this.formatter.code("/memory stats")} — memory statistics\n` +
-      `• ${this.formatter.code("/memory clear")} — clear all memories`
+    return handleGatewayMemory(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
     );
   }
 
   async handleRate(args = ""): Promise<string> {
-    const rating = args.trim().toLowerCase();
-    if (!["good", "bad", "neutral"].includes(rating)) {
-      return this.formatError(
-        "Invalid rating",
-        `Expected ${this.formatter.code("good")}, ${this.formatter.code("bad")}, or ${this.formatter.code("neutral")}.`,
-      );
-    }
-    await this.client.request("evolution.rateTrajectory", { rating });
-    return `⭐ Rating ${this.formatter.bold(rating)} recorded. Thank you!`;
+    return handleGatewayRate(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 
   async handleTeam(args = ""): Promise<string> {
-    const trimmed = args.trim();
-    const parts = trimmed.split(/\s+/);
-    const sub = parts[0]?.toLowerCase() || "";
-    const rest = parts.slice(1).join(" ").trim();
-
-    try {
-      switch (sub) {
-        case "list":
-        case "ls": {
-          const result = await this.client.request<{
-            teams: TeamListItem[];
-            count: number;
-          }>("teamList");
-          return this.formatTeamList(result.teams || []);
-        }
-        case "run": {
-          if (!rest) {
-            return `Usage: ${this.formatter.code("/team run <template | task prompt>")}`;
-          }
-          let mode = "parallel";
-          let count = 2;
-          let project: string | undefined = undefined;
-          let workingStr = rest;
-
-          // Check for project targeting: --project <project> or -p <project>
-          const projectMatch = workingStr.match(
-            /(?:^|\s)(?:--project|-p)\s+([^\s]+)(?:\s+|$)/i,
-          );
-          if (projectMatch) {
-            project = projectMatch[1];
-            workingStr = (
-              workingStr.slice(0, projectMatch.index) +
-              " " +
-              workingStr.slice(projectMatch.index! + projectMatch[0].length)
-            ).trim();
-          }
-
-          let task = workingStr;
-
-          if (workingStr.endsWith(".json") || workingStr.endsWith(".dag")) {
-            mode = "dag";
-          }
-
-          const modeMatch = workingStr.match(
-            /^(parallel|sequence|dag)\s+(.*)$/i,
-          );
-          if (modeMatch) {
-            mode = modeMatch[1].toLowerCase();
-            const afterMode = modeMatch[2].trim();
-            const countMatch = afterMode.match(/^(\d+)\s+(.*)$/);
-            if (countMatch) {
-              count = parseInt(countMatch[1], 10);
-              task = countMatch[2].trim();
-            } else {
-              task = afterMode;
-            }
-          }
-          const result = await this.client.request<{
-            team_id: string;
-            status: string;
-            success: boolean;
-            total_tokens?: number;
-            total_cost_usd?: number;
-            duration_ms?: number;
-            cwd?: string;
-            project?: string;
-          }>("teamSpawnAndRun", {
-            mode,
-            task,
-            count: mode === "parallel" ? count : undefined,
-            project,
-          });
-          return this.formatTeamRunResult(result, mode, task, project);
-        }
-        case "status": {
-          if (!rest) {
-            return `Usage: ${this.formatter.code("/team status <team-id>")}`;
-          }
-          const result = await this.client.request<{
-            team: TeamDetail;
-            summary: TeamSummary;
-          }>("teamStatus", { team_id: rest });
-          return this.formatTeamCard(result.team, result.summary);
-        }
-        case "results": {
-          if (!rest) {
-            return `Usage: ${this.formatter.code("/team results <team-id>")}`;
-          }
-          const result = await this.client.request<TeamResultsResult>(
-            "teamResults",
-            { team_id: rest },
-          );
-          return this.formatTeamResults(result);
-        }
-        case "abort":
-        case "stop": {
-          if (!rest) {
-            return `Usage: ${this.formatter.code("/team abort <team-id>")}`;
-          }
-          const result = await this.client.request<{
-            team_id: string;
-            aborted: boolean;
-          }>("teamAbort", { team_id: rest });
-          return `🛑 ${this.formatter.bold("Team Aborted")}: ${this.formatter.code(result.team_id)}`;
-        }
-        case "pause": {
-          if (!rest) {
-            return `Usage: ${this.formatter.code("/team pause <team-id>")}`;
-          }
-          const result = await this.client.request<TeamActionAck>("teamPause", {
-            team_id: rest,
-          });
-          return `⏸️ ${this.formatter.bold("Pause requested")}: ${this.formatter.code(result.team_id)} — ${result.message}`;
-        }
-        case "resume": {
-          if (!rest) {
-            return `Usage: ${this.formatter.code("/team resume <team-id>")}`;
-          }
-          const result = await this.client.request<TeamActionAck>(
-            "teamResume",
-            { team_id: rest },
-          );
-          return `▶️ ${this.formatter.bold("Team Resumed")}: ${this.formatter.code(result.team_id)}`;
-        }
-        default:
-          return (
-            `👥 ${this.formatter.bold("Kervan Multi-Agent Teams")}\n\n` +
-            `Usage:\n` +
-            `• ${this.formatter.code("/team list")} — List recent and active teams\n` +
-            `• ${this.formatter.code("/team run <task>")} — Spawn and execute a team\n` +
-            `• ${this.formatter.code("/team status <id>")} — View status and progress card\n` +
-            `• ${this.formatter.code("/team results <id>")} — Per-agent results, tokens and cost\n` +
-            `• ${this.formatter.code("/team pause <id>")} — Pause at next checkpoint\n` +
-            `• ${this.formatter.code("/team resume <id>")} — Resume a paused team\n` +
-            `• ${this.formatter.code("/team abort <id>")} — Stop an active team`
-          );
-      }
-    } catch (err: any) {
-      return this.formatError(
-        "Team command failed",
-        err?.message || String(err),
-      );
-    }
+    return handleGatewayTeam(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 
   formatTeamList(teams: TeamListItem[]): string {
-    if (teams.length === 0) return "No teams found.";
-    let out = `👥 ${this.formatter.bold("Teams")} (${teams.length})\n\n`;
-    for (const t of teams) {
-      const statusIcon =
-        t.status === "completed"
-          ? "✅"
-          : t.status === "failed"
-            ? "❌"
-            : t.status === "running"
-              ? "⏳"
-              : "⏸️";
-      out += `• ${this.formatter.bold(t.id)} [${t.mode}] ${statusIcon} ${t.status}\n`;
-      out += `  Task: ${this.formatter.truncate(t.task, 60)}\n`;
-      const counts = teamProgressCounts(t.agents);
-      out += `  Agents: ${counts.completed}/${counts.total}`;
-      if (t.total_tokens) {
-        out += ` | Tokens: ${t.total_tokens.toLocaleString()}`;
-      }
-      if (t.total_cost_usd) {
-        out += ` | Cost: $${t.total_cost_usd.toFixed(4)}`;
-      }
-      out += "\n\n";
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatTeamListMarkdown(teams, this.formatter);
   }
 
   // Gateway-friendly mirror of the CLI's renderTeamResults (teamResults.ts is
   // ANSI-rich and CLI-owned); same layout, formatter primitives instead.
   formatTeamResults(res: TeamResultsResult): string {
-    const statusIcon =
-      res.status === "completed"
-        ? "✅"
-        : res.status === "failed"
-          ? "❌"
-          : res.status === "running"
-            ? "⏳"
-            : "⏸️";
-    let out = `👥 ${this.formatter.bold("Team Results")} (${res.team_id}) ${statusIcon} ${res.status}\n`;
-
-    const hasResults = Object.keys(res.results).length > 0;
-    if (!hasResults && (res.status === "running" || res.status === "pending")) {
-      out += `\nNo completed agent results yet — ${this.formatter.code(`/team status ${res.team_id}`)} for progress\n`;
-    }
-
-    if (res.agents.length === 0) {
-      out += "\nNo agent results recorded.\n";
-    } else {
-      for (const agent of res.agents) {
-        const icon =
-          agent.status === "completed"
-            ? "✅"
-            : agent.status === "failed"
-              ? "❌"
-              : agent.status === "running"
-                ? "⏳"
-                : "•";
-        out += `\n${icon} ${this.formatter.bold(agent.id)} ${agent.status}\n`;
-        const meta = `${agent.tokens_used.toLocaleString()} tokens · $${agent.cost_usd.toFixed(4)}`;
-        if (agent.status === "completed") {
-          const text = res.results[agent.id];
-          if (text) {
-            for (const line of text.split("\n")) {
-              out += `${line}\n`;
-            }
-          } else {
-            out += "(no result text)\n";
-          }
-          out += `${meta}\n`;
-        } else if (agent.status === "failed") {
-          out += `${agent.error || "(no error text)"}\n`;
-          out += `${meta}\n`;
-        }
-      }
-    }
-
-    out += `\n${res.total_tokens.toLocaleString()} tokens · $${res.total_cost_usd.toFixed(4)}`;
-    return this.formatter.truncate(out.trimEnd());
+    return formatTeamResultsMarkdown(res, this.formatter);
   }
 
   formatTeamCard(team: TeamDetail, summary?: TeamSummary): string {
-    // The wire TeamSummary carries no status — the team's own status is
-    // the source of truth.
-    const status = team.status;
-    const statusIcon =
-      status === "completed"
-        ? "✅"
-        : status === "failed"
-          ? "❌"
-          : status === "running"
-            ? "⏳"
-            : "⏸️";
-    let out = `👥 ${this.formatter.bold(`Team: ${team.id}`)} [${team.mode.toUpperCase()}] ${statusIcon} ${status}\n\n`;
-    out += `Task: ${team.task}\n`;
-
-    if (summary) {
-      out += `Agents: ${summary.completed_count}/${summary.total_agents} completed`;
-      if (summary.failed_count > 0) {
-        out += ` (${summary.failed_count} failed)`;
-      }
-      out += "\n";
-    }
-
-    if (team.agents && team.agents.length > 0) {
-      out += `\n${this.formatter.bold("Agents:")}\n`;
-      for (const a of team.agents) {
-        const aIcon =
-          a.status === "completed"
-            ? "✅"
-            : a.status === "failed"
-              ? "❌"
-              : a.status === "running"
-                ? "⏳"
-                : "⚪";
-        const role = a.name ? ` (${a.name})` : "";
-        const deps =
-          a.dependencies && a.dependencies.length > 0
-            ? ` ← [${a.dependencies.join(", ")}]`
-            : "";
-        out += `  ${aIcon} ${this.formatter.code(a.id)}${role}${deps}: ${a.status}\n`;
-      }
-    }
-
-    if (team.total_tokens || summary?.total_tokens) {
-      const tokens = team.total_tokens || summary?.total_tokens || 0;
-      out += `\nTotal Tokens: ${tokens.toLocaleString()}`;
-    }
-    if (team.total_cost_usd || summary?.total_cost_usd) {
-      const cost = team.total_cost_usd || summary?.total_cost_usd || 0;
-      out += ` | Total Cost: $${cost.toFixed(4)}`;
-    }
-
-    return this.formatter.truncate(out.trimEnd());
+    return formatTeamCardMarkdown(team, summary, this.formatter);
   }
 
   formatTeamRunResult(
-    result: {
-      team_id: string;
-      status: string;
-      success: boolean;
-      total_tokens?: number;
-      total_cost_usd?: number;
-      duration_ms?: number;
-      cwd?: string;
-      project?: string;
-    },
+    result: TeamSpawnAndRunResult,
     mode: string,
     task: string,
     project?: string,
   ): string {
-    const badge = result.success ? "✅ Succeeded" : "❌ Failed";
-    let out = `🚀 ${this.formatter.bold("Team Execution Started")}\n\n`;
-    out += `• ${this.formatter.bold("ID")}: ${this.formatter.code(result.team_id)}\n`;
-    if (project || result.project) {
-      out += `• ${this.formatter.bold("Project")}: ${this.formatter.code(project || result.project || "")}\n`;
-    }
-    out += `• ${this.formatter.bold("Mode")}: ${mode}\n`;
-    out += `• ${this.formatter.bold("Task")}: ${this.formatter.truncate(task, 80)}\n`;
-    out += `• ${this.formatter.bold("Result")}: ${badge} (${result.status})\n`;
-    if (result.duration_ms) {
-      out += `• ${this.formatter.bold("Duration")}: ${(result.duration_ms / 1000).toFixed(1)}s\n`;
-    }
-    if (result.total_tokens) {
-      out += `• ${this.formatter.bold("Tokens")}: ${result.total_tokens.toLocaleString()}\n`;
-    }
-    if (result.total_cost_usd) {
-      out += `• ${this.formatter.bold("Cost")}: $${result.total_cost_usd.toFixed(4)}\n`;
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatTeamRunResultMarkdown(
+      result,
+      mode,
+      task,
+      project,
+      this.formatter,
+    );
   }
 
   async handleCatalog(args = ""): Promise<string> {
