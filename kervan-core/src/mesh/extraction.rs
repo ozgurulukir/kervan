@@ -26,6 +26,10 @@ pub enum ExtractionError {
 pub struct ExtractionGuard {
     secret_patterns: Vec<Regex>,
     injection_patterns: Vec<Regex>,
+    /// Exact secret values supplied by the host process (config credentials).
+    /// The regex passes above only catch credential-*shaped* text; these
+    /// catch the literal values themselves wherever they surface (#643).
+    exact_secrets: Option<aho_corasick::AhoCorasick>,
 }
 
 impl Default for ExtractionGuard {
@@ -93,12 +97,38 @@ impl ExtractionGuard {
         Self {
             secret_patterns,
             injection_patterns,
+            exact_secrets: None,
         }
+    }
+
+    /// Registers exact secret values (config credentials) for redaction
+    /// (#643). Values that are empty or shorter than 6 characters are
+    /// ignored: too short to match anywhere useful, and redacting tiny
+    /// strings corrupts unrelated content.
+    pub fn with_exact_secrets(mut self, secrets: &[String]) -> Self {
+        let valid: Vec<&str> = secrets
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| s.len() >= 6)
+            .collect();
+        if !valid.is_empty() {
+            self.exact_secrets = Some(
+                aho_corasick::AhoCorasick::new(&valid)
+                    .expect("valid literal patterns never fail automaton construction"),
+            );
+        }
+        self
     }
 
     /// Scrubs secrets and credentials from a text string, replacing matches with `[REDACTED_SECRET]`.
     pub fn scrub_text(&self, text: &str) -> String {
         let mut scrubbed = text.to_string();
+        if let Some(ref aho) = self.exact_secrets {
+            // One replacement applies to every matched secret pattern.
+            scrubbed = aho
+                .replace_all(&scrubbed, &["[REDACTED_SECRET]"])
+                .to_string();
+        }
         for pattern in &self.secret_patterns {
             scrubbed = pattern
                 .replace_all(&scrubbed, "[REDACTED_SECRET]")

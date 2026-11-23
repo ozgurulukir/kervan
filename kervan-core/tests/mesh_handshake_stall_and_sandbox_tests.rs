@@ -85,7 +85,7 @@ async fn test_pinned_peer_handshake_registers_active_sessions_on_both_sides() {
         id_b.clone(),
         reg_b_shared.clone(),
         &mesh_cfg,
-        WireScrubber::default(),
+        Arc::new(WireScrubber::default()),
     )
     .await
     .expect("Start server B");
@@ -94,7 +94,7 @@ async fn test_pinned_peer_handshake_registers_active_sessions_on_both_sides() {
         id_a.clone(),
         reg_a_shared.clone(),
         &mesh_cfg,
-        WireScrubber::default(),
+        Arc::new(WireScrubber::default()),
     )
     .await
     .expect("Start server A");
@@ -159,10 +159,14 @@ async fn test_stalled_responder_handshake_self_terminates_mid_flight() {
         ..Default::default()
     };
 
-    let server_b =
-        MeshTransportServer::start(id_b.clone(), reg_b, &mesh_cfg, WireScrubber::default())
-            .await
-            .expect("Start server B");
+    let server_b = MeshTransportServer::start(
+        id_b.clone(),
+        reg_b,
+        &mesh_cfg,
+        Arc::new(WireScrubber::default()),
+    )
+    .await
+    .expect("Start server B");
 
     let endpoint_b = server_b.local_addr.to_string();
 

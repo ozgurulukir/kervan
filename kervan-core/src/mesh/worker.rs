@@ -60,6 +60,15 @@ impl MeshWorker {
             .insert(tool.name().to_string(), tool);
     }
 
+    /// Registers exact secret values (config credentials) with this
+    /// worker's DLP guard (#643). Signed responses are scrubbed BEFORE the
+    /// attestation envelope is produced, so redaction never invalidates a
+    /// signature on the wire.
+    pub fn with_exact_secrets(mut self, secrets: &[String]) -> Self {
+        self.extraction_guard = self.extraction_guard.clone().with_exact_secrets(secrets);
+        self
+    }
+
     /// Binds the local CAS store so caller-requested deliverables produced by
     /// inbound executions are published into it (issue #160 item 5). Unbound
     /// (the default), no manifest is ever produced.

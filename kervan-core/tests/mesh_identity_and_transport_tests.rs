@@ -147,9 +147,10 @@ async fn test_end_to_end_handshake_first_encounter_and_reconnection() {
     };
 
     let scrubber_b = WireScrubber::default();
-    let server_b = MeshTransportServer::start(id_b.clone(), reg_b, &mesh_cfg_b, scrubber_b)
-        .await
-        .expect("Start server B");
+    let server_b =
+        MeshTransportServer::start(id_b.clone(), reg_b, &mesh_cfg_b, Arc::new(scrubber_b))
+            .await
+            .expect("Start server B");
 
     let endpoint_b = server_b.local_addr.to_string();
     let reg_a_lock = Arc::new(RwLock::new(reg_a));

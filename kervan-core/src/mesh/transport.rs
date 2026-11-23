@@ -101,7 +101,7 @@ impl MeshTransportServer {
         identity: NodeIdentity,
         registry: R,
         config: &MeshConfig,
-        scrubber: WireScrubber,
+        scrubber: Arc<WireScrubber>,
     ) -> Result<Self, io::Error> {
         let bind_str = format!("{}:{}", config.bind_addr, config.listen_port);
         let listener = TcpListener::bind(&bind_str).await?;
@@ -110,7 +110,7 @@ impl MeshTransportServer {
         let state = Arc::new(MeshServerState {
             identity,
             registry: registry.into_shared_registry(),
-            scrubber: Arc::new(scrubber),
+            scrubber,
             pending_consent: Arc::new(RwLock::new(HashMap::new())),
             pending_consent_max: config.max_peers.max(1),
             pending_consent_ttl_secs: PENDING_CONSENT_TTL_SECS,

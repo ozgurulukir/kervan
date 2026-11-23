@@ -134,9 +134,10 @@ async fn test_responder_rejects_non_handshake_first_frame() {
         listen_port: 0,
         ..Default::default()
     };
-    let server_b = MeshTransportServer::start(id_b, reg_b, &mesh_cfg, WireScrubber::default())
-        .await
-        .expect("Start server");
+    let server_b =
+        MeshTransportServer::start(id_b, reg_b, &mesh_cfg, Arc::new(WireScrubber::default()))
+            .await
+            .expect("Start server");
 
     let stream = tokio::net::TcpStream::connect(server_b.local_addr.to_string())
         .await
@@ -375,10 +376,14 @@ async fn test_consent_lifecycle_no_preseeded_session_and_key_denylist() {
         listen_port: 0,
         ..Default::default()
     };
-    let server_b =
-        MeshTransportServer::start(id_b.clone(), reg_b, &mesh_cfg, WireScrubber::default())
-            .await
-            .expect("Start server B");
+    let server_b = MeshTransportServer::start(
+        id_b.clone(),
+        reg_b,
+        &mesh_cfg,
+        Arc::new(WireScrubber::default()),
+    )
+    .await
+    .expect("Start server B");
     let endpoint_b = server_b.local_addr.to_string();
 
     // Step 1: first encounter A -> B, then approve.
@@ -618,7 +623,7 @@ async fn test_saturated_connection_queue_drops_extra_peer() {
         max_concurrent_connections: 1,
         ..Default::default()
     };
-    let server = MeshTransportServer::start(id, reg, &cfg, WireScrubber::default())
+    let server = MeshTransportServer::start(id, reg, &cfg, Arc::new(WireScrubber::default()))
         .await
         .expect("Start server");
 

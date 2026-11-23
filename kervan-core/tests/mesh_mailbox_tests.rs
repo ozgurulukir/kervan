@@ -110,7 +110,7 @@ async fn boot_node(
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .expect("mesh server");

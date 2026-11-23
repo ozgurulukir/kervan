@@ -1558,7 +1558,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match (mesh_identity, mesh_peer_registry) {
             (Some(identity), Some(registry)) => {
                 let reg_arc = Arc::new(tokio::sync::RwLock::new(registry.clone()));
-                let scrubber = kervan_core::mesh::WireScrubber::new(&[]);
+                // The wire scrubber is built with the daemon's actual secret
+                // values (#643): an empty list made the exact-secret pass a
+                // no-op and left the regex passes as the only guard, which
+                // nothing invoked on outbound payloads.
+                let mut wire_secrets: Vec<String> = Vec::new();
+                for profile in kervan_config.model_profiles.values() {
+                    if let Some(key) = profile
+                        .api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                    {
+                        wire_secrets.push(key.to_string());
+                    }
+                }
+                for secret in [
+                    kervan_config.search.brave_api_key.as_deref(),
+                    kervan_config.image.api_key.as_deref(),
+                    kervan_config
+                        .telegram
+                        .as_ref()
+                        .and_then(|t| t.token.as_deref()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let secret = secret.trim();
+                    if !secret.is_empty() {
+                        wire_secrets.push(secret.to_string());
+                    }
+                }
+                let scrubber = Arc::new(kervan_core::mesh::WireScrubber::new(&wire_secrets));
 
                 // Inbound execution sandbox: remote sub-agent tasks run in
                 // an ephemeral dir under remote_worktree_base (defaulting to
@@ -1567,10 +1598,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let sandbox_base = kervan_core::mesh::sandbox::resolve_remote_worktree_base(
                     kervan_config.mesh.remote_worktree_base.as_deref(),
                 );
-                let mesh_worker = Arc::new(kervan_core::mesh::MeshWorker::new(
-                    identity.clone(),
-                    Some(sandbox_base.clone()),
-                ));
+                let mesh_worker = Arc::new(
+                    kervan_core::mesh::MeshWorker::new(
+                        identity.clone(),
+                        Some(sandbox_base.clone()),
+                    )
+                    .with_exact_secrets(&wire_secrets),
+                );
                 mesh_worker
                     .register_tool(Arc::new(
                         kervan_core::tools::builtins::SubagentTaskTool::new(
@@ -1599,6 +1633,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 router
                     .set_inbound_concurrency(kervan_config.mesh.inbound_concurrency)
                     .await;
+                // Egress DLP: every outbound frame is scrubbed before
+                // encryption (#643). Signed payloads were already scrubbed
+                // pre-attestation via the worker guard above, so this final
+                // pass is a no-op for healthy traffic and a fail-closed net
+                // for everything else.
+                router.set_wire_scrubber(Arc::clone(&scrubber)).await;
 
                 // Store-and-forward agent mailbox (Stream 0x04, issue #115):
                 // enveloped messages survive peer downtime, flush on the next
