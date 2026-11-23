@@ -188,20 +188,18 @@ impl NodeIdentity {
 
         let json = serde_json::to_vec_pretty(&persisted).map_err(std::io::Error::other)?;
 
+        // Atomic write (#645): truncate-in-place destroyed the sovereign
+        // identity on an interrupted write (crash, power loss, ENOSPC) —
+        // every peer's pinned trust record and all artifact provenance died
+        // with it. tmp + fsync + rename leaves either the old or the new
+        // file, never a partial one. The mode is re-stamped after the
+        // rename so the secret seed stays 0600.
+        crate::fs_atomic::write_atomic(path, &json)?;
+
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true).mode(0o600);
-            use std::io::Write;
-            let mut file = options.open(path)?;
-            file.write_all(&json)?;
-            file.flush()?;
-        }
-
-        #[cfg(not(unix))]
-        {
-            fs::write(path, &json)?;
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
 
         Ok(())
@@ -416,5 +414,46 @@ mod tests {
         assert_eq!(fp, id.pubkey_fingerprint());
         let other = NodeIdentity::from_seed(&[6u8; 32], None);
         assert_ne!(fp, other.pubkey_fingerprint());
+    }
+
+    /// Regression (#645): the identity file is written atomically — a
+    /// save either fully replaces the file or leaves it untouched, never a
+    /// truncated/partial seed — and stays 0600 on Unix.
+    #[test]
+    fn identity_save_is_atomic_and_private() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("nested").join("mesh_identity.json");
+
+        let loaded = |p: &std::path::Path| {
+            NodeIdentity::parse_persisted(&std::fs::read(p).unwrap()).unwrap()
+        };
+
+        let first = NodeIdentity::from_seed(&[42u8; 32], Some("first-node".to_string()));
+        first.save_to(&path).unwrap();
+        assert_eq!(loaded(&path).node_id, first.node_id);
+
+        // Replace with a second identity: readers see either the old or
+        // the new complete file, never a partial write.
+        let second = NodeIdentity::from_seed(&[43u8; 32], Some("second-node".to_string()));
+        second.save_to(&path).unwrap();
+        let reloaded = loaded(&path);
+        assert_eq!(reloaded.node_id, second.node_id);
+        assert_ne!(reloaded.node_id, first.node_id);
+
+        // A failed save must leave the previous file untouched: a
+        // non-directory parent fails before anything is written, and no
+        // replacement identity is silently generated.
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let blocked = blocker.join("mesh_identity.json");
+        assert!(second.save_to(&blocked).is_err());
+        assert_eq!(loaded(&path).node_id, second.node_id);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "secret seed stays 0600");
+        }
     }
 }

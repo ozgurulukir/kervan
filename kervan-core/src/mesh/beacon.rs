@@ -43,11 +43,15 @@ impl DiscoveryBeaconPayload {
         capabilities: &[String],
     ) -> Result<Self, io::Error> {
         let ts = now_secs();
-        // Wire format v2 (issue #446): the alias is covered by the signature,
-        // so alias squatting (signing one id's beacon with a foreign alias)
-        // is cryptographically rejected. Peers are the same binary family;
-        // beacons with the alias-unbound v1 signature fail verification.
-        let canonical = canonical_beacon_msg(&identity.node_id, &identity.alias, port, ts);
+        // Wire format v3 (#645): the alias AND the advertised capability
+        // list are covered by the signature. Alias squatting (v2) and
+        // capability forging — rewriting the TXT `caps` of a legitimately
+        // signed beacon to steer or starve dispatch — are both
+        // cryptographically rejected. Peers are the same binary family;
+        // beacons whose signature was produced over an older canonical
+        // format fail verification.
+        let canonical =
+            canonical_beacon_msg(&identity.node_id, &identity.alias, port, ts, capabilities);
         let sig_bytes = identity.sign(canonical.as_bytes())?;
 
         Ok(Self {
@@ -116,7 +120,8 @@ impl DiscoveryBeaconPayload {
         sig_arr.copy_from_slice(&sig_bytes);
         let signature = Signature::from_bytes(&sig_arr);
 
-        let canonical = canonical_beacon_msg(&self.node_id, &self.alias, self.port, self.ts);
+        let canonical =
+            canonical_beacon_msg(&self.node_id, &self.alias, self.port, self.ts, &self.caps);
         vk.verify(canonical.as_bytes(), &signature).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -128,14 +133,28 @@ impl DiscoveryBeaconPayload {
     }
 }
 
-/// Canonical signed message of a discovery beacon (issue #446 wire format):
-/// the advertised alias is bound into the signature alongside the node id,
-/// port, and timestamp, so an attacker cannot re-announce a legitimately
-/// signed id under a squatted alias.
-pub fn canonical_beacon_msg(node_id: &str, alias: &str, port: u16, ts: u64) -> String {
+/// Canonical signed message of a discovery beacon (#645 wire format):
+/// the advertised alias and the capability list (sorted, deduplicated) are
+/// bound into the signature alongside the node id, port, and timestamp, so
+/// an attacker cannot re-announce a legitimately signed id under a squatted
+/// alias or with a forged capability list.
+pub fn canonical_beacon_msg(
+    node_id: &str,
+    alias: &str,
+    port: u16,
+    ts: u64,
+    caps: &[String],
+) -> String {
+    let mut caps_sorted: Vec<&str> = caps.iter().map(|s| s.as_str()).collect();
+    caps_sorted.sort_unstable();
+    caps_sorted.dedup();
     format!(
-        "kervan:mesh:beacon:v1:{}:{}:{}:{}",
-        node_id, alias, port, ts
+        "kervan:mesh:beacon:v3:{}:{}:{}:{}:{}",
+        node_id,
+        alias,
+        port,
+        ts,
+        caps_sorted.join(",")
     )
 }
 
@@ -283,5 +302,51 @@ mod tests {
 
         // The properly alias-bound beacon still verifies.
         assert!(beacon.verify(Some(60)).is_ok());
+    }
+
+    /// Regression (#645): the advertised capability list is covered by the
+    /// signature. A forged `caps` rewrite — steering dispatch toward or
+    /// away from a healthy node — fails verification, and equivalent cap
+    /// lists sign identically regardless of order or duplicates.
+    #[test]
+    fn test_beacon_caps_are_signature_bound() {
+        let id = NodeIdentity::generate(Some("cap-node".to_string()));
+        let beacon = DiscoveryBeaconPayload::create(&id, 4242, &["rustc".to_string()])
+            .expect("Create beacon");
+
+        // Mutating caps on a valid beacon fails verification.
+        let mut forged = beacon.clone();
+        forged.caps = vec!["rustc".to_string(), "cuda-12".to_string()];
+        assert!(
+            forged.verify(Some(60)).is_err(),
+            "rewriting the advertised caps must fail verification"
+        );
+        let mut stripped = beacon.clone();
+        stripped.caps = Vec::new();
+        assert!(stripped.verify(Some(60)).is_err());
+
+        // Order and duplicates are canonical: equivalent lists sign alike.
+        let reordered = DiscoveryBeaconPayload::create(
+            &id,
+            4242,
+            &[
+                "cuda-12".to_string(),
+                "rustc".to_string(),
+                "cuda-12".to_string(),
+            ],
+        )
+        .expect("Create reordered beacon");
+        let reordered_canonical = canonical_beacon_msg(
+            &id.node_id,
+            &id.alias,
+            4242,
+            reordered.ts,
+            &["rustc".to_string(), "cuda-12".to_string()],
+        );
+        assert_eq!(
+            canonical_beacon_msg(&id.node_id, &id.alias, 4242, reordered.ts, &reordered.caps),
+            reordered_canonical,
+            "cap order and duplicates must not change the signed message"
+        );
     }
 }

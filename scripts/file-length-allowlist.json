@@ -471,6 +471,10 @@
     "max": 447,
     "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
   },
+  "kervan-core/src/mesh/beacon.rs": {
+    "max": 352,
+    "reason": "caps-bound beacon signature + regression tests (#645)"
+  },
   "kervan-core/src/mesh/bridge.rs": {
     "max": 596,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -500,8 +504,8 @@
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/identity.rs": {
-    "max": 424,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 459,
+    "reason": "atomic identity write + atomicity regression test (#645)"
   },
   "kervan-core/src/mesh/legacy_state.rs": {
     "max": 331,
