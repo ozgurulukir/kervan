@@ -643,10 +643,6 @@
     "max": 591,
     "reason": "regression tests for the caller-supplied offset/limit overflow aborted by usize arithmetic (#633)"
   },
-  "kervan-core/src/tools/builtins/glob_tool.rs": {
-    "max": 552,
-    "reason": "containment and output-bound tests for search tools (#570, #571)"
-  },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
     "max": 647,
     "reason": "regression tests for the caller-supplied context_lines overflow aborted by usize arithmetic (#633)"
