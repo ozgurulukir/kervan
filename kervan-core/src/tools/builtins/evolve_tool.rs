@@ -205,8 +205,9 @@ Guidelines for skill creation:
                 };
                 let skill_path = skills_dir.join(format!("{}.md", name));
 
-                // Read existing to get version
-                let version = if let Ok(existing) = std::fs::read_to_string(&skill_path) {
+                // Read existing to get version. Async read: `call` runs on
+                // the shared runtime, so no synchronous `std::fs` here.
+                let version = if let Ok(existing) = tokio::fs::read_to_string(&skill_path).await {
                     existing
                         .lines()
                         .find(|l| l.starts_with("version:"))

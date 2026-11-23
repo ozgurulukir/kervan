@@ -111,7 +111,18 @@ impl Tool for GlobTool {
             None => context.cwd.clone(),
         };
 
-        let result = glob_search(pattern, &base, &context.cwd, MAX_GLOB_RESULTS)?;
+        // The walk is syscall-bound (a `canonicalize()` per candidate), and
+        // this tool advertises `is_concurrency_safe`, so the executor runs a
+        // whole batch of these concurrently on the same runtime. Run it on the
+        // blocking pool instead of pinning tokio workers for the walk's
+        // duration (issue #634).
+        let pattern_owned = pattern.to_string();
+        let base_owned = base;
+        let cwd_owned = context.cwd.clone();
+        let result = offload_blocking(move || {
+            glob_search(&pattern_owned, &base_owned, &cwd_owned, MAX_GLOB_RESULTS)
+        })
+        .await??;
 
         Ok(ToolResult {
             data: json!({
@@ -122,6 +133,24 @@ impl Tool for GlobTool {
             is_error: false,
         })
     }
+}
+
+/// Run a synchronous, syscall-bound closure on tokio's blocking pool.
+///
+/// Two failure modes have to survive this hop intact: the closure's own
+/// `Result` (returned as the inner `Ok`) and a panic inside the closure, which
+/// surfaces as a `JoinError` and is mapped to `ToolError::ExecutionFailed`
+/// instead of being unwrapped (a panic would otherwise propagate out of the
+/// tool call) or silently swallowed (which would report "no matches" for a
+/// broken walk).
+async fn offload_blocking<T, F>(work: F) -> Result<T, ToolError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("Glob task panicked: {}", e)))
 }
 
 /// A result is usable when it lies under `base_dir` and its fully resolved
@@ -550,3 +579,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "glob_tool_tests.rs"]
+mod offload_tests;

@@ -114,7 +114,7 @@ impl Tool for FileReadTool {
         }
         let resolved = resolve_and_validate_path(file_path_str, &context.cwd, &extra_dirs)
             .map_err(ToolError::ExecutionFailed)?;
-        reject_oversized_file(&resolved)?;
+        reject_oversized_file(&resolved).await?;
 
         let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let limit = input.get("limit").and_then(|v| v.as_u64());
@@ -210,8 +210,12 @@ impl Tool for FileReadTool {
     }
 }
 
-fn reject_oversized_file(path: &std::path::Path) -> Result<(), ToolError> {
-    let size = std::fs::metadata(path)
+/// Reject a file past the safety limit. Async on purpose: `call` runs on the
+/// shared runtime (AGENTS.md §3 D), so the stat goes through `tokio::fs`
+/// instead of a synchronous `std::fs` call on a worker thread.
+async fn reject_oversized_file(path: &std::path::Path) -> Result<(), ToolError> {
+    let size = tokio::fs::metadata(path)
+        .await
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to inspect file: {}", e)))?
         .len();
     if size > MAX_FILE_BYTES {
