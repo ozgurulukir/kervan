@@ -167,7 +167,13 @@ impl CatalogSearchEngine {
             return Vec::new();
         }
 
-        let fetch_k = (limit * 3).max(50);
+        // Candidate depth for each leg. `limit` is caller-supplied and this is
+        // the only arithmetic applied to it, so the multiply saturates: with
+        // `overflow-checks = true` + `panic = "abort"` an unchecked `limit * 3`
+        // on `usize::MAX` aborts the whole daemon (issue #633). Clamping lives
+        // at the tool boundary (`CATALOG_MAX_LIMIT`); this keeps the engine
+        // infallible for every other caller.
+        let fetch_k = limit.saturating_mul(3).max(50);
 
         // 1. BM25 scoring
         let bm25_ranks = {
@@ -205,5 +211,41 @@ impl CatalogSearchEngine {
         }
 
         filtered
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (issue #633): `limit` reached `fetch_k = limit * 3` unchecked,
+    /// so `usize::MAX` panicked ("attempt to multiply with overflow") and —
+    /// with `overflow-checks = true` + `panic = "abort"` — killed the daemon.
+    /// The engine is public and takes any `usize`, so the arithmetic itself
+    /// must be infallible regardless of what the tool layer clamps.
+    #[tokio::test]
+    async fn test_search_saturates_usize_max_limit() {
+        let engine = CatalogSearchEngine::new(&CatalogSearchConfig::default());
+
+        let results = engine.search("anything", None, usize::MAX).await;
+        assert!(
+            results.len() <= engine.doc_count().await,
+            "results must stay bounded by the index size"
+        );
+
+        // Same for the other project-filtered entry point and for an absurd
+        // but non-maximal value (proves saturation, not just a lucky branch).
+        let filtered = engine.search("anything", Some("proj"), usize::MAX).await;
+        assert!(filtered.is_empty());
+        let _ = engine.search("anything", None, usize::MAX / 2).await;
+    }
+
+    /// The saturation must not change ordinary limits: a zero limit and a blank
+    /// query still short-circuit to an empty result set, before `fetch_k`.
+    #[tokio::test]
+    async fn test_search_keeps_ordinary_limits_unchanged() {
+        let engine = CatalogSearchEngine::new(&CatalogSearchConfig::default());
+        assert!(engine.search("anything", None, 0).await.is_empty());
+        assert!(engine.search("   ", None, usize::MAX).await.is_empty());
     }
 }

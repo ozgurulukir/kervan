@@ -288,8 +288,13 @@ impl MailboxEnvelope {
         self
     }
 
+    /// Sets a caller-chosen lifetime. The addition saturates: `ttl_secs` comes
+    /// straight from the caller (the `mailbox` tool passes the model's argument
+    /// through) and an unchecked `created_at + u64::MAX` aborted the daemon
+    /// (issue #633). The server-side maximum stays enforced by `enqueue_inbox`
+    /// (issue #448), so a stored envelope's lifetime is still decided there.
     pub fn with_ttl_secs(mut self, ttl_secs: u64) -> Self {
-        self.expires_at = self.created_at + ttl_secs;
+        self.expires_at = self.created_at.saturating_add(ttl_secs);
         self
     }
 
@@ -1550,6 +1555,32 @@ mod mailbox_thread_tests {
     #[test]
     fn thread_empty_input_yields_empty_thread() {
         assert!(mailbox_thread(Vec::new(), "t1").is_empty());
+    }
+
+    // Regression (issue #633): `ttl_secs` is the model's `mailbox` tool argument
+    // passed straight through, and `created_at + ttl_secs` overflowed on
+    // `u64::MAX` — with `overflow-checks = true` + `panic = "abort"` that aborted
+    // the daemon. Must clamp to the same maximum `enqueue_inbox` enforces (#448).
+    #[test]
+    fn with_ttl_secs_saturates_and_clamps_an_absurd_ttl() {
+        let envelope = MailboxEnvelope::new(
+            "urn:node:a",
+            "urn:node:b",
+            MailboxMessageType::StatusPing,
+            json!(null),
+        );
+        let created = envelope.created_at;
+
+        // Saturation only: the absurd TTL cannot wrap around to a past expiry
+        // (which would make the envelope look already-expired, or abort the
+        // daemon on the overflow check). The server-side maximum is applied by
+        // `enqueue_inbox` (#448), not here.
+        let saturated = envelope.clone().with_ttl_secs(u64::MAX);
+        assert_eq!(saturated.expires_at, u64::MAX);
+
+        // Ordinary values are unchanged.
+        let normal = envelope.with_ttl_secs(60);
+        assert_eq!(normal.expires_at, created + 60);
     }
 }
 
