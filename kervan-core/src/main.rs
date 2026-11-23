@@ -93,6 +93,10 @@ struct SharedState {
     user_profile: Arc<engine::user_profile::UserProfileManager>,
     /// Local telemetry recorder (None if the telemetry DB cannot be opened).
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
+    /// Daemon-wide spend tracker backing the `model.budget` RPC (#639):
+    /// every terminal query result records its realized cost here, so the
+    /// budget view reports real spend instead of a permanent zero.
+    model_budget: Arc<std::sync::Mutex<engine::model_router::budget::BudgetManager>>,
     memory_archive: Arc<engine::memory::MemoryArchive>,
     memory_cleanup: Arc<engine::memory::MemoryCleanupScheduler>,
     evolution_engine: Arc<engine::evolution::EvolutionEngine>,
