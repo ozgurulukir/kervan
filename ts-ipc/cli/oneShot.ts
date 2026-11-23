@@ -1,0 +1,244 @@
+/**
+ * One-shot (`kervan "<prompt>"`) plumbing: piped-stdin collection with
+ * idle/first-chunk deadlines, the `--json` failure document helper, and the
+ * executeOneShot turn driver (fail-closed permission asks, finite timeouts,
+ * stdout drain before exit). Source-pinned by cliOneShot/cli-contract
+ * regression tests.
+ */
+
+import { IpcClient } from "../client.js";
+import type { ControlChannel } from "../controlChannel.js";
+import { sanitizeTerminalText } from "../sanitize.js";
+import { DIM, FG_RED, RESET } from "../colors.js";
+
+/** Idle cutoff for piped stdin, reset on every chunk after the first. */
+const STDIN_IDLE_TIMEOUT_MS = 1500;
+/** Deadline for the FIRST byte: a silent producer must not hang the CLI. */
+const STDIN_FIRST_CHUNK_TIMEOUT_MS = 10_000;
+
+export interface StdinRead {
+  text: string;
+  /** True when a deadline/error ended the read before the stream's `end`. */
+  truncated: boolean;
+}
+
+export async function readAllStdin(): Promise<StdinRead> {
+  if (process.stdin.isTTY) {
+    return { text: "", truncated: false };
+  }
+  return new Promise((resolve) => {
+    let data = "";
+    let timer: NodeJS.Timeout | null = null;
+    let settled = false;
+    const finish = (value: StdinRead) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    const armTimer = (ms: number, reason: string) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        // Deadline hit before `end`: the tail of the stream is never read.
+        const detail =
+          reason === "first-chunk"
+            ? `stdin produced no data within ${ms}ms — continuing without piped input`
+            : `stdin idle for ${ms}ms — continuing with the ${data.length} chars received so far; the tail was discarded (kill any slow producer or increase its throughput)`;
+        process.stderr.write(`[warn] ${detail}\n`);
+        finish({ text: data.trim(), truncated: true });
+      }, ms);
+    };
+
+    process.stdin.setEncoding("utf-8");
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+      armTimer(STDIN_IDLE_TIMEOUT_MS, "idle");
+    });
+    process.stdin.on("end", () => {
+      finish({ text: data.trim(), truncated: false });
+    });
+    process.stdin.on("error", (err: Error) => {
+      process.stderr.write(`[warn] stdin read error: ${err?.message || err}\n`);
+      finish({ text: data.trim(), truncated: true });
+    });
+    // Arm immediately: a producer that never emits its first byte cannot hang
+    // forever. Once data flows this is replaced by the shorter idle timer.
+    armTimer(STDIN_FIRST_CHUNK_TIMEOUT_MS, "first-chunk");
+    process.stdin.resume();
+  });
+}
+
+/** Generous but finite ceiling for one-shot turns: a silent daemon fails CI
+ * instead of hanging it, while long legitimate agent runs still finish. */
+export const ONE_SHOT_INIT_TIMEOUT_MS = 60_000;
+export const ONE_SHOT_TURN_TIMEOUT_MS = 30 * 60_000;
+
+/** Single source for the --json failure document: stdout only, one shape. */
+export function emitJsonFailure(
+  error: { code?: string; message?: string } | string,
+  response = "",
+  toolsUsed: Array<{ name: string; input?: unknown }> = [],
+  stdinTruncated = false,
+): void {
+  const normalized =
+    typeof error === "string" ? { message: error } : { ...error };
+  console.log(
+    JSON.stringify(
+      {
+        success: false,
+        error: normalized,
+        ...(response ? { partial_response: response } : {}),
+        response,
+        tools_used: toolsUsed,
+        ...(stdinTruncated ? { stdin_truncated: true } : {}),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+export async function executeOneShot(
+  client: IpcClient,
+  initParams: Record<string, unknown>,
+  control: ControlChannel,
+  prompt: string,
+  jsonMode: boolean,
+  autoApprovePermissions: boolean,
+  stdinTruncated: boolean,
+): Promise<void> {
+  await client.request("initialize", initParams, ONE_SHOT_INIT_TIMEOUT_MS);
+
+  let fullResponse = "";
+  const toolsUsed: Array<{ name: string; input?: unknown }> = [];
+  // Terminal failure carried by the daemon's `error` event — the submitMessage
+  // RPC resolves even on failed turns, so success is decided HERE too.
+  let lastError: { code?: string; message?: string } | null = null;
+
+  client.onNotification("stream/event", async (params: any) => {
+    if (!params) return;
+    if (params.type === "error") {
+      lastError = { code: params.code, message: params.message };
+      if (!jsonMode) {
+        process.stderr.write(
+          `${FG_RED}[error] ${params.code || "error"}: ${params.message || ""}${RESET}\n`,
+        );
+      }
+      return;
+    }
+    if (params.type === "assistant_chunk" && params.content) {
+      // Current stream vocabulary (same as the interactive REPL and TUI).
+      fullResponse += params.content;
+      if (!jsonMode) {
+        process.stdout.write(sanitizeTerminalText(params.content));
+      }
+    } else if (params.type === "text_delta" && params.text) {
+      // Legacy event shape kept for older daemons.
+      fullResponse += params.text;
+      if (!jsonMode) {
+        process.stdout.write(sanitizeTerminalText(params.text));
+      }
+    } else if (params.type === "tool_use" && params.tool_name) {
+      toolsUsed.push({ name: params.tool_name, input: params.input });
+      if (!jsonMode && process.stderr.isTTY) {
+        process.stderr.write(`${DIM}[tool: ${params.tool_name}]${RESET}\n`);
+      }
+    } else if (params.type === "permission_request") {
+      // Fail closed, matching the daemon's headless PermissionBridge: a
+      // one-shot run has no operator watching, so every ask is denied unless
+      // the caller explicitly opted in with -y/--yes. Explicit deny rules
+      // stay authoritative daemon-side, before any prompt.
+      if (!autoApprovePermissions) {
+        const tool = String(params.tool_name ?? "unknown tool");
+        process.stderr.write(
+          `[deny] permission request for ${tool} denied (one-shot mode without --yes; pass -y/--yes to auto-approve)\n`,
+        );
+        try {
+          await control.request("permissionResponse", {
+            tool_use_id: params.tool_use_id,
+            decision: "deny",
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          process.stderr.write(
+            `[warn] permissionResponse failed for ${String(params.tool_use_id ?? "")}: ${msg}\n`,
+          );
+        }
+        return;
+      }
+      try {
+        await control.request("permissionResponse", {
+          tool_use_id: params.tool_use_id,
+          decision: "allow",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        process.stderr.write(
+          `[warn] permissionResponse failed for ${String(params.tool_use_id ?? "")}: ${msg}\n`,
+        );
+      }
+    }
+  });
+
+  try {
+    const result = await client.request(
+      "submitMessage",
+      { prompt },
+      ONE_SHOT_TURN_TIMEOUT_MS,
+    );
+
+    // Any terminal error event means the turn failed — even if it streamed
+    // partial text first (provider 5xx after "Let me look at…"). A CI wrapper
+    // keying on exit code / success must never see a failed fix as success.
+    const failed = Boolean(lastError);
+    if (jsonMode) {
+      if (failed) {
+        emitJsonFailure(
+          lastError ?? { message: "Turn failed" },
+          fullResponse,
+          toolsUsed,
+          stdinTruncated,
+        );
+      } else {
+        console.log(
+          JSON.stringify(
+            {
+              success: true,
+              response: fullResponse,
+              tools_used: toolsUsed,
+              raw_result: result,
+              ...(stdinTruncated ? { stdin_truncated: true } : {}),
+            },
+            null,
+            2,
+          ),
+        );
+      }
+    } else {
+      if (!fullResponse.endsWith("\n")) {
+        process.stdout.write("\n");
+      }
+    }
+    await control.close().catch(() => {});
+    await client.disconnect().catch(() => {});
+    // Let stdout drain before the process ends: `process.exit` here can
+    // truncate a piped JSON document.
+    process.exitCode = failed ? 1 : 0;
+    return;
+  } catch (err: any) {
+    if (jsonMode) {
+      emitJsonFailure(
+        err?.message || String(err),
+        fullResponse,
+        toolsUsed,
+        stdinTruncated,
+      );
+    } else {
+      console.error(`${FG_RED}Error:${RESET} ${err?.message || err}`);
+    }
+    await control.close().catch(() => {});
+    await client.disconnect().catch(() => {});
+    process.exitCode = 1;
+    return;
+  }
+}
