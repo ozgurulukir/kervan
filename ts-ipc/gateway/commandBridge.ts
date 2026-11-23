@@ -18,11 +18,24 @@ import {
 } from "./commands/teamRender.js";
 import { handleGatewayFind } from "./commands/find.js";
 import { handleGatewayMemory, handleGatewayRate } from "./commands/memory.js";
+import {
+  formatProjectStatusMarkdown,
+  formatProjectsMarkdown,
+  handleGatewayBack,
+  handleGatewayHome,
+  handleGatewayProjects,
+} from "./commands/projects.js";
+import {
+  formatTasksMarkdown,
+  handleGatewayTask,
+  handleGatewayTaskStop,
+  handleGatewayTasks,
+} from "./commands/tasks.js";
+import { formatCronListMarkdown, handleGatewayCron } from "./commands/cron.js";
+import { formatWakeListMarkdown, handleGatewayWake } from "./commands/wake.js";
 import type {
   BackgroundTaskPayload,
-  CronAddResult,
   CronJobPayload,
-  CronListResult,
   RecentTeamSummary,
   SpecListResult,
   SpecNewResult,
@@ -31,13 +44,10 @@ import type {
   SpecStatusResult,
   SpecSummaryPayload,
   SpecTaskProgress,
-  TaskListResult,
   TeamResultsResult,
   TeamSpawnAndRunResult,
   TrustListResult,
   TrustWorkspace,
-  WakeListResult,
-  WakeStatusResult,
   WakeSubscriptionPayload,
 } from "../protocol/payloads.js";
 import type {
@@ -527,59 +537,15 @@ export class GatewayCommandBridge {
   }
 
   formatTasks(tasks: BackgroundTaskPayload[]): string {
-    if (tasks.length === 0) return "No background tasks.";
-    let out = `📋 ${this.formatter.bold("Background Tasks")} (${tasks.length})\n\n`;
-    for (const t of tasks) {
-      // BgTaskStatus is externally tagged on the wire: "Running" |
-      // "Completed" | { Failed: msg } | "Aborted".
-      const statusStr =
-        typeof t.status === "string" ? t.status : `Failed: ${t.status.Failed}`;
-      out += `• ${this.formatter.code(t.id)} [${statusStr}]: ${t.description}\n`;
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatTasksMarkdown(tasks, this.formatter);
   }
 
   formatCronList(crons: CronJobPayload[]): string {
-    if (crons.length === 0) return "No cron jobs configured.";
-    let out = `⏰ ${this.formatter.bold("Scheduled Cron Jobs")} (${crons.length})\n\n`;
-    for (const c of crons) {
-      const state = c.enabled ? "🟢 active" : "⏸️ paused";
-      out += `• ${this.formatter.bold(c.name)} (${this.formatter.code(c.id)})\n`;
-      out += `  Schedule: ${this.formatter.code(c.schedule)} [${state}]\n`;
-      out += `  Prompt: ${c.prompt}\n`;
-      if (c.last_run) out += `  Last run: ${c.last_run}\n`;
-      out += "\n";
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatCronListMarkdown(crons, this.formatter);
   }
 
   formatProjects(projects: ProjectInfo[], current?: string): string {
-    if (projects.length === 0)
-      return "No projects registered. Use /projects new <path> [desc] to register one.";
-    let out = `📁 ${this.formatter.bold("Registered Projects")} (${projects.length})\n\n`;
-    for (let i = 0; i < projects.length; i++) {
-      const p = projects[i];
-      const isCurrent =
-        current &&
-        (p.id === current ||
-          p.cwd === current ||
-          p.name === current ||
-          p.session_id === current);
-      const marker = isCurrent ? " ⭐ (active)" : "";
-      const name = p.name ?? p.id;
-      const targetPath = p.cwd ?? p.path ?? "";
-
-      let statusBadge = "🟢 Idle";
-      if (p.active_teams && p.active_teams.length > 0) {
-        const teamIds = p.active_teams.map((t) => t.id).join(", ");
-        statusBadge = `⏳ Active Team (${teamIds})`;
-      }
-
-      out += `${i + 1}. ${this.formatter.bold(name)} (${this.formatter.code(targetPath)}) — ${statusBadge}${marker}\n`;
-      if (p.description) out += `   ${p.description}\n`;
-    }
-    out += `\nUse ${this.formatter.code("/project focus <id|index>")} to switch, or ${this.formatter.code("/project status <id|index>")} for details.`;
-    return this.formatter.truncate(out.trimEnd());
+    return formatProjectsMarkdown(projects, current, this.formatter);
   }
 
   formatProjectStatus(statusData: {
@@ -587,42 +553,7 @@ export class GatewayCommandBridge {
     active_teams?: ActiveTeamSummary[];
     recent_teams?: RecentTeamSummary[];
   }): string {
-    const { project } = statusData;
-    const active_teams = statusData.active_teams ?? [];
-    const recent_teams = statusData.recent_teams ?? [];
-    const name = project.name ?? project.id;
-    let out = `📁 ${this.formatter.bold("Project Details")}: ${this.formatter.bold(name)}\n\n`;
-    out += `ID: ${this.formatter.code(project.id)}\n`;
-    if (project.cwd || project.path) {
-      out += `Path: ${this.formatter.code(project.cwd ?? project.path ?? "")}\n`;
-    }
-    if (project.description) {
-      out += `Description: ${project.description}\n`;
-    }
-    if (project.session_id) {
-      out += `Session: ${this.formatter.code(project.session_id)}\n`;
-    }
-    if (project.last_accessed) {
-      out += `Last Active: ${project.last_accessed}\n`;
-    }
-
-    out += `\n${this.formatter.bold("Active Teams")} (${active_teams.length}):\n`;
-    if (active_teams.length === 0) {
-      out += `• 🟢 Idle (no active background teams)\n`;
-    } else {
-      for (const t of active_teams) {
-        out += `• [${this.formatter.code(t.id)}] (${t.mode}) — ${t.task} (${t.agent_count} agents)\n`;
-      }
-    }
-
-    if (recent_teams.length > 0) {
-      out += `\n${this.formatter.bold("Recent Teams")}:\n`;
-      for (const t of recent_teams) {
-        out += `• [${this.formatter.code(t.id)}] (${t.status}) — ${t.task}\n`;
-      }
-    }
-
-    return this.formatter.truncate(out.trimEnd());
+    return formatProjectStatusMarkdown(statusData, this.formatter);
   }
 
   formatSpecList(specs: SpecSummaryPayload[]): string {
@@ -952,422 +883,70 @@ export class GatewayCommandBridge {
   }
 
   async handleProjects(args = ""): Promise<string> {
-    const trimmed = args.trim();
-    const parts = trimmed.split(/\s+/).filter(Boolean);
-    const sub = parts[0]?.toLowerCase() || "list";
-
-    if (sub === "list" || parts.length === 0) {
-      const res = await this.client.request<
-        { projects: ProjectInfo[] } | ProjectInfo[]
-      >("projectsList");
-      const projects = Array.isArray(res) ? res : (res?.projects ?? []);
-      return this.formatProjects(projects, this.currentSessionId);
-    }
-
-    if (sub === "status") {
-      let target = parts.slice(1).join(" ").trim();
-      if (!target) {
-        target =
-          this.lastProjectId ||
-          (this.currentSessionId !== "home" ? this.currentSessionId : "");
-      }
-      if (!target) {
-        return this.formatError(
-          "Missing target project",
-          `Usage: ${this.formatter.code("/project status <id|index>")}`,
-        );
-      }
-      try {
-        const res = await this.client.request<{
-          project: ProjectInfo;
-          active_teams?: ActiveTeamSummary[];
-          recent_teams?: RecentTeamSummary[];
-        }>("projectsStatus", { id_prefix: target });
-        return this.formatProjectStatus(res);
-      } catch (err: any) {
-        return this.formatError("Failed to fetch project status", String(err));
-      }
-    }
-
-    if (sub === "focus") {
-      const target = parts.slice(1).join(" ").trim();
-      if (!target) {
-        return this.formatError(
-          "Missing target project",
-          `Usage: ${this.formatter.code("/project focus <id|index>")}`,
-        );
-      }
-      const prevSession =
-        this.currentSessionId !== "home"
-          ? this.currentSessionId
-          : this.lastProjectSession;
-      const res = await this.client.request<{
-        project?: {
-          id: string;
-          name?: string;
-          description?: string;
-          cwd?: string;
-        };
-        project_id?: string;
-        session_id: string;
-      }>("projectsSwitch", { id_prefix: target });
-      const resolvedProjId = res.project?.id ?? res.project_id ?? target;
-      this.lastProjectId = resolvedProjId;
-      this.lastProjectSession = prevSession;
-      this.currentSessionId = res.session_id;
-      return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(resolvedProjId)}\nSession: ${this.formatter.code(res.session_id)}`;
-    }
-
-    if (sub === "new") {
-      const cwd = parts[1];
-      if (!cwd) {
-        return this.formatError(
-          "Missing path",
-          `Usage: ${this.formatter.code("/projects new <path> [description]")}`,
-        );
-      }
-      const desc = parts.slice(2).join(" ") || undefined;
-      const prevSession =
-        this.currentSessionId !== "home"
-          ? this.currentSessionId
-          : this.lastProjectSession;
-      const res = await this.client.request<{
-        project_id: string;
-        session_id: string;
-      }>("projectsNew", { cwd, description: desc });
-      this.lastProjectId = res.project_id;
-      this.lastProjectSession = prevSession;
-      this.currentSessionId = res.session_id;
-      return `📁 ${this.formatter.bold("Project Created & Switched")}\n\nProject ID: ${this.formatter.code(res.project_id)}\nSession: ${this.formatter.code(res.session_id)}`;
-    }
-
-    if (sub === "desc") {
-      const idPrefix = parts[1];
-      const desc = parts.slice(2).join(" ");
-      if (!idPrefix || !desc) {
-        return this.formatError(
-          "Missing arguments",
-          `Usage: ${this.formatter.code("/projects desc <id> <description>")}`,
-        );
-      }
-      await this.client.request("projectsUpdateDesc", {
-        id_prefix: idPrefix,
-        description: desc,
-      });
-      return `📁 ${this.formatter.bold("Description Updated")}\n\nProject ${this.formatter.code(idPrefix)} updated.`;
-    }
-
-    // Otherwise treat as direct switch prefix
-    const prevSession =
-      this.currentSessionId !== "home"
-        ? this.currentSessionId
-        : this.lastProjectSession;
-    const res = await this.client.request<{
-      project?: { id: string };
-      project_id?: string;
-      session_id: string;
-    }>("projectsSwitch", { id_prefix: parts[0] });
-    const resolvedProjId = res.project?.id ?? res.project_id ?? parts[0];
-    this.lastProjectId = resolvedProjId;
-    this.lastProjectSession = prevSession;
-    this.currentSessionId = res.session_id;
-    return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(resolvedProjId)}\nSession: ${this.formatter.code(res.session_id)}`;
+    return handleGatewayProjects(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+      this.sessionState,
+    );
   }
 
   async handleHome(): Promise<string> {
-    if (this.currentSessionId === "home") {
-      return `🏠 ${this.formatter.bold("Already at Home HQ")}\n\nYou are in the central orchestrator session.`;
-    }
-    const prevSession = this.currentSessionId;
-    await this.client.request("projectsSwitch", { id_prefix: "home" });
-    this.lastProjectSession = prevSession;
-    this.currentSessionId = "home";
-    const returnTarget =
-      this.lastProjectId ?? this.lastProjectSession ?? "previous project";
-    return `🏠 ${this.formatter.bold("Switched to Home HQ")}\n\nSession: ${this.formatter.code("home")}\nUse ${this.formatter.code("/back")} to return to ${this.formatter.code(returnTarget)}.`;
+    return handleGatewayHome(this.client, this.formatter, this.sessionState);
   }
 
   async handleBack(): Promise<string> {
-    const target = this.lastProjectId ?? this.lastProjectSession;
-    if (!target || target === "home") {
-      return this.formatError(
-        "No previous project session",
-        `Use ${this.formatter.code("/projects list")} to view and select a project.`,
-      );
-    }
-    const res = await this.client.request<{
-      project?: { id: string };
-      project_id?: string;
-      session_id: string;
-    }>("projectsSwitch", { id_prefix: target });
-    const resolvedProjId = res.project?.id ?? res.project_id ?? target;
-    this.lastProjectSession = this.currentSessionId;
-    this.lastProjectId = resolvedProjId;
-    this.currentSessionId = res.session_id ?? target;
-    return `🔙 ${this.formatter.bold("Switched Back")}\n\nSession: ${this.formatter.code(this.currentSessionId)}`;
+    return handleGatewayBack(
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+      this.sessionState,
+    );
   }
 
   async handleTask(args: string): Promise<string> {
-    const trimmed = args.trim();
-    if (!trimmed) {
-      return this.formatError(
-        "Missing argument",
-        `Usage: ${this.formatter.code("/task <description> | /task run|list|status|stop")}`,
-      );
-    }
-    const tokens = trimmed.split(/\s+/);
-    const sub = tokens[0].toLowerCase();
-
-    // Read subcommands (parity with the CLI's run|list|status|stop). Without
-    // these, `/task list` fell through to taskCreate and silently created a
-    // background task described "list". Multi-word text keeps creating so a
-    // description like "stop watching logs" still becomes a task.
-    if (sub === "list" && tokens.length === 1) return this.handleTasks();
-    if (sub === "status") {
-      const id = tokens[1];
-      if (!id) {
-        return this.formatError(
-          "Missing argument",
-          `Usage: ${this.formatter.code("/task status <id>")}`,
-        );
-      }
-      if (tokens.length === 2) return this.formatTaskStatus(id);
-    }
-    if (sub === "run") {
-      const desc = tokens
-        .slice(1)
-        .join(" ")
-        .replace(/^["']|["']$/g, "");
-      if (!desc) {
-        return this.formatError(
-          "Missing argument",
-          `Usage: ${this.formatter.code('/task run "description"')}`,
-        );
-      }
-      return this.createTask(desc);
-    }
-    if (sub === "stop" && tokens.length <= 2) {
-      if (tokens.length === 1) {
-        return this.formatError(
-          "Missing argument",
-          `Usage: ${this.formatter.code("/task stop <task-id>")}`,
-        );
-      }
-      return this.handleTaskStop(tokens[1]);
-    }
-    return this.createTask(trimmed);
-  }
-
-  private async createTask(description: string): Promise<string> {
-    const result = await this.client.request<{ task_id: string }>(
-      "taskCreate",
-      {
-        description,
-        prompt: description,
-      },
+    return handleGatewayTask(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
     );
-    return `🚀 ${this.formatter.bold("Task Created")}\n\nID: ${this.formatter.code(result.task_id)}`;
-  }
-
-  private async formatTaskStatus(taskId: string): Promise<string> {
-    const t = await this.client.request<BackgroundTaskPayload>("taskStatus", {
-      task_id: taskId,
-    });
-    const statusStr =
-      typeof t.status === "string" ? t.status : `Failed: ${t.status.Failed}`;
-    let out = `📋 ${this.formatter.bold(`Task ${t.id}`)}\n`;
-    out += `Status: ${statusStr}\n`;
-    out += `Description: ${t.description}`;
-    if (t.completed_at) out += `\nCompleted: ${t.completed_at}`;
-    return out;
   }
 
   async handleTasks(): Promise<string> {
-    const res = await this.client.request<TaskListResult>("taskList");
-    const tasks = res?.tasks ?? [];
-    return this.formatTasks(tasks);
+    return handleGatewayTasks(this.client, this.formatter);
   }
 
   async handleTaskStop(taskId: string): Promise<string> {
-    const id = taskId.trim();
-    if (!id) {
-      return this.formatError(
-        "Missing argument",
-        `Usage: ${this.formatter.code("/task_stop <id>")}`,
-      );
-    }
-    const result = await this.client.request<{ stopped: boolean }>("taskStop", {
-      task_id: id,
-    });
-    return result?.stopped
-      ? `⏹️ ${this.formatter.bold("Task Stopped")}\n\nID: ${this.formatter.code(id)}`
-      : `⚠️ Task ${id} was not running or not found.`;
+    return handleGatewayTaskStop(
+      taskId,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
   }
 
   async handleCron(args = ""): Promise<string> {
-    const parts = args.trim().split(/\s+/).filter(Boolean);
-    const sub = parts[0]?.toLowerCase();
-
-    if (!sub || sub === "list") {
-      // Wire shape is { jobs, count } (scm_cron_list) — the old `crons`
-      // read here made gateway /cron list always render "No cron jobs
-      // configured."
-      const res = await this.client.request<CronListResult>("cronList");
-      const crons = res?.jobs ?? [];
-      return this.formatCronList(crons);
-    }
-
-    if (sub === "add") {
-      // /cron add "job name" "every 1h" <prompt>
-      const match = args.match(/add\s+"([^"]+)"\s+"([^"]+)"\s+(.+)/i);
-      if (!match) {
-        return this.formatError(
-          "Invalid arguments",
-          `Usage: ${this.formatter.code('/cron add "job name" "every 1h" <prompt>')}`,
-        );
-      }
-      const result = await this.client.request<CronAddResult>("cronAdd", {
-        name: match[1],
-        schedule: match[2],
-        prompt: match[3],
-      });
-      return (
-        `✅ ${this.formatter.bold("Cron Job Created")}\n\n` +
-        `ID: ${this.formatter.code(result.job.id)}\n` +
-        `Name: ${result.job.name}\n` +
-        `Schedule: ${this.formatter.code(result.job.schedule)}`
-      );
-    }
-
-    if (sub === "remove" || sub === "rm") {
-      const id = parts[1];
-      if (!id) {
-        return this.formatError(
-          "Missing job ID",
-          `Usage: ${this.formatter.code("/cron remove <id>")}`,
-        );
-      }
-      const res = await this.client.request<{ removed: boolean }>(
-        "cronRemove",
-        {
-          id,
-        },
-      );
-      return res?.removed
-        ? `🗑️ ${this.formatter.bold("Cron Job Removed")}\n\nID: ${id}`
-        : `⚠️ Cron job ${id} not found.`;
-    }
-
-    if (sub === "toggle") {
-      const id = parts[1];
-      if (!id) {
-        return this.formatError(
-          "Missing job ID",
-          `Usage: ${this.formatter.code("/cron toggle <id>")}`,
-        );
-      }
-      const res = await this.client.request<{
-        id: string;
-        enabled: boolean;
-      }>("cronToggle", { id });
-      const state = res.enabled ? "enabled" : "paused";
-      return `⏰ ${this.formatter.bold("Cron Job Toggled")}\n\nID: ${id} is now ${state}.`;
-    }
-
-    return (
-      `⏰ ${this.formatter.bold("Cron Commands")}\n\n` +
-      `• ${this.formatter.code("/cron list")} — list scheduled jobs\n` +
-      `• ${this.formatter.code('/cron add "name" "every 1h" prompt')} — schedule a job\n` +
-      `• ${this.formatter.code("/cron toggle <id>")} — enable/pause a job\n` +
-      `• ${this.formatter.code("/cron remove <id>")} — delete a job`
+    return handleGatewayCron(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
     );
   }
 
   async handleWake(args = ""): Promise<string> {
-    const parts = args.trim().split(/\s+/).filter(Boolean);
-    const sub = parts[0]?.toLowerCase();
-
-    if (!sub || sub === "list") {
-      const res = await this.client.request<WakeListResult>("wakeList");
-      const subs = res?.subscriptions ?? [];
-      return this.formatWakeList(subs);
-    }
-
-    if (sub === "history" || sub === "status") {
-      const res = await this.client.request<WakeStatusResult>("wakeStatus");
-      const history = res?.history ?? [];
-      let out = `⚡ ${this.formatter.bold("Wake History")} (fired ${res?.fired_total ?? 0}, skipped ${res?.skipped_total ?? 0})\n\n`;
-      if (history.length === 0) {
-        out += "No wake activity yet.";
-      }
-      for (const h of history.slice(-15).reverse()) {
-        const icon = h.action === "fired" ? "✅" : "⏭️";
-        out += `${icon} ${this.formatter.bold(h.subscription)} ${this.formatter.code(`[${h.event_kind}]`)}\n`;
-        const detail = h.result ?? h.detail;
-        if (detail) {
-          out += `  ${detail.slice(0, 120)}\n`;
-        }
-      }
-      return this.formatter.truncate(out.trimEnd());
-    }
-
-    if (sub === "remove" || sub === "rm") {
-      const id = parts[1];
-      if (!id) {
-        return this.formatError(
-          "Missing subscription ID",
-          `Usage: ${this.formatter.code("/wake remove <id>")}`,
-        );
-      }
-      const res = await this.client.request<{ removed: boolean }>(
-        "wakeRemove",
-        {
-          id,
-        },
-      );
-      return res?.removed
-        ? `🗑️ ${this.formatter.bold("Wake Subscription Removed")}\n\nID: ${id}`
-        : `⚠️ Wake subscription ${id} not found.`;
-    }
-
-    if (sub === "toggle") {
-      const id = parts[1];
-      if (!id) {
-        return this.formatError(
-          "Missing subscription ID",
-          `Usage: ${this.formatter.code("/wake toggle <id>")}`,
-        );
-      }
-      const res = await this.client.request<{ enabled: boolean }>(
-        "wakeToggle",
-        { id },
-      );
-      const state = res.enabled ? "enabled" : "paused";
-      return `⚡ ${this.formatter.bold("Wake Subscription Toggled")}\n\nID: ${id} is now ${state}.`;
-    }
-
-    return (
-      `⚡ ${this.formatter.bold("Wake Commands")}\n\n` +
-      `• ${this.formatter.code("/wake list")} — list event subscriptions\n` +
-      `• ${this.formatter.code("/wake history")} — recent fired/skipped wakes\n` +
-      `• ${this.formatter.code("/wake toggle <id>")} — enable/pause a subscription\n` +
-      `• ${this.formatter.code("/wake remove <id>")} — delete a subscription\n\n` +
-      `Create subscriptions from the agent via WakeTool, e.g. event patterns: team.completed, task.completed, artifact.created, cron.job_finished`
+    return handleGatewayWake(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
     );
   }
 
   formatWakeList(subs: WakeSubscriptionPayload[]): string {
-    if (subs.length === 0) return "No wake subscriptions configured.";
-    let out = `⚡ ${this.formatter.bold("Wake Subscriptions")} (${subs.length})\n\n`;
-    for (const s of subs) {
-      const state = s.enabled ? "🟢 active" : "⏸️ paused";
-      out += `• ${this.formatter.bold(s.name)} (${this.formatter.code(s.id)})\n`;
-      out += `  Events: ${this.formatter.code(s.event_pattern)} [${state}]\n`;
-      out += `  Prompt: ${s.prompt}\n`;
-      if (s.last_fired) out += `  Last fired: ${s.last_fired}\n`;
-      out += "\n";
-    }
-    return this.formatter.truncate(out.trimEnd());
+    return formatWakeListMarkdown(subs, this.formatter);
   }
 
   async handleSpec(args = ""): Promise<string> {
