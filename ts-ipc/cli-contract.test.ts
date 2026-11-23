@@ -13,12 +13,33 @@ import { transformSync } from "esbuild";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { sanitizeTerminalText } from "./sanitize.js";
 
-const cliPath = fs.existsSync(path.resolve("ts-ipc/cli.ts"))
-  ? path.resolve("ts-ipc/cli.ts")
-  : path.resolve("cli.ts");
+const cliRoot = fs.existsSync(path.resolve("ts-ipc/cli.ts"))
+  ? path.resolve("ts-ipc")
+  : path.resolve(".");
+
+// The CLI entry plus its extracted modules (issue #398): the contract
+// assertions apply to the CLI program as a whole, wherever each helper
+// lives. Files are filtered by existence so the suite stays green while
+// extractions land incrementally.
+const CLI_SOURCE_MODULES = [
+  "cli.ts",
+  "cli/spinner.ts",
+  "cli/doctor.ts",
+  "cli/globalRunners.ts",
+  "cli/completions.ts",
+  "cli/helpText.ts",
+  "cli/oneShot.ts",
+  "cli/voiceCommand.ts",
+  "cli/pasteInput.ts",
+  "cli/imageExtract.ts",
+  "cli/daemonStartup.ts",
+];
 
 function readCliSource(): string {
-  return fs.readFileSync(cliPath, "utf-8");
+  return CLI_SOURCE_MODULES.map((rel) => path.join(cliRoot, rel))
+    .filter((p) => fs.existsSync(p))
+    .map((p) => fs.readFileSync(p, "utf-8"))
+    .join("\n");
 }
 
 function extractFunction(source: string, signature: string): string {
