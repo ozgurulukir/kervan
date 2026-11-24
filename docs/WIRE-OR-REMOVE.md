@@ -48,7 +48,7 @@ A surface can be wired, reachable, and still not do what its doc says. Correctin
 
 Worked case: `handle_model_stats` was a dead handler with no `ClientMethod` and no caller; `50f62997` (#658) deleted it and `docs/FEATURES.md:249` now records "`modelStats` was removed as dead surface". Wiring it would have shipped fabricated numbers.
 
-Worked case (the no-op shape): `PermissionMode::Auto` is documented as reserved (`docs/PERMISSIONS.md:83,92`) while `permissions.setMode` accepts `"auto"`, persists it and answers success (`kervan-core/src/shared_client/permissions.rs:217-239`) and `check_permission` has no `Auto` arm, falling through to `Ask` (`kervan-core/src/permissions/manager.rs:476-495`). The reservation does not hold, so arm 2 does not apply (tracked as #681).
+Worked case (the no-op shape, now resolved): `PermissionMode::Auto` was documented as reserved (`docs/PERMISSIONS.md:83,92` at the time) while `permissions.setMode` accepted `"auto"`, persisted it and answered success, and `check_permission` had no `Auto` arm — so it fell through to `Ask`. The reservation did not hold, so arm 2 did not apply. Arm 4 followed: #691 removed the variant from the enum, the config parser and the docs, and #692 refused every unsupported string at the wire instead of substituting `Default`, with `shared_client::permissions_mode::tests` failing if the fallback returns. A reservation that describes what the code does not do is a claim, and claims get retracted.
 
 ### Arm 5 — wire, and what "wired" means
 

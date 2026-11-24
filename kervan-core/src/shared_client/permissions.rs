@@ -1,5 +1,4 @@
 use kervan_core::ipc::protocol::RequestId;
-use kervan_core::permissions;
 
 use super::WriterRef;
 use crate::SharedState;
@@ -209,30 +208,6 @@ pub(super) async fn scm_permissions_remove_rule(
                 "rule_content": rule_content
             }),
         )
-        .await;
-}
-
-pub(super) async fn scm_permissions_set_mode(
-    shared: &SharedState,
-    writer: WriterRef<'_>,
-    id: RequestId,
-    mode: String,
-) {
-    let Some(parsed_mode) = permissions::manager::parse_mode_str(&mode) else {
-        let mut g = writer.lock().await;
-        let _ = g
-            .send_error(Some(id), -32602, format!("Unsupported mode: {mode}"))
-            .await;
-        return;
-    };
-    {
-        let mgr = shared.permission_manager.write().await;
-        mgr.set_mode(parsed_mode);
-        crate::permissions::persist_context_to_config(&mgr.get_context());
-    }
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"success": true, "mode": mode, "message": format!("Permission mode updated to {}", mode)}))
         .await;
 }
 
