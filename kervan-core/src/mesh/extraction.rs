@@ -129,7 +129,9 @@ impl ExtractionGuard {
             .collect();
         if !valid.is_empty() {
             self.exact_secrets = Some(
-                aho_corasick::AhoCorasick::new(&valid)
+                aho_corasick::AhoCorasick::builder()
+                    .match_kind(aho_corasick::MatchKind::LeftmostLongest)
+                    .build(&valid)
                     .expect("valid literal patterns never fail automaton construction"),
             );
         }
@@ -138,17 +140,26 @@ impl ExtractionGuard {
 
     /// Scrubs secrets and credentials from a text string, replacing matches with `[REDACTED_SECRET]`.
     pub fn scrub_text(&self, text: &str) -> String {
-        let mut scrubbed = text.to_string();
-        if let Some(ref aho) = self.exact_secrets {
-            // One replacement applies to every matched secret pattern.
-            scrubbed = aho
-                .replace_all(&scrubbed, &["[REDACTED_SECRET]"])
-                .to_string();
-        }
+        let mut scrubbed = if let Some(ref aho) = self.exact_secrets {
+            if aho.is_match(text) {
+                let mut out = String::with_capacity(text.len());
+                aho.replace_all_with(text, &mut out, |_, _, dst| {
+                    dst.push_str("[REDACTED_SECRET]");
+                    true
+                });
+                out
+            } else {
+                text.to_string()
+            }
+        } else {
+            text.to_string()
+        };
         for pattern in &self.secret_patterns {
-            scrubbed = pattern
-                .replace_all(&scrubbed, "[REDACTED_SECRET]")
-                .to_string();
+            if pattern.is_match(&scrubbed) {
+                scrubbed = pattern
+                    .replace_all(&scrubbed, "[REDACTED_SECRET]")
+                    .to_string();
+            }
         }
         scrubbed
     }
@@ -406,10 +417,13 @@ mod tests {
     /// from scrubbed values cannot still contain a registered secret.
     #[test]
     fn exact_secrets_are_redacted_at_value_level() {
-        let guard =
-            ExtractionGuard::new().with_exact_secrets(&["sk-live-abcdef1234567890".to_string()]);
-        let scrubbed = guard.scrub_text("the key is sk-live-abcdef1234567890 inside");
+        let guard = ExtractionGuard::new().with_exact_secrets(&[
+            "sk-live-abcdef1234567890".to_string(),
+            "second-daemon-secret-999".to_string(),
+        ]);
+        let scrubbed = guard.scrub_text("k1=sk-live-abcdef1234567890 k2=second-daemon-secret-999");
         assert!(!scrubbed.contains("sk-live-abcdef1234567890"), "{scrubbed}");
-        assert!(scrubbed.contains("[REDACTED_SECRET]"), "{scrubbed}");
+        assert!(!scrubbed.contains("second-daemon-secret-999"), "{scrubbed}");
+        assert_eq!(scrubbed, "k1=[REDACTED_SECRET] k2=[REDACTED_SECRET]");
     }
 }

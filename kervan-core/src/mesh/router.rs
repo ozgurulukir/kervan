@@ -1434,8 +1434,12 @@ impl MeshStreamRouter {
         call_id: &str,
         message: &str,
     ) -> Result<(), ToolError> {
+        let scrubbed_msg = match self.wire_scrubber.read().await.as_ref() {
+            Some(scrubber) => scrubber.scrub_text(message),
+            None => crate::mesh::extraction::ExtractionGuard::new().scrub_text(message),
+        };
         let result = ToolResult {
-            data: serde_json::json!({ "error": message, "output": message }),
+            data: serde_json::json!({ "error": scrubbed_msg, "output": scrubbed_msg }),
             is_error: true,
         };
         let payload =

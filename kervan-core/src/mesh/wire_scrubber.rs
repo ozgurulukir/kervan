@@ -28,6 +28,7 @@ impl WireScrubber {
         let aho = if !valid_secrets.is_empty() {
             AhoCorasick::builder()
                 .ascii_case_insensitive(false)
+                .match_kind(aho_corasick::MatchKind::LeftmostLongest)
                 .build(&valid_secrets)
                 .ok()
         } else {
@@ -47,12 +48,26 @@ impl WireScrubber {
 
     /// Redacts known secrets and credential patterns from UTF-8 string data.
     pub fn scrub_text(&self, input: &str) -> String {
-        let mut current = input.to_string();
-
-        // 1. Exact match pass via Aho-Corasick
-        if let Some(ref aho) = self.aho {
-            current = aho.replace_all(&current, &[REDACTION_MARKER]);
+        let aho_hit = self.aho.as_ref().is_some_and(|a| a.is_match(input));
+        let regex_hit = self.regexes.iter().any(|r| r.is_match(input));
+        if !aho_hit && !regex_hit {
+            return input.to_string();
         }
+
+        let mut current = if let Some(ref aho) = self.aho {
+            if aho_hit {
+                let mut out = String::with_capacity(input.len());
+                aho.replace_all_with(input, &mut out, |_, _, dst| {
+                    dst.push_str(REDACTION_MARKER);
+                    true
+                });
+                out
+            } else {
+                input.to_string()
+            }
+        } else {
+            input.to_string()
+        };
 
         // 2. Pattern-based pass via regexes
         for re in &self.regexes {
@@ -82,6 +97,22 @@ mod tests {
         let scrubbed = scrubber.scrub_text(input);
         assert!(!scrubbed.contains("my-super-secret-token-12345"));
         assert!(scrubbed.contains(REDACTION_MARKER));
+    }
+
+    #[test]
+    fn test_scrubs_multiple_exact_secrets() {
+        let scrubber = WireScrubber::new(&[
+            "first-secret-token-111".to_string(),
+            "second-secret-token-222".to_string(),
+            "first-secret-token-111-longer".to_string(),
+        ]);
+        let input =
+            "a=first-secret-token-111-longer b=second-secret-token-222 c=first-secret-token-111";
+        let scrubbed = scrubber.scrub_text(input);
+        assert_eq!(
+            scrubbed,
+            "a=[REDACTED_SECRET] b=[REDACTED_SECRET] c=[REDACTED_SECRET]"
+        );
     }
 
     #[test]

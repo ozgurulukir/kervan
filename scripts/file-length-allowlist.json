@@ -496,8 +496,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/extraction.rs": {
-    "max": 415,
-    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
+    "max": 429,
+    "reason": "replace_all_with multi-secret fix + regression test (#643)"
   },
   "kervan-core/src/mesh/framing.rs": {
     "max": 370,
@@ -524,8 +524,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 2654,
-    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
+    "max": 2658,
+    "reason": "pre-sign scrub in send_attested_error (#643)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 363,
