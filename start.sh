@@ -16,7 +16,8 @@ read_api_type() {
   local config="$HOME/.kervan/config.json"
   if [ -f "$config" ]; then
     if command -v node >/dev/null 2>&1; then
-      local val=$(node -e '
+      local val
+      val=$(node -e '
         try {
           const fs = require("fs");
           const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -32,7 +33,8 @@ read_api_type() {
       fi
     fi
     # Fallback to sed to extract api_type value: "api_type": "openai"
-    local val=$(sed -n 's/.*"api_type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$config" | head -1)
+    local val
+    val=$(sed -n 's/.*"api_type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$config" | head -1)
     if [ -n "$val" ]; then
       echo "$val"
       return

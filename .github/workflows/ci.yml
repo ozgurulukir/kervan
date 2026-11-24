@@ -25,12 +25,12 @@ jobs:
     name: "Check + Clippy + Fmt"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
         with:
           components: clippy, rustfmt
@@ -39,7 +39,7 @@ jobs:
       # artifacts, incremental state and test binaries) so cache blobs stay
       # small; keys derive from rustc version + Cargo.lock + job id.
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: kervan-core
           cache-on-failure: true
@@ -63,7 +63,7 @@ jobs:
     name: "Version sync"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -75,18 +75,18 @@ jobs:
     runs-on: ubuntu-latest
     needs: check
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       # rust-cache trims target/ before saving (drops stale workspace
       # artifacts, incremental state and test binaries) so cache blobs stay
       # small; keys derive from rustc version + Cargo.lock + job id.
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: kervan-core
           cache-on-failure: true
@@ -102,12 +102,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Record platform context
         shell: bash
@@ -128,7 +128,7 @@ jobs:
 
       - name: Upload platform context
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: platform-context-${{ matrix.os }}
           path: artifacts/platform-context.txt
@@ -141,16 +141,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Install Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
 
@@ -190,14 +190,16 @@ jobs:
               exit 1
             fi
           done
+          (cd kervan-core/target/release && sha256sum kervan-core kervan-team > ../../../artifacts/SHA256SUMS)
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kervan-core-${{ github.ref_name }}-${{ github.sha }}
           path: |
             kervan-core/target/release/kervan-core
             kervan-core/target/release/kervan-team
+            artifacts/SHA256SUMS
             artifacts/release-metadata.txt
 
       - name: Create or update GitHub Release
@@ -208,6 +210,7 @@ jobs:
           assets=(
             kervan-core/target/release/kervan-core
             kervan-core/target/release/kervan-team
+            artifacts/SHA256SUMS
             artifacts/release-metadata.txt
           )
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
@@ -227,13 +230,13 @@ jobs:
       # gitleaks-action needs the full history on push events and the PR
       # commits API on pull_request events; a shallow checkout or a token
       # without pull-requests: read makes the scan fail closed.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
           cache: npm
@@ -254,8 +257,9 @@ jobs:
       - name: ESLint
         run: npx eslint . --ext .ts,.tsx
 
-      # Prettier has no shell/PowerShell parser, so .sh/.ps1 are not checked
-      # here; .sh is gated by shellcheck in lint-staged (#577).
+      - name: ShellCheck
+        run: shellcheck $(git ls-files '*.sh')
+
       - name: Prettier check
         run: npx prettier --check .
 
@@ -277,7 +281,7 @@ jobs:
         run: node --test scripts/*.test.mjs
 
       - name: Secret scan
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml

@@ -102,19 +102,20 @@ trap cleanup EXIT
 # ── Launch ──
 
 FLAGS=""
+FLAGS=()
 for arg in "$@"; do
   case "$arg" in
-    --debug|-d) FLAGS="$FLAGS --debug" ;;
-    --daemon)   FLAGS="$FLAGS --daemon" ;;
+    --debug|-d) FLAGS+=(--debug) ;;
+    --daemon)   FLAGS+=(--daemon) ;;
   esac
 done
 
-echo "[feishu] Starting gateway$FLAGS..."
+echo "[feishu] Starting gateway${FLAGS[*]:+ ${FLAGS[*]}}..."
 echo "[feishu] Log: $LOG_FILE"
 
 if echo "$@" | grep -q -- "--daemon"; then
   # Background mode
-  nohup npx tsx src/gateway.ts $FLAGS </dev/null >/dev/null 2>&1 &
+  nohup npx tsx src/gateway.ts "${FLAGS[@]}" </dev/null >/dev/null 2>&1 &
   PID=$!
   echo "[feishu] Started daemon (PID=$PID)"
   echo "[feishu] Tail logs: ./start.sh --logs"
@@ -125,5 +126,5 @@ if echo "$@" | grep -q -- "--daemon"; then
   disown $PID
 else
   # Foreground mode
-  exec npx tsx src/gateway.ts $FLAGS
+  exec npx tsx src/gateway.ts "${FLAGS[@]}"
 fi

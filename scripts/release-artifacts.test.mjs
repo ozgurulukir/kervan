@@ -52,9 +52,9 @@ function literalBlock(block, key) {
 }
 
 describe("tag release artifact set", () => {
-  test("the uploaded artifact contains both binaries and the metadata", () => {
+  test("the uploaded artifact contains both binaries, checksums, and metadata", () => {
     const paths = literalBlock(stepBlock("Upload release artifact"), "path");
-    assert.deepEqual(paths, [CORE, TEAM, METADATA]);
+    assert.deepEqual(paths, [CORE, TEAM, "artifacts/SHA256SUMS", METADATA]);
   });
 
   test("the missing-binary guard checks both binaries", () => {
