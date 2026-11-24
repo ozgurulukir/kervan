@@ -12,11 +12,16 @@ import {
   subscribeToEvents,
 } from "./ipc.js";
 import type { IpcClient } from "../client.js";
+import { ONE_SHOT_TURN_TIMEOUT_MS } from "../cli/oneShot.js";
 import type { Action } from "./types.js";
 
 function createFakeClient() {
   const listeners = new Map<string, Array<(params: unknown) => void>>();
-  const requests: Array<{ method: string; params: unknown }> = [];
+  const requests: Array<{
+    method: string;
+    params: unknown;
+    timeoutMs?: number;
+  }> = [];
 
   const client = {
     onNotification(method: string, handler: (params: unknown) => void) {
@@ -31,8 +36,8 @@ function createFakeClient() {
         );
       };
     },
-    async request(method: string, params?: unknown) {
-      requests.push({ method, params });
+    async request(method: string, params?: unknown, timeoutMs?: number) {
+      requests.push({ method, params, timeoutMs });
       return {};
     },
     emit(method: string, params: unknown) {
@@ -277,14 +282,16 @@ describe("tui/ipc", () => {
     unsub();
   });
 
-  test("sendMessage dispatches submitMessage RPC", async () => {
+  test("sendMessage dispatches submitMessage RPC with long turn timeout (#671)", async () => {
     const { client, requests } = createFakeClient();
     await sendMessage(client, "hello world");
     assert.deepEqual(requests, [
       {
         method: "submitMessage",
         params: { prompt: "hello world", uuid: null, attachments: null },
+        timeoutMs: ONE_SHOT_TURN_TIMEOUT_MS,
       },
     ]);
+    assert.ok(ONE_SHOT_TURN_TIMEOUT_MS > 30_000);
   });
 });

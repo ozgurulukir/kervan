@@ -43,7 +43,11 @@ import {
   runMeshCommand,
   runTrustCommand,
 } from "./cli/globalRunners.js";
-import { formatToolResult, formatToolUse } from "./cli/toolFormatting.js";
+import {
+  formatPermissionPromptLines,
+  formatToolResult,
+  formatToolUse,
+} from "./cli/toolFormatting.js";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { sanitizeTerminalText } from "./sanitize.js";
 import { IpcClient } from "./client.js";
@@ -542,21 +546,11 @@ async function main() {
   const permissionQueue: PermissionRequestEvent[] = [];
   const showPermissionPrompt = (pr: PermissionRequestEvent) => {
     permissionPromptActive = true;
-    const inp = pr.input || {};
-    const paramPreview = Object.keys(inp)
-      .slice(0, 2)
-      .map((k) => {
-        const v = String(inp[k] ?? "");
-        return `${k}=${v.length > 30 ? v.slice(0, 30) + "…" : v}`;
-      })
-      .join(", ");
+    const { headerLine, optionsLine, safeToolName } =
+      formatPermissionPromptLines(pr.tool_name, pr.input);
 
-    console.log(
-      `\n  ${FG_YELLOW}⚠ Permission${RESET}  ${FG_WHITE}${BOLD}${pr.tool_name}${RESET}  ${DIM}${paramPreview}${RESET}`,
-    );
-    console.log(
-      `    ${FG_GREEN}[y]${RESET} Allow  ${FG_GREEN}[a]${RESET} Always  ${FG_RED}[n]${RESET} Deny`,
-    );
+    console.log(headerLine);
+    console.log(optionsLine);
     rl.question(`  ${FG_ORANGE}> ${RESET}`, async (answer: string) => {
       permissionPromptActive = false;
       let decision: string;
@@ -587,7 +581,7 @@ async function main() {
         );
       }
       if (decision !== "deny") {
-        startSpinner(`Running ${pr.tool_name}...`);
+        startSpinner(`Running ${safeToolName}...`);
       }
       const next = permissionQueue.shift();
       if (next) showPermissionPrompt(next);
@@ -1406,7 +1400,6 @@ async function main() {
     }
 
     try {
-      // Merge pending attachments from /doc command
       if (pendingAttachments.length > 0) {
         submitPayload = applyPendingAttachments(
           submitPayload,
@@ -1417,18 +1410,19 @@ async function main() {
         );
         pendingAttachments = [];
       }
-
-      // Debug: record submit time for first query timing
       if (debugMode && !firstQueryDone) {
         resetDebugTimers();
         debugSubmitTime = Date.now();
       }
-      await client.request("submitMessage", submitPayload);
+      await client.request(
+        "submitMessage",
+        submitPayload,
+        ONE_SHOT_TURN_TIMEOUT_MS,
+      );
     } catch (err) {
       stopSpinner();
       console.error(`${FG_RED}Request failed: ${err}${RESET}`);
     }
-
     rl.prompt();
   }
 

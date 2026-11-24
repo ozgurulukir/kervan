@@ -6,6 +6,7 @@ import {
   FG_GREEN,
   FG_MAGENTA,
   FG_ORANGE,
+  FG_RED,
   FG_WHITE,
   FG_YELLOW,
   RESET,
@@ -92,4 +93,27 @@ export function formatToolUse(toolName: string, input: unknown): string {
           .join(" ")
       : "";
   return `  ${FG_MAGENTA}⚡${RESET} ${FG_WHITE}${BOLD}${safeToolName}${RESET} ${paramPreview}`;
+}
+
+export function formatPermissionPromptLines(
+  toolName: string,
+  input: Record<string, unknown> | undefined,
+): { headerLine: string; optionsLine: string; safeToolName: string } {
+  const safeToolName = sanitizeTerminalText(toolName);
+  const inp = input || {};
+  const paramPreview = sanitizeTerminalText(
+    Object.keys(inp)
+      .slice(0, 2)
+      .map((k) => {
+        const safeKey = sanitizeTerminalText(k);
+        const v = sanitizeTerminalText(String(inp[k] ?? ""));
+        return `${safeKey}=${v.length > 30 ? v.slice(0, 30) + "…" : v}`;
+      })
+      .join(", "),
+  );
+  return {
+    safeToolName,
+    headerLine: `\n  ${FG_YELLOW}⚠ Permission${RESET}  ${FG_WHITE}${BOLD}${safeToolName}${RESET}  ${DIM}${paramPreview}${RESET}`,
+    optionsLine: `    ${FG_GREEN}[y]${RESET} Allow  ${FG_GREEN}[a]${RESET} Always  ${FG_RED}[n]${RESET} Deny`,
+  };
 }
