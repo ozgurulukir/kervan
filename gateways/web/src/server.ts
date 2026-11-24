@@ -953,7 +953,9 @@ async function main() {
                 submitParams,
                 0,
               );
-              ws.send(JSON.stringify({ type: "submitDone", data: result }));
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "submitDone", data: result }));
+              }
             } finally {
               pendingTurns.end();
               sessionTurns.end(sharedSessionId);
@@ -975,7 +977,9 @@ async function main() {
             sessionTurns.begin(sharedSessionId);
             try {
               const result = await ipc.request("compact", undefined, 0);
-              ws.send(JSON.stringify({ type: "compactDone", data: result }));
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "compactDone", data: result }));
+              }
             } finally {
               pendingTurns.end();
               sessionTurns.end(sharedSessionId);
