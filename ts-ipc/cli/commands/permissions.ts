@@ -212,7 +212,7 @@ export const permissionsCommand: CliCommand = {
           `  ${FG_WHITE}/permissions ask <tool> [glob]${RESET}    ${DIM}Add ask rule${RESET}`,
         );
         console.log(
-          `  ${FG_WHITE}/permissions mode <m>${RESET}             ${DIM}Set mode (default|plan|bypass|auto)${RESET}`,
+          `  ${FG_WHITE}/permissions mode <m>${RESET}             ${DIM}Set mode (default|plan|bypass)${RESET}`,
         );
         console.log(
           `  ${FG_WHITE}/permissions timeout <s>${RESET}          ${DIM}Prompt timeout 5-3600s${RESET}`,

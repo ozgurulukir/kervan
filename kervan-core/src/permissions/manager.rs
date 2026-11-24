@@ -32,12 +32,15 @@ impl<'de> Deserialize<'de> for PermissionMode {
     }
 }
 
+/// Parse a wire/config mode string. `None` means "not a supported mode" — the
+/// caller must refuse it rather than silently substituting `Default`, and the
+/// legacy `"Auto"` value lands here because it is not implemented (#681).
 pub fn parse_mode_str(mode: &str) -> Option<PermissionMode> {
     match mode.to_ascii_lowercase().as_str() {
+        "default" => Some(PermissionMode::Default),
         "plan" => Some(PermissionMode::Plan),
         "bypass" | "bypasspermissions" => Some(PermissionMode::BypassPermissions),
-        "auto" => None,
-        _ => Some(PermissionMode::Default),
+        _ => None,
     }
 }
 

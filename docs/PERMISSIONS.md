@@ -650,7 +650,8 @@ Via IPC methods or slash commands:
 - `/permission grant <tool> <action> <target> [--permanent]` — grant
 - `/permission revoke <tool> <action> <target>` — revoke
 - `/permissions` — view the PermissionManager context (mode + the three rule kinds)
-- `/permissions mode <default|plan|bypass|auto>` — switch permission mode
+- `/permissions mode <default|plan|bypass>` — switch permission mode (an
+  unsupported value, including the retired `auto`, is refused with `-32602`)
 - `/permissions allow <tool> [glob]` — add an allow rule
 - `/permissions deny <tool> [glob]` — add a deny rule
 - `/permissions ask <tool> [glob]` — add an ask rule

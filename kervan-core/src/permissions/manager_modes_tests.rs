@@ -213,3 +213,37 @@ fn test_update_context() {
         PermissionResult::Allow
     );
 }
+
+/// Regression (issue #681): the wire parser must refuse what it cannot honour.
+/// A `Some(Default)` fallback made `permissions.setMode` answer success and
+/// persist a mode the operator never had — the same lie as the retracted
+/// `"Auto"` — so every unsupported string is `None` and the caller errors.
+#[test]
+fn parse_mode_str_refuses_every_unsupported_mode() {
+    assert_eq!(
+        parse_mode_str("auto"),
+        None,
+        "retracted mode must not resolve"
+    );
+    assert_eq!(parse_mode_str("AUTO"), None);
+    assert_eq!(parse_mode_str("bogus"), None);
+    assert_eq!(parse_mode_str(""), None);
+    assert_eq!(parse_mode_str("bypass-permissions"), None);
+    assert_eq!(parse_mode_str("readonly"), None);
+}
+
+#[test]
+fn parse_mode_str_accepts_every_documented_mode() {
+    assert_eq!(parse_mode_str("default"), Some(PermissionMode::Default));
+    assert_eq!(parse_mode_str("Default"), Some(PermissionMode::Default));
+    assert_eq!(parse_mode_str("plan"), Some(PermissionMode::Plan));
+    assert_eq!(parse_mode_str("PLAN"), Some(PermissionMode::Plan));
+    assert_eq!(
+        parse_mode_str("bypass"),
+        Some(PermissionMode::BypassPermissions)
+    );
+    assert_eq!(
+        parse_mode_str("BypassPermissions"),
+        Some(PermissionMode::BypassPermissions)
+    );
+}
