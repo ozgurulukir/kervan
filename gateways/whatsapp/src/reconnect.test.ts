@@ -61,3 +61,30 @@ describe("whatsapp reconnect (#674)", () => {
     assert.equal(exhausted, 0);
   });
 });
+
+describe("MediaHandler.cleanup containment", () => {
+  it("refuses to unlink files outside the handler's tmpDir", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { MediaHandler } = await import("./media.js");
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-test-"));
+    const victim = path.join(dir, "victim.txt");
+    fs.writeFileSync(victim, "keep me");
+    try {
+      const handler = new MediaHandler();
+      // Even before tmpDir is initialized, cleanup must be a no-op
+      handler.cleanup(victim);
+      assert.equal(fs.existsSync(victim), true);
+
+      // Even after tmpDir is initialized, paths outside tmpDir must not be unlinked
+      (handler as unknown as { ensureTmpDir(): string }).ensureTmpDir();
+      handler.cleanup(victim);
+      assert.equal(fs.existsSync(victim), true);
+      handler.cleanupAll();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

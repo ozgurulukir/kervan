@@ -224,12 +224,14 @@ export class MediaHandler {
     });
   }
 
-  /**
-   * 清理临时文件。
-   */
+  /** 清理临时文件（仅限本实例创建的 tmpDir 内）。 */
   cleanup(mediaPath: string): void {
+    if (!this.tmpDir) return;
+    const base = path.resolve(this.tmpDir) + path.sep;
+    const resolved = path.resolve(mediaPath);
+    if (!resolved.startsWith(base)) return;
     try {
-      fs.unlinkSync(mediaPath);
+      fs.unlinkSync(resolved);
     } catch {
       /* ignore */
     }
