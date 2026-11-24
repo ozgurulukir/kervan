@@ -792,8 +792,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1057,
-    "reason": "TeamSpawnAndRunResult IPC parity (#398)"
+    "max": 1072,
+    "reason": "TeamSpawnAndRunResult (#398) and MeshToolConsentRequest payload (#636)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,
