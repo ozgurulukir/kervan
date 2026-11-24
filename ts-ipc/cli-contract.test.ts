@@ -308,8 +308,10 @@ describe("one-shot timeouts (#553)", () => {
     );
     assert.match(code, /ONE_SHOT_TURN_TIMEOUT_MS,/);
     assert.doesNotMatch(code, /new IpcClient\(\{ requestTimeoutMs: 0 \}\)/);
-    // Only a one-shot turn gets the 30-minute ceiling; interactive mode keeps
-    // the client default so a silent daemon is noticed quickly.
+    // The client CONSTRUCTOR default stays unset in interactive mode; every
+    // interactive submit site passes the 30-minute turn ceiling explicitly
+    // (#671 cli.ts:1418, tui/ipc.ts:267, #676/per-audit voiceCommand.ts). A
+    // turn's timeout is not the liveness probe for a silent daemon.
     assert.match(
       code,
       /requestTimeoutMs:\s*isOneShot\s*\?\s*ONE_SHOT_TURN_TIMEOUT_MS\s*:\s*undefined/,

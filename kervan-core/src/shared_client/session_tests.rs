@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "session_lock_tests.rs"]
+mod lock_tests;
+
 use super::drain_submit_events;
 use crate::SharedSession;
 use kervan_core::api::client::ApiClientConfig;

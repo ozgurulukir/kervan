@@ -148,11 +148,12 @@ pub(super) async fn drain_submit_events(
         }
     }
 
-    // Always sync and persist partial or completed turns, even on client disconnect (#666).
-    {
-        let mut engine = task_session.engine_write().await;
-        engine.sync_messages().await;
-    }
+    // Always sync and persist partial or completed turns, even on client
+    // disconnect (#666). The producer's message buffer is awaited with no engine
+    // lock held (§3D): the detached query loop holds it for the whole turn, so
+    // waiting under the write guard stalled every abort and history reader
+    // (#676) for the length of an orphaned turn.
+    task_session.sync_turn_messages().await;
     if let Err(e) = session_registry.persist_session(&task_session_id).await {
         eprintln!(
             "[daemon] session {} persistence warning: {}",

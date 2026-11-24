@@ -24,6 +24,7 @@ import {
 import { startVoiceRecorder } from "./voiceRecorder.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
+import { ONE_SHOT_TURN_TIMEOUT_MS } from "./oneShot.js";
 
 /** State seams the /voice handler shares with the REPL loop. */
 export interface VoiceCommandDeps {
@@ -36,6 +37,21 @@ export interface VoiceCommandDeps {
   markSubmit(): void;
   /** Return the staged /doc attachments and clear the stage. */
   takePendingAttachments(): Array<Record<string, unknown>>;
+}
+
+/**
+ * Submit a voice transcript as an interactive turn.
+ *
+ * The turn ceiling is passed explicitly: `IpcClient.request` otherwise applies
+ * its 30 s default, so any voice turn that runs longer than 30 s rejects with a
+ * bogus timeout *while chunks keep streaming* — the same defect #671 fixed for
+ * the typed REPL and TUI submit sites.
+ */
+export async function submitVoiceTurn(
+  client: IpcClient,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  await client.request("submitMessage", payload, ONE_SHOT_TURN_TIMEOUT_MS);
 }
 
 export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
@@ -187,7 +203,7 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
             `${DIM}  📎 Including ${pending.length} pending attachment(s) from /doc${RESET}`,
           );
         }
-        await client.request("submitMessage", voicePayload);
+        await submitVoiceTurn(client, voicePayload);
       } catch (err) {
         stopSpinner();
         console.error(`${FG_RED}Request failed: ${err}${RESET}`);
