@@ -256,8 +256,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/model_router/router.rs": {
-    "max": 553,
-    "reason": "wire model_routing.json rules + record realized spend into budget (#639)"
+    "max": 566,
+    "reason": "bounded model_routing.json read (self-review of #639)"
   },
   "kervan-core/src/engine/model_router/types.rs": {
     "max": 319,

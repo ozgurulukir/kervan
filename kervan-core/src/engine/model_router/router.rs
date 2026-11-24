@@ -194,6 +194,19 @@ impl ModelRouter {
     /// built-in defaults (no rules) instead of failing the RPC.
     pub fn from_config_in(path: &std::path::Path) -> Self {
         let mut router = Self::new();
+        // Bound the read (self-review): a multi-gigabyte model_routing.json
+        // must not be slurped into memory on every `model.route` call.
+        const MAX_ROUTING_CONFIG_BYTES: u64 = 1_048_576;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return router;
+        };
+        if meta.len() > MAX_ROUTING_CONFIG_BYTES {
+            eprintln!(
+                "[model-router] WARN: {} exceeds {MAX_ROUTING_CONFIG_BYTES} bytes — built-in defaults in use",
+                path.display()
+            );
+            return router;
+        }
         let Ok(contents) = std::fs::read_to_string(path) else {
             return router;
         };
