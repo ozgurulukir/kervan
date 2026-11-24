@@ -1294,12 +1294,12 @@ function connectTab(cwd) {
   };
   w.onclose = async () => {
     if (!tab.wsOpened && token) {
-      const unauth = await fetch("/api/projects", {
+      // A refused handshake is unreadable to the page, so probe the
+      // token-gated route: a dead token gives up, anything else retries.
+      const probe = await fetch("/api/auth", {
         headers: { Authorization: "Bearer " + token },
-      }).then(
-        (r) => r.status === 401,
-        () => false,
-      );
+      }).catch(() => null);
+      const unauth = probe?.status === 401;
       if (unauth) {
         try {
           sessionStorage.removeItem("kervan_web_token");
