@@ -166,6 +166,8 @@ export function createThinkingPreviewFlusher(deps: {
       const thinkLen = Math.round(acc.length / 4);
       const preview =
         acc.length > PREVIEW_CHARS ? acc.slice(0, PREVIEW_CHARS) + "…" : acc;
+      if (deps.mode === "capped") sentThisTurn.add(chatId);
+      deps.clearAccumulator(chatId); // Claim budget before network I/O (#677).
       try {
         await deps.sendMessage(
           chatId,
@@ -173,8 +175,6 @@ export function createThinkingPreviewFlusher(deps: {
           { parse_mode: "HTML" },
         );
       } catch {}
-      if (deps.mode === "capped") sentThisTurn.add(chatId);
-      deps.clearAccumulator(chatId);
     },
   };
 }
@@ -425,9 +425,9 @@ async function main() {
     switch (event.type) {
       case "assistant_chunk": {
         const content = (event as { content: string }).content || "";
-        await thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
         const current = accumulators.get(chatId) ?? "";
         accumulators.set(chatId, current + content);
+        await thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
         break;
       }
 
