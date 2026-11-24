@@ -8,12 +8,12 @@
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#12": {
-    "max": 543,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 668,
+    "reason": "reconnect turn-state subscription (#651)"
   },
   "gateways/web/src/server.ts::main": {
-    "max": 822,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 953,
+    "reason": "reconnect turn-state reconciliation (#651)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 815,
@@ -47,16 +47,16 @@
     "max": 306,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
-  "ts-ipc/cli.ts::<arrow>#21": {
-    "max": 449,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+  "ts-ipc/cli.ts::<arrow>#5": {
+    "max": 447,
+    "reason": "grandfathered stream/event handler renumbered from <arrow>#21 after cli.ts extraction (#398)"
   },
   "ts-ipc/cli.ts::handleLine": {
-    "max": 459,
+    "max": 305,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 1651,
+    "max": 1338,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli/commands/project.ts::execute": {

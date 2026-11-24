@@ -16,8 +16,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4299,
-    "reason": "dead panels removed per allowlist contract test; esc() hardening ride-alongs (#589, #590)"
+    "max": 4359,
+    "reason": "reconnect turn-state reconciliation (#651)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2393,
@@ -28,8 +28,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1149,
-    "reason": "resolved-path entry-document token gate closes the trailing-slash bypass (#589)"
+    "max": 1290,
+    "reason": "reconnect turn-state registry and subscription (#651)"
   },
   "gateways/web/src/visualizer.ts": {
     "max": 375,
@@ -788,12 +788,12 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 402,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 406,
+    "reason": "teamSpawnAndRun IPC parity (#398)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1044,
-    "reason": "GitStatusResult.branch is nullable on the wire for detached HEAD (#606)"
+    "max": 1057,
+    "reason": "TeamSpawnAndRunResult IPC parity (#398)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,
