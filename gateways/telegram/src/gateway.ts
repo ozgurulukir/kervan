@@ -427,7 +427,7 @@ async function main() {
         const content = (event as { content: string }).content || "";
         const current = accumulators.get(chatId) ?? "";
         accumulators.set(chatId, current + content);
-        void thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
+        await thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
         break;
       }
 

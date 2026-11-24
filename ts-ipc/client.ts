@@ -244,9 +244,9 @@ export class IpcClient {
    * Rejects all pending requests and cleans up resources.
    */
   async disconnect(): Promise<void> {
+    this.notificationQueues.clear();
     return new Promise<void>((resolve) => {
       this.handleDisconnect(new Error("Client disconnected"));
-
       if (this.socket) {
         const socket = this.socket;
         this.socket = null;
