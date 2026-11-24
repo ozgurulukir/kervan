@@ -19,6 +19,14 @@ use tokio::sync::Notify;
 /// Rolling freshness ceiling for discovery beacons (60 seconds).
 pub const BEACON_MAX_SKEW_SECS: u64 = 60;
 
+/// Cap on the advertised capability list, in JOINED (comma-separated) TXT
+/// characters (adversarial review of #645): mdns-sd silently truncates each
+/// TXT property to 255 bytes, and a truncated `caps` value would fail the
+/// caps-bound signature verification on the receiver — making an
+/// over-decorated node undiscoverable over mDNS entirely. Tags are dropped
+/// from the end until the joined list fits, with a loud warning.
+pub const MAX_BEACON_CAPS_JOINED_CHARS: usize = 200;
+
 /// Default IPv4 multicast group and port for beacon fallback.
 pub const DEFAULT_MULTICAST_ADDR: &str = "239.255.42.99:53535";
 
@@ -43,11 +51,36 @@ impl DiscoveryBeaconPayload {
         capabilities: &[String],
     ) -> Result<Self, io::Error> {
         let ts = now_secs();
-        // Wire format v2 (issue #446): the alias is covered by the signature,
-        // so alias squatting (signing one id's beacon with a foreign alias)
-        // is cryptographically rejected. Peers are the same binary family;
-        // beacons with the alias-unbound v1 signature fail verification.
-        let canonical = canonical_beacon_msg(&identity.node_id, &identity.alias, port, ts);
+        // Wire format v3 (#645): the alias AND the advertised capability
+        // list are covered by the signature. Alias squatting (v2) and
+        // capability forging — rewriting the TXT `caps` of a legitimately
+        // signed beacon to steer or starve dispatch — are both
+        // cryptographically rejected. Peers are the same binary family;
+        // beacons whose signature was produced over an older canonical
+        // format fail verification.
+        // Bound the advertised caps so the joined TXT value cannot hit
+        // mdns-sd's silent 255-byte truncation (see MAX_BEACON_CAPS_JOINED_CHARS).
+        let mut caps: Vec<String> = Vec::with_capacity(capabilities.len());
+        for c in capabilities {
+            if !caps.contains(c) {
+                caps.push(c.clone());
+            }
+        }
+        let joined_len = |c: &[String]| {
+            c.iter()
+                .map(|s| s.len() + 1)
+                .sum::<usize>()
+                .saturating_sub(1)
+        };
+        while !caps.is_empty() && joined_len(&caps) > MAX_BEACON_CAPS_JOINED_CHARS {
+            let dropped = caps.pop().expect("!caps.is_empty()");
+            eprintln!(
+                "[mesh-beacon] dropping capability '{dropped}' from discovery advertisement: joined caps exceed {} chars",
+                MAX_BEACON_CAPS_JOINED_CHARS
+            );
+        }
+
+        let canonical = canonical_beacon_msg(&identity.node_id, &identity.alias, port, ts, &caps);
         let sig_bytes = identity.sign(canonical.as_bytes())?;
 
         Ok(Self {
@@ -56,7 +89,7 @@ impl DiscoveryBeaconPayload {
             node_urn: identity.node_urn.clone(),
             alias: identity.alias.clone(),
             port,
-            caps: capabilities.to_vec(),
+            caps,
             ts,
             sig: BASE64.encode(sig_bytes),
         })
@@ -116,7 +149,8 @@ impl DiscoveryBeaconPayload {
         sig_arr.copy_from_slice(&sig_bytes);
         let signature = Signature::from_bytes(&sig_arr);
 
-        let canonical = canonical_beacon_msg(&self.node_id, &self.alias, self.port, self.ts);
+        let canonical =
+            canonical_beacon_msg(&self.node_id, &self.alias, self.port, self.ts, &self.caps);
         vk.verify(canonical.as_bytes(), &signature).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -128,14 +162,28 @@ impl DiscoveryBeaconPayload {
     }
 }
 
-/// Canonical signed message of a discovery beacon (issue #446 wire format):
-/// the advertised alias is bound into the signature alongside the node id,
-/// port, and timestamp, so an attacker cannot re-announce a legitimately
-/// signed id under a squatted alias.
-pub fn canonical_beacon_msg(node_id: &str, alias: &str, port: u16, ts: u64) -> String {
+/// Canonical signed message of a discovery beacon (#645 wire format):
+/// the advertised alias and the capability list (sorted, deduplicated) are
+/// bound into the signature alongside the node id, port, and timestamp, so
+/// an attacker cannot re-announce a legitimately signed id under a squatted
+/// alias or with a forged capability list.
+pub fn canonical_beacon_msg(
+    node_id: &str,
+    alias: &str,
+    port: u16,
+    ts: u64,
+    caps: &[String],
+) -> String {
+    let mut caps_sorted: Vec<&str> = caps.iter().map(|s| s.as_str()).collect();
+    caps_sorted.sort_unstable();
+    caps_sorted.dedup();
     format!(
-        "kervan:mesh:beacon:v1:{}:{}:{}:{}",
-        node_id, alias, port, ts
+        "kervan:mesh:beacon:v3:{}:{}:{}:{}:{}",
+        node_id,
+        alias,
+        port,
+        ts,
+        caps_sorted.join(",")
     )
 }
 
@@ -283,5 +331,76 @@ mod tests {
 
         // The properly alias-bound beacon still verifies.
         assert!(beacon.verify(Some(60)).is_ok());
+    }
+
+    /// Regression (#645, adversarial review): an over-long capability list
+    /// is trimmed at creation so the joined TXT value can never hit
+    /// mdns-sd's silent 255-byte truncation — a truncated list would fail
+    /// the caps-bound signature on the receiver and make the node
+    /// undiscoverable over mDNS entirely.
+    #[test]
+    fn oversized_capability_lists_are_trimmed_to_fit_txt() {
+        let id = NodeIdentity::generate(Some("caps-flood".to_string()));
+        let caps: Vec<String> = (0..40)
+            .map(|i| format!("capability-tag-{i:02}-padding-padding"))
+            .collect();
+        let beacon = DiscoveryBeaconPayload::create(&id, 4242, &caps).expect("Create beacon");
+        let joined = beacon.caps.join(",");
+        assert!(
+            joined.len() <= MAX_BEACON_CAPS_JOINED_CHARS,
+            "joined caps must fit the TXT budget: {} chars",
+            joined.len()
+        );
+        assert!(beacon.caps.len() < caps.len(), "overflow tags dropped");
+        assert!(
+            beacon.verify(Some(60)).is_ok(),
+            "the trimmed list is what is signed and verified"
+        );
+    }
+
+    /// Regression (#645): the advertised capability list is covered by the
+    /// signature. A forged `caps` rewrite — steering dispatch toward or
+    /// away from a healthy node — fails verification, and equivalent cap
+    /// lists sign identically regardless of order or duplicates.
+    #[test]
+    fn test_beacon_caps_are_signature_bound() {
+        let id = NodeIdentity::generate(Some("cap-node".to_string()));
+        let beacon = DiscoveryBeaconPayload::create(&id, 4242, &["rustc".to_string()])
+            .expect("Create beacon");
+
+        // Mutating caps on a valid beacon fails verification.
+        let mut forged = beacon.clone();
+        forged.caps = vec!["rustc".to_string(), "cuda-12".to_string()];
+        assert!(
+            forged.verify(Some(60)).is_err(),
+            "rewriting the advertised caps must fail verification"
+        );
+        let mut stripped = beacon.clone();
+        stripped.caps = Vec::new();
+        assert!(stripped.verify(Some(60)).is_err());
+
+        // Order and duplicates are canonical: equivalent lists sign alike.
+        let reordered = DiscoveryBeaconPayload::create(
+            &id,
+            4242,
+            &[
+                "cuda-12".to_string(),
+                "rustc".to_string(),
+                "cuda-12".to_string(),
+            ],
+        )
+        .expect("Create reordered beacon");
+        let reordered_canonical = canonical_beacon_msg(
+            &id.node_id,
+            &id.alias,
+            4242,
+            reordered.ts,
+            &["rustc".to_string(), "cuda-12".to_string()],
+        );
+        assert_eq!(
+            canonical_beacon_msg(&id.node_id, &id.alias, 4242, reordered.ts, &reordered.caps),
+            reordered_canonical,
+            "cap order and duplicates must not change the signed message"
+        );
     }
 }

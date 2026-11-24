@@ -51,6 +51,24 @@ pub fn validate_in_tree_rel(rel: &Path) -> std::io::Result<()> {
 /// Atomically write bytes to disk via temporary file and atomic rename.
 /// Guarantees that readers never observe empty or partially written files.
 pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_atomic_with_mode(path, content, None)
+}
+
+/// [`write_atomic`] with mode 0600 applied from the FIRST creation (unix):
+/// `write_atomic` inherits the temp file's default mode, so a brand-new
+/// file is briefly `0644 & ~umask` between the rename and any post-hoc
+/// chmod — a crash in that window would leave a secret-bearing file
+/// world-readable (adversarial review of #645; used by the sovereign
+/// identity save).
+pub fn write_atomic_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_atomic_with_mode(path, content, Some(0o600))
+}
+
+fn write_atomic_with_mode(
+    path: &Path,
+    content: &[u8],
+    #[allow(unused_variables)] mode: Option<u32>,
+) -> std::io::Result<()> {
     validate_path_safety(path)?;
 
     if let Some(parent) = path.parent() {
@@ -59,7 +77,13 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
         }
     }
 
-    let mut file = atomic_write_file::AtomicWriteFile::options().open(path)?;
+    let mut opts = atomic_write_file::AtomicWriteFile::options();
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(m);
+    }
+    let mut file = opts.open(path)?;
     std::io::Write::write_all(&mut file, content)?;
     file.commit()?;
 
