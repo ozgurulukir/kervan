@@ -61,7 +61,7 @@ export interface CommandDefinition {
 }
 
 export interface GatewayAuthContext {
-  /** True only for 1-to-1 direct messages; false for group chats and web clients. */
+  /** True for 1-to-1 direct messages and authenticated single-operator web sessions; false for group chats. */
   isPrivateChat: boolean;
   transport?: string;
   senderId?: string;

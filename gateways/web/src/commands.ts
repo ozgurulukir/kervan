@@ -65,7 +65,7 @@ export async function handleSlashCommand(
         parsed.command,
         parsed.args,
         ctx.control,
-        { isPrivateChat: false, transport: "web" },
+        { isPrivateChat: true, transport: "web" },
       );
       reply = res ?? `Command \`${cmdName}\` completed with no output.`;
     } catch (err: any) {
