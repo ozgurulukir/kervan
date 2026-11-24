@@ -160,8 +160,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/store.rs": {
-    "max": 2343,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2355,
+    "reason": "poller keeps fallback stop sender alive for the daemon lifetime (#650)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 396,

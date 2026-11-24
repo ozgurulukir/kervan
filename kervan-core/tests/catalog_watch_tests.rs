@@ -213,6 +213,54 @@ async fn test_criterion_4_cross_process_data_version_poller() {
     let _ = stop_tx.send(true);
 }
 
+/// Regression (#650): the poller started the way `main.rs` starts it —
+/// no stop channel — used to spin a core at ~190k iterations/s on a
+/// dropped-sender stop receiver (the select arm was always ready) and
+/// never polled. With the fallback sender owned by the task, the poller
+/// stays alive AND actually bridges cross-process writes.
+#[tokio::test]
+async fn poller_without_stop_channel_polls_and_stays_alive() {
+    let tmp = tempdir().unwrap();
+    let db_file = tmp.path().join("events.db");
+
+    let daemon_log = CatalogEventLog::open(&db_file).unwrap();
+    let cli_log = CatalogEventLog::open(&db_file).unwrap();
+
+    // The `None` stop-channel path on CatalogStore keeps its fallback
+    // sender alive; mirror it by holding a sender over the running poller.
+    let (_keep_alive_tx, none_rx) = tokio::sync::watch::channel(false);
+    let poller = spawn_data_version_poller(daemon_log.clone(), Duration::from_millis(50), none_rx);
+    // A dropped-sender stop receiver must terminate promptly instead of
+    // spinning forever (#650).
+    let (dead_tx, dead_rx) = tokio::sync::watch::channel(false);
+    drop(dead_tx);
+    let spinner = spawn_data_version_poller(daemon_log.clone(), Duration::from_millis(50), dead_rx);
+    tokio::time::timeout(Duration::from_secs(2), spinner)
+        .await
+        .expect("dropped-sender poller must terminate, not spin")
+        .expect("poller task completed without panic");
+
+    let mut watcher = daemon_log
+        .watch(Some(0), WatchFilter::default())
+        .expect("attach");
+    cli_log
+        .append(
+            "deliverable/cli/external2.txt",
+            Precondition::Unconditional,
+            vec![make_dummy_event("urn:ext:2", "external commit 2")],
+        )
+        .unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(1), watcher.next_event())
+        .await
+        .expect("timeout waiting for cross-process event")
+        .unwrap()
+        .expect("must deliver event");
+    assert_eq!(ev.seq, 1);
+
+    assert!(!poller.is_finished(), "the None-config poller stays alive");
+    poller.abort();
+}
+
 /// Position requested beyond head returns actionable error.
 #[test]
 fn test_requested_position_beyond_head_returns_actionable_error() {
