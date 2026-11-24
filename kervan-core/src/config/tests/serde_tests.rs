@@ -15,8 +15,8 @@ fn test_default_values() {
     // per-agent cost cap or wall-clock timeout; the team-total budget
     // must cover a fully-staffed team at the per-agent cap.
     assert_eq!(config.teams.default_turn_limit, 50);
-    assert_eq!(config.teams.max_total_budget_usd, 10.0);
-    assert_eq!(config.teams.max_cost_per_agent, Some(1.0));
+    assert_eq!(config.teams.max_total_budget_usd, 50.0);
+    assert_eq!(config.teams.max_cost_per_agent, Some(5.0));
     assert_eq!(config.teams.agent_timeout_secs, 900);
     assert_eq!(config.teams.max_tokens_per_agent, None);
     assert!(config.teams.lean_subagent_context);

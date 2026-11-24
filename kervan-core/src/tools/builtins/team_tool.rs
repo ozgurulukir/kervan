@@ -2029,10 +2029,10 @@ mod tests {
         assert_eq!(policy.max_cost_per_agent, Some(2.0));
         assert_eq!(policy.agent_timeout_secs, 1800);
 
-        // Default config: no token cap, $1 cost, 900s timeout.
+        // Default config: no token cap, $5 cost, 900s timeout.
         let policy = build_team_policy(&TeamsConfig::default(), &json!({}));
         assert_eq!(policy.max_tokens_per_agent, None);
-        assert_eq!(policy.max_cost_per_agent, Some(1.0));
+        assert_eq!(policy.max_cost_per_agent, Some(5.0));
         assert_eq!(policy.agent_timeout_secs, 900);
     }
 
