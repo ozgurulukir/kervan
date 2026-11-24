@@ -1336,89 +1336,119 @@ impl TeamExecutor {
         let team_id = team.id.clone();
         let mut any_failed = false;
         for agent in &mut team.agents {
-            let (Some(branch), Some(wt_path)) =
-                (agent.worktree_branch.clone(), agent.worktree_path.clone())
-            else {
-                continue;
-            };
-            let wt_buf = PathBuf::from(&wt_path);
-            if agent.status != SubAgentStatus::Completed {
-                // A failed agent can leave work behind in two ways: uncommitted
-                // changes on disk, or a clean checkout whose commits were never
-                // merged (e.g. it committed via its own tools, then timed out).
-                // The safe cleanup refuses both; preserve the worktree and its
-                // branch metadata whenever it declines, naming the reason in
-                // the log (#570).
-                match crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                    cwd, &wt_buf, &branch,
+            any_failed |= self
+                .merge_one_agent_worktree(
+                    agent,
+                    &team_id,
+                    cwd,
+                    target_branch,
+                    merge_strategy,
+                    git_author,
+                    scheduler.as_deref_mut(),
                 )
-                .await
-                {
-                    Ok(()) => agent.worktree_branch = None,
-                    Err(e) => eprintln!(
-                        "[team] Preserving worktree '{}' for agent '{}': [{}] {}",
-                        wt_path, agent.id, e.code, e.message
-                    ),
-                }
-                continue;
-            }
-            match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
-                cwd,
-                target_branch,
-                &branch,
-                merge_strategy,
-                git_author,
+                .await;
+        }
+        any_failed
+    }
+
+    /// Merge (or refuse-preserving-cleanup) ONE agent's completed worktree.
+    /// Returns true when the merge failed. Split from
+    /// `merge_completed_worktrees` so sequence mode can harvest an agent
+    /// inside its `iter_mut()` loop — before the next agent's worktree is
+    /// branched from HEAD (chaining contract, adversarial review of #641).
+    #[allow(clippy::too_many_arguments)]
+    async fn merge_one_agent_worktree(
+        &self,
+        agent: &mut SubAgent,
+        team_id: &str,
+        cwd: &Path,
+        target_branch: &str,
+        merge_strategy: crate::config::GitMergeStrategy,
+        git_author: Option<&crate::config::GitAuthorConfig>,
+        mut scheduler: Option<&mut crate::engine::team::scheduler::DagScheduler>,
+    ) -> bool {
+        let (Some(branch), Some(wt_path)) =
+            (agent.worktree_branch.clone(), agent.worktree_path.clone())
+        else {
+            return false;
+        };
+        let wt_buf = PathBuf::from(&wt_path);
+        if agent.status != SubAgentStatus::Completed {
+            // A failed agent can leave work behind in two ways: uncommitted
+            // changes on disk, or a clean checkout whose commits were never
+            // merged (e.g. it committed via its own tools, then timed out).
+            // The safe cleanup refuses both; preserve the worktree and its
+            // branch metadata whenever it declines, naming the reason in
+            // the log (#570).
+            match crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
+                cwd, &wt_buf, &branch,
             )
             .await
             {
-                Ok(crate::engine::team::worktree::MergeOutcome::FastForward { .. })
-                | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
-                | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
-                | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
-                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
-                        cwd, &wt_buf, &branch,
-                    )
-                    .await;
-                    agent.worktree_branch = None;
+                Ok(()) => agent.worktree_branch = None,
+                Err(e) => eprintln!(
+                    "[team] Preserving worktree '{}' for agent '{}': [{}] {}",
+                    wt_path, agent.id, e.code, e.message
+                ),
+            }
+            return false;
+        }
+        match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
+            cwd,
+            target_branch,
+            &branch,
+            merge_strategy,
+            git_author,
+        )
+        .await
+        {
+            Ok(crate::engine::team::worktree::MergeOutcome::FastForward { .. })
+            | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
+            | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
+            | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
+                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
+                    cwd, &wt_buf, &branch,
+                )
+                .await;
+                agent.worktree_branch = None;
+                false
+            }
+            Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
+                conflicted_files,
+                details,
+            }) => {
+                let err_msg = format!(
+                    "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
+                    agent.id, target_branch, conflicted_files, wt_path, details
+                );
+                if let Some(ref mut sched) = scheduler {
+                    let _ = sched.fail_node(&agent.id, Some("Merge conflict"));
+                    let _ = sched.skip_dependents(&agent.id, "Merge conflict");
                 }
-                Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
-                    conflicted_files,
-                    details,
-                }) => {
-                    any_failed = true;
-                    let err_msg = format!(
-                        "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
-                        agent.id, target_branch, conflicted_files, wt_path, details
-                    );
-                    if let Some(ref mut sched) = scheduler {
-                        let _ = sched.fail_node(&agent.id, Some("Merge conflict"));
-                        let _ = sched.skip_dependents(&agent.id, "Merge conflict");
+                agent.fail(err_msg.clone());
+                self.emit_team_error(team_id, Some(&agent.id), err_msg);
+                true
+            }
+            Err(e) => {
+                // A git capability error (old git without merge-tree
+                // --write-tree) is not a content conflict: fail this node
+                // but leave its dependents schedulable (issue #453).
+                let is_capability_error = e.code == "GIT_MERGE_TREE_UNAVAILABLE";
+                let err_msg = format!(
+                    "Failed to merge agent '{}' branch '{}': {}",
+                    agent.id, branch, e
+                );
+                if let Some(ref mut sched) = scheduler {
+                    let _ = sched.fail_node(&agent.id, Some(&err_msg));
+                    if !is_capability_error {
+                        let _ = sched.skip_dependents(&agent.id, "Branch merge failed");
                     }
-                    agent.fail(err_msg.clone());
-                    self.emit_team_error(&team_id, Some(&agent.id), err_msg);
                 }
-                Err(e) => {
-                    any_failed = true;
-                    // A git capability error (old git without merge-tree
-                    // --write-tree) is not a content conflict: fail this node
-                    // but leave its dependents schedulable (issue #453).
-                    let is_capability_error = e.code == "GIT_MERGE_TREE_UNAVAILABLE";
-                    let err_msg = format!(
-                        "Failed to merge agent '{}' branch '{}': {}",
-                        agent.id, branch, e
-                    );
-                    if let Some(ref mut sched) = scheduler {
-                        let _ = sched.fail_node(&agent.id, Some(&err_msg));
-                        if !is_capability_error {
-                            let _ = sched.skip_dependents(&agent.id, "Branch merge failed");
-                        }
-                    }
-                    agent.fail(err_msg.clone());
-                    self.emit_team_error(&team_id, Some(&agent.id), err_msg);
-                }
+                agent.fail(err_msg.clone());
+                self.emit_team_error(team_id, Some(&agent.id), err_msg);
+                true
             }
         }
-        any_failed
     }
 
     async fn finalize_team_result(
@@ -1973,6 +2003,33 @@ impl TeamExecutor {
                 previous_result = None;
             }
 
+            // Per-agent harvest (adversarial review of #641): merge the
+            // agent's worktree branch into the target IMMEDIATELY, before
+            // the next agent's worktree is branched from HEAD. Sequence
+            // mode's contract is chaining — agent N+1 must see agent N's
+            // committed file work — which end-of-chain-only merging broke
+            // (every worktree branched from the same stale HEAD). Same
+            // harvest step the DAG path runs at its wave barrier; a no-op
+            // for agents whose worktree did not complete/merge.
+            if is_isolated {
+                if let Some(ref target) = target_branch {
+                    if self
+                        .merge_one_agent_worktree(
+                            agent,
+                            &team_id,
+                            &cwd,
+                            target,
+                            merge_strategy,
+                            git_author.as_ref(),
+                            None,
+                        )
+                        .await
+                    {
+                        any_failed = true;
+                    }
+                }
+            }
+
             self.emit_agent_completed(&team_id, &agent.id, success, tokens, duration);
             self.persist_agent_snapshot(&team_id, wave_idx, agent).await;
             self.emit_wave_completed(
@@ -1990,21 +2047,25 @@ impl TeamExecutor {
             .await;
         }
 
-        // Merge completed worktree branches into the target — the same
-        // harvest step the parallel and DAG paths run (#641).
-        if let Some(ref target) = target_branch {
-            if self
-                .merge_completed_worktrees(
-                    &mut team,
-                    &cwd,
-                    target,
-                    merge_strategy,
-                    git_author.as_ref(),
-                    None,
-                )
-                .await
-            {
-                any_failed = true;
+        // Remaining completed worktrees (agents skipped by abort/budget
+        // after their worktree was created, or a mid-chain pre-flight
+        // return) still merge here — same contract as the parallel path's
+        // final harvest (#641).
+        if is_isolated {
+            if let Some(ref target) = target_branch {
+                if self
+                    .merge_completed_worktrees(
+                        &mut team,
+                        &cwd,
+                        target,
+                        merge_strategy,
+                        git_author.as_ref(),
+                        None,
+                    )
+                    .await
+                {
+                    any_failed = true;
+                }
             }
         }
 
@@ -3165,12 +3226,18 @@ mod tests {
     /// `pending` forever.
     #[tokio::test]
     async fn preflight_failure_persists_terminal_status_to_registry() {
-        let executor = make_executor();
-        // /tmp is not a git repository, so resolve_worktree_target_branch
-        // fails the isolation pre-flight.
-        assert!(
-            !crate::engine::team::worktree::WorktreeManager::is_git_repo(Path::new("/tmp")).await
+        // Hermetic seam (adversarial review of #641): a tempdir that is not
+        // a git repository — never the shared /tmp, which is a git repo on
+        // some machines.
+        let gitless = tempfile::tempdir().unwrap();
+        let executor = TeamExecutor::new(
+            make_api_client(),
+            vec![],
+            gitless.path().to_path_buf(),
+            "claude-sonnet-4-20250514".to_string(),
+            crate::engine::kit::HeadlessEngineKit::for_test(),
         );
+        assert!(!crate::engine::team::worktree::WorktreeManager::is_git_repo(gitless.path()).await);
 
         let mut team = executor
             .create_team(

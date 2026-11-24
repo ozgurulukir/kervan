@@ -909,11 +909,12 @@ impl WorktreeManager {
     }
 
     /// Sanitize an identifier for safe filesystem path and git branch name
-    /// usage. The mapping is injective for all practical purposes (#641):
-    /// when sanitization changed the raw value, a short digest of the
-    /// original is appended, so `reviewer:1` and `reviewer_1` no longer map
-    /// to the same worktree path and branch (the second creation used to
-    /// archive the first agent's live checkout out from under it).
+    /// usage (#641): when sanitization changed the raw value — or the raw
+    /// value already ends in a digest-shaped suffix — a digest of the
+    /// original is appended, so distinct raw ids (`reviewer:1`,
+    /// `reviewer_1`, and a crafted `reviewer_1-<digest>`) cannot share a
+    /// worktree path or branch (the second creation used to archive the
+    /// first agent's live checkout out from under it).
     pub fn sanitize_identifier(raw: &str) -> String {
         let cleaned: String = raw
             .chars()
@@ -930,9 +931,20 @@ impl WorktreeManager {
         } else {
             cleaned
         };
-        if out != raw {
-            // Deterministic across processes (fixed keys), stable on disk
-            // for worktree paths and branch names that outlive a daemon run.
+        // Adversarial review of #641: a raw id that already ends in a
+        // digest-shaped suffix (`-<16 hex>`) must ALSO get its own digest —
+        // otherwise it maps suffix-free to exactly another id's sanitized
+        // value and the two share one worktree path/branch (the original
+        // #641 collision resurrected via a crafted id such as
+        // "reviewer_1-2435e260eac78943").
+        let ends_with_digest_shape = out.len() >= 17
+            && out[out.len() - 17..].starts_with('-')
+            && out[out.len() - 16..].chars().all(|c| c.is_ascii_hexdigit());
+        if out != raw || ends_with_digest_shape {
+            // Deterministic within a toolchain (fixed SipHash keys; std
+            // does not promise stability across Rust releases — a toolchain
+            // upgrade re-digests, and existing dirs/branches become residue
+            // handled by the #515 archive path, never deletion).
             use std::collections::hash_map::DefaultHasher;
             use std::hash::{Hash, Hasher};
             let mut hasher = DefaultHasher::new();

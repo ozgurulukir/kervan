@@ -320,8 +320,8 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4663,
-    "reason": "sequence worktree isolation, injective sanitize, persist-on-close (#641, #642)"
+    "max": 4730,
+    "reason": "per-agent sequence harvest (merge_one_agent_worktree) + hermetic preflight test (#641 review)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 728,
@@ -352,8 +352,8 @@
     "reason": "sequence worktree isolation, injective sanitize, persist-on-close (#641, #642)"
   },
   "kervan-core/src/engine/team/worktree.rs": {
-    "max": 1305,
-    "reason": "sequence worktree isolation, injective sanitize, persist-on-close (#641, #642)"
+    "max": 1317,
+    "reason": "digest-shape suffix closes the crafted-id collision (#641 review)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
     "max": 652,

@@ -471,6 +471,23 @@ async fn test_worktree_sanitizes_identifiers_and_prevents_traversal() {
         WorktreeManager::sanitize_identifier("reviewer:1"),
         WorktreeManager::sanitize_identifier("reviewer_1")
     );
+    // Adversarial review of #641: a raw id crafted to equal another id's
+    // sanitized output (digest-shaped suffix) must itself get a digest —
+    // otherwise the collision — and the shared worktree path — come back.
+    let digest = WorktreeManager::sanitize_identifier("reviewer_1");
+    let crafted = format!("{digest}-tail");
+    // A plain tail on the sanitized value is still pure-safe and distinct.
+    assert_ne!(WorktreeManager::sanitize_identifier(&crafted), digest);
+    // The exact collision shape: a raw id equal to another id's sanitized
+    // output (which ends in a digest shape) must be re-digested, not passed
+    // through suffix-free.
+    let target = WorktreeManager::sanitize_identifier("reviewer:1");
+    assert!(target.ends_with(|c: char| c.is_ascii_hexdigit()));
+    let sanitized_collision = WorktreeManager::sanitize_identifier(&target);
+    assert_ne!(
+        sanitized_collision, target,
+        "a digest-shaped raw id must be re-digested: {target}"
+    );
     // Unchanged ids carry no suffix and stay stable across calls.
     assert_eq!(
         WorktreeManager::sanitize_identifier("clean-id_2"),
