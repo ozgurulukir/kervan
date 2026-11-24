@@ -113,6 +113,30 @@ describe("createThinkingPreviewFlusher", () => {
     flusher.endTurn(1);
     assert.equal(flusher.isSent(1), false);
   });
+
+  test("concurrent flush() calls in capped mode send at most once (#677)", async () => {
+    const sent: { chatId: number; text: string }[] = [];
+    const accs = new Map<number, string>([[1, "long thinking block"]]);
+    const resolvers = new Map<number, () => void>([[1, () => {}]]);
+    const flusher = createThinkingPreviewFlusher({
+      mode: "capped",
+      sendMessage: async (chatId: number, text: string) => {
+        await new Promise((r) => setTimeout(r, 20));
+        sent.push({ chatId, text });
+      },
+      hasPendingResolver: (id) => resolvers.has(id),
+      clearAccumulator: (id) => {
+        accs.delete(id);
+      },
+    });
+
+    await Promise.all(
+      Array.from({ length: 5 }, () => flusher.flush(1, accs.get(1))),
+    );
+    assert.equal(sent.length, 1);
+    assert.equal(accs.has(1), false);
+    assert.equal(flusher.isSent(1), true);
+  });
 });
 
 describe("resolveThinkingPreviewMode", () => {

@@ -49,6 +49,7 @@ export class IpcClient {
     }
   >();
   private notificationHandlers = new Map<string, NotificationHandler[]>();
+  private notificationQueues = new Map<string, Promise<void>>();
   private disconnectHandlers: DisconnectHandler[] = [];
 
   constructor(options: IpcClientOptions = {}) {
@@ -357,25 +358,24 @@ export class IpcClient {
       return;
     }
 
-    // Otherwise it's a notification (has 'method', no 'id')
+    // Notifications (has 'method', no 'id'); serialize per method (#677/#678).
     if ("method" in parsed && typeof parsed.method === "string") {
-      const handlers = this.notificationHandlers.get(parsed.method);
-      if (handlers) {
-        for (const handler of handlers) {
-          try {
-            handler(parsed.params);
-          } catch (err) {
-            // One broken handler must not break the others — but the
-            // failure stays visible (an async rejection inside the handler
-            // still escapes to process level and is the gateway's own
-            // process-handler concern).
-            logger.error(
-              `notification handler for ${parsed.method} threw: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
+      const method = parsed.method;
+      const handlers = this.notificationHandlers.get(method);
+      if (handlers && handlers.length > 0) {
+        const snapshot = [...handlers];
+        const prev = this.notificationQueues.get(method) ?? Promise.resolve();
+        const next = prev.then(async () => {
+          for (const handler of snapshot) {
+            try {
+              await handler(parsed.params);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              logger.error(`notification handler for ${method} threw: ${msg}`);
+            }
           }
-        }
+        });
+        this.notificationQueues.set(method, next);
       }
     }
   }

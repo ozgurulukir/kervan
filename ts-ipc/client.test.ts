@@ -425,4 +425,70 @@ describe("IpcClient connection hardening (#463)", () => {
       );
     },
   );
+
+  unixSocketTest(
+    "serializes async notification handlers per method in arrival order (#677/#678)",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "stream/event",
+              params: { seq: 1 },
+            }) +
+              "\n" +
+              JSON.stringify({
+                jsonrpc: "2.0",
+                method: "stream/event",
+                params: { seq: 2 },
+              }) +
+              "\n" +
+              JSON.stringify({
+                jsonrpc: "2.0",
+                method: "stream/event",
+                params: { seq: 3 },
+              }) +
+              "\n" +
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: request.id,
+                result: { ok: true },
+              }) +
+              "\n",
+          );
+        },
+        async (socketPath) => {
+          const client = new IpcClient();
+          const log: string[] = [];
+          let done!: () => void;
+          const finished = new Promise<void>((r) => {
+            done = r;
+          });
+
+          client.onNotification("stream/event", async (params) => {
+            const { seq } = params as { seq: number };
+            log.push(`start:${seq}`);
+            await new Promise((r) => setTimeout(r, seq === 1 ? 20 : 5));
+            log.push(`end:${seq}`);
+            if (seq === 2) throw new Error("boom");
+            if (seq === 3) done();
+          });
+
+          await client.connect(socketPath);
+          await client.request("trigger");
+          await finished;
+          assert.deepEqual(log, [
+            "start:1",
+            "end:1",
+            "start:2",
+            "end:2",
+            "start:3",
+            "end:3",
+          ]);
+          await client.disconnect();
+        },
+      );
+    },
+  );
 });
