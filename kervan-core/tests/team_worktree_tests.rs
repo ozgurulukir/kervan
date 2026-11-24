@@ -445,16 +445,58 @@ async fn test_worktree_sanitizes_identifiers_and_prevents_traversal() {
     let repo_dir = init_test_git_repo().await;
     let repo = repo_dir.path();
 
-    // Verify sanitize_identifier logic directly
+    // Verify sanitize_identifier logic directly. Sanitization that changes
+    // the id appends a digest of the original (#641), so distinct raw ids
+    // (`reviewer:1` vs `reviewer_1`) can no longer collide on one worktree
+    // path/branch while the value stays filesystem- and branch-safe.
+    let slashed = WorktreeManager::sanitize_identifier("agent/with/slashes");
+    assert!(
+        slashed.starts_with("agent_with_slashes-"),
+        "digest suffix expected: {slashed}"
+    );
+    assert!(!slashed.contains('/') && !slashed.contains(".."));
+    let traversal = WorktreeManager::sanitize_identifier("../../traversal..");
+    assert!(traversal.starts_with("______traversal__-"));
+    assert!(
+        !traversal.contains(".."),
+        "no traversal residue: {traversal}"
+    );
+    // The empty id's "unnamed" substitution counts as a change, so it also
+    // carries the digest — a literal `unnamed` id stays suffix-free.
+    let empty = WorktreeManager::sanitize_identifier("");
+    assert!(empty.starts_with("unnamed-"));
+
+    // Injective mapping: distinct raw ids never share a sanitized value.
+    assert_ne!(
+        WorktreeManager::sanitize_identifier("reviewer:1"),
+        WorktreeManager::sanitize_identifier("reviewer_1")
+    );
+    // Adversarial review of #641: a raw id crafted to equal another id's
+    // sanitized output (digest-shaped suffix) must itself get a digest —
+    // otherwise the collision — and the shared worktree path — come back.
+    let digest = WorktreeManager::sanitize_identifier("reviewer_1");
+    let crafted = format!("{digest}-tail");
+    // A plain tail on the sanitized value is still pure-safe and distinct.
+    assert_ne!(WorktreeManager::sanitize_identifier(&crafted), digest);
+    // The exact collision shape: a raw id equal to another id's sanitized
+    // output (which ends in a digest shape) must be re-digested, not passed
+    // through suffix-free.
+    let target = WorktreeManager::sanitize_identifier("reviewer:1");
+    assert!(target.ends_with(|c: char| c.is_ascii_hexdigit()));
+    let sanitized_collision = WorktreeManager::sanitize_identifier(&target);
+    assert_ne!(
+        sanitized_collision, target,
+        "a digest-shaped raw id must be re-digested: {target}"
+    );
+    // Unchanged ids carry no suffix and stay stable across calls.
+    assert_eq!(
+        WorktreeManager::sanitize_identifier("clean-id_2"),
+        "clean-id_2"
+    );
     assert_eq!(
         WorktreeManager::sanitize_identifier("agent/with/slashes"),
-        "agent_with_slashes"
+        slashed
     );
-    assert_eq!(
-        WorktreeManager::sanitize_identifier("../../traversal.."),
-        "______traversal__"
-    );
-    assert_eq!(WorktreeManager::sanitize_identifier(""), "unnamed");
 
     // Create worktree with potentially hazardous identifiers
     let wt = WorktreeManager::create_worktree(repo, "team/dangerous", "worker..bad", None)

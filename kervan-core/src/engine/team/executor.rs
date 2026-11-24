@@ -662,7 +662,9 @@ impl TeamExecutor {
             ));
         }
 
-        team.create_parallel_agents(count, prompt_prefix);
+        if let Err(msg) = team.create_parallel_agents(count, prompt_prefix) {
+            return Err(TeamError::new("duplicate_agent", msg));
+        }
 
         // Update stored team
         self.teams
@@ -716,32 +718,34 @@ impl TeamExecutor {
         emit_global(team_rollup_event(team, success));
     }
 
-    /// Terminal team close: stamps completion (`fail`/`complete`) and emits
-    /// exactly one telemetry rollup. Every close path — normal completion,
-    /// timeout, preflight failure, operator abort — funnels through here so
-    /// no run ends unaccounted on the feed.
-    fn close_team(&self, team: &mut AgentTeam, error: Option<&str>) -> bool {
+    /// Terminal team close: stamps completion (`fail`/`complete`), persists
+    /// the terminal snapshot into the registry, and emits exactly one
+    /// telemetry rollup. Every close path — normal completion, timeout,
+    /// preflight failure, operator abort — funnels through here so no run
+    /// ends unaccounted on the feed, and so a pre-flight failure is visible
+    /// to status readers as terminal instead of `running` forever (#642).
+    async fn close_team(&self, team: &mut AgentTeam, error: Option<&str>) -> bool {
         // A terminal status already stamped by an earlier close (notably
         // Aborted on operator abort) is authoritative. A later close must not
         // overwrite it with Failed just because the run ended with an error.
-        if matches!(
+        let success = if matches!(
             team.status,
             TeamStatus::Completed | TeamStatus::Failed | TeamStatus::Aborted
         ) {
-            let success = team.status == TeamStatus::Completed;
-            self.emit_team_rollup(team, success);
-            return success;
-        }
-        let success = match error {
-            Some(err) => {
-                team.fail(err);
-                false
-            }
-            None => {
-                team.complete();
-                true
+            team.status == TeamStatus::Completed
+        } else {
+            match error {
+                Some(err) => {
+                    team.fail(err);
+                    false
+                }
+                None => {
+                    team.complete();
+                    true
+                }
             }
         };
+        self.persist_team_snapshot(team).await;
         self.emit_team_rollup(team, success);
         success
     }
@@ -786,8 +790,7 @@ impl TeamExecutor {
             }
         }
         team.calculate_totals();
-        self.close_team(&mut team, Some(error));
-        self.persist_team_snapshot(&team).await;
+        self.close_team(&mut team, Some(error)).await;
         team
     }
 
@@ -1333,89 +1336,119 @@ impl TeamExecutor {
         let team_id = team.id.clone();
         let mut any_failed = false;
         for agent in &mut team.agents {
-            let (Some(branch), Some(wt_path)) =
-                (agent.worktree_branch.clone(), agent.worktree_path.clone())
-            else {
-                continue;
-            };
-            let wt_buf = PathBuf::from(&wt_path);
-            if agent.status != SubAgentStatus::Completed {
-                // A failed agent can leave work behind in two ways: uncommitted
-                // changes on disk, or a clean checkout whose commits were never
-                // merged (e.g. it committed via its own tools, then timed out).
-                // The safe cleanup refuses both; preserve the worktree and its
-                // branch metadata whenever it declines, naming the reason in
-                // the log (#570).
-                match crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                    cwd, &wt_buf, &branch,
+            any_failed |= self
+                .merge_one_agent_worktree(
+                    agent,
+                    &team_id,
+                    cwd,
+                    target_branch,
+                    merge_strategy,
+                    git_author,
+                    scheduler.as_deref_mut(),
                 )
-                .await
-                {
-                    Ok(()) => agent.worktree_branch = None,
-                    Err(e) => eprintln!(
-                        "[team] Preserving worktree '{}' for agent '{}': [{}] {}",
-                        wt_path, agent.id, e.code, e.message
-                    ),
-                }
-                continue;
-            }
-            match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
-                cwd,
-                target_branch,
-                &branch,
-                merge_strategy,
-                git_author,
+                .await;
+        }
+        any_failed
+    }
+
+    /// Merge (or refuse-preserving-cleanup) ONE agent's completed worktree.
+    /// Returns true when the merge failed. Split from
+    /// `merge_completed_worktrees` so sequence mode can harvest an agent
+    /// inside its `iter_mut()` loop — before the next agent's worktree is
+    /// branched from HEAD (chaining contract, adversarial review of #641).
+    #[allow(clippy::too_many_arguments)]
+    async fn merge_one_agent_worktree(
+        &self,
+        agent: &mut SubAgent,
+        team_id: &str,
+        cwd: &Path,
+        target_branch: &str,
+        merge_strategy: crate::config::GitMergeStrategy,
+        git_author: Option<&crate::config::GitAuthorConfig>,
+        mut scheduler: Option<&mut crate::engine::team::scheduler::DagScheduler>,
+    ) -> bool {
+        let (Some(branch), Some(wt_path)) =
+            (agent.worktree_branch.clone(), agent.worktree_path.clone())
+        else {
+            return false;
+        };
+        let wt_buf = PathBuf::from(&wt_path);
+        if agent.status != SubAgentStatus::Completed {
+            // A failed agent can leave work behind in two ways: uncommitted
+            // changes on disk, or a clean checkout whose commits were never
+            // merged (e.g. it committed via its own tools, then timed out).
+            // The safe cleanup refuses both; preserve the worktree and its
+            // branch metadata whenever it declines, naming the reason in
+            // the log (#570).
+            match crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
+                cwd, &wt_buf, &branch,
             )
             .await
             {
-                Ok(crate::engine::team::worktree::MergeOutcome::FastForward { .. })
-                | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
-                | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
-                | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
-                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
-                        cwd, &wt_buf, &branch,
-                    )
-                    .await;
-                    agent.worktree_branch = None;
+                Ok(()) => agent.worktree_branch = None,
+                Err(e) => eprintln!(
+                    "[team] Preserving worktree '{}' for agent '{}': [{}] {}",
+                    wt_path, agent.id, e.code, e.message
+                ),
+            }
+            return false;
+        }
+        match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
+            cwd,
+            target_branch,
+            &branch,
+            merge_strategy,
+            git_author,
+        )
+        .await
+        {
+            Ok(crate::engine::team::worktree::MergeOutcome::FastForward { .. })
+            | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
+            | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
+            | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
+                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
+                    cwd, &wt_buf, &branch,
+                )
+                .await;
+                agent.worktree_branch = None;
+                false
+            }
+            Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
+                conflicted_files,
+                details,
+            }) => {
+                let err_msg = format!(
+                    "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
+                    agent.id, target_branch, conflicted_files, wt_path, details
+                );
+                if let Some(ref mut sched) = scheduler {
+                    let _ = sched.fail_node(&agent.id, Some("Merge conflict"));
+                    let _ = sched.skip_dependents(&agent.id, "Merge conflict");
                 }
-                Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
-                    conflicted_files,
-                    details,
-                }) => {
-                    any_failed = true;
-                    let err_msg = format!(
-                        "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
-                        agent.id, target_branch, conflicted_files, wt_path, details
-                    );
-                    if let Some(ref mut sched) = scheduler {
-                        let _ = sched.fail_node(&agent.id, Some("Merge conflict"));
-                        let _ = sched.skip_dependents(&agent.id, "Merge conflict");
+                agent.fail(err_msg.clone());
+                self.emit_team_error(team_id, Some(&agent.id), err_msg);
+                true
+            }
+            Err(e) => {
+                // A git capability error (old git without merge-tree
+                // --write-tree) is not a content conflict: fail this node
+                // but leave its dependents schedulable (issue #453).
+                let is_capability_error = e.code == "GIT_MERGE_TREE_UNAVAILABLE";
+                let err_msg = format!(
+                    "Failed to merge agent '{}' branch '{}': {}",
+                    agent.id, branch, e
+                );
+                if let Some(ref mut sched) = scheduler {
+                    let _ = sched.fail_node(&agent.id, Some(&err_msg));
+                    if !is_capability_error {
+                        let _ = sched.skip_dependents(&agent.id, "Branch merge failed");
                     }
-                    agent.fail(err_msg.clone());
-                    self.emit_team_error(&team_id, Some(&agent.id), err_msg);
                 }
-                Err(e) => {
-                    any_failed = true;
-                    // A git capability error (old git without merge-tree
-                    // --write-tree) is not a content conflict: fail this node
-                    // but leave its dependents schedulable (issue #453).
-                    let is_capability_error = e.code == "GIT_MERGE_TREE_UNAVAILABLE";
-                    let err_msg = format!(
-                        "Failed to merge agent '{}' branch '{}': {}",
-                        agent.id, branch, e
-                    );
-                    if let Some(ref mut sched) = scheduler {
-                        let _ = sched.fail_node(&agent.id, Some(&err_msg));
-                        if !is_capability_error {
-                            let _ = sched.skip_dependents(&agent.id, "Branch merge failed");
-                        }
-                    }
-                    agent.fail(err_msg.clone());
-                    self.emit_team_error(&team_id, Some(&agent.id), err_msg);
-                }
+                agent.fail(err_msg.clone());
+                self.emit_team_error(team_id, Some(&agent.id), err_msg);
+                true
             }
         }
-        any_failed
     }
 
     async fn finalize_team_result(
@@ -1453,11 +1486,7 @@ impl TeamExecutor {
         }
 
         team.calculate_totals();
-        self.close_team(&mut team, final_error.as_deref());
-        self.teams
-            .write()
-            .await
-            .insert(team.id.clone(), team.clone());
+        self.close_team(&mut team, final_error.as_deref()).await;
         let success = !aborted && final_error.is_none();
         TeamResult {
             team,
@@ -1485,7 +1514,7 @@ impl TeamExecutor {
         let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
             Ok(b) => b,
             Err(err_msg) => {
-                self.close_team(&mut team, Some(&err_msg));
+                self.close_team(&mut team, Some(&err_msg)).await;
                 return TeamResult {
                     team,
                     success: false,
@@ -1556,7 +1585,7 @@ impl TeamExecutor {
                         if let Some(a) = team.get_agent_mut(agent_id) {
                             a.fail(err_msg.clone());
                         }
-                        self.close_team(&mut team, Some(&err_msg));
+                        self.close_team(&mut team, Some(&err_msg)).await;
                         return TeamResult {
                             team,
                             success: false,
@@ -1612,7 +1641,7 @@ impl TeamExecutor {
                     Err(e) => {
                         let err_msg =
                             format!("Failed to create worktree for agent {agent_id}: {e}");
-                        self.close_team(&mut team, Some(&err_msg));
+                        self.close_team(&mut team, Some(&err_msg)).await;
                         return TeamResult {
                             team,
                             success: false,
@@ -1772,10 +1801,35 @@ impl TeamExecutor {
             .unwrap_or_else(|| self.default_cwd.clone());
         let team_policy = self.get_team_policy(&team);
 
+        // Worktree isolation pre-flight, same contract as the parallel and
+        // DAG paths (#641): a sequence team with `isolate_worktrees` used to
+        // silently run unisolated on the operator's checkout. Local agents
+        // now get a worktree each, their commits merge into the target
+        // branch at the end, and an unresolvable target fails loudly here.
+        let is_isolated = team.is_worktree_isolated();
+        let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
+            Ok(b) => b,
+            Err(err_msg) => {
+                self.close_team(&mut team, Some(&err_msg)).await;
+                return TeamResult {
+                    team,
+                    success: false,
+                    error: Some(err_msg),
+                    duration_ms: 0,
+                };
+            }
+        };
+        let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
+        let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
+        let merge_strategy = team
+            .worktree
+            .as_ref()
+            .map(|w| w.merge_strategy)
+            .unwrap_or_default();
+
         let mut previous_result: Option<(String, String)> = None;
         let mut any_failed = false;
         let node_pool = self.build_node_capability_pool().await;
-        let is_isolated = team.is_worktree_isolated();
         let project_slug =
             crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
@@ -1834,7 +1888,7 @@ impl TeamExecutor {
                 Err(e) => {
                     let err_msg = e.message.clone();
                     agent.fail(err_msg.clone());
-                    self.close_team(&mut team, Some(&err_msg));
+                    self.close_team(&mut team, Some(&err_msg)).await;
                     return TeamResult {
                         team,
                         success: false,
@@ -1844,6 +1898,41 @@ impl TeamExecutor {
                 }
             };
             annotate_locality(agent, remote_target.as_ref());
+
+            // Local agents run in their own worktree when isolation is on —
+            // same contract as the parallel/DAG paths (#641). Remote agents
+            // isolate on the peer (isolate_worktrees below) and keep the
+            // repo root as their local harvest cwd.
+            let agent_cwd = if is_isolated && remote_target.is_none() {
+                match crate::engine::team::worktree::WorktreeManager::create_worktree(
+                    &cwd,
+                    &team_id,
+                    &agent.id,
+                    base_ref.as_deref(),
+                )
+                .await
+                {
+                    Ok(wt) => {
+                        agent.worktree_path = Some(wt.path.to_string_lossy().to_string());
+                        agent.worktree_branch = Some(wt.branch_name.clone());
+                        wt.path
+                    }
+                    Err(e) => {
+                        let err_msg =
+                            format!("Failed to create worktree for agent {}: {e}", agent.id);
+                        agent.fail(err_msg.clone());
+                        self.close_team(&mut team, Some(&err_msg)).await;
+                        return TeamResult {
+                            team,
+                            success: false,
+                            error: Some(err_msg),
+                            duration_ms: 0,
+                        };
+                    }
+                }
+            } else {
+                cwd.clone()
+            };
 
             let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
             let result = if let Some(peer) = remote_target {
@@ -1876,7 +1965,7 @@ impl TeamExecutor {
                 Self::execute_single_agent(
                     Arc::clone(&self.api_client),
                     self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS),
-                    cwd.clone(),
+                    agent_cwd.clone(),
                     self.default_model.clone(),
                     prompt,
                     abort_rx.clone(),
@@ -1893,8 +1982,15 @@ impl TeamExecutor {
                 .await
             };
 
-            let (success, tokens, duration, text_opt) = self
-                .apply_agent_outcome(&cwd, &team_id, agent, result, None, false)
+            let (mut success, tokens, duration, text_opt) = self
+                .apply_agent_outcome(
+                    &cwd,
+                    &team_id,
+                    agent,
+                    result,
+                    git_author.as_ref(),
+                    is_isolated,
+                )
                 .await;
             if let Some(text) = text_opt {
                 previous_result = Some((agent.id.clone(), text.clone()));
@@ -1905,6 +2001,36 @@ impl TeamExecutor {
             } else {
                 any_failed = true;
                 previous_result = None;
+            }
+
+            // Per-agent harvest (adversarial review of #641): merge the
+            // agent's worktree branch into the target IMMEDIATELY, before
+            // the next agent's worktree is branched from HEAD. Sequence
+            // mode's contract is chaining — agent N+1 must see agent N's
+            // committed file work — which end-of-chain-only merging broke
+            // (every worktree branched from the same stale HEAD). Same
+            // harvest step the DAG path runs at its wave barrier; a no-op
+            // for agents whose worktree did not complete/merge.
+            let auto_merge = team.worktree.as_ref().map(|w| w.auto_merge).unwrap_or(true);
+            if is_isolated && auto_merge {
+                if let Some(ref target) = target_branch {
+                    if self
+                        .merge_one_agent_worktree(
+                            agent,
+                            &team_id,
+                            &cwd,
+                            target,
+                            merge_strategy,
+                            git_author.as_ref(),
+                            None,
+                        )
+                        .await
+                    {
+                        any_failed = true;
+                        success = false;
+                        previous_result = None;
+                    }
+                }
             }
 
             self.emit_agent_completed(&team_id, &agent.id, success, tokens, duration);
@@ -1922,6 +2048,28 @@ impl TeamExecutor {
                 &abort_rx,
             )
             .await;
+        }
+
+        // Remaining completed worktrees (agents skipped by abort/budget
+        // after their worktree was created, or a mid-chain pre-flight
+        // return) still merge here — same contract as the parallel path's
+        // final harvest (#641).
+        if is_isolated {
+            if let Some(ref target) = target_branch {
+                if self
+                    .merge_completed_worktrees(
+                        &mut team,
+                        &cwd,
+                        target,
+                        merge_strategy,
+                        git_author.as_ref(),
+                        None,
+                    )
+                    .await
+                {
+                    any_failed = true;
+                }
+            }
         }
 
         let error_msg = any_failed
@@ -1961,7 +2109,7 @@ impl TeamExecutor {
         let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
             Ok(b) => b,
             Err(err_msg) => {
-                self.close_team(&mut team, Some(&err_msg));
+                self.close_team(&mut team, Some(&err_msg)).await;
                 return TeamResult {
                     team,
                     success: false,
@@ -1982,7 +2130,7 @@ impl TeamExecutor {
             Ok(s) => s,
             Err(e) => {
                 let err_msg = format!("Failed to create DAG scheduler: {}", e.message);
-                self.close_team(&mut team, Some(&err_msg));
+                self.close_team(&mut team, Some(&err_msg)).await;
                 return TeamResult {
                     team,
                     success: false,
@@ -1993,7 +2141,7 @@ impl TeamExecutor {
         };
         if let Err(e) = scheduler.build() {
             let err_msg = format!("Invalid DAG structure: {}", e.message);
-            self.close_team(&mut team, Some(&err_msg));
+            self.close_team(&mut team, Some(&err_msg)).await;
             return TeamResult {
                 team,
                 success: false,
@@ -2957,8 +3105,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn close_team_marks_and_reports() {
+    #[tokio::test]
+    async fn close_team_marks_and_reports() {
         // make_executor() keeps telemetry_emit = true; emit_global is a
         // no-op in lib tests (feed global uninstalled), so this pins the
         // marking semantics without I/O.
@@ -2966,12 +3114,16 @@ mod tests {
         let mut team = AgentTeam::new("team-1", "close me");
         team.started_at = Some("2026-10-15T00:00:00Z".to_string());
         // Fail path: status Failed + completed_at stamped.
-        assert!(!executor.close_team(&mut team, Some("boom")));
+        // close_team also persists the terminal snapshot into the registry
+        // (#642), so status readers see Failed instead of running forever.
+        assert!(!executor.close_team(&mut team, Some("boom")).await);
+        let stored = executor.get_team_status(&team.id).await.unwrap();
+        assert!(matches!(stored.status, TeamStatus::Failed));
         assert_eq!(team.status, TeamStatus::Failed);
         assert!(team.completed_at.is_some());
         // Complete path: status Completed.
         let mut team = AgentTeam::new("team-2", "close me too");
-        assert!(executor.close_team(&mut team, None));
+        assert!(executor.close_team(&mut team, None).await);
         assert_eq!(team.status, TeamStatus::Completed);
         assert!(team.completed_at.is_some());
     }
@@ -3069,6 +3221,52 @@ mod tests {
 
         assert!(team.is_worktree_isolated());
         assert!(team.worktree.as_ref().unwrap().enabled);
+    }
+
+    /// Regression (#642): a pre-flight failure (here: worktree isolation on
+    /// a non-git cwd) must leave the registry snapshot terminal — Failed
+    /// with terminal agents — instead of `running` with every agent
+    /// `pending` forever.
+    #[tokio::test]
+    async fn preflight_failure_persists_terminal_status_to_registry() {
+        // Hermetic seam (adversarial review of #641): a tempdir that is not
+        // a git repository — never the shared /tmp, which is a git repo on
+        // some machines.
+        let gitless = tempfile::tempdir().unwrap();
+        let executor = TeamExecutor::new(
+            make_api_client(),
+            vec![],
+            gitless.path().to_path_buf(),
+            "claude-sonnet-4-20250514".to_string(),
+            crate::engine::kit::HeadlessEngineKit::for_test(),
+        );
+        assert!(!crate::engine::team::worktree::WorktreeManager::is_git_repo(gitless.path()).await);
+
+        let mut team = executor
+            .create_team(
+                "Preflight failure".to_string(),
+                TeamConfig::default().with_worktree_isolation(true),
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "Task 1"))
+            .await
+            .unwrap();
+        let team_id = team.id.clone();
+
+        let result = executor.execute(team).await;
+        assert!(!result.success);
+
+        let stored = executor.get_team_status(&team_id).await.unwrap();
+        assert!(
+            matches!(stored.status, TeamStatus::Failed),
+            "registry must show the terminal status, got {:?}",
+            stored.status
+        );
+        // Agents never ran, so staying `pending` is correct; the defect was
+        // the team itself stuck at `running` forever (#642).
+        assert_ne!(stored.status, TeamStatus::Running);
     }
 
     #[tokio::test]
