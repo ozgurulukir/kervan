@@ -41,8 +41,7 @@ import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
 import { grantWorkspaceTrust, trustGrantRemediation } from "./trustGrant.js";
-import { isRpcMethodAllowed } from "./rpcAllowlist.js";
-import { sanitizeRpcParams } from "./rpcParams.js";
+import { handleRpcAction } from "./wsDispatch.js";
 import {
   PendingPermissionTracker,
   derivePermissionRule,
@@ -390,6 +389,8 @@ async function main() {
   // MiB) by 5x. Oversized frames now emit a controlled 'error' event instead
   // of an unbounded allocation.
   const MAX_WS_PAYLOAD_BYTES = 20 * 1024 * 1024;
+  const MAX_WS_CLIENTS = 32;
+  server.maxConnections = 128;
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
@@ -467,6 +468,14 @@ async function main() {
       );
       socket.write(
         "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nUnauthorized: Missing or invalid authentication token.\n",
+      );
+      socket.destroy();
+      return;
+    }
+
+    if (wss.clients.size >= MAX_WS_CLIENTS) {
+      socket.write(
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nToo Many Requests: WebSocket connection limit reached.\n",
       );
       socket.destroy();
       return;
@@ -988,56 +997,13 @@ async function main() {
             break;
           }
           case "rpc": {
-            // RPC passthrough: { action: 'rpc', method: '...', params: {...} }
-            // Strictly allowlisted — never a mutation pass-through to the
-            // daemon's full RPC surface (see rpcAllowlist.ts; the mailbox
-            // action below has the same fail-closed shape).
-            const rpcMethod: unknown = msg.method;
-            if (
-              typeof rpcMethod !== "string" ||
-              !isRpcMethodAllowed(rpcMethod)
-            ) {
-              // The frontend reads failures from msg.data.error; echo the
-              // method in the same shape. Log value is client-controlled —
-              // strip control chars and truncate to prevent log forgery.
-              const rejected = String(rpcMethod)
-                .replace(/[^\x20-\x7e]/g, "")
-                .slice(0, 80);
-              logger.warn(`[web-auth] rejected rpc method: ${rejected}`);
-              ws.send(
-                JSON.stringify({
-                  type: "rpcResult",
-                  method: rejected,
-                  data: { error: "Unsupported rpc method" },
-                }),
-              );
-              break;
-            }
-            // #468 finding 5: rebuild params key-by-key against the
-            // per-method schema (rpcParams.ts) before forwarding — unknown
-            // keys are dropped, malformed params are rejected HERE, at the
-            // gateway, not at the daemon.
-            const sanitized = sanitizeRpcParams(rpcMethod, msg.params);
-            if (!sanitized.ok) {
-              logger.warn(`[web-auth] rejected rpc params: ${sanitized.error}`);
-              ws.send(
-                JSON.stringify({
-                  type: "rpcResult",
-                  method: rpcMethod,
-                  data: { error: sanitized.error },
-                }),
-              );
-              break;
-            }
-            // Passthrough target is daemon-defined; duration unknown → no timeout.
-            const result = await ipc.request(rpcMethod, sanitized.params, 0);
-            ws.send(
-              JSON.stringify({
-                type: "rpcResult",
-                method: rpcMethod,
-                data: result,
-              }),
-            );
+            await handleRpcAction({
+              method: msg.method,
+              params: msg.params,
+              ipc,
+              ws,
+              warn: (m) => logger.warn(m),
+            });
             break;
           }
           case "mailbox": {

@@ -300,10 +300,7 @@ function showImageModal(src) {
   m.onclick = () => m.remove();
   document.body.appendChild(m);
 }
-
-// ═══════════════════════════════════════════════════════════════
 // Tab state management
-// ═══════════════════════════════════════════════════════════════
 const tabs = new Map(); // cwd -> {ws, msgEl, state, label}
 let activeTab = null; // cwd of active tab
 
@@ -463,10 +460,7 @@ function getActiveState() {
 function getActiveWs() {
   return tabs.get(activeTab)?.ws || null;
 }
-
-// ═══════════════════════════════════════════════════════════════
 // Message rendering (uses active tab's container)
-// ═══════════════════════════════════════════════════════════════
 function addUserMessage(text, imageDataUrls, docNames) {
   const el = document.createElement("div");
   el.className = "msg user";
@@ -1078,10 +1072,7 @@ function addSystemMessage(html) {
   getActiveMsgEl().appendChild(el);
   endStick(stick);
 }
-
-// ═══════════════════════════════════════════════════════════════
 // Projects & WebSocket per tab
-// ═══════════════════════════════════════════════════════════════
 function loadProjects() {
   const w = getActiveWs();
   if (w?.readyState === 1)
@@ -1253,7 +1244,9 @@ function connectTab(cwd) {
     (qs ? "?" + qs : "");
   const w = new WebSocket(wsUrl);
   tab.ws = w;
+  tab.wsOpened = false;
   w.onopen = () => {
+    tab.wsOpened = true;
     tab.reconnectAttempts = 0;
     if (activeTab === cwd || isDefault || isHome)
       setStatus("Connected", "connected");
@@ -1292,9 +1285,6 @@ function connectTab(cwd) {
       }
       renderTabBar();
     }
-    // A rejected RPC (allowlist / param / daemon error) carries data.error.
-    // Surface it visibly and skip every method-specific success handler so a
-    // failed mutator cannot masquerade as a no-op via a silent list reload.
     const rpcErr = window.KervanRpcErrorGuard?.rpcResultError(msg);
     if (rpcErr) {
       showRpcError(rpcErr);
@@ -1302,27 +1292,37 @@ function connectTab(cwd) {
     }
     handleTabMessage(tab, msg);
   };
-  w.onclose = () => {
+  w.onclose = async () => {
+    if (!tab.wsOpened && token) {
+      const unauth = await fetch("/api/projects", {
+        headers: { Authorization: "Bearer " + token },
+      }).then(
+        (r) => r.status === 401,
+        () => false,
+      );
+      if (unauth) {
+        try {
+          sessionStorage.removeItem("kervan_web_token");
+        } catch {}
+        if (activeTab === tab.cwd)
+          setStatus("Auth failed — check token", "error");
+        return;
+      }
+    }
     tab.reconnectAttempts++;
     const delay = Math.min(15000, 1000 * Math.pow(1.5, tab.reconnectAttempts));
-    if (activeTab === tab.cwd) {
+    if (activeTab === tab.cwd)
       setStatus(
         "Reconnecting in " + (delay / 1000).toFixed(0) + "s…",
         "warning",
       );
-    }
-    tab.reconnectTimer = setTimeout(() => {
-      connectTab(tab.cwd);
-    }, delay);
+    tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), delay);
   };
   w.onerror = () => {
     if (activeTab === tab.cwd) setStatus("Error", "error");
   };
 }
-
-// ═══════════════════════════════════════════════════════════════
 // Search
-// ═══════════════════════════════════════════════════════════════
 let searchDebounce = null;
 searchInput.addEventListener("input", () => {
   clearTimeout(searchDebounce);
@@ -2194,9 +2194,9 @@ function handleTabSearchHistory(msg) {
     const role = r.role === "user" ? "You" : "BC";
     bh +=
       '<div class="search-hit"><div class="hit-role">' +
-      ts +
+      esc(ts) +
       " " +
-      role +
+      esc(role) +
       '</div><div class="hit-text">' +
       esc(r.snippet || r.text || "").replace(
         new RegExp(escapeRegExp(esc(msg.data.query || "")), "gi"),

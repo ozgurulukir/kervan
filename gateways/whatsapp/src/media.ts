@@ -1,9 +1,4 @@
-/**
- * Media handling for WhatsApp Gateway.
- * Downloads media from WhatsApp via Baileys, uploads documents to daemon,
- * sends files back to WhatsApp conversations, and detects file paths
- * in tool output.
- */
+/** Media handling for WhatsApp Gateway. */
 import * as fs from "fs";
 import * as path from "path";
 import { createLogger } from "kervan-ipc/logger";
@@ -20,14 +15,24 @@ export interface MediaFile {
   size: number;
 }
 
-const MEDIA_TMP_DIR = path.join(os.tmpdir(), "kervan-whatsapp");
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
 
 export class MediaHandler {
   private maxMediaSizeBytes: number;
+  private tmpDir: string | null = null;
 
   constructor(mediaMaxSizeMb: number = DEFAULT_WHATSAPP_CONFIG.mediaMaxSizeMb) {
     this.maxMediaSizeBytes = mediaMaxSizeMb * 1024 * 1024;
+  }
+
+  private ensureTmpDir(): string {
+    if (!this.tmpDir || !fs.existsSync(this.tmpDir)) {
+      this.tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-"));
+      try {
+        fs.chmodSync(this.tmpDir, 0o700);
+      } catch {}
+    }
+    return this.tmpDir;
   }
 
   /** Keep the enforced cap in sync with `whatsapp.mediaMaxSizeMb` reloads. */
@@ -37,10 +42,7 @@ export class MediaHandler {
 
   /** 下载 WhatsApp 媒体文件到临时目录（使用 Baileys 的 downloadMediaMessage）。 */
   async downloadMedia(sock: any, msg: any): Promise<MediaFile | null> {
-    // 1. 确保 tmp dir 存在
-    if (!fs.existsSync(MEDIA_TMP_DIR)) {
-      fs.mkdirSync(MEDIA_TMP_DIR, { recursive: true });
-    }
+    const tmpDir = this.ensureTmpDir();
 
     // 2. 使用 Baileys 的 downloadMediaMessage（从 @whiskeysockets/baileys 动态 import）
     let buffer: Buffer;
@@ -52,20 +54,13 @@ export class MediaHandler {
       return null;
     }
 
-    // 3. 如果 buffer 为空或 undefined，返回 null
-    if (!buffer || buffer.length === 0) {
-      return null;
-    }
-
-    // 4. Check the size against the configured `whatsapp.mediaMaxSizeMb` cap.
+    if (!buffer || buffer.length === 0) return null;
     if (buffer.length > this.maxMediaSizeBytes) {
       logger.error(
         `Media file too large: ${buffer.length} bytes (max ${this.maxMediaSizeBytes} bytes)`,
       );
       return null;
     }
-
-    // 5. 确定文件名和 MIME 类型（从 msg.message 中提取）
     const message = msg.message ?? {};
     let mimeType = "application/octet-stream";
     let fileName = "file";
@@ -92,10 +87,10 @@ export class MediaHandler {
     const ext = fileName.includes(".")
       ? path.extname(fileName)
       : mimeToExtension(mimeType);
-    const tmpPath = path.join(MEDIA_TMP_DIR, `${uuid}${ext}`);
+    const tmpPath = path.join(tmpDir, `${uuid}${ext}`);
 
     try {
-      fs.writeFileSync(tmpPath, buffer);
+      fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
     } catch (err) {
       logger.error(`Failed to write media temp file: ${err}`);
       return null;
@@ -244,8 +239,10 @@ export class MediaHandler {
    * 清理所有临时文件（shutdown 时调用）。
    */
   cleanupAll(): void {
+    if (!this.tmpDir) return;
     try {
-      fs.rmSync(MEDIA_TMP_DIR, { recursive: true, force: true });
+      fs.rmSync(this.tmpDir, { recursive: true, force: true });
+      this.tmpDir = null;
     } catch {
       /* ignore */
     }
