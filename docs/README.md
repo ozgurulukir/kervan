@@ -15,6 +15,7 @@ This directory contains the user manuals, architectural references, and operatio
 - [Important Files Tour](IMPORTANT_FILES.md) — Annotated map of the codebase
 - [File-Length Policy](FILE-LENGTH.md) — The 300-line ratchet, the `--override` escape hatch, and the global line budget
 - [Function-Length Policy](FUNCTION-LENGTH.md) — The enforced 300-line per-function ratchet, the grandfathered allowlist, and the remaining long-function debt
+- [Wire-or-Remove Policy](WIRE-OR-REMOVE.md) — The five ordered outcomes for dead-but-useful code, what "wired" means, and the reservation rule
 - [Operations Runbook](OPERATIONS_RUNBOOK.md) — Deployment, health monitoring, and troubleshooting
 - [Security Findings Disposition](SECURITY_FINDINGS_DISPOSITION.md) — Triage record of the 2026-10-10 Mimosa deep scan: fixed, false-positive, and accepted-risk findings
 - [Release Process](RELEASE.md) — Versioning, tag automation, and release checklist
