@@ -580,6 +580,7 @@ export interface TeamSpawnAndRunResult {
   team_id: string;
   status: string;
   success: boolean;
+  error?: string | null;
   total_tokens?: number;
   total_cost_usd?: number;
   duration_ms?: number;

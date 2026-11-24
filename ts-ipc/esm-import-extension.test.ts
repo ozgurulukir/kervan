@@ -133,6 +133,7 @@ const ALL_SOURCE_FILES = [
   "toolHealth.ts",
   "search.ts",
   "sanitize.ts",
+  ...EXTRACTED_MODULES,
 ];
 
 /**
@@ -160,15 +161,17 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   // properties, but the snapshot map is explicit so a NEW bare import in
   // an extracted module fails loudly instead of being defaulted to [].
   "cli/spinner.ts": [],
-  "cli/doctor.ts": ["node:fs", "node:os", "node:path"],
-  "cli/globalRunners.ts": ["node:child_process", "node:fs", "node:os"],
-  "cli/completions.ts": [],
+  "cli/doctor.ts": ["fs"],
+  "cli/globalRunners.ts": ["child_process", "fs"],
+  "cli/completions.ts": ["path", "fs"],
   "cli/helpText.ts": [],
-  "cli/oneShot.ts": ["node:fs", "node:path"],
+  "cli/oneShot.ts": [],
   "cli/imageExtract.ts": [],
-  "cli/daemonStartup.ts": [],
-  "cli/voiceCommand.ts": [],
-  "cli/pasteInput.ts": [],
+  "cli/daemonStartup.ts": ["child_process"],
+  "cli/voiceCommand.ts": ["readline", "path", "fs", "os", "child_process"],
+  "cli/pasteInput.ts": ["readline"],
+  "cli/voiceRecorder.ts": ["node:child_process"],
+  "cli/types.ts": ["readline"],
 };
 
 /**
