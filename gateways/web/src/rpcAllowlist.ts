@@ -13,10 +13,17 @@
  * gitCommit, memoryAdd, memoryDelete, projectsNew) and the spec
  * management family are deliberately absent: a rendering slip in the
  * browser origin must not become persistent prompt injection, arbitrary-
- * path project creation, or spec mutation. Every removed operation stays
- * operator-reachable through the server-side slash-command bridge
- * (/commit, /memory, /cron, /task, /projects, /spec), which is typed by
- * an operator and not reachable from page scripts.
+ * path project creation, or spec mutation.
+ *
+ * What that boundary is worth, stated accurately: the web surface is a
+ * single-operator, token-authenticated surface, so the token is the trust
+ * boundary. Those durable mutators stay operator-reachable through the
+ * server-side slash-command bridge (/commit, /memory, /cron, /task,
+ * /projects, /spec), and a page script reaches that bridge through the
+ * `submit` action — so an XSS, or any other compromise of the page origin,
+ * can invoke them by submitting a slash command. This allowlist therefore
+ * bounds the `rpc` action only: it is defence-in-depth against a rendering
+ * regression in the frontend, not a boundary against a compromised origin.
  */
 export const RPC_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   // Session / tab plumbing

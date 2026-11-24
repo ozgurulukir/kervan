@@ -293,6 +293,38 @@ export function createHttpHandler(
       res.end("Bad Request");
       return;
     }
+    // A browser cannot read the status of a refused WebSocket handshake, so
+    // app.js probes this route after a pre-open close to tell a rotated or
+    // revoked token (drop it, stop retrying) from a restarting daemon
+    // (retry). It must remain a real, token-gated path: a nonexistent route
+    // 404s and the probe's 401 branch becomes unreachable (#675 item 2).
+    // The pathname is decoded before this check, so an encoded variant
+    // ("/api%2Fauth") is gated here rather than falling through to static
+    // serving — keep any future path-normalisation step on this side of it.
+    if (pathname === "/api/auth") {
+      const query = new URL(req.url || "/", "http://localhost").searchParams;
+      const hdr = req.headers.authorization;
+      const fromHdr = hdr?.startsWith("Bearer ") ? hdr.slice(7).trim() : null;
+      // `||`, not `??`: an empty `?token=` must fall back to the header
+      // instead of shadowing a valid one — a false 401 deletes the stored
+      // token in the page.
+      const q = query.get("token");
+      // Auth disabled: there is nothing to fail, so answer like a valid token.
+      if (
+        opts.expectedToken &&
+        !isValidToken(q || fromHdr, opts.expectedToken)
+      ) {
+        logger.warn(
+          `[web-auth] 401 Unauthorized auth probe from ${req.socket.remoteAddress}`,
+        );
+        res.writeHead(401, securityResponseHeaders());
+        res.end("Unauthorized: Missing or invalid authentication token.\n");
+        return;
+      }
+      res.writeHead(204, securityResponseHeaders());
+      res.end();
+      return;
+    }
     // The entry document is token-gated (same check as the WS upgrade);
     // subresources are not — they carry no secret, and a browser fetches
     // them without the entry URL's query parameter. The gate compares

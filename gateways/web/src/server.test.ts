@@ -518,3 +518,186 @@ describe("web gateway crash containment (#421)", () => {
     assert.match(code, /'<option value="' \+ esc\(o\.v\) \+ '">'/);
   });
 });
+
+describe("auth probe route (#675 item 2)", () => {
+  // A browser cannot read the 401 of a refused WebSocket handshake, so
+  // app.js probes a token-gated HTTP route after a pre-open close. The probe
+  // is only load-bearing if that route exists AND checks the token; both are
+  // pinned here.
+  const EXPECTED = "probe-auth-0123456789";
+  const GATE = { expectedToken: EXPECTED, boundHost: "127.0.0.1" };
+
+  const makeRes = () => {
+    const state = {
+      status: 0,
+      headers: {} as Record<string, unknown>,
+      body: "",
+    };
+    const res = {
+      writeHead(status: number, headers: Record<string, unknown>) {
+        state.status = status;
+        state.headers = headers;
+      },
+      end(chunk?: string) {
+        state.body = chunk ?? "";
+      },
+    } as unknown as import("http").ServerResponse;
+    return { res, state };
+  };
+
+  const req = (url: string, headers: Record<string, string> = {}) =>
+    ({
+      method: "GET",
+      url,
+      headers: { host: "localhost:8080", ...headers },
+      socket: { remoteAddress: "127.0.0.1" },
+    }) as any;
+
+  const makeHandler = (
+    served: string[],
+    opts: { expectedToken?: string; boundHost?: string } = GATE,
+  ) =>
+    createHttpHandler(async (_res, urlPath) => {
+      served.push(urlPath);
+    }, opts);
+
+  test("a valid query token answers 204 and never reaches static serving", () => {
+    const served: string[] = [];
+    const res = makeRes();
+    makeHandler(served)(req(`/api/auth?token=${EXPECTED}`), res.res);
+    assert.equal(res.state.status, 204);
+    assert.equal(res.state.body, "");
+    assert.deepEqual(served, []);
+  });
+
+  test("the Authorization: Bearer path (what app.js sends) answers 204", () => {
+    const served: string[] = [];
+    const res = makeRes();
+    makeHandler(served)(
+      req("/api/auth", { authorization: `Bearer ${EXPECTED}` }),
+      res.res,
+    );
+    assert.equal(res.state.status, 204);
+    assert.deepEqual(served, []);
+  });
+
+  test("missing or wrong tokens answer 401 with the security headers", () => {
+    const served: string[] = [];
+    const handler = makeHandler(served);
+    const urls = [
+      "/api/auth",
+      `/api/auth?token=wrong`,
+      `/api/auth?token=${EXPECTED}x`,
+      "/api/auth?token=",
+    ];
+    for (const url of urls) {
+      const res = makeRes();
+      handler(req(url), res.res);
+      assert.equal(res.state.status, 401, url);
+      assert.equal(res.state.headers["X-Content-Type-Options"], "nosniff", url);
+      assert.equal(res.state.headers["Referrer-Policy"], "no-referrer", url);
+      assert.match(
+        String(res.state.headers["Content-Security-Policy"]),
+        /frame-ancestors 'none'/,
+        url,
+      );
+      assert.deepEqual(served, [], `${url} must not reach static serving`);
+    }
+    // A wrong-length header and a non-Bearer scheme are refused too.
+    for (const authorization of [`Bearer short`, `Basic ${EXPECTED}`]) {
+      const res = makeRes();
+      handler(req("/api/auth", { authorization }), res.res);
+      assert.equal(res.state.status, 401, authorization);
+    }
+  });
+
+  test("auth disabled answers 204 — there is nothing to fail", () => {
+    const served: string[] = [];
+    const res = makeRes();
+    makeHandler(served, { boundHost: "127.0.0.1" })(req("/api/auth"), res.res);
+    assert.equal(res.state.status, 204);
+    assert.deepEqual(served, []);
+  });
+
+  test("the probe route sits behind the loopback Host gate", () => {
+    // Ordering guard: /api/auth answers 401-vs-204, i.e. it is a token oracle.
+    // If a refactor moves it in front of the DNS-rebinding Host check, a
+    // rebound page reads that oracle. A non-loopback Host must get 403 from
+    // the rebinding gate before any token comparison happens.
+    const served: string[] = [];
+    const handler = makeHandler(served);
+    const rebound = makeRes();
+    handler(req("/api/auth", { host: "evil.example" }), rebound.res);
+    assert.equal(rebound.state.status, 403);
+    assert.deepEqual(served, []);
+  });
+
+  test("an empty ?token= param falls back to the header instead of false-401ing", () => {
+    // The 401 branch deletes the page's stored token, so a request that
+    // carries BOTH an empty param and a valid header must not be refused.
+    const served: string[] = [];
+    const res = makeRes();
+    makeHandler(served)(
+      req(`/api/auth?token=`, { authorization: `Bearer ${EXPECTED}` }),
+      res.res,
+    );
+    assert.equal(res.state.status, 204);
+    assert.deepEqual(served, []);
+  });
+
+  test("the URL app.js probes is a route the server actually serves", () => {
+    // Route-existence guard: the probe pointed at /api/projects, which no
+    // route served — the static fallback 404s it, so the page's 401 branch was
+    // unreachable and a rotated token retried forever. Drive the handler at
+    // the URL app.js now carries: it must answer 401/204, never fall through
+    // to static serving.
+    const appPath = fs.existsSync(path.resolve("gateways/web/public/app.js"))
+      ? path.resolve("gateways/web/public/app.js")
+      : path.resolve("public/app.js");
+    const code = fs.readFileSync(appPath, "utf-8");
+    assert.equal(code.includes("/api/projects"), false);
+    const probeUrl = code.match(/fetch\("(\/api\/[a-z-]+)"/);
+    assert.ok(probeUrl, "app.js must probe an /api/ route");
+    const probePath = probeUrl[1];
+    // The page half of the same fix, pinned at the only seam a classic
+    // script offers: a rejection from the probe must degrade to "keep
+    // retrying" (an unhandled throw inside the async onclose would skip the
+    // reconnect schedule entirely), and the give-up branch must key on 401
+    // specifically — any other status means the daemon is restarting.
+    // Anchored to the probe itself: an unrelated `.catch(() => null)` (or a
+    // comment quoting one) elsewhere in this 4000-line classic script must not
+    // satisfy the guard.
+    // Whole-line comments are stripped first: a commented-out copy of the
+    // guarded statement must not satisfy the guard, and the probe window stops
+    // at the statement terminator so a `.catch` in a LATER statement cannot.
+    const live = code.replace(/^\s*\/\/.*$/gm, "");
+    assert.match(
+      live,
+      /const probe = await fetch\("\/api\/auth"[^;]{0,150}?\.catch\(\(\) => null\);\s*$/m,
+      "app.js must tolerate a probe failure and retry (unhandled rejection skips reconnect)",
+    );
+    assert.match(
+      live,
+      /const unauth = probe\?\.status === 401;/,
+      "app.js must stop retrying only on a 401 auth probe",
+    );
+
+    const served: string[] = [];
+    const handler = makeHandler(served);
+    const noToken = makeRes();
+    handler(req(probePath), noToken.res);
+    assert.equal(
+      noToken.state.status,
+      401,
+      `${probePath} must be a token-gated route the server serves`,
+    );
+    const withToken = makeRes();
+    handler(req(`${probePath}?token=${EXPECTED}`), withToken.res);
+    assert.equal(withToken.state.status, 204, probePath);
+    assert.deepEqual(
+      served,
+      [],
+      "the probe must never hit the static fallback",
+    );
+  });
+});

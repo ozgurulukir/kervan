@@ -288,4 +288,31 @@ describe("Web Gateway Slash Commands", () => {
     });
     assert.deepEqual(switchPrefixes, ["p1", "p1"]);
   });
+  it("dispatches privileged commands from the web transport as a private session", async () => {
+    // Operator-authored decision (commit 75374154, #672): a web session is a
+    // single-operator, token-authenticated session, so the bridge must see
+    // isPrivateChat: true — the same standing as a DM. Three sibling tests
+    // already break if that flag is flipped; this one exists to make the
+    // intent readable at the call site, because the token is the
+    // entire boundary and the flip must be deliberate.
+    const ws = createMockWs();
+    let reloaded = false;
+    const mockIpc = {
+      async request(method: string) {
+        if (method === "config.reload") reloaded = true;
+        return { success: true };
+      },
+    };
+    const handled = await handleSlashCommand({
+      prompt: "/config reload",
+      ipc: mockIpc as any,
+      ws: ws as any,
+    });
+    assert.equal(handled, true);
+    assert.equal(reloaded, true, "privileged command must reach the daemon");
+    assert.doesNotMatch(
+      ws.sent[0].data.content,
+      /only available in a direct message/,
+    );
+  });
 });
