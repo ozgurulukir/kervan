@@ -1982,7 +1982,7 @@ impl TeamExecutor {
                 .await
             };
 
-            let (success, tokens, duration, text_opt) = self
+            let (mut success, tokens, duration, text_opt) = self
                 .apply_agent_outcome(
                     &cwd,
                     &team_id,
@@ -2011,7 +2011,8 @@ impl TeamExecutor {
             // (every worktree branched from the same stale HEAD). Same
             // harvest step the DAG path runs at its wave barrier; a no-op
             // for agents whose worktree did not complete/merge.
-            if is_isolated {
+            let auto_merge = team.worktree.as_ref().map(|w| w.auto_merge).unwrap_or(true);
+            if is_isolated && auto_merge {
                 if let Some(ref target) = target_branch {
                     if self
                         .merge_one_agent_worktree(
@@ -2026,6 +2027,8 @@ impl TeamExecutor {
                         .await
                     {
                         any_failed = true;
+                        success = false;
+                        previous_result = None;
                     }
                 }
             }

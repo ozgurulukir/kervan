@@ -320,8 +320,8 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4730,
-    "reason": "per-agent sequence harvest (merge_one_agent_worktree) + hermetic preflight test (#641 review)"
+    "max": 4733,
+    "reason": "respect auto_merge=false and clear chaining state on merge failure in sequence mode (#641)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 728,
