@@ -71,9 +71,12 @@ pub(crate) fn is_tool_result_turn(msg: &Message) -> bool {
         return true;
     }
     match &message.content {
-        serde_json::Value::Array(arr) => arr
-            .iter()
-            .all(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_result")),
+        serde_json::Value::Array(arr) => {
+            !arr.is_empty()
+                && arr
+                    .iter()
+                    .all(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_result"))
+        }
         _ => false,
     }
 }
@@ -469,6 +472,12 @@ mod tests {
             ]);
         }
         assert!(!is_tool_result_turn(&mixed));
+        // Empty user content array is not a tool-result turn.
+        let mut empty_arr = mixed.clone();
+        if let MessageContent::User { message, .. } = &mut empty_arr.content {
+            message.content = serde_json::json!([]);
+        }
+        assert!(!is_tool_result_turn(&empty_arr));
         // Assistant messages are never tool-result turns.
         let assistant = Message {
             uuid: uuid::Uuid::new_v4().to_string(),

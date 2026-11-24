@@ -184,8 +184,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/failover.rs": {
-    "max": 489,
-    "reason": "tool-result turn guard + regression tests (#637)"
+    "max": 498,
+    "reason": "guard empty user content array in is_tool_result_turn + regression test (#637)"
   },
   "kervan-core/src/engine/fixture/engine/mod.rs": {
     "max": 390,
