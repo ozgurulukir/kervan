@@ -36,8 +36,8 @@
     "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 843,
-    "reason": "feishu/web secret collection + mailbox secret wiring (#643 review)"
+    "max": 854,
+    "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
     "max": 909,

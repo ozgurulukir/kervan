@@ -45,6 +45,25 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
       `  ${BOLD}Consent Gate:${RESET}     ${FG_YELLOW}${res.pending_consent_count} pending approval${RESET}`,
     );
   }
+  const toolConsents = Array.isArray(res.pending_tool_consents)
+    ? res.pending_tool_consents
+    : [];
+  if (toolConsents.length > 0) {
+    console.log(
+      `  ${BOLD}Tool Consents:${RESET}    ${FG_YELLOW}${toolConsents.length} awaiting operator decision${RESET}`,
+    );
+    for (const req of toolConsents) {
+      console.log(
+        `    ${FG_WHITE}${req.tool_name}${RESET} ${DIM}from ${req.originating_node_id} [${req.risk_tier}] ${req.command_summary}${RESET}`,
+      );
+      console.log(
+        `    ${DIM}Approve with:${RESET} /mesh approve ${req.request_id}`,
+      );
+      console.log(
+        `    ${DIM}Reject with:${RESET}  /mesh reject ${req.request_id}`,
+      );
+    }
+  }
   if (res.discovery_enabled) {
     console.log(
       `  ${BOLD}LAN Discovery:${RESET}    ${res.discovered_peer_count ?? 0} discovered`,
@@ -260,8 +279,23 @@ export async function handleMeshApprove(
     return;
   }
   ctx.startSpinner(`Approving node '${targetId}' with tier '${tier}'...`);
-  await ctx.client.call("meshApproveConsent", { node_id: targetId, tier });
+  const res = await ctx.client.call("meshApproveConsent", {
+    node_id: targetId,
+    tier,
+  });
   ctx.stopSpinner();
+  if (
+    res &&
+    typeof res === "object" &&
+    "tool_consent" in res &&
+    res.tool_consent
+  ) {
+    const req = res.tool_consent as { tool_name?: string };
+    console.log(
+      `\n${FG_GREEN}Consent granted${RESET} for tool '${req.tool_name ?? "unknown"}' from '${targetId}'.\n`,
+    );
+    return;
+  }
   console.log(`\n${FG_GREEN}Approved and pinned peer '${targetId}'.${RESET}\n`);
 }
 
@@ -274,8 +308,20 @@ export async function handleMeshReject(
     return;
   }
   ctx.startSpinner(`Rejecting node '${targetId}'...`);
-  await ctx.client.call("meshRejectConsent", { node_id: targetId });
+  const res = await ctx.client.call("meshRejectConsent", { node_id: targetId });
   ctx.stopSpinner();
+  if (
+    res &&
+    typeof res === "object" &&
+    "tool_consent" in res &&
+    res.tool_consent
+  ) {
+    const req = res.tool_consent as { tool_name?: string };
+    console.log(
+      `\n${FG_YELLOW}Consent denied${RESET} for tool '${req.tool_name ?? "unknown"}' from '${targetId}'.\n`,
+    );
+    return;
+  }
   console.log(`\n${FG_YELLOW}Rejected peer '${targetId}'.${RESET}\n`);
 }
 

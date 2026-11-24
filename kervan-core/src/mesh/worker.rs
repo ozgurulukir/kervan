@@ -16,6 +16,7 @@ use super::cas_publish;
 use super::extraction::ExtractionGuard;
 use super::identity::NodeIdentity;
 use crate::engine::query_engine::NoopProgressSender;
+use crate::permissions::distributed_gate::RiskTier;
 use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, MetaToolRpcResponse};
 use crate::tools::trait_def::{Tool, ToolContext, ToolError, ToolResult};
 use std::collections::HashMap;
@@ -67,6 +68,26 @@ impl MeshWorker {
     pub fn with_exact_secrets(mut self, secrets: &[String]) -> Self {
         self.extraction_guard = self.extraction_guard.clone().with_exact_secrets(secrets);
         self
+    }
+
+    /// Consent-gate risk classification for an inbound tool request (#636):
+    /// destructive tools are High, read-only tools Low, everything else
+    /// Medium. `None` when the tool is not registered — the executor refuses
+    /// unknown tools on its own, so there is nothing to classify.
+    pub async fn consent_risk(
+        &self,
+        tool_name: &str,
+        input: &serde_json::Value,
+    ) -> Option<RiskTier> {
+        let tools_guard = self.tools.read().await;
+        let tool = tools_guard.get(tool_name)?;
+        Some(if tool.is_destructive(input) {
+            RiskTier::High
+        } else if tool.is_read_only(input) {
+            RiskTier::Low
+        } else {
+            RiskTier::Medium
+        })
     }
 
     /// Binds the local CAS store so caller-requested deliverables produced by
@@ -712,5 +733,92 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         ));
+    }
+
+    // ── Consent-gate risk classification (#636) ──
+
+    #[tokio::test]
+    async fn consent_risk_classifies_registered_tools_and_skips_unknown() {
+        struct ClassifiedTool {
+            name: &'static str,
+            read_only: bool,
+            destructive: bool,
+        }
+
+        #[async_trait]
+        impl Tool for ClassifiedTool {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn input_schema(&self) -> JsonSchema {
+                JsonSchema {
+                    schema_type: "object".to_string(),
+                    properties: None,
+                    required: None,
+                    description: None,
+                }
+            }
+            fn prompt(&self) -> String {
+                "classification fixture".to_string()
+            }
+            fn is_read_only(&self, _input: &Value) -> bool {
+                self.read_only
+            }
+            fn is_destructive(&self, _input: &Value) -> bool {
+                self.destructive
+            }
+            async fn call(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+                _progress: &dyn ProgressSender,
+            ) -> Result<ToolResult, ToolError> {
+                Ok(ToolResult {
+                    data: serde_json::json!({}),
+                    is_error: false,
+                })
+            }
+        }
+
+        let identity = NodeIdentity::generate(Some("consent-risk".to_string()));
+        let worker = MeshWorker::new(identity, None);
+        let input = serde_json::json!({});
+
+        assert_eq!(worker.consent_risk("absent_tool", &input).await, None);
+
+        for (name, read_only, destructive) in [
+            ("stub_readonly", true, false),
+            ("stub_medium", false, false),
+            ("stub_destructive", false, true),
+        ] {
+            worker
+                .register_tool(Arc::new(ClassifiedTool {
+                    name,
+                    read_only,
+                    destructive,
+                }))
+                .await;
+        }
+
+        assert_eq!(
+            worker.consent_risk("stub_readonly", &input).await,
+            Some(RiskTier::Low),
+            "read-only → Low, no consent needed"
+        );
+        assert_eq!(
+            worker.consent_risk("stub_medium", &input).await,
+            Some(RiskTier::Medium),
+            "mutating → Medium, consent needed"
+        );
+        assert_eq!(
+            worker.consent_risk("stub_destructive", &input).await,
+            Some(RiskTier::High),
+            "destructive → High, consent needed"
+        );
+        assert_eq!(
+            worker.consent_risk("still_absent", &input).await,
+            None,
+            "unknown tools have no classification"
+        );
     }
 }

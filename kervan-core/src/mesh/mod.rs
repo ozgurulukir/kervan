@@ -97,6 +97,7 @@ pub use transport::{MeshClient, MeshServerState, MeshTransportServer, PendingCon
 pub use wire_scrubber::WireScrubber;
 pub use worker::MeshWorker;
 
+use crate::permissions::distributed_gate::CrossNodeConsentRequest;
 use serde::{Deserialize, Serialize};
 
 /// Live status summary of the local node and mesh networking layer.
@@ -121,4 +122,7 @@ pub struct MeshStatus {
     pub bridge_forwarded_event_count: u64,
     #[serde(default)]
     pub bridge_received_event_count: u64,
+    /// Elevated inbound tool executions awaiting operator consent (#636).
+    #[serde(default)]
+    pub pending_tool_consents: Vec<CrossNodeConsentRequest>,
 }

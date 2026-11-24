@@ -13,6 +13,7 @@ This document describes Kervan's tool execution permission control mechanism, in
 7. [Security Module — Dangerous Command Blocking](#7-security-module--dangerous-command-blocking)
 8. [Full Permission Check Flow](#8-full-permission-check-flow)
 9. [Configuration](#9-configuration)
+10. [Cross-Node Consent Gate — Mesh Inbound Executions](#10-cross-node-consent-gate--mesh-inbound-executions)
 
 ---
 
@@ -276,6 +277,10 @@ let decision = match tokio::time::timeout(ask_timeout, rx).await {
     Err(_) => PermissionDecision::Deny,      // timeout → auto-deny
 };
 ```
+
+A timed-out or channel-closed prompt is also **retired** via `PermissionGate::cancel`
+(session, tool-use id): the pending entry is removed instead of leaking forever, and
+a late operator response finds no stale prompt to land on (#636).
 
 ### API methods
 
@@ -660,6 +665,45 @@ Via IPC methods or slash commands:
 
 - When the `permissions` field is absent from `config.json`, defaults are used (mode=Default, empty rules)
 - `KervanConfig` preserves unknown fields via `#[serde(flatten)] extra`, ensuring forward compatibility
+
+## 10. Cross-Node Consent Gate — Mesh Inbound Executions
+
+**Files**: `kervan-core/src/permissions/distributed_gate.rs`, `kervan-core/src/mesh/router.rs`
+
+The local `PermissionManager` covers tools executed by the daemon's own
+sessions. Tools executed **on behalf of a remote peer** (mesh Stream 0x05
+meta-tool calls) cross a node boundary and get their own approval gate:
+`DistributedConsentGate`, installed on the stream router at daemon startup.
+
+### Policy
+
+- **Read-only** inbound tools run without prompting.
+- **Mutating or destructive** inbound tools (everything else, classified per
+  registered tool via `MeshWorker::consent_risk`) suspend and raise an
+  operator consent request. Fails closed: rejection or the **120 s** ceiling
+  denies the call; no gate installed also refuses elevated calls.
+- The sanctioned `subagent_task` dispatch channel is **exempt**: it already
+  carries its own guard stack (Director-tier floor, tenant boundary, worktree
+  containment, prompt sanitization, headless fail-closed permissions), and
+  interactive gating would strand unattended cross-host team runs.
+
+### Operator surface
+
+Pending consent requests are listed in `meshStatus` as `pending_tool_consents`
+(request id, originating peer, tool, summary, risk tier) and decided with the
+existing `meshApproveConsent` / `meshRejectConsent` RPCs — a tool-consent
+request is matched by exact request id or by an unambiguous node identifier
+(ambiguous matches are refused with the candidate ids, per the #412
+discipline). Note the identifier precedence: an identifier that matches both a
+pending tool consent and a pairing candidate resolves the tool consent first —
+re-run the command for the pairing. Pending consents are capped per
+originating peer, and the elevated-request wait runs outside the inbound
+execution concurrency budget, so an unanswered consent cannot pin an execution
+slot.
+
+The shipped operator surface approves **once** (`AllowOnce`). The gate also
+supports session-scoped approval (`AllowSession`, cached per executing
+node + tool), which the interactive path does not expose yet.
 
 ## Gateway prompt behavior
 
