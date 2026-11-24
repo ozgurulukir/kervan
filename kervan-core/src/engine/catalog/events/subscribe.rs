@@ -252,11 +252,11 @@ pub fn spawn_data_version_poller(
 /// every pass, so the poller never polled (#650).
 async fn stop_requested(rx: &mut tokio::sync::watch::Receiver<bool>) {
     loop {
+        if *rx.borrow_and_update() {
+            break;
+        }
         if rx.changed().await.is_err() {
             break; // all senders dropped → stop
-        }
-        if *rx.borrow() {
-            break;
         }
     }
 }
