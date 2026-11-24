@@ -88,7 +88,7 @@ fn test_tier1_default_values() {
         assert_eq!(cfg.model, "claude-sonnet-4-20250514");
         assert_eq!(cfg.api_type, "anthropic");
         assert_eq!(cfg.teams.default_turn_limit, 50);
-        assert_eq!(cfg.teams.max_total_budget_usd, 10.0);
+        assert_eq!(cfg.teams.max_total_budget_usd, 50.0);
         assert_eq!(cfg.teams.max_subagents_per_team, 8);
         assert!(cfg.teams.enabled);
     });
