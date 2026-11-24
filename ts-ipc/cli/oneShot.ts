@@ -71,6 +71,12 @@ export async function readAllStdin(): Promise<StdinRead> {
 /** Generous but finite ceiling for one-shot turns: a silent daemon fails CI
  * instead of hanging it, while long legitimate agent runs still finish. */
 export const ONE_SHOT_INIT_TIMEOUT_MS = 60_000;
+/** Ceiling for ANY interactive turn — one-shot, typed REPL, TUI and `/voice`
+ * (`cli/voiceCommand.ts:submitVoiceTurn`) — not only one-shot runs. The name
+ * predates the other submit sites; renaming it would ripple through the CLI
+ * without changing behaviour, so read it as "the turn ceiling". Every
+ * interactive submit site must pass it explicitly: `IpcClient.request` falls
+ * back to a 30 s default, which a real turn outlives. */
 export const ONE_SHOT_TURN_TIMEOUT_MS = 30 * 60_000;
 
 /** Single source for the --json failure document: stdout only, one shape. */

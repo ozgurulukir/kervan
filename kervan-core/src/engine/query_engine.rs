@@ -1,6 +1,7 @@
 pub use crate::engine::api_builder::*;
 pub use crate::engine::query_loop::*;
 pub use crate::engine::tool_loop::*;
+pub mod turn_sync;
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -579,19 +580,6 @@ impl QueryEngine {
     /// Get the working directory.
     pub fn get_cwd(&self) -> &Path {
         &self.config.cwd
-    }
-
-    /// Sync messages back from the spawned query loop task.
-    /// Must be called after the query loop completes (after draining the event rx).
-    pub async fn sync_messages(&mut self) {
-        if let Some(pending) = self.pending_messages.take() {
-            let msgs = pending.lock().await;
-            self.messages = msgs.clone();
-        }
-        // Clean up incomplete tool calls at the end of message history.
-        // After abort, the last assistant message may contain tool_use blocks
-        // without a corresponding tool_result user message, which causes API errors.
-        self.cleanup_incomplete_tool_calls();
     }
 
     /// Remove trailing assistant messages that have tool_use blocks without
@@ -1286,7 +1274,7 @@ impl QueryEngine {
             run_query_loop(&mut msgs, loop_config, tx).await;
         });
 
-        self.pending_messages = Some(messages_shared);
+        self.adopt_pending_messages(messages_shared);
 
         rx
     }
