@@ -524,8 +524,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3046,
-    "reason": "pre-sign scrub in send_attested_error (#643) and cross-node consent gate (#636)"
+    "max": 3167,
+    "reason": "pre-sign scrub (#643), cross-node consent gate + cap + permit release (#636)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 363,
@@ -744,8 +744,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/meshActions.ts": {
-    "max": 311,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 357,
+    "reason": "renders pending tool consents with approve/reject hints (#636)"
   },
   "ts-ipc/cli/commands/model.ts": {
     "max": 446,

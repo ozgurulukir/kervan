@@ -56,6 +56,12 @@ pub const DEFAULT_META_TOOL_TIMEOUT_SECS: u64 = 30 * 60;
 /// path gates by per-kind `min_tier`, this path gates by one execution floor.
 pub const MIN_INBOUND_EXECUTION_TIER: TrustTier = TrustTier::Director;
 
+/// Cap on concurrently pending operator consent requests per originating
+/// peer (adversarial review of this PR): beyond the cap, further elevated
+/// requests from that peer are refused without registering instead of
+/// crowding the operator's decision surface.
+pub const MAX_PENDING_CONSENTS_PER_PEER: usize = 4;
+
 /// Minimum trust tier a pinned peer needs to issue an inbound federated
 /// search (issue #448). Observers receive cross-project scans without the
 /// execution-tier contract that justifies them, so they are refused; the
@@ -357,14 +363,30 @@ impl MeshStreamRouter {
                 request.tool_name
             ));
         };
+        // Per-origin cap on pending consents: a peer must not own every
+        // operator-decision slot (adversarial review of this PR); beyond
+        // the cap the request is refused without registering.
+        let pending_for_caller = gate
+            .list_pending()
+            .await
+            .iter()
+            .filter(|r| r.originating_node_id == caller_node_id)
+            .count();
+        if pending_for_caller >= MAX_PENDING_CONSENTS_PER_PEER {
+            return Err(format!(
+                "too many pending consent requests from '{caller_node_id}' (cap {MAX_PENDING_CONSENTS_PER_PEER})"
+            ));
+        }
 
         let mut summary = format!(
             "{} {}",
             request.tool_name,
             serde_json::to_string(&request.input).unwrap_or_default()
         );
-        if summary.len() > 200 {
-            summary.truncate(200);
+        if summary.chars().count() > 200 {
+            // Peer-controlled input can split a multi-byte char at byte
+            // offset 200 — String::truncate would panic mid-char.
+            summary = summary.chars().take(200).collect();
             summary.push('…');
         }
         gate.check_or_request_consent(
@@ -1408,12 +1430,18 @@ impl MeshStreamRouter {
         let r_self = self.clone();
         let exec_node = node_id.to_string();
         tokio::spawn(async move {
-            let _permit = permit;
-            r_self.execute_inbound_request(&exec_node, request).await;
+            r_self
+                .execute_inbound_request(&exec_node, request, permit)
+                .await;
         });
     }
 
-    async fn execute_inbound_request(self: Arc<Self>, node_id: &str, request: MetaToolRpcRequest) {
+    async fn execute_inbound_request(
+        self: Arc<Self>,
+        node_id: &str,
+        request: MetaToolRpcRequest,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) {
         let worker = self.worker.read().await.clone();
         let Some(worker) = worker else {
             self.emit_inbound_execution_audit(node_id, &request, "refused", "no worker sandbox");
@@ -1440,7 +1468,14 @@ impl MeshStreamRouter {
 
         // Cross-node Consent Gate (#636): elevated (non read-only) tool
         // executions for a peer suspend until the operator approves, denies,
-        // or the 120s ceiling elapses. Fails closed.
+        // or the 120s ceiling elapses. Fails closed. The wait runs OUTSIDE
+        // the inbound permit (adversarial review of this PR): a pending
+        // operator decision must not consume one of the node's scarce
+        // execution slots — a peer that never answers would otherwise pin a
+        // permit for the full ceiling, and eight such requests would
+        // saturate inbound execution for every peer. The permit is
+        // re-claimed only once real work is about to start.
+        drop(permit);
         if let Err(msg) = self.consent_check_inbound(&worker, node_id, &request).await {
             self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
             let _ = self
@@ -1448,6 +1483,18 @@ impl MeshStreamRouter {
                 .await;
             return;
         }
+        let permit = match self.claim_inbound_permit().await {
+            Some(p) => p,
+            None => {
+                let msg = "node saturated: inbound execution concurrency limit reached";
+                self.emit_inbound_execution_audit(node_id, &request, "refused", msg);
+                let _ = self
+                    .send_attested_error(node_id, &request.call_id, msg)
+                    .await;
+                return;
+            }
+        };
+        let _permit = permit;
 
         // Ownership registration (issue #448): the authenticated caller peer
         // owns this execution — an inbound abort must come from this peer or
@@ -2989,6 +3036,82 @@ mod tests {
             risk_tier: crate::permissions::distributed_gate::RiskTier::Medium,
             requested_at: 1,
         }
+    }
+
+    #[tokio::test]
+    async fn pending_consents_from_one_peer_are_capped() {
+        let router = consent_router("consent-cap", false).await;
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(30)));
+        router.set_consent_gate(gate.clone()).await;
+
+        let caller = "urn:kervan:node:cap-caller";
+        let mut waiters = Vec::new();
+        for _ in 0..MAX_PENDING_CONSENTS_PER_PEER {
+            waiters.push(tokio::spawn({
+                let router = router.clone();
+                async move {
+                    router
+                        .consent_check_inbound(
+                            router.worker.read().await.as_ref().unwrap(),
+                            caller,
+                            &elevated_request(),
+                        )
+                        .await
+                }
+            }));
+        }
+        // Give the spawned waits time to register.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(gate.pending_count().await, MAX_PENDING_CONSENTS_PER_PEER);
+
+        // The next elevated request from the same peer is refused without
+        // registering.
+        let err = router
+            .consent_check_inbound(
+                router.worker.read().await.as_ref().unwrap(),
+                caller,
+                &elevated_request(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("cap"), "{err}");
+        assert_eq!(gate.pending_count().await, MAX_PENDING_CONSENTS_PER_PEER);
+        for waiter in waiters {
+            waiter.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn multibyte_command_summary_truncates_without_panic() {
+        let router = consent_router("consent-truncate", false).await;
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_secs(30)));
+        router.set_consent_gate(gate.clone()).await;
+
+        // ≥199 ASCII bytes then a multi-byte char: byte-200 truncation
+        // would panic mid-char (adversarial review of this PR).
+        let mut req = elevated_request();
+        let filler = "a".repeat(199);
+        req.input = serde_json::json!({ "blob": format!("{filler}💣️tail") });
+
+        let waiter = tokio::spawn({
+            let router = router.clone();
+            async move {
+                router
+                    .consent_check_inbound(
+                        router.worker.read().await.as_ref().unwrap(),
+                        "urn:kervan:node:truncate-caller",
+                        &req,
+                    )
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Still pending (no operator answered): the summary survived
+        // truncation without a mid-char panic.
+        let pending = gate.list_pending().await;
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].command_summary.chars().count() <= 201);
+        waiter.abort();
     }
 
     #[tokio::test]

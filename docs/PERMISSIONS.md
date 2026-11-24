@@ -694,8 +694,16 @@ Pending consent requests are listed in `meshStatus` as `pending_tool_consents`
 existing `meshApproveConsent` / `meshRejectConsent` RPCs — a tool-consent
 request is matched by exact request id or by an unambiguous node identifier
 (ambiguous matches are refused with the candidate ids, per the #412
-discipline). Approving caches nothing unless the operator answers
-`AllowSession`; a session approval keys on (executing node, tool).
+discipline). Note the identifier precedence: an identifier that matches both a
+pending tool consent and a pairing candidate resolves the tool consent first —
+re-run the command for the pairing. Pending consents are capped per
+originating peer, and the elevated-request wait runs outside the inbound
+execution concurrency budget, so an unanswered consent cannot pin an execution
+slot.
+
+The shipped operator surface approves **once** (`AllowOnce`). The gate also
+supports session-scoped approval (`AllowSession`, cached per executing
+node + tool), which the interactive path does not expose yet.
 
 ## Gateway prompt behavior
 
