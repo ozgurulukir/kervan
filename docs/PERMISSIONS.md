@@ -80,16 +80,14 @@ pub enum PermissionMode {
     Default,            // Default mode: tools not matching an allow rule → Ask
     Plan,               // Plan mode: read-only tools auto-Allow, everything else Ask
     BypassPermissions,  // Bypass mode: all non-deny tools auto-Allow
-    Auto,               // Auto mode (reserved)
 }
 ```
 
-| Mode              | Read operations                    | Writes     | deny rules        |
-| ----------------- | ---------------------------------- | ---------- | ----------------- |
-| Default           | Ask (unless an allow rule matches) | Ask        | ✅ enforced block |
-| Plan              | Allow (Read/Grep/Glob/Search)      | Ask        | ✅ enforced block |
-| BypassPermissions | Allow                              | Allow      | ✅ enforced block |
-| Auto              | (reserved)                         | (reserved) | ✅ enforced block |
+| Mode              | Read operations                    | Writes | deny rules        |
+| ----------------- | ---------------------------------- | ------ | ----------------- |
+| Default           | Ask (unless an allow rule matches) | Ask    | ✅ enforced block |
+| Plan              | Allow (Read/Grep/Glob/Search)      | Ask    | ✅ enforced block |
+| BypassPermissions | Allow                              | Allow  | ✅ enforced block |
 
 ### PermissionRule
 
@@ -583,8 +581,8 @@ field on the `permission_request` event; every gateway renders it, e.g.
 ```
 
 `mode` is case-sensitive and must be exactly one of `Default`, `Plan`,
-`BypassPermissions`, `Auto`. Any other value causes the whole `permissions`
-block to be silently ignored at daemon startup.
+`BypassPermissions` (legacy `"Auto"` falls back to `Default` with a warning). Any
+other value causes the whole `permissions` block to be ignored at daemon startup.
 
 ### Team sub-agents (`teams.tool_permissions`)
 

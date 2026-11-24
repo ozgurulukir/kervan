@@ -88,7 +88,7 @@ impl Tool for FileReadTool {
     }
 
     fn prompt(&self) -> String {
-        "Read the contents of a file. Supports reading specific line ranges with offset and limit parameters.".to_string()
+        "Read the contents of a file. Supports reading specific line ranges with offset and limit parameters; `offset` in the result is the clamped, bounded start line actually returned.".to_string()
     }
 
     async fn validate_input(&self, input: &Value, _context: &ToolContext) -> ValidationResult {
