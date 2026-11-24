@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1891,
-    "reason": "one-time logging subscriber init at the process entry point plus session-close deps pass-through (#604, #605)"
+    "max": 1940,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -476,8 +476,8 @@
     "reason": "dedup capabilities before trimming in DiscoveryBeaconPayload::create (#645)"
   },
   "kervan-core/src/mesh/bridge.rs": {
-    "max": 596,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 626,
+    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
   },
   "kervan-core/src/mesh/cas.rs": {
     "max": 809,
@@ -496,8 +496,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/extraction.rs": {
-    "max": 336,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 429,
+    "reason": "replace_all_with multi-secret fix + regression test (#643)"
   },
   "kervan-core/src/mesh/framing.rs": {
     "max": 370,
@@ -512,8 +512,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/mailbox.rs": {
-    "max": 2915,
-    "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448); cap raised for the mandatory #633 regression test on with_ttl_secs saturation/clamp (+25 lines of tests only)"
+    "max": 2924,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mesh/noise.rs": {
     "max": 510,
@@ -524,8 +524,12 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 2501,
-    "reason": "leveled tracing macros replace mesh-router diagnostics (#604)"
+    "max": 2658,
+    "reason": "pre-sign scrub in send_attested_error (#643)"
+  },
+  "kervan-core/src/mesh/router_cas_rx.rs": {
+    "max": 363,
+    "reason": "tenant-bound CAS receive + regression tests (#644)"
   },
   "kervan-core/src/mesh/search.rs": {
     "max": 310,
@@ -536,12 +540,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1242,
-    "reason": "leveled tracing macros and mesh handshake spans (#604)"
+    "max": 1233,
+    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 700,
-    "reason": "inbound injection guard covers prompt/task/team_task/role fallbacks with regression tests (#603)"
+    "max": 716,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 837,

@@ -153,10 +153,14 @@ async fn start_node(
         listen_port: 0,
         ..Default::default()
     };
-    let server =
-        MeshTransportServer::start(identity.clone(), registry, &cfg, WireScrubber::new(&[]))
-            .await
-            .unwrap();
+    let server = MeshTransportServer::start(
+        identity.clone(),
+        registry,
+        &cfg,
+        Arc::new(WireScrubber::new(&[])),
+    )
+    .await
+    .unwrap();
     server.set_stream_router(router.clone()).await;
 
     MeshNode {

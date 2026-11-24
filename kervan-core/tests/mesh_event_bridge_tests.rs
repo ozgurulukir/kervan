@@ -374,7 +374,7 @@ async fn test_end_to_end_two_daemon_mesh_event_bridge_zero_disk_writes() {
         ..Default::default()
     };
     let scrubber_a = WireScrubber::new(&[]);
-    let server_a = MeshTransportServer::start(id_a.clone(), reg_a, &cfg_a, scrubber_a)
+    let server_a = MeshTransportServer::start(id_a.clone(), reg_a, &cfg_a, Arc::new(scrubber_a))
         .await
         .unwrap();
     server_a.set_event_bridge(bridge_a.clone()).await;
@@ -531,4 +531,80 @@ fn get_dir_files(dir: &std::path::Path) -> HashSet<(std::path::PathBuf, u64)> {
         }
     }
     files
+}
+
+/// Regression (#644, mirrors the #520 outbound check): an inbound
+/// EventBroadcast or catch-up response whose `source_project` the sending
+/// peer is not authorized for must not be published into the local fleet
+/// bus — tenant-scoped peers cannot inject into another project's stream.
+#[tokio::test]
+async fn inbound_events_from_unauthorized_project_are_dropped() {
+    let dir = TempDir::new().unwrap();
+    let reg = Arc::new(RwLock::new(
+        PeerRegistry::load_or_create(dir.path().join("mesh_peers.json")).unwrap(),
+    ));
+
+    let id_a = NodeIdentity::generate(Some("tenant-node".to_string()));
+    let bus_a = Arc::new(FleetEventBus::new(64));
+    let bridge_a = MeshEventBridge::start(id_a.clone(), bus_a.clone(), reg);
+
+    let mut rx = bus_a.subscribe();
+
+    let id_remote = NodeIdentity::generate(Some("scoped-peer".to_string()));
+    let (mut session_local, session_remote) = establish_in_memory_session_pair(&id_a, &id_remote);
+
+    // Scope the peer to alpha only — the inbound session's trust record is
+    // the local pinned registry entry, not anything the sender claims.
+    let mut scoped = session_local.remote_peer.clone();
+    scoped.allowed_projects = vec!["alpha".to_string()];
+    session_local.remote_peer = scoped;
+
+    let envelope_for_beta = CatalogEventEnvelope {
+        seq: 1,
+        timestamp: 1000,
+        source_project: "beta".to_string(),
+        urn: Some("urn:kervan:artifact:beta:file".to_string()),
+        event: CatalogEvent::EntryRemoved {
+            urn: "urn:kervan:artifact:beta:file".to_string(),
+        },
+        origin_node: Some(id_remote.node_urn.clone()),
+        hop_count: 1,
+        correlation_id: None,
+    };
+    let frame = MeshFrame::new(
+        EVENT_BUS_STREAM_ID,
+        MeshFrameType::EventBroadcast,
+        session_remote
+            .encrypt(&serde_json::to_vec(&envelope_for_beta).unwrap())
+            .unwrap(),
+    );
+    bridge_a
+        .handle_inbound_frame(&id_remote.node_id, &session_local, frame)
+        .await
+        .unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "an alpha-scoped peer must not inject a beta event into the local bus"
+    );
+
+    // An alpha event from the same peer still lands.
+    let mut envelope_for_alpha = envelope_for_beta;
+    envelope_for_alpha.seq = 2;
+    envelope_for_alpha.source_project = "alpha".to_string();
+    envelope_for_alpha.urn = Some("urn:kervan:artifact:alpha:file".to_string());
+    let ok_frame = MeshFrame::new(
+        EVENT_BUS_STREAM_ID,
+        MeshFrameType::EventBroadcast,
+        session_remote
+            .encrypt(&serde_json::to_vec(&envelope_for_alpha).unwrap())
+            .unwrap(),
+    );
+    bridge_a
+        .handle_inbound_frame(&id_remote.node_id, &session_local, ok_frame)
+        .await
+        .unwrap();
+    let received = rx
+        .try_recv()
+        .expect("authorized alpha event must be published");
+    assert_eq!(received.source_project, "alpha");
 }

@@ -263,7 +263,7 @@ async fn test_zero_touch_auto_reconnect_for_pinned_peer() {
         ..Default::default()
     };
     let scrubber_b = WireScrubber::new(&[]);
-    let srv_b = MeshTransportServer::start(id_b.clone(), reg_b, &config_b, scrubber_b)
+    let srv_b = MeshTransportServer::start(id_b.clone(), reg_b, &config_b, Arc::new(scrubber_b))
         .await
         .expect("Start Server B");
     let srv_b_addr = srv_b.local_addr;
@@ -279,7 +279,7 @@ async fn test_zero_touch_auto_reconnect_for_pinned_peer() {
     };
     let scrubber_a = WireScrubber::new(&[]);
     let srv_a = Arc::new(
-        MeshTransportServer::start(id_a.clone(), reg_a, &config_a, scrubber_a)
+        MeshTransportServer::start(id_a.clone(), reg_a, &config_a, Arc::new(scrubber_a))
             .await
             .expect("Start Server A"),
     );

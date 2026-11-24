@@ -268,6 +268,19 @@ impl MeshEventBridge {
                     return Ok(());
                 }
 
+                // 1b. Tenant boundary check (#644, mirrors the #520 outbound
+                // leg): a peer not authorized for the event's project must
+                // not inject into that project's local event stream. Checked
+                // before the dedup slot is consumed, so refused events leave
+                // no state behind (fail-closed).
+                if !session.remote_peer.allows_project(&envelope.source_project) {
+                    eprintln!(
+                        "[mesh-bridge] dropped EventBroadcast for project '{}' from unauthorized peer {peer_node_id}",
+                        envelope.source_project
+                    );
+                    return Ok(());
+                }
+
                 // 2. Hop ceiling check
                 if envelope.hop_count >= MAX_HOPS {
                     return Ok(());
@@ -347,6 +360,23 @@ impl MeshEventBridge {
                 let response: EventSyncResponse = serde_json::from_slice(&plaintext)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
+                // Tenant boundary check (#644): an unauthorized peer's
+                // catch-up cannot smuggle events into another project's
+                // stream — unauthorized events are dropped before ingest.
+                let allowed = &session.remote_peer;
+                let mut response = response;
+                response
+                    .events
+                    .retain(|env| {
+                        let ok = allowed.allows_project(&env.source_project);
+                        if !ok {
+                            eprintln!(
+                                "[mesh-bridge] dropped catch-up event for project '{}' from unauthorized peer {peer_node_id}",
+                                env.source_project
+                            );
+                        }
+                        ok
+                    });
                 let mut dedup_guard = self.dedup.lock().await;
                 let ingested = EventCatchupSync::ingest_sync_response(
                     &response,

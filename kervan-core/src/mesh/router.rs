@@ -4,8 +4,8 @@ use super::abort::{DistributedAbortHandler, DistributedAbortSignal};
 use super::attestation::ToolAttestationEnvelope;
 use super::bridge::{MeshEventBridge, MeshSubscriptionFilter};
 use super::cas::{
-    ArtifactChunkFrame, CasAck, CasServeHandler, CasStagingReceiver, CasStore, CasTransferError,
-    FetchArtifactRequest, CAS_MAX_TRANSFER_BYTES,
+    extract_project_from_urn, ArtifactChunkFrame, CasAck, CasServeHandler, CasStagingReceiver,
+    CasStore, CasTransferError, FetchArtifactRequest, CAS_MAX_TRANSFER_BYTES,
 };
 use super::events_feed::{emit_global, EventKind, FeedEvent};
 use super::framing::{
@@ -23,6 +23,7 @@ use super::search::{
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
 };
 use super::transport::MeshClient;
+use super::wire_scrubber::WireScrubber;
 use super::worker::MeshWorker;
 use crate::tools::builtins::remote_proxy::{
     MetaToolRpcRequest, MetaToolRpcResponse, RemoteToolDispatcher,
@@ -96,6 +97,11 @@ pub(super) struct PendingCas {
     pub(super) node_id: String,
     pub(super) store: Arc<CasStore>,
     pub(super) staging: Arc<Mutex<CasStagingReceiver>>,
+    /// Tenant binding for the committed artifact (#644): the project parsed
+    /// from OUR OWN fetch request URN at transfer negotiation. The sender's
+    /// per-chunk URN is untrusted — attribution uses this negotiated label,
+    /// and chunks claiming a different project fail the transfer.
+    pub(super) project: Option<String>,
 }
 
 /// Removes its pending search entry unless disarmed after a successful
@@ -154,6 +160,11 @@ pub struct MeshStreamRouter {
     worker: RwLock<Option<Arc<MeshWorker>>>,
     abort: DistributedAbortHandler,
     sandbox_base: Option<PathBuf>,
+    /// Egress DLP: every outbound frame passes through this scrubber before
+    /// encryption (#643). `None` disables the final-layer scrub (per-surface
+    /// `ExtractionGuard` passes still run); production installs one shared
+    /// instance built with the daemon's real secret set.
+    wire_scrubber: RwLock<Option<Arc<WireScrubber>>>,
     search_scatter: RwLock<Option<Arc<FederatedSearchScatter>>>,
     search_handler: RwLock<Option<Arc<FederatedSearchHandler>>>,
     search_local: RwLock<Option<LocalFederatedSearch>>,
@@ -194,6 +205,7 @@ impl MeshStreamRouter {
             worker: RwLock::new(worker),
             abort: DistributedAbortHandler::new(),
             sandbox_base,
+            wire_scrubber: RwLock::new(None),
             search_scatter: RwLock::new(None),
             search_handler: RwLock::new(None),
             search_local: RwLock::new(None),
@@ -223,6 +235,12 @@ impl MeshStreamRouter {
     /// Replaces the inbound execution sandbox.
     pub async fn set_worker(&self, worker: Option<Arc<MeshWorker>>) {
         *self.worker.write().await = worker;
+    }
+
+    /// Installs the egress wire scrubber applied inside `send_encrypted`
+    /// before encryption (#643). One shared instance with the mesh server.
+    pub async fn set_wire_scrubber(&self, scrubber: Arc<WireScrubber>) {
+        *self.wire_scrubber.write().await = Some(scrubber);
     }
 
     /// Binds the federated search leg: inbound Stream 0x08 queries are served
@@ -1090,6 +1108,7 @@ impl MeshStreamRouter {
                     node_id: node_id.clone(),
                     store: store.clone(),
                     staging: staging.clone(),
+                    project: extract_project_from_urn(urn),
                 },
             );
         }
@@ -1415,8 +1434,12 @@ impl MeshStreamRouter {
         call_id: &str,
         message: &str,
     ) -> Result<(), ToolError> {
+        let scrubbed_msg = match self.wire_scrubber.read().await.as_ref() {
+            Some(scrubber) => scrubber.scrub_text(message),
+            None => crate::mesh::extraction::ExtractionGuard::new().scrub_text(message),
+        };
         let result = ToolResult {
-            data: serde_json::json!({ "error": message, "output": message }),
+            data: serde_json::json!({ "error": scrubbed_msg, "output": scrubbed_msg }),
             is_error: true,
         };
         let payload =
@@ -1641,6 +1664,26 @@ impl MeshStreamRouter {
         frame_type: MeshFrameType,
         plaintext: &[u8],
     ) -> Result<(), ToolError> {
+        // Wire scrubbing (#643): the egress funnel scrubs every outbound
+        // frame by construction, with the per-surface guards upstream as
+        // defence in depth. CAS chunk bytes are exempt — their content is
+        // hash-verified end-to-end, and mutating them would fail the
+        // transfer (a deliverable that carries a secret fails the hash
+        // check on the receiver, which is the correct fail-closed outcome,
+        // not something to paper over here).
+        let owned;
+        let scrubbed: &[u8] = if frame_type == MeshFrameType::CasChunk {
+            plaintext
+        } else if let Some(ref scrubber) = *self.wire_scrubber.read().await {
+            if let Ok(text) = std::str::from_utf8(plaintext) {
+                owned = scrubber.scrub_text(text).into_bytes();
+                &owned
+            } else {
+                plaintext
+            }
+        } else {
+            plaintext
+        };
         let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         let conn = conns.get(node_id).ok_or_else(|| {
             ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
@@ -1653,7 +1696,7 @@ impl MeshStreamRouter {
             .unwrap_or_else(|e| e.into_inner());
         let cipher = conn
             .session
-            .encrypt(plaintext)
+            .encrypt(scrubbed)
             .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?;
         let _ = conn
             .tx
@@ -2494,5 +2537,122 @@ mod tests {
         // with a busy ack): capacity is observable again.
         drop(permit);
         assert!(router.has_inbound_capacity().await);
+    }
+
+    // ── Egress wire scrubbing (#643) ──
+
+    #[tokio::test]
+    async fn send_encrypted_scrubs_known_secrets_before_encryption() {
+        let router = test_router("scrub");
+        let peer = NodeIdentity::generate(Some("scrub-peer".to_string()));
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, &peer);
+        let local_session = Arc::new(local_session);
+        let remote_session = Arc::new(remote_session);
+
+        router
+            .set_wire_scrubber(Arc::new(super::super::wire_scrubber::WireScrubber::new(&[
+                "sk-live-abcdef1234567890abcdef".to_string(),
+            ])))
+            .await;
+
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(8);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer.node_id.clone(),
+                PeerConnection {
+                    session: local_session.clone(),
+                    tx,
+                    epoch: 1,
+                },
+            );
+
+        let payload = serde_json::json!({
+            "note": "key is sk-live-abcdef1234567890abcdef inside"
+        })
+        .to_string();
+        router
+            .send_encrypted(
+                &peer.node_id,
+                0x05,
+                MeshFrameType::MetaToolRpc,
+                payload.as_bytes(),
+            )
+            .await
+            .expect("frame enqueued");
+
+        let frame = rx.recv().await.expect("frame available");
+        let plaintext = remote_session.decrypt(&frame.payload).expect("decrypt");
+        let text = String::from_utf8(plaintext).expect("utf8");
+        assert!(
+            !text.contains("sk-live-abcdef1234567890abcdef"),
+            "secret must not cross the wire: {text}"
+        );
+        assert!(
+            text.contains("[REDACTED_SECRET]"),
+            "redaction marker: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cas_chunk_bytes_bypass_the_wire_scrubber() {
+        let router = test_router("scrub-chunk");
+        let peer = NodeIdentity::generate(Some("chunk-peer".to_string()));
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, &peer);
+        let local_session = Arc::new(local_session);
+        let remote_session = Arc::new(remote_session);
+
+        router
+            .set_wire_scrubber(Arc::new(super::super::wire_scrubber::WireScrubber::new(&[
+                "sk-live-abcdef1234567890abcdef".to_string(),
+            ])))
+            .await;
+
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(8);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer.node_id.clone(),
+                PeerConnection {
+                    session: local_session.clone(),
+                    tx,
+                    epoch: 1,
+                },
+            );
+
+        // Binary chunk content whose bytes happen to contain the secret
+        // string: hash-verified payload must reach the peer byte-identical.
+        let chunk = super::super::cas::ArtifactChunkFrame {
+            transfer_id: "t1".to_string(),
+            urn: "urn:kervan:artifact:proj:file".to_string(),
+            offset: 0,
+            is_last: true,
+            data_base64: super::super::cas::encode_chunk(b"xxsk-live-abcdef1234567890abcdefyy"),
+        };
+        let serialized = serde_json::to_vec(&chunk).unwrap();
+        router
+            .send_encrypted(
+                &peer.node_id,
+                super::super::framing::CAS_STREAM_ID,
+                MeshFrameType::CasChunk,
+                &serialized,
+            )
+            .await
+            .expect("frame enqueued");
+
+        let frame = rx.recv().await.expect("frame available");
+        let plaintext = remote_session.decrypt(&frame.payload).expect("decrypt");
+        let round_tripped: super::super::cas::ArtifactChunkFrame =
+            serde_json::from_slice(&plaintext).expect("parse chunk");
+        assert_eq!(
+            round_tripped.data_base64, chunk.data_base64,
+            "CAS chunk bytes must not be mutated by the wire scrubber"
+        );
     }
 }

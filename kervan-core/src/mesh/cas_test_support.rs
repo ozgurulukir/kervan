@@ -169,10 +169,12 @@ impl CasTestHarness {
     }
 
     /// Registers a pending receive transfer and returns the result channel.
-    pub(super) fn begin_transfer(
+    /// The negotiated tenant project is recorded for attribution (#644).
+    pub(super) fn begin_transfer_for_project(
         &self,
         transfer_id: &str,
         expected_sha: &str,
+        project: Option<&str>,
     ) -> oneshot::Receiver<Result<PathBuf, super::cas::CasTransferError>> {
         let staging = CasStagingReceiver::new(&self.store, expected_sha).expect("staging");
         let (tx, rx) = oneshot::channel();
@@ -187,6 +189,7 @@ impl CasTestHarness {
                     node_id: self.peer_id.node_id.clone(),
                     store: self.store.clone(),
                     staging: Arc::new(std::sync::Mutex::new(staging)),
+                    project: project.map(str::to_string),
                 },
             );
         rx

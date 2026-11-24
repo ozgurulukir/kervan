@@ -110,7 +110,7 @@ async fn connected_pair(
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .unwrap();
@@ -144,7 +144,7 @@ async fn connected_pair(
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .unwrap();
@@ -399,7 +399,7 @@ async fn attribution_pair(
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .unwrap();
@@ -435,7 +435,7 @@ async fn attribution_pair(
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .unwrap();

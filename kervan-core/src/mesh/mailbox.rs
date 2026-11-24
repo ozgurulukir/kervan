@@ -594,6 +594,16 @@ impl AgentMailbox {
         Self::with_capacity(identity, DEFAULT_MAILBOX_CAPACITY)
     }
 
+    /// Registers exact secret values (config credentials) with this
+    /// mailbox's DLP guard (#643, adversarial review): envelope payloads
+    /// are scrubbed and signed with the same guard, so redaction happens
+    /// BEFORE the attestation and the router's final wire pass stays a
+    /// no-op for mailbox frames.
+    pub fn with_exact_secrets(mut self, secrets: &[String]) -> Self {
+        self.guard = self.guard.clone().with_exact_secrets(secrets);
+        self
+    }
+
     pub fn with_capacity(identity: NodeIdentity, capacity: usize) -> Self {
         Self {
             identity,

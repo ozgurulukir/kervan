@@ -516,7 +516,7 @@ async fn test_federated_search_end_to_end_over_stream_0x08() {
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .unwrap();
@@ -551,7 +551,7 @@ async fn test_federated_search_end_to_end_over_stream_0x08() {
             listen_port: 0,
             ..Default::default()
         },
-        WireScrubber::new(&[]),
+        Arc::new(WireScrubber::new(&[])),
     )
     .await
     .unwrap();

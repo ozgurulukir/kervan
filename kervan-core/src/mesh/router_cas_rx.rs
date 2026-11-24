@@ -23,7 +23,7 @@ impl MeshStreamRouter {
             return;
         };
 
-        let (staging, store, expected_sha) = {
+        let (staging, store, expected_sha, negotiated_project) = {
             let pending = self.pending_cas.lock().unwrap_or_else(|e| e.into_inner());
             let entry = match pending.get(&chunk.transfer_id) {
                 Some(e) if e.node_id == node_id => e,
@@ -35,8 +35,30 @@ impl MeshStreamRouter {
                 .unwrap_or_else(|e| e.into_inner())
                 .expected_sha256()
                 .to_string();
-            (entry.staging.clone(), entry.store.clone(), expected)
+            (
+                entry.staging.clone(),
+                entry.store.clone(),
+                expected,
+                entry.project.clone(),
+            )
         };
+
+        // Tenant binding (#644): the sender's per-chunk URN is its own
+        // claim — it must agree with the project negotiated in our fetch
+        // request, or the transfer is rejected outright (fail-closed) so a
+        // peer cannot re-label an artifact into another project's scope.
+        if extract_project_from_urn(&chunk.urn) != negotiated_project {
+            self.fail_pending(
+                &chunk.transfer_id,
+                node_id,
+                CasTransferError::Internal(format!(
+                    "chunk URN project mismatch: negotiated {:?}, sender claims '{}'",
+                    negotiated_project, chunk.urn
+                )),
+            )
+            .await;
+            return;
+        }
 
         let data = match decode_chunk(&chunk.data_base64) {
             Ok(d) => d,
@@ -115,13 +137,16 @@ impl MeshStreamRouter {
                         .commit(&store);
                     match committed {
                         Ok(path) => {
-                            if let Some(project) = extract_project_from_urn(&chunk.urn) {
-                                store.attribute(&digest, &project).await;
-                            } else {
-                                eprintln!(
-                                    "[mesh-router] [warn] committed CAS blob '{digest}' with malformed URN '{}' — left unattributed (fail-closed)",
-                                    chunk.urn
-                                );
+                            // Attribute with the project negotiated in our
+                            // own fetch request (#644) — never with the
+                            // sender's per-chunk URN claim. The per-chunk
+                            // check above already rejected disagreement, so
+                            // an absent negotiated project stays unattributed.
+                            match entry.project.clone() {
+                                Some(project) => store.attribute(&digest, &project).await,
+                                None => eprintln!(
+                                    "[mesh-router] [warn] committed CAS blob '{digest}' with no negotiated project — left unattributed (fail-closed)"
+                                ),
                             }
                             let _ = entry.tx.send(Ok(path));
                             self.send_cas_ack_to(node_id, &chunk, true, Some(digest), None)
@@ -190,7 +215,7 @@ mod tests {
     async fn chunk_from_another_node_is_dropped_fail_closed() {
         let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
         let sha = hex_digest(b"payload");
-        let rx = h.begin_transfer("tx-1", &sha);
+        let rx = h.begin_transfer_for_project("tx-1", &sha, Some("proj-a"));
 
         h.feed_chunk(
             "imposter-node",
@@ -210,7 +235,7 @@ mod tests {
     async fn invalid_base64_fails_the_pending_transfer() {
         let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
         let sha = hex_digest(b"payload");
-        let rx = h.begin_transfer("tx-2", &sha);
+        let rx = h.begin_transfer_for_project("tx-2", &sha, Some("proj-a"));
         let bad = h.bad_base64_chunk_frame("tx-2", &urn("proj-a"));
 
         h.feed_chunk(&h.peer_id.node_id, bad).await;
@@ -225,7 +250,7 @@ mod tests {
         let mut h = CasTestHarness::new(&["proj-a"], true, 1024).await;
         let payload = b"streamed artifact".to_vec();
         let sha = hex_digest(&payload);
-        let rx = h.begin_transfer("tx-3", &sha);
+        let rx = h.begin_transfer_for_project("tx-3", &sha, Some("proj-a"));
 
         h.feed_chunk(
             &h.peer_id.node_id,
@@ -256,7 +281,7 @@ mod tests {
     async fn chunk_past_the_cap_fails_with_oversize() {
         let h = CasTestHarness::new(&["proj-a"], true, 4).await;
         let sha = hex_digest(b"12345678");
-        let rx = h.begin_transfer("tx-4", &sha);
+        let rx = h.begin_transfer_for_project("tx-4", &sha, Some("proj-a"));
 
         h.feed_chunk(
             &h.peer_id.node_id,
@@ -272,10 +297,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chunk_claiming_another_project_fails_the_transfer() {
+        let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let sha = hex_digest(b"payload");
+        // Negotiated: proj-a, parsed from our own fetch request URN.
+        let rx = h.begin_transfer_for_project("tx-6", &sha, Some("proj-a"));
+
+        // The sender relabels the artifact as proj-beta mid-transfer. The
+        // peer may only be pinned for proj-a, so this must fail the
+        // transfer instead of committing into beta's scope (#644).
+        h.feed_chunk(
+            &h.peer_id.node_id,
+            h.chunk_frame_for("tx-6", &urn("proj-beta"), 0, b"payload", true),
+        )
+        .await;
+
+        let err = rx
+            .await
+            .expect("result sent")
+            .expect_err("relabeled transfer rejected");
+        assert!(err.to_string().contains("mismatch"), "{err}");
+        assert_eq!(h.pending_len(), 0);
+        assert!(!h.store.is_attributed(&sha, "proj-beta"));
+        assert!(!h.store.is_attributed(&sha, "proj-a"));
+    }
+
+    #[tokio::test]
+    async fn committed_blob_is_attributed_by_the_negotiated_project() {
+        let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
+        let payload = b"tenant bound".to_vec();
+        let sha = hex_digest(&payload);
+        let rx = h.begin_transfer_for_project("tx-7", &sha, Some("proj-a"));
+
+        h.feed_chunk(
+            &h.peer_id.node_id,
+            h.chunk_frame_for("tx-7", &urn("proj-a"), 0, &payload, true),
+        )
+        .await;
+
+        let _path = rx.await.expect("result sent").expect("committed");
+        assert!(h.store.is_attributed(&sha, "proj-a"));
+    }
+
+    #[tokio::test]
     async fn checksum_mismatch_fails_closed_and_purges_staging() {
         let h = CasTestHarness::new(&["proj-a"], true, 1024).await;
         let wrong_sha = hex_digest(b"different bytes");
-        let rx = h.begin_transfer("tx-5", &wrong_sha);
+        let rx = h.begin_transfer_for_project("tx-5", &wrong_sha, Some("proj-a"));
         let staging_path = h.staging_path("tx-5");
 
         h.feed_chunk(
