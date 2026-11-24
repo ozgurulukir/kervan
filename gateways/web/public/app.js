@@ -1823,6 +1823,19 @@ function reconcileTurnAction(serverActive, clientBusy, outcome) {
   return { busy: false, reset: clientBusy };
 }
 
+// #662: talkTail tools arrive as {name, detail} objects; both the replay cards
+// and the inline history block label them through this, never "[object Object]".
+function toolLabel(t) {
+  return typeof t === "string" ? t : (t && t.name) || "?";
+}
+
+// #662: the init-time auto-fetch only replays an empty transcript; with the
+// container already populated the tail is dropped instead of appended
+// mid-conversation. Explicit /history and the panel keep the inline block.
+function historyTailAction(purpose, containerEmpty) {
+  return containerEmpty ? "replay" : purpose === "auto" ? "drop" : "inline";
+}
+
 function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   s.sessionId = msg.data.session_id || "";
   s.msgCount = msg.data.message_count || 0;
@@ -1872,7 +1885,11 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   loadProjects();
   if (tab.ws?.readyState === 1) {
     tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
-    if (s.msgCount > 0)
+    // #662: only an empty transcript is restored from the tail (fresh page
+    // load / Clear). A populated tab reconnecting mid-conversation must not
+    // refetch — that dumped 100 replayed messages into the live chat.
+    s.autoTailPending = s.msgCount > 0 && !tab.msgEl.querySelector(".msg");
+    if (s.autoTailPending)
       tab.ws.send(
         JSON.stringify({
           action: "rpc",
@@ -2045,12 +2062,15 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
   }
 }
 
-function handleTabTalkTail(msg, tab, cwd, s, isActive) {
+function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
   const ms = msg.data.messages || [];
   if (!ms.length) return;
-  const container = getActiveMsgEl();
-  const isEmpty = container.querySelectorAll(".msg").length === 0;
-  if (isEmpty) {
+  const action = historyTailAction(
+    purpose,
+    getActiveMsgEl().querySelectorAll(".msg").length === 0,
+  );
+  if (action === "drop") return;
+  if (action === "replay") {
     let loopNum = 0;
     for (const m of ms) {
       const txt = (m.text || "").trim();
@@ -2082,7 +2102,7 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive) {
             ")";
           container.appendChild(hdr);
           for (const t of tools) {
-            const tn = typeof t === "string" ? t : t.name || "?";
+            const tn = toolLabel(t);
             const detail = typeof t === "object" && t.detail ? t.detail : "";
             const d = document.createElement("details");
             d.className = "tool-call";
@@ -2152,7 +2172,7 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive) {
         (txt
           ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
           : m.tools && m.tools.length
-            ? esc(m.tools.join(", "))
+            ? esc(m.tools.map(toolLabel).join(", "))
             : "...") +
         "</div></div>";
   }
@@ -2194,8 +2214,12 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
     updateSessionInfo(tab, cwd);
   } else if (msg.method === "projectsList" && isActive()) {
     renderProjects(msg.data.projects || []);
-  } else if (msg.method === "talkTail" && isActive()) {
-    handleTabTalkTail(msg, tab, cwd, s, isActive);
+  } else if (msg.method === "talkTail") {
+    // #662: the tag is consumed on every reply — including one dropped because
+    // this tab is inactive — so a stale tag can never silence a later /history.
+    const purpose = s.autoTailPending ? "auto" : "explicit";
+    s.autoTailPending = false;
+    if (isActive()) handleTabTalkTail(msg, tab, cwd, s, isActive, purpose);
   } else if (msg.method === "searchHistory" && isActive()) {
     handleTabSearchHistory(msg);
   }
