@@ -4,9 +4,7 @@ use kervan_core::permissions;
 use super::WriterRef;
 use crate::SharedState;
 
-/// Report the live enforcement state from the `PermissionManager` that the
-/// executor actually consults — not the static rule gate, whose auto-denies
-/// never fire (issue #558).
+/// Report live enforcement state from `PermissionManager` (#558).
 pub(super) async fn scm_permission_status(
     shared: &SharedState,
     writer: WriterRef<'_>,
@@ -220,11 +218,12 @@ pub(super) async fn scm_permissions_set_mode(
     id: RequestId,
     mode: String,
 ) {
-    let parsed_mode = match mode.to_ascii_lowercase().as_str() {
-        "plan" => permissions::manager::PermissionMode::Plan,
-        "bypass" | "bypasspermissions" => permissions::manager::PermissionMode::BypassPermissions,
-        "auto" => permissions::manager::PermissionMode::Auto,
-        _ => permissions::manager::PermissionMode::Default,
+    let Some(parsed_mode) = permissions::manager::parse_mode_str(&mode) else {
+        let mut g = writer.lock().await;
+        let _ = g
+            .send_error(Some(id), -32602, "Unsupported mode: auto".into())
+            .await;
+        return;
     };
     {
         let mgr = shared.permission_manager.write().await;
@@ -233,14 +232,7 @@ pub(super) async fn scm_permissions_set_mode(
     }
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "mode": mode,
-                "message": format!("Permission mode updated to {}", mode)
-            }),
-        )
+        .send_response(id, serde_json::json!({"success": true, "mode": mode, "message": format!("Permission mode updated to {}", mode)}))
         .await;
 }
 

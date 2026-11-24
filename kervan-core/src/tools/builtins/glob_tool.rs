@@ -148,9 +148,14 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Glob task panicked: {}", e)))
+    tokio::task::spawn_blocking(work).await.map_err(|e| {
+        let what = if e.is_panic() {
+            "panicked"
+        } else {
+            "was cancelled"
+        };
+        ToolError::ExecutionFailed(format!("Glob walk {what}: {e}"))
+    })
 }
 
 /// A result is usable when it lies under `base_dir` and its fully resolved
@@ -235,7 +240,7 @@ pub struct GlobResult {
 
 #[cfg(test)]
 #[path = "glob_tool_tests.rs"]
-mod offload_tests;
+mod glob_tool_tests;
 
 #[cfg(test)]
 #[path = "glob_tool_call_tests.rs"]
