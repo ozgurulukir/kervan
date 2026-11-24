@@ -52,6 +52,19 @@ export async function handleGatewayMesh(
             `- **Consent Gate**: ${res.pending_consent_count} pending approval`,
           );
         }
+        const toolConsents = Array.isArray(res.pending_tool_consents)
+          ? res.pending_tool_consents
+          : [];
+        if (toolConsents.length > 0) {
+          lines.push(
+            `- **Tool Consents**: ${toolConsents.length} awaiting operator decision`,
+          );
+          for (const req of toolConsents) {
+            lines.push(
+              `  - ${formatter.code(req.tool_name)} from ${formatter.code(req.originating_node_id)} [${req.risk_tier}] ${req.command_summary} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
+            );
+          }
+        }
         if (res.discovery_enabled) {
           lines.push(
             `- **LAN Discovery**: ${res.discovered_peer_count ?? 0} discovered`,
@@ -142,10 +155,13 @@ export async function handleGatewayMesh(
         if (!targetId) {
           return `Usage: /mesh approve <node_id|alias> [tier]`;
         }
-        await client.request("meshApproveConsent", {
+        const res = (await client.request("meshApproveConsent", {
           node_id: targetId,
           tier,
-        });
+        })) as { tool_consent?: { tool_name?: string } } | null | undefined;
+        if (res && res.tool_consent) {
+          return `Consent granted for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
+        }
         return `Approved and pinned peer '${targetId}' with tier '${tier}'.`;
       }
 
@@ -154,7 +170,12 @@ export async function handleGatewayMesh(
         if (!targetId) {
           return `Usage: /mesh reject <node_id|alias>`;
         }
-        await client.request("meshRejectConsent", { node_id: targetId });
+        const res = (await client.request("meshRejectConsent", {
+          node_id: targetId,
+        })) as { tool_consent?: { tool_name?: string } } | null | undefined;
+        if (res && res.tool_consent) {
+          return `Consent denied for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
+        }
         return `Rejected peer '${targetId}'.`;
       }
 
