@@ -64,6 +64,12 @@ pub enum MemoryError {
     /// Invalid or ambiguous memory ID prefix
     #[error("Invalid ID: {0}")]
     InvalidId(String),
+    /// A whole-file rewrite was refused because the last read of the store
+    /// failed. The in-memory snapshot is a failed read's emptiness (or another
+    /// project's entries), so publishing it would erase the real `memory.jsonl`
+    /// (#667).
+    #[error("Memory store is degraded ({reason}); refusing to rewrite {path}")]
+    Degraded { reason: String, path: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +155,14 @@ pub struct MemoryStore {
     recall_generation: Arc<AtomicU64>,
     /// The single coalesced trailing recall write currently scheduled, if any.
     pending_recall_write: Mutex<Option<JoinHandle<()>>>,
+    /// Why the last read of this store failed, if it did. A degraded store
+    /// looks empty to every reader (prompt fragment, search, IPC), so the
+    /// whole-file rewrites refuse instead of publishing that emptiness over the
+    /// file the read could not parse (#667). `std::sync` rather than
+    /// `tokio::sync` because the loaders are synchronous constructors; the
+    /// marker is only ever held for a clone, never across an await. `Arc` so the
+    /// detached trailing recall write can re-check it at fire time.
+    degraded: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl MemoryStore {
@@ -179,25 +193,43 @@ impl MemoryStore {
             last_recall_write: Arc::new(Mutex::new(None)),
             recall_generation: Arc::new(AtomicU64::new(0)),
             pending_recall_write: Mutex::new(None),
+            degraded: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
+    /// Load memories from an explicit file path (test seam).
+    ///
+    /// A failed read does NOT produce a silently-empty store: the store comes
+    /// back degraded (see [`Self::degraded_reason`]) and its whole-file rewrites
+    /// refuse, because publishing the empty snapshot is what erases the file the
+    /// read could not parse (#667).
     pub fn load_with_path(file_path: PathBuf) -> Self {
-        let entries = Self::read_file(&file_path).unwrap_or_else(|e| {
-            error!("Failed to read memory store {}: {}", file_path.display(), e);
-            Vec::new()
-        });
+        match Self::try_load_with_path(file_path.clone()) {
+            Ok(store) => store,
+            Err(e) => {
+                error!(
+                    "Failed to read memory store {}: {} — store is degraded, whole-file rewrites refused",
+                    file_path.display(),
+                    e
+                );
+                let store = Self::from_entries(Vec::new(), file_path);
+                store.set_degraded(Some(format!("read failed: {e}")));
+                store
+            }
+        }
+    }
+
+    /// Load memories from an explicit file path, propagating non-NotFound I/O
+    /// errors (#667). The single read path: [`Self::load_with_path`] delegates
+    /// here, so `Ok` always means a clean store and `Err` the degraded one.
+    pub fn try_load_with_path(file_path: PathBuf) -> std::io::Result<Self> {
+        let entries = Self::read_file(&file_path)?;
         info!(
             "Loaded {} long-term memories from {}",
             entries.len(),
             file_path.display()
         );
-        Self::from_entries(entries, file_path)
-    }
-
-    /// Load memories from an explicit file path, propagating non-NotFound I/O errors (#667).
-    pub fn try_load_with_path(file_path: PathBuf) -> std::io::Result<Self> {
-        Ok(Self::from_entries(Self::read_file(&file_path)?, file_path))
+        Ok(Self::from_entries(entries, file_path))
     }
 
     /// Returns the active decay configuration without disk I/O.
@@ -225,30 +257,25 @@ impl MemoryStore {
         } else {
             Self::default_memory_path()
         };
-        let entries = match Self::read_file(&file_path) {
-            Ok(e) => e,
+        match Self::read_file(&file_path) {
+            Ok(entries) => {
+                info!(
+                    "Loaded {} project memories from {}",
+                    entries.len(),
+                    file_path.display()
+                );
+                Self::from_entries(entries, file_path)
+            }
             Err(e) => {
                 error!(
-                    "Failed to read project memory {}: {}",
+                    "Failed to read project memory {}: {} — store is degraded, whole-file rewrites refused",
                     file_path.display(),
                     e
                 );
-                Vec::new()
+                let store = Self::from_entries(Vec::new(), file_path);
+                store.set_degraded(Some(format!("project read failed: {e}")));
+                store
             }
-        };
-        info!(
-            "Loaded {} project memories from {}",
-            entries.len(),
-            file_path.display()
-        );
-        Self {
-            entries: Arc::new(Mutex::new(entries)),
-            file_path: Arc::new(Mutex::new(file_path)),
-            persist: Arc::new(Mutex::new(())),
-            decay_config: std::sync::RwLock::new(DecayConfig::default()),
-            last_recall_write: Arc::new(Mutex::new(None)),
-            recall_generation: Arc::new(AtomicU64::new(0)),
-            pending_recall_write: Mutex::new(None),
         }
     }
 
@@ -270,13 +297,19 @@ impl MemoryStore {
             PathBuf::from(&home).join(".kervan").join(MEMORY_FILE)
         };
         let new_entries = match Self::read_file_async(&new_path).await {
-            Ok(e) => e,
+            Ok(e) => {
+                // A successful read of the new project clears a marker left by
+                // an earlier failed load (#667).
+                self.set_degraded(None);
+                e
+            }
             Err(e) => {
                 error!(
-                    "Failed to read switched memory {}: {}",
+                    "Failed to read switched memory {}: {} — store is degraded, whole-file rewrites refused",
                     new_path.display(),
                     e
                 );
+                self.set_degraded(Some(format!("project read failed: {e}")));
                 Vec::new()
             }
         };
@@ -287,6 +320,46 @@ impl MemoryStore {
         );
         *self.entries.lock().await = new_entries;
         *self.file_path.lock().await = new_path;
+    }
+
+    /// Why the last read of this store failed, if it did.
+    ///
+    /// `Some` means the in-memory entries are NOT the operator's memories: the
+    /// file could not be read, so the store treats them as unknown and refuses
+    /// every whole-file rewrite. Set by a failed load, `load_for_project` or
+    /// `switch_project`; cleared only by a successful load or `switch_project`
+    /// (there is no runtime reload, so a repaired file needs a restart or a
+    /// project switch to be picked up).
+    pub async fn degraded_reason(&self) -> Option<String> {
+        self.degraded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_degraded(&self, reason: Option<String>) {
+        *self.degraded.lock().unwrap_or_else(|e| e.into_inner()) = reason;
+    }
+
+    /// Guard for every operation that would publish the in-memory snapshot over
+    /// the file: while degraded that snapshot is a failed read's emptiness, so
+    /// writing it would erase the operator's real `memory.jsonl` — the one file
+    /// the store cannot afford to lose (AGENTS.md §6, single writer) (#667).
+    ///
+    /// Callers that hold the `persist` lock call this *inside* that critical
+    /// section: a `switch_project` that fails to read the new project's file can
+    /// mark the store degraded while the caller is queued on the lock, so a
+    /// check taken before the lock is already stale (review round 1).
+    async fn refuse_degraded_rewrite(&self) -> Result<(), MemoryError> {
+        let Some(reason) = self.degraded_reason().await else {
+            return Ok(());
+        };
+        let path = self.file_path.lock().await.display().to_string();
+        error!(
+            "Refusing to rewrite memory store {}: store is degraded ({})",
+            path, reason
+        );
+        Err(MemoryError::Degraded { reason, path })
     }
 
     fn parse_entries(content: &str, path: &std::path::Path) -> Vec<MemoryEntry> {
@@ -395,6 +468,23 @@ impl MemoryStore {
     /// Returns the created entry on success, or `MemoryError` on write failure.
     /// The entry is always added to in-memory state; the error reflects a
     /// filesystem persistence failure.
+    ///
+    /// # The policy on a degraded store
+    ///
+    /// **Operations that must FIND an entry refuse; blind appends are
+    /// allowed.** The upserts have to locate an existing entry to update, and
+    /// every whole-file rewrite would publish a snapshot that is not the
+    /// operator's data — neither promise survives a store whose in-memory index
+    /// cannot see what is on disk, so both refuse
+    /// ([`Self::refuse_degraded_rewrite`]). A blind append is different: writing
+    /// one more line never republishes the entries the failed load could not
+    /// read, so `add` / [`Self::add_with_importance`] keep working and the
+    /// memory added while degraded survives (#667).
+    ///
+    /// The cost of that exemption is exact-content dedup: an append cannot see
+    /// a duplicate sitting on the unreadable disk, so it adds a second line and
+    /// reports `created: true`. The duplicate is dropped at the next load, where
+    /// `parse_entries` de-duplicates by content in file order.
     pub async fn add(
         &self,
         content: String,
@@ -409,11 +499,18 @@ impl MemoryStore {
     ///
     /// The write path enforces the store's invariants regardless of caller
     /// (model tool or user IPC): content must pass the memory security scan,
-    /// and an exact-content duplicate is idempotent — the existing entry is
-    /// returned with `created: false` instead of being re-appended.
+    /// and an exact-content duplicate **already in this store** is idempotent —
+    /// the existing entry is returned with `created: false` instead of being
+    /// re-appended. On a degraded store the index cannot see the disk, so this
+    /// dedup does not apply; the duplicate line is dropped at the next load.
     ///
     /// `importance` is clamped to `0.0..=1.0`; values above the default make a
     /// memory decay slower and rank higher in the budgeted prompt fragment.
+    ///
+    /// An append is allowed on a degraded store, unlike the dedup-promising
+    /// upserts: writing one more line never republishes existing entries, so the
+    /// file the failed load could not read is left as it is. [`Self::add`] states
+    /// the rule once for the whole store.
     pub async fn add_with_importance(
         &self,
         content: String,
@@ -510,7 +607,15 @@ impl MemoryStore {
     ) -> Result<AddOutcome, MemoryError> {
         validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
+        // Dedup-promising, so it refuses while degraded (see [`Self::add`]): an
+        // upsert has to *find* an existing entry to update, and the in-memory
+        // index cannot see what is on disk — the "insert" would duplicate a
+        // decision that is already there, and the update branch would rewrite the
+        // whole file from that blind snapshot. The check sits inside the persist
+        // critical section because a project switch can degrade the store while
+        // this call waits for the lock (#667).
         let _persist = self.persist.lock().await;
+        self.refuse_degraded_rewrite().await?;
 
         let mut entries = self.entries.lock().await;
         if let Some(existing) = entries
@@ -609,7 +714,13 @@ impl MemoryStore {
         validate_memory_content(&content).map_err(|e| MemoryError::Rejected(e.to_string()))?;
 
         let source = format!("incident:{}", incident.dedup_key());
+        // Same rule as `upsert_deliverable_decision`: dedup-promising, so it
+        // refuses while degraded — the incident is keyed by `source`, and a blind
+        // index cannot see whether that incident is already on disk — and the
+        // check sits inside the persist critical section for the same reason
+        // (#667).
         let _persist = self.persist.lock().await;
+        self.refuse_degraded_rewrite().await?;
 
         let mut entries = self.entries.lock().await;
         if let Some(existing) = entries
@@ -723,6 +834,10 @@ impl MemoryStore {
         // Lock order: persist → entries, so a delete's whole-file rewrite can
         // never interleave with an add's append (which would drop it).
         let _persist = self.persist.lock().await;
+        // Inside the critical section: a delete is a whole-file rewrite of a
+        // snapshot that is not the operator's data while degraded, and a project
+        // switch can degrade the store while this call waits for the lock (#667).
+        self.refuse_degraded_rewrite().await?;
         let mut entries = self.entries.lock().await;
         let matching_indices: Vec<usize> = entries
             .iter()
@@ -758,6 +873,11 @@ impl MemoryStore {
     /// Returns `Err(MemoryError)` if the file truncation fails.
     pub async fn clear(&self) -> Result<usize, MemoryError> {
         let _persist = self.persist.lock().await;
+        // The most destructive rewrite in the store: refuse outright while
+        // degraded rather than truncate the file a failed read could not see.
+        // Checked under the lock, because a project switch can degrade the store
+        // while this call waits for it.
+        self.refuse_degraded_rewrite().await?;
         let count = {
             let mut entries = self.entries.lock().await;
             let count = entries.len();
@@ -865,10 +985,22 @@ impl MemoryStore {
     /// This is what keeps frequently-searched memories off the decay
     /// death-clock; without it the time-only decay archives everything
     /// purely by age.
+    ///
+    /// On a degraded store the recall is **dropped**: the boost is never applied
+    /// to the in-memory entries and nothing is written (see [`Self::add`] for the
+    /// policy).
     pub async fn record_recall(&self, ids: &[String], config: &DecayConfig) {
         // Persist lock held across mutation, snapshot AND write so the rewrite can
         // never clobber a concurrently appended entry or race with switch_project (#517).
         let _persist = self.persist.lock().await;
+        // A recall persists a whole-file rewrite, and while degraded that snapshot
+        // is not the operator's data. The recall is DROPPED — the boost never
+        // reaches the entry, so the file stays byte-identical and no entry keeps a
+        // ranking it would lose at the next load. Checked under the lock: a
+        // project switch can degrade the store while this call waits for it (#667).
+        if self.refuse_degraded_rewrite().await.is_err() {
+            return;
+        }
         let snapshot = {
             let mut entries = self.entries.lock().await;
             let mut changed = 0usize;
@@ -900,6 +1032,12 @@ impl MemoryStore {
                 let last_write_clock = Arc::clone(&self.last_recall_write);
                 let generation = self.recall_generation.load(Ordering::SeqCst);
                 let gen = Arc::clone(&self.recall_generation);
+                // The generation counter only covers a project switch. Carry the
+                // degraded marker into the task too: a switch that failed to read
+                // the new project's file bumps the generation AND degrades the
+                // store, but a future caller could degrade it without bumping, and
+                // this write must then still refuse (#667 review).
+                let degraded = Arc::clone(&self.degraded);
 
                 let mut pending = self.pending_recall_write.lock().await;
                 if let Some(handle) = pending.take() {
@@ -911,6 +1049,16 @@ impl MemoryStore {
                     // A project switch while we slept invalidates this write:
                     // never persist the old project's entries to the new file.
                     if gen.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    // Same reason, re-read at fire time: what was a clean store
+                    // when this write was scheduled may be degraded now, and the
+                    // snapshot is then untrustworthy. Today this is defence in
+                    // depth and unreachable — `switch_project` is the only runtime
+                    // path that sets the marker and it bumps `recall_generation`
+                    // first, so the check above always fires — which is also why
+                    // no test can fail on its removal.
+                    if degraded.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                         return;
                     }
                     let latest = entries.lock().await.clone();
@@ -949,17 +1097,29 @@ impl MemoryStore {
         config: &DecayConfig,
     ) -> ArchiveResult {
         let _persist = self.persist.lock().await;
-        let (to_archive, entries_snapshot) = {
+        // Archiving rewrites the active file after moving the entries into the
+        // archive; on a degraded store the "active" half is a failed read's
+        // emptiness, so both halves are refused and the caller gets the empty
+        // `ArchiveResult::default()`. Checked under the lock: a project switch can
+        // degrade the store while this call waits for it (#667).
+        if self.refuse_degraded_rewrite().await.is_err() {
+            return ArchiveResult::default();
+        }
+        let (to_archive, pre_archive, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
+
+            // Exact pre-archive state. `apply_decay` mutates importance AND the
+            // `archived` flag, so the rollback below restores this verbatim
+            // instead of appending the removed entries back — appending would
+            // silently reorder the active store and leave the decay half-applied
+            // (#667 review).
+            let pre_archive = entries.clone();
 
             // Apply decay and find memories to archive
             let to_archive_ids = apply_decay(&mut entries, config);
 
             if to_archive_ids.is_empty() {
-                return ArchiveResult {
-                    archived_ids: Vec::new(),
-                    deleted_count: 0,
-                };
+                return ArchiveResult::default();
             }
 
             // Collect memories to archive
@@ -971,23 +1131,19 @@ impl MemoryStore {
 
             // Remove from active memory
             entries.retain(|e| !to_archive_ids.contains(&e.id));
-            (to_archive, entries.clone())
+            (to_archive, pre_archive, entries.clone())
         };
 
         // Persist archive FIRST; only remove from active store if archive succeeds (#667).
-        let result = match archive.try_archive_memories(to_archive.clone()).await {
+        let result = match archive.try_archive_memories(to_archive).await {
             Ok(r) => r,
             Err(e) => {
                 error!(
                     "ERROR: archive write failed during archive_low_importance: {}",
                     e
                 );
-                let mut entries = self.entries.lock().await;
-                entries.extend(to_archive);
-                return ArchiveResult {
-                    archived_ids: Vec::new(),
-                    deleted_count: 0,
-                };
+                *self.entries.lock().await = pre_archive;
+                return ArchiveResult::default();
             }
         };
 
@@ -1018,18 +1174,33 @@ impl MemoryStore {
     /// * `archive` - The MemoryArchive instance to use
     ///
     /// # Returns
-    /// The archived memory entry, or None if not found
+    /// * `Ok(Some(entry))` — the memory was moved into the archive.
+    /// * `Ok(None)` — no active entry matches `id_prefix`: the id is genuinely
+    ///   absent, and the caller keeps its "not found" reply.
+    /// * `Err(MemoryError::InvalidId(_))` — the prefix is too short or matches
+    ///   more than one entry, exactly as `delete` reports it.
+    /// * `Err(MemoryError::Degraded { .. })` — the last read of the file failed,
+    ///   so the whole-file rewrite was refused and nothing was moved. This is NOT
+    ///   "not found": the memory may be sitting in the file the store could not
+    ///   read, and a caller that reported it missing would send the operator
+    ///   looking for an entry that still exists (#667 review).
     pub async fn archive_by_id(
         &self,
         id_prefix: &str,
         archive: &MemoryArchive,
-    ) -> Option<MemoryEntry> {
+    ) -> Result<Option<MemoryEntry>, MemoryError> {
         let id_prefix = id_prefix.trim();
         if id_prefix.len() < 8 {
             warn!("archive_by_id rejected: prefix '{id_prefix}' is under 8 characters");
-            return None;
+            return Err(MemoryError::InvalidId(
+                "Memory ID prefix must be at least 8 characters".to_string(),
+            ));
         }
         let _persist = self.persist.lock().await;
+        // Same whole-file rewrite as `archive_low_importance`; nothing is moved
+        // into the archive while the store is degraded. Checked under the lock: a
+        // project switch can degrade the store while this call waits for it (#667).
+        self.refuse_degraded_rewrite().await?;
         let (memory, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
             let matching_indices: Vec<usize> = entries
@@ -1044,8 +1215,13 @@ impl MemoryStore {
                         "archive_by_id rejected: ambiguous prefix '{id_prefix}' matches {} entries",
                         matching_indices.len()
                     );
+                    return Err(MemoryError::InvalidId(format!(
+                        "Ambiguous memory ID '{}' matches {} entries",
+                        id_prefix,
+                        matching_indices.len()
+                    )));
                 }
-                return None;
+                return Ok(None);
             }
             let memory = entries.remove(matching_indices[0]);
             (memory, entries.clone())
@@ -1064,7 +1240,7 @@ impl MemoryStore {
         let archived = archive.archive_memory(memory).await;
 
         info!("Manually archived memory {}", id_prefix);
-        Some(archived)
+        Ok(Some(archived))
     }
 
     /// Restore a memory from the archive.
@@ -1287,3 +1463,11 @@ mod recall_tests;
 #[cfg(test)]
 #[path = "store_concurrency_tests.rs"]
 mod concurrency_tests;
+
+#[cfg(test)]
+#[path = "store_degraded_tests.rs"]
+mod degraded_tests;
+
+#[cfg(test)]
+#[path = "store_degraded_rewrite_tests.rs"]
+mod degraded_rewrite_tests;

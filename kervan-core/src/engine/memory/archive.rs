@@ -12,8 +12,8 @@ const ARCHIVE_FILE: &str = "memory_archive.jsonl";
 /// Default maximum number of archived entries before cleanup is triggered.
 const DEFAULT_MAX_ARCHIVE_SIZE: usize = 1000;
 
-/// Result of an archive operation.
-#[derive(Debug, Clone)]
+/// Result of an archive operation. `Default` = nothing archived (refused/failed).
+#[derive(Debug, Clone, Default)]
 pub struct ArchiveResult {
     /// IDs of memories that were archived.
     pub archived_ids: Vec<String>,
@@ -221,8 +221,12 @@ impl MemoryArchive {
         }
 
         let mut archived_ids = Vec::with_capacity(memories.len());
-        let (entries_snapshot, deleted_count) = {
+        let (pre_write, entries_snapshot, deleted_count) = {
             let mut entries = self.entries.lock().await;
+
+            // Exact pre-write state, restored if the write below fails so no
+            // entry lives only in memory (#667 review).
+            let pre_write = entries.clone();
 
             for mut memory in memories {
                 memory.archived = true;
@@ -244,11 +248,13 @@ impl MemoryArchive {
             } else {
                 0
             };
-            (entries.clone(), deleted_count)
+            (pre_write, entries.clone(), deleted_count)
         };
-
         let fp = self.file_path.lock().await.clone();
-        Self::write_all_async(&fp, &entries_snapshot).await?;
+        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+            *self.entries.lock().await = pre_write;
+            return Err(e);
+        }
 
         Ok(ArchiveResult {
             archived_ids,
@@ -377,7 +383,6 @@ impl MemoryArchive {
             entries.drain(0..delete_count);
             (delete_count, entries.clone())
         };
-
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
             eprintln!("[memory-archive] WARNING: {e}");
