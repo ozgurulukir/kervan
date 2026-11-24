@@ -60,15 +60,20 @@ impl DiscoveryBeaconPayload {
         // format fail verification.
         // Bound the advertised caps so the joined TXT value cannot hit
         // mdns-sd's silent 255-byte truncation (see MAX_BEACON_CAPS_JOINED_CHARS).
-        let mut caps: Vec<String> = capabilities.to_vec();
+        let mut caps: Vec<String> = Vec::with_capacity(capabilities.len());
+        for c in capabilities {
+            if !caps.contains(c) {
+                caps.push(c.clone());
+            }
+        }
         let joined_len = |c: &[String]| {
             c.iter()
                 .map(|s| s.len() + 1)
                 .sum::<usize>()
                 .saturating_sub(1)
         };
-        while caps.len() > 1 && joined_len(&caps) > MAX_BEACON_CAPS_JOINED_CHARS {
-            let dropped = caps.pop().expect("caps.len() > 1");
+        while !caps.is_empty() && joined_len(&caps) > MAX_BEACON_CAPS_JOINED_CHARS {
+            let dropped = caps.pop().expect("!caps.is_empty()");
             eprintln!(
                 "[mesh-beacon] dropping capability '{dropped}' from discovery advertisement: joined caps exceed {} chars",
                 MAX_BEACON_CAPS_JOINED_CHARS
