@@ -4,6 +4,7 @@ pub mod distributed_gate;
 pub mod gate;
 pub mod headless;
 pub mod manager;
+pub mod path_deny;
 
 pub use distributed_gate::{
     ConsentDecision, CrossNodeConsentRequest, DistributedConsentError, DistributedConsentGate,

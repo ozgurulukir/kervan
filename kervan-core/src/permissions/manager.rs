@@ -355,7 +355,9 @@ impl PermissionManager {
     /// Check permission for a tool invocation.
     ///
     /// Evaluation order:
-    /// 1. Deny rules (highest priority)
+    /// 0. Built-in write-path deny (`.env`, `.git`, `.ssh`) — see
+    ///    [`super::path_deny`]; unconditional, so no mode or rule widens it
+    /// 1. Deny rules (highest priority of the configured rules)
     /// 2. Headless toolbelt overlay (runtime seeds; only a derived headless
     ///    manager ever carries entries)
     /// 3. Allow rules
@@ -400,6 +402,14 @@ impl PermissionManager {
             None => InputMatchScope::AllowLike,
         };
         let ctx = self.read_context();
+
+        // Step 0: Built-in write-path deny (#636). Unconditional by design:
+        // it runs before the configured rules, the headless overlay and the
+        // bypass short-circuit, so nothing can widen a write to a credential
+        // file or to `.git`. See `super::path_deny` for the boundaries.
+        if let Some(message) = super::path_deny::denied_write_target(tool_name, input_description) {
+            return PermissionResult::Deny { message };
+        }
 
         // Step 1: Check deny rules first (highest priority). Conservative:
         // DENY matches every field, never scoped to the canonical field.

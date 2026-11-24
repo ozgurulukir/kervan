@@ -39,7 +39,6 @@ pub mod git_integration;
 
 pub mod intent_predictor;
 pub mod model_router;
-pub mod permission_gate;
 pub mod prompt_injection;
 pub mod sandbox;
 pub mod security;
