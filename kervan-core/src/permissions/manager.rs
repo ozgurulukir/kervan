@@ -716,3 +716,11 @@ impl ToolPermissionContext {
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "manager_modes_tests.rs"]
+mod modes_tests;
+
+#[cfg(test)]
+#[path = "manager_rules_tests.rs"]
+mod rules_tests;

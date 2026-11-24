@@ -1279,3 +1279,11 @@ pub(crate) async fn ensure_private_perms_async(path: &std::path::Path) {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_recall_tests.rs"]
+mod recall_tests;
+
+#[cfg(test)]
+#[path = "store_concurrency_tests.rs"]
+mod concurrency_tests;
