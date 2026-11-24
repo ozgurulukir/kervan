@@ -137,11 +137,7 @@ fn build_docx_attachment_from_handle(
 
     let mut clamped = text;
     if clamped.len() > DOCX_TEXT_CAP_BYTES {
-        let mut cut = DOCX_TEXT_CAP_BYTES;
-        while cut > 0 && !clamped.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        clamped.truncate(cut);
+        crate::text_util::truncate_utf8_bytes(&mut clamped, DOCX_TEXT_CAP_BYTES);
         clamped.push_str(
             "
 [document truncated at ",

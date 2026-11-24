@@ -1681,9 +1681,10 @@ fn slugify(s: &str) -> String {
             prev_hyphen = false;
         }
     }
-    if result.len() > 60 {
-        result.truncate(60);
-    }
+    // Byte-capped, boundary-safe: the slug keeps Unicode alphanumerics, so a
+    // raw `truncate(60)` aborted the daemon when byte 60 landed inside a
+    // multi-byte char (59 ASCII chars + "ş" is exactly that case; audit #665–#676 defect C).
+    crate::text_util::truncate_utf8_bytes(&mut result, 60);
     if result.is_empty() {
         "auto-skill".to_string()
     } else {
@@ -1750,7 +1751,7 @@ fn compact_trajectories_if_needed(
 
 #[cfg(test)]
 mod training_export_tests {
-    use super::{is_safe_skill_name, redact_training_text};
+    use super::{is_safe_skill_name, redact_training_text, slugify};
 
     #[test]
     fn training_export_redacts_credentials_and_paths() {
@@ -1769,6 +1770,29 @@ mod training_export_tests {
         assert!(!is_safe_skill_name("../outside"));
         assert!(!is_safe_skill_name("skill.md"));
         assert!(!is_safe_skill_name(""));
+    }
+
+    /// Audit #665-#676 defect C: the slug keeps Unicode alphanumerics, so 59
+    /// ASCII chars followed by a 2-byte letter is 61 bytes and byte 60 is
+    /// mid-codepoint. The cap used to be a raw `String::truncate(60)`, which
+    /// asserts `is_char_boundary` and took the daemon down (`panic = "abort"`).
+    /// The input is the recorded prompt (`:499`), which a team or sub-agent
+    /// run can have the model author.
+    #[test]
+    fn slug_cap_does_not_split_a_multibyte_char() {
+        // 39 ASCII + 11 "ş" is the reachable shape: 50 chars (the projection
+        // at `:499`) and 61 bytes, so byte 60 is mid-codepoint.
+        let slug = slugify(&format!("{}{}", "a".repeat(39), "ş".repeat(11)));
+        assert!(slug.len() <= 60, "slug must stay within its cap: {slug:?}");
+        assert!(
+            slug.is_char_boundary(slug.len()),
+            "slug must end on a char boundary"
+        );
+        assert_eq!(
+            slug,
+            format!("{}{}", "a".repeat(39), "ş".repeat(10)),
+            "the cut char is dropped, not split"
+        );
     }
 }
 

@@ -44,6 +44,13 @@ pub struct CallToolOutcome {
     pub is_error: bool,
 }
 
+/// Byte cap on the *text* this module hands back to the conversation: the
+/// concatenation of every text block used to enter it unbounded (#459
+/// finding 4). Scoped to that string — a result that also carries non-text
+/// content keeps its raw `content` array, so the payload can exceed the cap
+/// (structured content is opaque and must not be dropped).
+const MAX_MAPPED_TEXT_BYTES: usize = 512 * 1024;
+
 /// Map a `tools/call` result to a `ToolResult` payload.
 ///
 /// - `result.isError == true` → `is_error = true` (the call executed but the
@@ -75,19 +82,15 @@ pub fn map_call_result(result: &Value) -> CallToolOutcome {
                 }
             }
             let mut joined = texts.join("\n");
-            // Clamp the mapped text (#459 finding 4): the concatenation of
-            // every text block used to enter the conversation unbounded —
-            // the one uncapped untrusted ingest path in the crate.
-            const MAX_MAPPED_TEXT_CHARS: usize = 512 * 1024;
-            if joined.len() > MAX_MAPPED_TEXT_CHARS {
-                joined.truncate(MAX_MAPPED_TEXT_CHARS);
-                // Never split a UTF-8 sequence.
-                while !joined.is_char_boundary(joined.len()) {
-                    joined.pop();
-                }
+            // Clamp the mapped text (#459 finding 4). The cap is in BYTES
+            // (`str::len`), and the cut must be boundary-safe BEFORE
+            // `truncate` runs: a server whose byte 512Ki lands mid-codepoint
+            // used to abort the whole daemon (audit #665–#676, defect C).
+            if joined.len() > MAX_MAPPED_TEXT_BYTES {
+                crate::text_util::truncate_utf8_bytes(&mut joined, MAX_MAPPED_TEXT_BYTES);
                 joined.push_str("\n[mcp: output truncated at ");
-                joined.push_str(&MAX_MAPPED_TEXT_CHARS.to_string());
-                joined.push_str(" chars]");
+                joined.push_str(&MAX_MAPPED_TEXT_BYTES.to_string());
+                joined.push_str(" bytes]");
             }
             if has_non_text {
                 json!({ "text": joined, "content": items })
@@ -198,5 +201,41 @@ mod clamp_tests {
             text.len()
         );
         assert!(text.contains("output truncated"), "marker present");
+    }
+
+    /// Audit #665–#676 defect C: the clamp used to truncate to the byte cap FIRST and only then
+    /// walk back to a char boundary. `String::truncate` asserts
+    /// `is_char_boundary`, so a 512 KiB server payload whose byte 524288 fell
+    /// inside a codepoint aborted the process (`panic = "abort"`).
+    #[test]
+    fn clamp_does_not_panic_when_cap_lands_mid_codepoint() {
+        // 524287 ASCII bytes + one 2-byte char: byte cap 524288 is the second
+        // byte of "é", i.e. mid-codepoint.
+        let big = format!("{}é", "x".repeat(MAX_MAPPED_TEXT_BYTES - 1));
+        assert_eq!(big.len(), MAX_MAPPED_TEXT_BYTES + 1);
+        let outcome = map_call_result(&json!({
+            "content": [{ "type": "text", "text": big }]
+        }));
+
+        let text = outcome.data.as_str().expect("text-only maps to a string");
+        assert!(
+            std::str::from_utf8(text.as_bytes()).is_ok(),
+            "clamped text must stay valid UTF-8"
+        );
+        let trailer = format!("\n[mcp: output truncated at {MAX_MAPPED_TEXT_BYTES} bytes]");
+        assert!(
+            text.ends_with(&trailer),
+            "trailer must state the unit it truncated in, got tail {:?}",
+            &text[text.len().saturating_sub(40)..]
+        );
+        assert_eq!(
+            text.len(),
+            MAX_MAPPED_TEXT_BYTES - 1 + trailer.len(),
+            "cut must land on the last whole char before the cap"
+        );
+        assert!(
+            !text.contains('é'),
+            "the split char is dropped, never kept by over-running the cap"
+        );
     }
 }
