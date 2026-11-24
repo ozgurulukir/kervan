@@ -64,24 +64,40 @@ fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     }
 }
 
+/// The canonical credential-shape pattern list, shared by every scrubber in
+/// the tree (`ExtractionGuard` value-level passes AND the wire
+/// `WireScrubber`, #643/adversarial-review): the two stages must agree, or
+/// a wire pass can still mutate a payload that was already signed over a
+/// pre-scrubbed value — invalidating the attestation at the receiver.
+pub(crate) const CREDENTIAL_PATTERNS: &[&str] = &[
+    // Bearer tokens
+    r"(?i)\b(bearer\s+)[A-Za-z0-9_\-\.]{20,}\b",
+    // OpenAI / Anthropic style API keys (word-bounded, so URN/slug
+    // substrings cannot match mid-word)
+    r"\bsk-[A-Za-z0-9_\-]{20,}\b",
+    // GitHub personal access tokens
+    r"\bghp_[A-Za-z0-9]{36,}\b",
+    // Slack style tokens
+    r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b",
+    // Kervan node tokens
+    r"\bkervan-[a-f0-9]{32,}\b",
+    // Private key PEM blocks (full, bounded)
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+    // Config-style assignments (password = '…', api_key: "…")
+    r#"(?i)(password|secret|api_key)\s*[:=]\s*['"][^'"]{6,}['"]"#,
+];
+
+pub(crate) fn compile_credential_patterns() -> Vec<Regex> {
+    CREDENTIAL_PATTERNS
+        .iter()
+        .filter_map(|p| Regex::new(p).ok())
+        .collect()
+}
+
 impl ExtractionGuard {
     /// Creates a new ExtractionGuard configured with standard secret and prompt injection detectors.
     pub fn new() -> Self {
-        let secret_patterns = vec![
-            // Bearer tokens
-            Regex::new(r"(?i)\b(bearer\s+)[A-Za-z0-9_\-\.]{20,}\b").unwrap(),
-            // OpenAI / Anthropic style API keys
-            Regex::new(r"\bsk-[A-Za-z0-9_\-]{20,}\b").unwrap(),
-            // Slack style tokens
-            Regex::new(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b").unwrap(),
-            // Kervan node tokens
-            Regex::new(r"\bkervan-[a-f0-9]{32,}\b").unwrap(),
-            // Private key headers & footers
-            Regex::new(
-                r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-            )
-            .unwrap(),
-        ];
+        let secret_patterns = compile_credential_patterns();
 
         let injection_patterns = vec![
             Regex::new(r"(?i)\bignore (?:all )?previous instructions\b").unwrap(),
@@ -362,5 +378,38 @@ mod tests {
             ExtractionGuard::assert_worktree_containment(base, identity_leak),
             Err(ExtractionError::SensitivePathViolation(_))
         ));
+    }
+
+    /// Regression (#643 alignment): the value-level guard covers the same
+    /// credential shapes as the wire scrubber — GitHub PATs and config-style
+    /// assignments were wire-only before, letting a post-sign wire pass
+    /// mutate signed payloads into attestation failures at the receiver.
+    #[test]
+    fn value_level_scrub_covers_the_full_credential_shape_set() {
+        let guard = ExtractionGuard::new();
+        let scrubbed = guard.scrub_value(&serde_json::json!({
+            "token": "ghp_0123456789abcdef0123456789abcdef01234567",
+            "config": "password = 'hunter2-secret'",
+        }));
+        assert!(
+            !scrubbed.to_string().contains("ghp_0123"),
+            "GitHub PAT must be redacted at the value level: {scrubbed}"
+        );
+        assert!(
+            !scrubbed.to_string().contains("hunter2"),
+            "config assignment must be redacted at the value level: {scrubbed}"
+        );
+    }
+
+    /// The exact-secret automaton redacts at value level too — the same
+    /// secret set the wire scrubber carries — so a signed payload built
+    /// from scrubbed values cannot still contain a registered secret.
+    #[test]
+    fn exact_secrets_are_redacted_at_value_level() {
+        let guard =
+            ExtractionGuard::new().with_exact_secrets(&["sk-live-abcdef1234567890".to_string()]);
+        let scrubbed = guard.scrub_text("the key is sk-live-abcdef1234567890 inside");
+        assert!(!scrubbed.contains("sk-live-abcdef1234567890"), "{scrubbed}");
+        assert!(scrubbed.contains("[REDACTED_SECRET]"), "{scrubbed}");
     }
 }

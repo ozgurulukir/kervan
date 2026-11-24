@@ -1580,6 +1580,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .telegram
                         .as_ref()
                         .and_then(|t| t.token.as_deref()),
+                    kervan_config
+                        .feishu
+                        .as_ref()
+                        .and_then(|f| f.app_secret.as_deref()),
+                    kervan_config.web.as_ref().and_then(|w| w.token.as_deref()),
                 ]
                 .into_iter()
                 .flatten()
@@ -1644,9 +1649,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // enveloped messages survive peer downtime, flush on the next
                 // connect, and drain into a wake session. Payloads are data,
                 // never instructions.
-                let mailbox = Arc::new(kervan_core::mesh::mailbox::AgentMailbox::new(
-                    identity.clone(),
-                ));
+                let mailbox = Arc::new(
+                    kervan_core::mesh::mailbox::AgentMailbox::new(identity.clone())
+                        // Envelope payloads are scrubbed pre-sign with the
+                        // same secret set, so the router's final wire pass
+                        // stays a no-op for mailbox frames (#643).
+                        .with_exact_secrets(&wire_secrets),
+                );
                 // Oversight journal persists across restarts (issue #192):
                 // JSONL in the mesh state dir, seeded back at startup.
                 mailbox

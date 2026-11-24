@@ -96,8 +96,15 @@ impl MeshWorker {
         call_id: &str,
         message: &str,
     ) -> Result<MetaToolRpcResponse, ToolError> {
+        // Scrub BEFORE signing (adversarial review of #643): the error
+        // message may quote request input; the worker guard carries the
+        // exact-secret set, so the signed bytes are clean and the router's
+        // final wire pass stays a no-op for attested frames.
+        let clean = self
+            .extraction_guard
+            .scrub_value(&serde_json::json!({ "error": message, "output": message }));
         let result = ToolResult {
-            data: serde_json::json!({ "error": message, "output": message }),
+            data: clean,
             is_error: true,
         };
         let payload = serde_json::to_vec(&result).map_err(|e| {
