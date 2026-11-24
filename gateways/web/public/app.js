@@ -1808,9 +1808,17 @@ $("btn-download-pdf").onclick = () => {
 // gateway without the field (keep the in-memory guess). `reset` means the
 // busy flag was stale: the turn ended while this tab was detached, so the
 // caller must also reset the turn's stream fields, not just unlock.
-function reconcileTurnAction(serverActive, clientBusy) {
+function reconcileTurnAction(serverActive, clientBusy, outcome) {
   if (typeof serverActive !== "boolean")
     return { busy: clientBusy, reset: false };
+  // An unreported terminal outcome settles the turn regardless of the
+  // active flag: the outcome is recorded only when the owning socket was
+  // gone at terminal time, so a reattaching tab that receives both
+  // `turn_active: true` and an outcome caught the settle mid-race —
+  // trusting the flag alone would go busy and then go deaf when the
+  // dispatch's finally drains the taps (adversarial review of #651).
+  if (outcome === "result" || outcome === "error")
+    return { busy: false, reset: true };
   if (serverActive) return { busy: true, reset: false };
   return { busy: false, reset: clientBusy };
 }
@@ -1827,6 +1835,7 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   const reconcile = reconcileTurnAction(
     msg.data.turn_active,
     s.queryStartTime > 0,
+    msg.data.turn_outcome,
   );
   if (reconcile.reset) {
     // Same stream fields the terminal handlers reset, so a half-drawn

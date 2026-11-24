@@ -133,7 +133,7 @@ describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
 describe("app.js reconnect reconcile (#651)", () => {
   const code = fs.readFileSync(appPath, "utf-8");
   const match = code.match(
-    /function reconcileTurnAction\(serverActive, clientBusy\) \{[\s\S]*?\n\}/,
+    /function reconcileTurnAction\(serverActive, clientBusy, outcome\) \{[\s\S]*?\n\}/,
   );
   assert.ok(match, "reconcileTurnAction must exist in app.js");
   const reconcileTurnAction = new Function(
@@ -141,6 +141,7 @@ describe("app.js reconnect reconcile (#651)", () => {
   )() as (
     serverActive: unknown,
     clientBusy: boolean,
+    outcome?: unknown,
   ) => { busy: boolean; reset: boolean };
 
   test("a stale busy clears when the server reports no active turn", () => {
@@ -162,6 +163,25 @@ describe("app.js reconnect reconcile (#651)", () => {
       reset: false,
     });
     assert.deepEqual(reconcileTurnAction(true, false), {
+      busy: true,
+      reset: false,
+    });
+  });
+
+  test("an unreported outcome settles the turn even when active is still true", () => {
+    // Adversarial review of #651: attachView can consume the recorded
+    // outcome while the dispatch's finally has not drained yet — trusting
+    // `turn_active` alone leaves the tab busy and deaf.
+    assert.deepEqual(reconcileTurnAction(true, true, "result"), {
+      busy: false,
+      reset: true,
+    });
+    assert.deepEqual(reconcileTurnAction(true, false, "error"), {
+      busy: false,
+      reset: true,
+    });
+    // A live turn with no outcome still stays busy.
+    assert.deepEqual(reconcileTurnAction(true, true, null), {
       busy: true,
       reset: false,
     });
