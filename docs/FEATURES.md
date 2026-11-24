@@ -307,7 +307,7 @@ issue; a few slices remain partial by design and say so.
 | `/tasks`                  | Full alias of `/task`                                             |
 | `/task_stop <id>`         | Stop a background task by ID                                      |
 | `/team`, `/teams`         | Multi-agent team orchestration: list, run, status, results, abort |
-| `/spec`                   | Spec workflow: list, new, show, status, run                       |
+| `/spec`                   | Spec workflow: list, new, edit, show, status, run                 |
 | `/search`                 | Search conversation history: /search <query>                      |
 | `/find`                   | Omni-discovery across memory, decisions, and deliverables         |
 | `/mesh`                   | Fleet mesh: status, peers, scan, pair, trust tiers                |
