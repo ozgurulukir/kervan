@@ -1691,16 +1691,8 @@ fn save_config_to_unlocked(
         }
     }
     let json = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
-    // Write via temp file + rename: a crash mid-write must not truncate the
-    // real config (it carries the plaintext api_key and permission rules).
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path)?;
+    // Atomic 0600 write + sync_all + parent fsync (#668).
+    crate::fs_atomic::write_atomic_private(path, json.as_bytes())?;
     Ok(())
 }
 

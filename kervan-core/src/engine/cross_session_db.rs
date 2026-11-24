@@ -38,11 +38,10 @@ pub struct MessageRecord {
 
 // ── Database Path Helper ─────────────────────────────────────────────────────
 
-fn db_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    let dir = PathBuf::from(home).join(".kervan");
+fn db_path() -> Option<PathBuf> {
+    let dir = crate::brand::home_opt()?;
     std::fs::create_dir_all(&dir).ok();
-    dir.join("cross_session.db")
+    Some(dir.join("cross_session.db"))
 }
 
 /// Strip HTML tags from a string (simple version: remove `<...>`).
@@ -69,7 +68,8 @@ pub struct CrossSessionDb {
 impl CrossSessionDb {
     /// Open (or create) the database at the default path and ensure all tables exist.
     pub fn new() -> Result<Self, String> {
-        Self::with_path(&db_path())
+        let path = db_path().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+        Self::with_path(&path)
     }
 
     /// Open (or create) the database at a custom path (tests use this for

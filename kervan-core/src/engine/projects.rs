@@ -36,8 +36,7 @@ impl Default for ProjectRegistry {
 
 impl ProjectRegistry {
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let file_path = PathBuf::from(&home).join(".kervan").join(PROJECTS_FILE);
+        let file_path = crate::brand::home().join(PROJECTS_FILE);
         let entries = Self::load(&file_path);
         eprintln!("Projects: loaded {} entries", entries.len());
         Self {

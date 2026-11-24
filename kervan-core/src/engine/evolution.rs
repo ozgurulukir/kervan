@@ -1346,121 +1346,7 @@ impl EvolutionEngine {
         suggestions
     }
 
-    /// Stage 4: Validate a skill's integrity (syntax, completeness, structure).
-    ///
-    /// Returns a list of issues found (empty = valid).
-    pub async fn validate_skill(&self, skill_name: &str) -> ValidationResult {
-        let mut issues: Vec<ValidationIssue> = Vec::new();
-
-        // Load skill content
-        let skill_path = self.skills_dir.join(format!("{}.md", skill_name));
-        if !skill_path.exists() {
-            return ValidationResult {
-                skill_name: skill_name.to_string(),
-                valid: false,
-                issues: vec![ValidationIssue {
-                    severity: Severity::Error,
-                    message: format!("Skill file not found: {}", skill_path.display()),
-                }],
-            };
-        }
-
-        let content = match std::fs::read_to_string(&skill_path) {
-            Ok(c) => c,
-            Err(e) => {
-                return ValidationResult {
-                    skill_name: skill_name.to_string(),
-                    valid: false,
-                    issues: vec![ValidationIssue {
-                        severity: Severity::Error,
-                        message: format!("Cannot read skill file: {}", e),
-                    }],
-                };
-            }
-        };
-
-        // Check 1: Non-empty
-        if content.trim().is_empty() {
-            issues.push(ValidationIssue {
-                severity: Severity::Error,
-                message: "Skill file is empty".into(),
-            });
-        }
-
-        // Check 2: Has at least one section header
-        let section_count = content.lines().filter(|l| l.starts_with("## ")).count();
-        if section_count == 0 {
-            issues.push(ValidationIssue {
-                severity: Severity::Warning,
-                message: "No section headers (## ) found — skill may lack structure".into(),
-            });
-        }
-
-        // Check 3: Has trigger conditions
-        let has_trigger = content.lines().any(|l| {
-            let lower = l.to_lowercase();
-            lower.contains("trigger") || lower.contains("when to use") || lower.contains("use when")
-        });
-        if !has_trigger {
-            issues.push(ValidationIssue {
-                severity: Severity::Warning,
-                message: "No trigger conditions found — skill may activate incorrectly".into(),
-            });
-        }
-
-        // Check 4: Has step-by-step instructions
-        let has_steps = content.lines().any(|l| {
-            l.starts_with("1.")
-                || l.starts_with("- ")
-                || l.starts_with("* ")
-                || l.starts_with("Step")
-        });
-        if !has_steps {
-            issues.push(ValidationIssue {
-                severity: Severity::Warning,
-                message: "No step-by-step instructions found".into(),
-            });
-        }
-
-        // Check 5: Reasonable length (not too short, not too long)
-        let line_count = content.lines().count();
-        if line_count < 5 {
-            issues.push(ValidationIssue {
-                severity: Severity::Warning,
-                message: format!(
-                    "Skill is very short ({} lines) — may be incomplete",
-                    line_count
-                ),
-            });
-        } else if line_count > 500 {
-            issues.push(ValidationIssue {
-                severity: Severity::Warning,
-                message: format!(
-                    "Skill is very long ({} lines) — consider splitting",
-                    line_count
-                ),
-            });
-        }
-
-        // Check 6: No broken markdown links
-        for line in content.lines() {
-            if line.contains("](") && !line.contains("](http") && !line.contains("](/") {
-                // Relative link without path — might be broken
-                if line.contains("](#") {
-                    continue; // anchor links are fine
-                }
-            }
-        }
-
-        let valid = issues
-            .iter()
-            .all(|i| !matches!(i.severity, Severity::Error));
-        ValidationResult {
-            skill_name: skill_name.to_string(),
-            valid,
-            issues,
-        }
-    }
+    // Stage 4: Validate a skill's integrity — removed as dead code (#669).
 
     /// Stage 5: Retire a persistently poor skill.
     ///
@@ -1481,6 +1367,9 @@ impl EvolutionEngine {
             }
         }
 
+        if !is_safe_skill_name(skill_name) {
+            return Err(format!("Invalid skill name: {}", skill_name));
+        }
         // Persist retirement notice in skill file
         let skill_path = self.skills_dir.join(format!("{}.md", skill_name));
         if skill_path.exists() {

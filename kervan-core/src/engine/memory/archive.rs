@@ -1,18 +1,5 @@
-//! Memory archive management implementation.
-//!
-//! This module implements the archive system for low-importance memories.
-//! Archived memories are moved from the active memory store to a separate
-//! `memory_archive.jsonl` file, allowing them to be restored if needed.
-//!
-//! Archive triggers:
-//! - Memory importance score below 0.1 (configurable)
-//! - Manual archive command
-//!
-//! Features:
-//! - Automatic archival of low-score memories
-//! - Persistent storage in separate JSONL file
-//! - Memory restoration capability
-//! - Archive cleanup when exceeding 1000 entries
+//! Memory archive management for low-importance memories (`memory_archive.jsonl`).
+//! Supports archival, restoration, and size-bounded cleanup.
 
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
@@ -132,7 +119,7 @@ impl MemoryArchive {
     }
 
     /// Write all archived memories to file asynchronously.
-    async fn write_all_async(path: &Path, entries: &[MemoryEntry]) {
+    async fn write_all_async(path: &Path, entries: &[MemoryEntry]) -> std::io::Result<()> {
         let lines: Vec<String> = entries
             .iter()
             .filter_map(|e| serde_json::to_string(e).ok())
@@ -143,23 +130,11 @@ impl MemoryArchive {
             lines.join("\n") + "\n"
         };
         let tmp = path.with_extension("tmp");
-        if let Err(e) = tokio::fs::write(&tmp, body.as_bytes()).await {
-            eprintln!(
-                "[memory-archive] WARNING: could not write archive tmp {}: {} — archived memories may be lost",
-                tmp.display(),
-                e
-            );
-            return;
-        }
+        tokio::fs::write(&tmp, body.as_bytes()).await?;
         crate::engine::memory::store::ensure_private_perms_async(&tmp).await;
-        if let Err(e) = tokio::fs::rename(&tmp, path).await {
-            eprintln!(
-                "[memory-archive] WARNING: could not rename archive {}: {} — archived memories may be lost",
-                path.display(),
-                e
-            );
-        }
+        tokio::fs::rename(&tmp, path).await?;
         crate::engine::memory::store::ensure_private_perms_async(path).await;
+        Ok(())
     }
 
     /// Archive a single memory entry.
@@ -223,11 +198,26 @@ impl MemoryArchive {
     ///
     /// Returns the number of memories archived and deleted.
     pub async fn archive_memories(&self, memories: Vec<MemoryEntry>) -> ArchiveResult {
+        self.try_archive_memories(memories)
+            .await
+            .unwrap_or_else(|e| {
+                eprintln!("[memory-archive] WARNING: archive write failed: {e}");
+                ArchiveResult {
+                    archived_ids: Vec::new(),
+                    deleted_count: 0,
+                }
+            })
+    }
+
+    pub async fn try_archive_memories(
+        &self,
+        memories: Vec<MemoryEntry>,
+    ) -> std::io::Result<ArchiveResult> {
         if memories.is_empty() {
-            return ArchiveResult {
+            return Ok(ArchiveResult {
                 archived_ids: Vec::new(),
                 deleted_count: 0,
-            };
+            });
         }
 
         let mut archived_ids = Vec::with_capacity(memories.len());
@@ -257,14 +247,13 @@ impl MemoryArchive {
             (entries.clone(), deleted_count)
         };
 
-        // Write entire archive to file without holding entries lock
         let fp = self.file_path.lock().await.clone();
-        Self::write_all_async(&fp, &entries_snapshot).await;
+        Self::write_all_async(&fp, &entries_snapshot).await?;
 
-        ArchiveResult {
+        Ok(ArchiveResult {
             archived_ids,
             deleted_count,
-        }
+        })
     }
 
     /// Restore a memory from the archive by ID prefix.
@@ -289,7 +278,9 @@ impl MemoryArchive {
 
         // Update file without holding entries lock
         let fp = self.file_path.lock().await.clone();
-        Self::write_all_async(&fp, &entries_snapshot).await;
+        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+            eprintln!("[memory-archive] WARNING: {e}");
+        }
 
         eprintln!("Restored memory {} from archive", memory.id);
         Some(memory)
@@ -327,7 +318,9 @@ impl MemoryArchive {
 
         if let Some(snapshot) = entries_snapshot {
             let fp = self.file_path.lock().await.clone();
-            Self::write_all_async(&fp, &snapshot).await;
+            if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                eprintln!("[memory-archive] WARNING: {e}");
+            }
         }
         deleted
     }
@@ -386,7 +379,9 @@ impl MemoryArchive {
         };
 
         let fp = self.file_path.lock().await.clone();
-        Self::write_all_async(&fp, &entries_snapshot).await;
+        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+            eprintln!("[memory-archive] WARNING: {e}");
+        }
 
         eprintln!("Archive cleanup: removed {} old entries", delete_count);
         delete_count
