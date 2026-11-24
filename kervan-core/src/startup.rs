@@ -1560,6 +1560,9 @@ pub(super) async fn assemble_shared_state(
         pre_handshake_reload_limiter: crate::PreHandshakeReloadLimiter::new(),
         user_profile,
         telemetry,
+        model_budget: Arc::new(std::sync::Mutex::new(
+            engine::model_router::budget::BudgetManager::load(),
+        )),
         memory_archive,
         memory_cleanup,
         evolution_engine,

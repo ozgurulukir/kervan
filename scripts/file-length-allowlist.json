@@ -256,8 +256,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/model_router/router.rs": {
-    "max": 434,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 566,
+    "reason": "bounded model_routing.json read (self-review of #639)"
   },
   "kervan-core/src/engine/model_router/types.rs": {
     "max": 319,
@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1940,
-    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
+    "max": 1944,
+    "reason": "credential pattern scrubber wiring (#643) and model_routing.json + budget wiring (#639)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -592,8 +592,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/shared_client/session.rs": {
-    "max": 406,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 419,
+    "reason": "recover poisoned model_budget mutex instead of dropping spend (#639)"
   },
   "kervan-core/src/shared_client/system.rs": {
     "max": 650,
@@ -612,8 +612,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3230,
-    "reason": "combined daemon lifecycle wiring (#588) and turn-loop completion (#582)"
+    "max": 3233,
+    "reason": "constructs the daemon-wide budget tracker in SharedState (#639)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,

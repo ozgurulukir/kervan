@@ -186,6 +186,76 @@ impl ModelRouter {
     pub fn set_rules(&mut self, rules: Vec<RoutingRule>) {
         self.rules = rules;
     }
+
+    /// Builds a router from the operator's routing configuration file
+    /// (`~/.kervan/model_routing.json`, documented at the module root).
+    /// #639: nothing ever read the file, so every `route()` decision was
+    /// the hardcoded default. A missing or malformed file degrades to the
+    /// built-in defaults (no rules) instead of failing the RPC.
+    pub fn from_config_in(path: &std::path::Path) -> Self {
+        let mut router = Self::new();
+        // Bound the read (self-review): a multi-gigabyte model_routing.json
+        // must not be slurped into memory on every `model.route` call.
+        const MAX_ROUTING_CONFIG_BYTES: u64 = 1_048_576;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return router;
+        };
+        if meta.len() > MAX_ROUTING_CONFIG_BYTES {
+            eprintln!(
+                "[model-router] WARN: {} exceeds {MAX_ROUTING_CONFIG_BYTES} bytes — built-in defaults in use",
+                path.display()
+            );
+            return router;
+        }
+        let Ok(contents) = std::fs::read_to_string(path) else {
+            return router;
+        };
+        let Ok(config) = serde_json::from_str::<RoutingConfigFile>(&contents) else {
+            eprintln!(
+                "[model-router] WARN: failed to parse {} — built-in defaults in use",
+                path.display()
+            );
+            return router;
+        };
+        router.set_rules(config.rules);
+        if let Some(default_model) = config.default_model.filter(|s| !s.trim().is_empty()) {
+            // Register an unknown target with zero pricing so the fallback
+            // rule can fire; the budget estimator then reports zero cost
+            // for it instead of fabricating Claude pricing.
+            if router.get_model(&default_model).is_none() {
+                router.add_model(ModelInfo::new(&default_model, "custom", 200_000, 0.0, 0.0));
+            }
+            router.add_rule(RoutingRule {
+                id: "config-default".to_string(),
+                description: format!("Configured default model ({default_model})"),
+                condition: super::types::RouteCondition::Always,
+                target_model: default_model,
+                // Below every plausible user rule: it only wins when
+                // nothing else matched.
+                priority: i32::MIN + 1,
+                enabled: true,
+            });
+        }
+        router
+    }
+
+    /// [`ModelRouter::from_config_in`] at the documented default path.
+    pub fn from_config() -> Self {
+        Self::from_config_in(
+            &crate::engine::session_persistence::default_kervan_home_dir()
+                .join("model_routing.json"),
+        )
+    }
+}
+
+/// The on-disk routing configuration (documented in `mod.rs`).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Default)]
+struct RoutingConfigFile {
+    #[serde(default)]
+    rules: Vec<RoutingRule>,
+    /// Lowest-priority fallback target when no rule matched.
+    #[serde(default, rename = "default")]
+    default_model: Option<String>,
 }
 
 impl Default for ModelRouter {
@@ -430,5 +500,67 @@ mod tests {
         ];
         router.set_rules(rules);
         assert_eq!(router.list_rules().len(), 2);
+    }
+
+    /// Regression (#639): the documented `model_routing.json` is actually
+    /// read — configured rules drive the decision, the `default` key
+    /// registers (and targets) the fallback model, and a missing or
+    /// malformed file degrades to built-in defaults.
+    #[test]
+    fn config_file_rules_drive_routing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("model_routing.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "rules": [
+                    {
+                        "id": "short-to-haiku",
+                        "description": "Short prompts are cheap",
+                        "condition": { "type": "message_length", "params": { "min": 0, "max": 20 } },
+                        "target_model": "claude-3-5-haiku-20241022",
+                        "priority": 100,
+                        "enabled": true
+                    }
+                ],
+                "default": "glm-5.2"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let router = ModelRouter::from_config_in(&path);
+        assert_eq!(router.list_rules().len(), 2, "config rule + default rule");
+
+        // A short prompt matches the configured rule (priority 100 beats
+        // the default at i32::MIN + 1).
+        let short = router.route("hello", 0, 0.5);
+        assert_eq!(short.selected_model, "claude-3-5-haiku-20241022");
+
+        // A long prompt falls through to the configured default, which was
+        // registered with zero pricing because it is unknown to the
+        // built-in catalog.
+        let long = router.route(&"x".repeat(500), 0, 0.5);
+        assert_eq!(long.selected_model, "glm-5.2");
+        let model = router.get_model("glm-5.2").expect("default registered");
+        assert_eq!(model.cost_per_1k_input, 0.0);
+    }
+
+    #[test]
+    fn missing_config_file_degrades_to_defaults() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let router = ModelRouter::from_config_in(&dir.path().join("absent.json"));
+        assert!(router.list_rules().is_empty());
+        let decision = router.route("anything", 0, 0.5);
+        assert_eq!(decision.selected_model, "claude-sonnet-4-20250514");
+    }
+
+    #[test]
+    fn malformed_config_file_degrades_to_defaults() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("model_routing.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let router = ModelRouter::from_config_in(&path);
+        assert!(router.list_rules().is_empty());
     }
 }

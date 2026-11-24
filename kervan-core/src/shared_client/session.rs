@@ -112,6 +112,19 @@ pub(super) async fn scm_submit_message(
                     .map(|e| (e.code.clone(), e.message.clone())),
                 _ => None,
             };
+            // Record realized spend into the daemon-wide budget tracker
+            // (#639): without this, `model.budget` reported a permanent
+            // zero. `record_cost` persists a small JSON file under the
+            // std mutex — bounded, once per completed turn.
+            if let EngineEvent::Result(result) = &event {
+                if result.total_cost_usd > 0.0 {
+                    let mut budget = task_shared
+                        .model_budget
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    budget.record_cost(result.total_cost_usd);
+                }
+            }
             // Broadcast to all clients, stamped with this run's owner so
             // every observer can tell whose turn produced the event. Without
             // the stamp, chat gateways accumulate and replay OTHER runs'

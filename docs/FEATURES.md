@@ -239,10 +239,15 @@ issue; a few slices remain partial by design and say so.
 
 #### 🧭 Model Router (#19)
 
-> **Status: advisory by design.** The `modelRoute` / `modelBudget` /
-> `modelStats` RPCs and `/model route` commands work as manual
-> consultation endpoints; query-time routing is intentionally not
-> applied (see #40, closed as designed).
+> **Status: advisory by design.** The `modelRoute` / `modelBudget` RPCs
+> and `/model route` commands work as manual consultation endpoints;
+> query-time routing is intentionally not applied (see #40, closed as
+> designed). The routing decision reads operator rules from
+> `~/.kervan/model_routing.json` (`rules` plus an optional `default`
+> fallback model, #639), and `modelBudget` reports the daemon's
+> realized spend: every completed turn records its cost into
+> `~/.kervan/budget.json`. `modelStats` was removed as dead surface
+> (#639); routing rules live in the config file, not an RPC.
 
 - **Intelligent routing**: select model by task type (code/completion/creative/analysis)
 - **Cost-aware**: prefer cheaper models for simple tasks, route to premium models for complex work
