@@ -107,20 +107,12 @@ fn default_rules() -> Vec<WarmupRule> {
 
 /// Returns the warmup config path: `~/.kervan/warmup.json`.
 pub fn warmup_config_path() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".kervan").join("warmup.json")
+    crate::brand::home().join("warmup.json")
 }
 
 /// Returns the warmup stats path: `~/.kervan/warmup_stats.json`.
 pub fn warmup_stats_path() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".kervan")
-        .join("warmup_stats.json")
+    crate::brand::home().join("warmup_stats.json")
 }
 
 impl WarmupConfig {
@@ -291,8 +283,12 @@ impl WarmupManager {
                 .warmup_tools
                 .extend(rule.warmup_tools.iter().cloned());
 
-            // File cache warmup
-            let files = self.resolve_globs(&rule.warmup_files);
+            // File cache warmup (glob walk offloaded off the async runtime, #669)
+            let cwd = self.cwd.clone();
+            let patterns = rule.warmup_files.clone();
+            let files = tokio::task::spawn_blocking(move || resolve_globs_in(&cwd, &patterns))
+                .await
+                .unwrap_or_default();
             for path in files.into_iter().take(MAX_FILES_PER_RULE) {
                 if self.warm_file(&path).await {
                     result.warmed_files.push(path);
@@ -321,23 +317,6 @@ impl WarmupManager {
             );
         }
         result
-    }
-
-    /// Resolve glob patterns relative to cwd into existing file paths.
-    fn resolve_globs(&self, patterns: &[String]) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        for pat in patterns {
-            let full = self.cwd.join(pat);
-            let pat_str = full.to_string_lossy().to_string();
-            if let Ok(entries) = glob::glob(&pat_str) {
-                for entry in entries.flatten() {
-                    if entry.is_file() {
-                        out.push(entry);
-                    }
-                }
-            }
-        }
-        out
     }
 
     /// Warm a single file into the cache. Returns true on success.
@@ -372,6 +351,22 @@ impl WarmupManager {
     pub fn config(&self) -> &WarmupConfig {
         &self.config
     }
+}
+
+fn resolve_globs_in(cwd: &std::path::Path, patterns: &[String]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for pat in patterns {
+        let full = cwd.join(pat);
+        let pat_str = full.to_string_lossy().to_string();
+        if let Ok(entries) = glob::glob(&pat_str) {
+            for entry in entries.flatten() {
+                if entry.is_file() {
+                    out.push(entry);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

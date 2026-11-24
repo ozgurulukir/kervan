@@ -13,10 +13,7 @@ use super::types::{DailyStats, SessionSnapshot, ToolUsageStat, UsageStats};
 
 /// Default path for the telemetry database.
 fn default_db_path() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".kervan").join("telemetry.db")
+    crate::brand::home().join("telemetry.db")
 }
 
 /// Collects and queries telemetry data from a local SQLite database.

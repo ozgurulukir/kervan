@@ -52,6 +52,7 @@ docs/plans/
 .kervan/todo.json
 .kervan/catalog-events.db*
 .kervan/catalog.jsonl
+.kervan/memory.jsonl
 .kervan/worktrees/
 pr_review_*_result.md
 

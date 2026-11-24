@@ -295,8 +295,7 @@ impl Default for WakeManager {
 
 /// Default persisted-subscription location: ~/.kervan/wake.json.
 pub fn default_wake_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(&home).join(".kervan").join(WAKE_FILE)
+    crate::brand::home().join(WAKE_FILE)
 }
 
 impl WakeManager {

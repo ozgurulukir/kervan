@@ -22,17 +22,12 @@ use tokio::sync::Semaphore;
 
 use super::wake::{WakeEvent, WakeManager};
 
-/// Environment variable carrying the webhook bearer token. Unset = every
-/// request is rejected.
+/// Environment variable carrying the webhook bearer token.
 pub const WEBHOOK_TOKEN_ENV: &str = "KERVAN_WAKE_WEBHOOK_TOKEN";
 /// Maximum accepted request body (larger payloads are rejected with 413).
 pub const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024;
-/// Maximum accepted request head (request line + headers).
 const MAX_HEAD_BYTES: usize = 16 * 1024;
-/// Per-read timeout; a silent client cannot hold a connection open.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// Cap on simultaneously open connections — each spawns a task before
-/// authentication, so the count must stay bounded.
 const MAX_CONCURRENT_CONNS: usize = 64;
 
 /// `None` stays `None`; a set-but-empty or whitespace token is treated as
@@ -43,8 +38,7 @@ fn effective_token(token: Option<String>) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-/// Bind the webhook listener and serve forever. Called from the daemon's
-/// startup when `wake.webhook_bind` is configured.
+/// Bind the webhook listener and serve forever.
 pub async fn start_webhook_listener(
     addr: SocketAddr,
     token: Option<String>,
@@ -65,7 +59,7 @@ pub async fn start_webhook_listener(
     Ok(())
 }
 
-/// Serve webhook requests on an already-bound listener (test seam).
+/// Serve webhook requests on an already-bound listener.
 pub async fn serve(listener: TcpListener, token: Option<String>, wake: Arc<WakeManager>) {
     let token = effective_token(token);
     let conn_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
@@ -219,6 +213,12 @@ impl std::fmt::Debug for WebRequest {
 }
 
 async fn read_head(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    tokio::time::timeout(READ_TIMEOUT, read_head_inner(stream))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "head timeout"))?
+}
+
+async fn read_head_inner(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
