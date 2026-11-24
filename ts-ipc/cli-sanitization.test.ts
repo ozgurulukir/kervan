@@ -4,7 +4,10 @@ import {
   formatResultText,
   formatToolResult,
 } from "./cli/toolResultFormatting.js";
-import { formatToolUse } from "./cli/toolFormatting.js";
+import {
+  formatPermissionPromptLines,
+  formatToolUse,
+} from "./cli/toolFormatting.js";
 import { showHistory } from "./cli/showHistory.js";
 import type { IpcClient } from "./client.js";
 
@@ -147,5 +150,20 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     } finally {
       console.log = origLog;
     }
+  });
+
+  it("formatPermissionPromptLines strips CR and CSI erase sequences from tool_name and input (#670)", () => {
+    const { headerLine, safeToolName } = formatPermissionPromptLines(
+      `Bash\r${ESC}[2K${ESC}[1A`,
+      {
+        [`cmd\r${ESC}[2K`]: `\r✓ auto-approved by policy${ESC}[2K${ESC}[1A`,
+      },
+    );
+    assert.equal(safeToolName, "Bash");
+    assert.ok(!headerLine.includes("\r"));
+    assert.ok(!headerLine.includes(`${ESC}[2K`));
+    assert.ok(!headerLine.includes(`${ESC}[1A`));
+    assert.ok(headerLine.includes("Bash"));
+    assert.ok(headerLine.includes("cmd="));
   });
 });

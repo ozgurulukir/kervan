@@ -47,9 +47,9 @@
     "max": 306,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
-  "ts-ipc/cli.ts::<arrow>#5": {
+  "ts-ipc/cli.ts::<arrow>#4": {
     "max": 447,
-    "reason": "grandfathered stream/event handler renumbered from <arrow>#21 after cli.ts extraction (#398)"
+    "reason": "grandfathered stream/event handler renumbered from <arrow>#5 after showPermissionPrompt extraction (#670)"
   },
   "ts-ipc/cli.ts::handleLine": {
     "max": 305,

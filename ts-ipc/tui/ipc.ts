@@ -1,5 +1,6 @@
 // IPC Integration for Kervan TUI
 import { IpcClient } from "../client.js";
+import { ONE_SHOT_TURN_TIMEOUT_MS } from "../cli/oneShot.js";
 import {
   attachControlChannel,
   type ControlChannel,
@@ -262,9 +263,13 @@ export async function sendMessage(
   client: IpcClient,
   content: string,
 ): Promise<void> {
-  await client.request("submitMessage", {
-    prompt: content, // string (daemon expects prompt.as_str())
-    uuid: null,
-    attachments: null,
-  });
+  await client.request(
+    "submitMessage",
+    {
+      prompt: content, // string (daemon expects prompt.as_str())
+      uuid: null,
+      attachments: null,
+    },
+    ONE_SHOT_TURN_TIMEOUT_MS,
+  );
 }
