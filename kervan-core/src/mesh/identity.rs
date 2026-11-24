@@ -192,15 +192,12 @@ impl NodeIdentity {
         // identity on an interrupted write (crash, power loss, ENOSPC) —
         // every peer's pinned trust record and all artifact provenance died
         // with it. tmp + fsync + rename leaves either the old or the new
-        // file, never a partial one. The mode is re-stamped after the
-        // rename so the secret seed stays 0600.
-        crate::fs_atomic::write_atomic(path, &json)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-        }
+        // file, never a partial one. `write_atomic_private` applies 0600 at
+        // the FIRST creation (adversarial review of #645): the generic
+        // atomic write inherits the temp file's default mode, leaving a
+        // brand-new seed world-readable until a post-hoc chmod — a crash in
+        // that window would leave it permanently readable.
+        crate::fs_atomic::write_atomic_private(path, &json)?;
 
         Ok(())
     }

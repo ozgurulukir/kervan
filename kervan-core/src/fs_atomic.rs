@@ -78,6 +78,39 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// [`write_atomic`] with mode 0600 applied from the FIRST creation (unix):
+/// `write_atomic` inherits the temp file's default mode, so a brand-new
+/// file is briefly `0644 & ~umask` between the rename and any post-hoc
+/// chmod — a crash in that window would leave a secret-bearing file
+/// world-readable (adversarial review of #645; used by the sovereign
+/// identity save).
+pub fn write_atomic_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    validate_path_safety(path)?;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = atomic_write_file::AtomicWriteFile::options()
+            .mode(0o600)
+            .open(path)?;
+        std::io::Write::write_all(&mut file, content)?;
+        file.commit()?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        write_atomic(path, content)?;
+    }
+
+    Ok(())
+}
+
 /// Asynchronous wrapper around `write_atomic`.
 pub async fn write_atomic_async(path: PathBuf, content: Vec<u8>) -> std::io::Result<()> {
     tokio::task::spawn_blocking(move || write_atomic(&path, &content))

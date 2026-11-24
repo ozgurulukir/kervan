@@ -472,8 +472,8 @@
     "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
   },
   "kervan-core/src/mesh/beacon.rs": {
-    "max": 352,
-    "reason": "caps-bound beacon signature + regression tests (#645)"
+    "max": 401,
+    "reason": "TXT-budget caps bound at creation + regression test (#645 review)"
   },
   "kervan-core/src/mesh/bridge.rs": {
     "max": 596,
