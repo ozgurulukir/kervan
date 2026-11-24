@@ -248,15 +248,37 @@ enum AskResolution {
     },
 }
 
+/// Why the permission manager answered `Ask`. The two cases are NOT
+/// interchangeable: an operator-configured ASK rule is a decision point that
+/// must reach the prompt, while the default fall-through (no rule matched)
+/// is what the read-only shortcut below exists for (#635).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AskCause {
+    /// An `always_ask_rules` entry matched this invocation.
+    ExplicitRule,
+    /// Every rule and mode default fell through to the final `Ask`.
+    FallThrough,
+}
+
 fn resolve_ask_boundary(
     tool: &dyn Tool,
     request: &ToolUseRequest,
     context: &ToolContext,
     permission: &PermissionChannels,
+    ask_cause: AskCause,
 ) -> AskResolution {
     let tool_name = tool.name();
+    // #635: an explicit ask rule is the operator's decision point, so nothing
+    // below may turn the prompt into a silent run — not the read-only
+    // shortcut and not a boundary directory granted earlier. Only the default
+    // fall-through keeps that ergonomics.
+    let force_prompt = ask_cause == AskCause::ExplicitRule;
     if tool.is_read_only(&request.input) {
         match out_of_cwd_search_target(tool_name, &request.input, &context.cwd) {
+            None if force_prompt => AskResolution::PromptRequired {
+                search_grant: None,
+                write_grant: None,
+            },
             None => {
                 eprintln!(
                     "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
@@ -264,7 +286,9 @@ fn resolve_ask_boundary(
                 );
                 AskResolution::ProceedDirectly
             }
-            Some(target) if dir_granted(&permission.bridge.granted_dirs, &target) => {
+            Some(target)
+                if dir_granted(&permission.bridge.granted_dirs, &target) && !force_prompt =>
+            {
                 AskResolution::ProceedDirectly
             }
             Some(target) => AskResolution::PromptRequired {
@@ -273,7 +297,7 @@ fn resolve_ask_boundary(
             },
         }
     } else if let Some(target) = out_of_cwd_write_target(tool_name, &request.input, &context.cwd) {
-        if dir_granted(&permission.bridge.granted_write_dirs, &target) {
+        if dir_granted(&permission.bridge.granted_write_dirs, &target) && !force_prompt {
             AskResolution::ProceedDirectly
         } else {
             AskResolution::PromptRequired {
@@ -369,23 +393,24 @@ async fn prompt_and_resolve_ask(
     request: &ToolUseRequest,
     context: &ToolContext,
     permission: &PermissionChannels,
+    ask_cause: AskCause,
     progress: &dyn ProgressSender,
     mut skill_script_audit: Option<(std::path::PathBuf, String)>,
 ) -> ToolExecutionResult {
     let tool_name = tool.name().to_string();
     let tool_use_id = request.id.clone();
 
-    let (search_grant, write_grant) = match resolve_ask_boundary(tool, request, context, permission)
-    {
-        AskResolution::ProceedDirectly => {
-            emit_skill_script_allowed(skill_script_audit.take());
-            return call_tool_and_wrap(tool, request, context, progress).await;
-        }
-        AskResolution::PromptRequired {
-            search_grant,
-            write_grant,
-        } => (search_grant, write_grant),
-    };
+    let (search_grant, write_grant) =
+        match resolve_ask_boundary(tool, request, context, permission, ask_cause) {
+            AskResolution::ProceedDirectly => {
+                emit_skill_script_allowed(skill_script_audit.take());
+                return call_tool_and_wrap(tool, request, context, progress).await;
+            }
+            AskResolution::PromptRequired {
+                search_grant,
+                write_grant,
+            } => (search_grant, write_grant),
+        };
 
     if !permission.bridge.interactive {
         let remedy = if search_grant.is_some() || write_grant.is_some() {
@@ -489,6 +514,8 @@ async fn prompt_and_resolve_ask(
 /// Read-only tools and Allow-ruled tools execute directly (along the fast
 /// path); mutating tools send a PermissionRequest event and wait on the gate
 /// for the user's decision, auto-denying after the context's `ask_timeout_secs`.
+/// The read-only shortcut applies ONLY to the default fall-through `Ask`: an
+/// `always_ask_rules` entry that matched always prompts (#635).
 pub async fn execute_tool_with_permission(
     tool: &dyn Tool,
     request: &ToolUseRequest,
@@ -515,14 +542,32 @@ pub async fn execute_tool_with_permission(
     };
 
     let input_description = serde_json::to_string(&request.input).ok();
-    let perm_result = {
+    let (perm_result, ask_cause) = {
         let manager = permission.bridge.manager.read().await;
-        manager.check_permission_with_read_only(
+        let result = manager.check_permission_with_read_only(
             &tool_name,
             input_description.as_deref(),
             tool.permission_field(),
             tool.is_read_only(&request.input),
-        )
+        );
+        // #635: `Ask` alone cannot say WHY it was raised. An operator's
+        // explicit ask rule is a decision point; the default fall-through is
+        // what the read-only shortcut exists for. Classified under the same
+        // manager read guard the decision was made under, so the two cannot
+        // observe different rule sets.
+        let cause = match result {
+            PermissionResult::Ask { .. }
+                if manager.matches_explicit_ask_rule(
+                    &tool_name,
+                    input_description.as_deref(),
+                    tool.permission_field(),
+                ) =>
+            {
+                AskCause::ExplicitRule
+            }
+            _ => AskCause::FallThrough,
+        };
+        (result, cause)
     };
 
     match perm_result {
@@ -541,6 +586,7 @@ pub async fn execute_tool_with_permission(
                 request,
                 context,
                 permission,
+                ask_cause,
                 progress,
                 skill_script_audit,
             )
@@ -3385,3 +3431,9 @@ mod tests {
         assert_eq!(out, Value::String("😀".repeat(100)));
     }
 }
+
+/// #635: an explicit `always_ask_rules` entry must prompt even for read-only
+/// tools. Sibling file so the inline test module here keeps its size.
+#[cfg(test)]
+#[path = "executor_ask_rule_tests.rs"]
+mod ask_rule_tests;
