@@ -262,3 +262,103 @@ fn adaptive_keep_recent_is_clamped_and_feedback_recorded() {
     // tracker trims keep_recent from its default 10 to 9.
     assert_eq!(adaptive_keep_recent(&tracker), 9);
 }
+
+/// Regression (#638): session_memory_compact must not start the retained
+/// window between an assistant tool_use message and its tool_result turn —
+/// the API-driven path guards this via adjust_compact_split, the session
+/// memory path previously sliced a raw len-10 tail and orphaned the result,
+/// which the wire-shaping stage then deleted.
+#[test]
+fn session_memory_compact_keeps_tool_use_result_pairs_together() {
+    // Post-review layout: 1 filler + tool_use(idx 1) + tool_result(idx 2)
+    // + 9 fillers = len 12, so the RAW split (len-10 = 2) lands exactly ON
+    // the tool_result and adjust_compact_split sees the assistant tool_use
+    // at split-1 — exercising the forward-shift arm that pulls the pair
+    // onto the summarized side instead of orphaning the result.
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(user("filler 0"));
+    messages.push(assistant_tool_use("t1", "Bash"));
+    messages.push(tool_result("t1", json!("stdout")));
+    for i in 1..10 {
+        messages.push(user(&format!("filler {i}")));
+    }
+    assert_eq!(messages.len(), 12);
+    // The raw split lands ON the tool_result message.
+    assert!(matches!(
+        &messages[2].content,
+        MessageContent::User { message, .. }
+            if matches!(&message.content, Value::Array(arr)
+                if arr.iter().any(|b| b.get("tool_use_id").and_then(|v| v.as_str()) == Some("t1")))
+    ));
+
+    assert!(session_memory_compact(
+        &mut messages,
+        "summary of the prefix"
+    ));
+
+    // The retained window must never hold a dangling tool_result: the pair
+    // is either complete on the retained side or entirely summarized away.
+    let boundary_idx = messages
+        .iter()
+        .position(is_compact_boundary)
+        .expect("compact boundary present");
+    let retained = &messages[boundary_idx + 1..];
+    let has_use = retained.iter().any(|m| {
+        matches!(
+            &m.content,
+            MessageContent::Assistant { message, .. }
+                if message
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolUse { id, .. } if id == "t1"))
+        )
+    });
+    let has_result = retained.iter().any(|m| {
+        matches!(&m.content, MessageContent::User { message, .. }
+            if matches!(&message.content, Value::Array(arr)
+                if arr.iter().any(|b| b.get("tool_use_id").and_then(|v| v.as_str()) == Some("t1"))))
+    });
+    assert_eq!(
+        has_use, has_result,
+        "tool_use and tool_result must land on the same side of the boundary"
+    );
+}
+
+/// Regression (#638) — the split can also fall between the pair when the raw
+/// boundary lands ON the tool_result message; the pair must stay complete
+/// (both shifted together) instead of orphaning the tool_use.
+#[test]
+fn session_memory_compact_boundary_on_tool_result_shifts_pair() {
+    // 2 fillers + tool_use + tool_result + 9 fillers = len 13; the raw tail
+    // of 10 starts at index 3, i.e. ON the tool_result message.
+    let mut messages: Vec<Message> = [
+        user("filler 0"),
+        user("filler 1"),
+        assistant_tool_use("t2", "Grep"),
+        tool_result("t2", json!("matches")),
+    ]
+    .into_iter()
+    .chain((2..11).map(|i| user(&format!("filler {i}"))))
+    .collect();
+    assert_eq!(messages.len(), 13);
+
+    assert!(session_memory_compact(&mut messages, "summary"));
+    let boundary_idx = messages
+        .iter()
+        .position(is_compact_boundary)
+        .expect("boundary");
+    let retained = &messages[boundary_idx + 1..];
+    let has_use = retained.iter().any(|m| {
+        matches!(&m.content, MessageContent::Assistant { message, .. }
+            if message.content.iter().any(|b| matches!(b, ContentBlock::ToolUse { id, .. } if id == "t2")))
+    });
+    let has_result = retained.iter().any(|m| {
+        matches!(&m.content, MessageContent::User { message, .. }
+            if matches!(&message.content, Value::Array(arr)
+                if arr.iter().any(|b| b.get("tool_use_id").and_then(|v| v.as_str()) == Some("t2"))))
+    });
+    assert_eq!(
+        has_use, has_result,
+        "tool_use and tool_result must land on the same side of the boundary"
+    );
+}

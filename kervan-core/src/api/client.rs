@@ -176,7 +176,9 @@ pub struct SseStream {
 }
 
 impl SseStream {
-    fn new(
+    /// Crate-visible so engine tests can ingest a captured SSE sequence
+    /// without a live connection (e.g. the usage accounting test, #640).
+    pub(crate) fn new(
         byte_stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
     ) -> Self {
         Self {

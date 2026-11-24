@@ -16,8 +16,8 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
-    "max": 812,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 815,
+    "reason": "tool-result turn guard on stream timeout (#637)"
   },
   "kervan-core/src/engine/team/deliverables.rs::maybe_persist_agent_artifact": {
     "max": 306,

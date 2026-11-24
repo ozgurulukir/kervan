@@ -56,8 +56,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/api/client.rs": {
-    "max": 921,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 923,
+    "reason": "crate-visible SseStream constructor for usage regression tests (#640)"
   },
   "kervan-core/src/api/fallback.rs": {
     "max": 369,
@@ -184,8 +184,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/failover.rs": {
-    "max": 379,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 498,
+    "reason": "guard empty user content array in is_tool_result_turn + regression test (#637)"
   },
   "kervan-core/src/engine/fixture/engine/mod.rs": {
     "max": 390,
@@ -304,8 +304,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 614,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 790,
+    "reason": "cumulative usage accounting helpers + SSE regression tests (#640)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1007,

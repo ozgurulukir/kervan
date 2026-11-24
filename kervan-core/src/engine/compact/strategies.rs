@@ -189,6 +189,14 @@ pub fn session_memory_compact(messages: &mut Vec<Message>, summary_text: &str) -
         return false;
     }
 
+    // Same boundary guard as the API-driven compaction path (#638): never
+    // start the retained window between an assistant tool_use message and
+    // its tool_result turn — shift the split so the pair stays together.
+    let old_count = adjust_compact_split(messages, messages.len() - keep_recent);
+    if old_count == 0 || old_count >= messages.len() {
+        return false;
+    }
+
     let boundary = Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
@@ -198,14 +206,15 @@ pub fn session_memory_compact(messages: &mut Vec<Message>, summary_text: &str) -
         },
     };
 
-    let recent = messages[messages.len() - keep_recent..].to_vec();
+    let recent = messages[old_count..].to_vec();
+    let dropped = old_count;
     *messages = vec![boundary];
     messages.extend(recent);
 
     eprintln!(
         "Session-memory compact: replaced {} old messages, kept {} recent",
-        messages.len() - keep_recent - 1,
-        keep_recent
+        dropped,
+        messages.len() - 1
     );
     true
 }

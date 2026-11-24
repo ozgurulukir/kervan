@@ -96,6 +96,84 @@ fn tool_input_snippet(buffer: &str) -> String {
     snippet
 }
 
+/// Apply one `message_delta` usage sample (#640): its output_tokens is
+/// cumulative for the current message, so only the portion past
+/// `*message_output_counted` is recorded; input-side fields are added as
+/// reported. Cost accumulates from the same effective numbers.
+fn record_delta_usage(
+    total_usage: &mut Usage,
+    usage: &Value,
+    message_output_counted: &mut u64,
+    cost_tracker: &mut CostTracker,
+    model: &str,
+) {
+    let cumulative_output = usage
+        .get("output_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let incremental_output = cumulative_output.saturating_sub(*message_output_counted);
+    *message_output_counted = (*message_output_counted).max(cumulative_output);
+    let mut effective = usage.clone();
+    if let Some(obj) = effective.as_object_mut() {
+        obj.insert(
+            "output_tokens".to_string(),
+            serde_json::json!(incremental_output),
+        );
+    }
+    accumulate_usage(total_usage, &effective);
+    cost_tracker.accumulate(
+        &Usage {
+            input_tokens: effective
+                .get("input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            output_tokens: incremental_output,
+            cache_creation_input_tokens: effective
+                .get("cache_creation_input_tokens")
+                .and_then(|v| v.as_u64()),
+            cache_read_input_tokens: effective
+                .get("cache_read_input_tokens")
+                .and_then(|v| v.as_u64()),
+        },
+        model,
+    );
+}
+
+/// Apply the `message_start` usage seed (#640): input-side counts are
+/// authoritative for the message; the tiny output seed is superseded by the
+/// final cumulative delta, so it is recorded as zero instead of stacking on
+/// top of the real total. Returns the reported input tokens for
+/// token-counter calibration, or `None` when the message carries no usage.
+fn record_start_usage(
+    total_usage: &mut Usage,
+    message: &Value,
+    cost_tracker: &mut CostTracker,
+    model: &str,
+) -> Option<u64> {
+    let usage_val = message.get("usage")?;
+    let mut seed = usage_val.clone();
+    if let Some(obj) = seed.as_object_mut() {
+        obj.insert("output_tokens".to_string(), serde_json::json!(0));
+    }
+    accumulate_usage(total_usage, &seed);
+    let input = seed
+        .get("input_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    cost_tracker.accumulate(
+        &Usage {
+            input_tokens: input,
+            output_tokens: 0,
+            cache_creation_input_tokens: seed
+                .get("cache_creation_input_tokens")
+                .and_then(|v| v.as_u64()),
+            cache_read_input_tokens: seed.get("cache_read_input_tokens").and_then(|v| v.as_u64()),
+        },
+        model,
+    );
+    Some(input)
+}
+
 /// Ingest the SSE stream for one assistant turn, accumulating content blocks,
 /// usage, and cost. On `Aborted`/`Fatal` the terminal event (`Result{Aborted}`
 /// or `Error`) has already been sent to `tx`; the payload lets the caller
@@ -129,6 +207,11 @@ pub async fn ingest_stream_events(
     let mut emitted_output = false;
     // Track what kind of block we're in: "text", "tool_use", "thinking", or ""
     let mut current_block_type = String::new();
+    // Cumulative output tokens already counted for the current assistant
+    // message (#640): `message_delta` usage is cumulative for the message
+    // while `message_start` carries only a small seed, so counting both
+    // inflates every turn. The counter resets at each `message_start`.
+    let mut message_output_counted: u64 = 0;
 
     while let Some(event_result) = tokio::select! {
         result = stream.next() => result,
@@ -290,58 +373,30 @@ pub async fn ingest_stream_events(
                     if let Some(sr) = delta.get("stop_reason").and_then(|v| v.as_str()) {
                         stop_reason = Some(sr.to_string());
                     }
-                    accumulate_usage(total_usage, &usage);
-                    // Accumulate cost from message_delta usage
-                    let delta_usage = Usage {
-                        input_tokens: usage
-                            .get("input_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                        output_tokens: usage
-                            .get("output_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                        cache_creation_input_tokens: usage
-                            .get("cache_creation_input_tokens")
-                            .and_then(|v| v.as_u64()),
-                        cache_read_input_tokens: usage
-                            .get("cache_read_input_tokens")
-                            .and_then(|v| v.as_u64()),
-                    };
-                    cost_tracker.accumulate(&delta_usage, &config.model);
+                    record_delta_usage(
+                        total_usage,
+                        &usage,
+                        &mut message_output_counted,
+                        cost_tracker,
+                        &config.model,
+                    );
                 }
                 ApiStreamEvent::MessageStart { message } => {
-                    // Extract usage from message_start if present
-                    if let Some(usage_val) = message.get("usage") {
-                        accumulate_usage(total_usage, usage_val);
-                        // Accumulate cost from message_start usage
-                        let start_usage = Usage {
-                            input_tokens: usage_val
-                                .get("input_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0),
-                            output_tokens: usage_val
-                                .get("output_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0),
-                            cache_creation_input_tokens: usage_val
-                                .get("cache_creation_input_tokens")
-                                .and_then(|v| v.as_u64()),
-                            cache_read_input_tokens: usage_val
-                                .get("cache_read_input_tokens")
-                                .and_then(|v| v.as_u64()),
-                        };
-                        cost_tracker.accumulate(&start_usage, &config.model);
-
-                        // Calibrate the token counter against the real API-reported input_tokens.
-                        // This anchors future estimates to the truth, so subsequent
-                        // tiktoken-based deltas only need to count newly-added messages.
-                        if start_usage.input_tokens > 0 {
+                    // New message boundary: its delta cumulative counter
+                    // starts from zero (#640).
+                    message_output_counted = 0;
+                    // Calibrate the token counter against the real API-reported input_tokens.
+                    // This anchors future estimates to the truth, so subsequent
+                    // tiktoken-based deltas only need to count newly-added messages.
+                    if let Some(input) =
+                        record_start_usage(total_usage, &message, cost_tracker, &config.model)
+                    {
+                        if input > 0 {
                             // Clone the calibrated counter so the mutex guard is
                             // dropped before the awaited disk write.
                             let counter_snapshot = {
                                 let mut counter = config.token_counter.lock().await;
-                                counter.calibrate(start_usage.input_tokens, messages.len());
+                                counter.calibrate(input, messages.len());
                                 counter.clone()
                             };
                             if let Some(ref sid) = config.session_id {
@@ -610,5 +665,124 @@ mod tests {
             StreamIngest::Aborted => panic!("real [DONE] reported as Aborted"),
             StreamIngest::Fatal(_) => panic!("real [DONE] reported as Fatal"),
         }
+    }
+
+    fn anthropic_stream(frames: &[String]) -> UnifiedStream {
+        let items: Vec<Result<Bytes, reqwest::Error>> = frames
+            .iter()
+            .map(|f| Ok(Bytes::from(format!("{f}\n\n"))))
+            .collect();
+        UnifiedStream::Anthropic(crate::api::client::SseStream::new(futures::stream::iter(
+            items,
+        )))
+    }
+
+    fn sse(payload: &str) -> String {
+        format!("data: {payload}")
+    }
+
+    /// Regression (#640): message_delta usage is cumulative for the message
+    /// and message_start carries only a seed — the accumulated totals must
+    /// equal the final delta (plus the prompt-side input counts), not the
+    /// sum of both events.
+    #[tokio::test]
+    async fn message_start_seed_is_not_double_counted_with_delta_usage() {
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":2,"cache_read_input_tokens":10}}}"#,
+            ),
+            sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#,
+            ),
+            sse(r#"{"type":"content_block_stop","index":0}"#),
+            // First delta: cumulative output for the message so far.
+            sse(
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":30}}"#,
+            ),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(64);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+        assert!(matches!(result, StreamIngest::Continue(_)));
+
+        assert_eq!(usage.input_tokens, 100, "prompt-side input from start");
+        assert_eq!(
+            usage.cache_read_input_tokens,
+            Some(10),
+            "prompt-side cache read from start"
+        );
+        assert_eq!(
+            usage.output_tokens, 30,
+            "output equals the final cumulative delta, seed not added (#640)"
+        );
+    }
+
+    /// Regression (#640): repeated cumulative deltas extend the total rather
+    /// than adding on top of it (a provider may emit several message_delta
+    /// usage updates; each is cumulative for the message).
+    #[tokio::test]
+    async fn repeated_cumulative_deltas_replace_rather_than_stack() {
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":3}}}"#,
+            ),
+            sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+            sse(r#"{"type":"content_block_stop","index":0}"#),
+            sse(r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":30}}"#),
+            sse(
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":48}}"#,
+            ),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(64);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+        assert!(matches!(result, StreamIngest::Continue(_)));
+
+        assert_eq!(usage.input_tokens, 50);
+        assert_eq!(
+            usage.output_tokens, 48,
+            "the final cumulative delta wins; seed and earlier deltas are not stacked (#640)"
+        );
     }
 }

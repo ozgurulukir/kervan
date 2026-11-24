@@ -569,9 +569,12 @@ pub async fn run_query_loop(
                 state.observe(StreamOutcome::Timeout);
                 // Match the stream-error path: drop the user message if no
                 // assistant content was produced, so a later retry does not
-                // send a duplicate turn (issue #437).
+                // send a duplicate turn (issue #437). A tool-result turn is
+                // never dropped — the model still needs those results (#637).
                 if let Some(last) = messages.last() {
-                    if matches!(&last.content, MessageContent::User { .. }) {
+                    if matches!(&last.content, MessageContent::User { .. })
+                        && !crate::engine::failover::is_tool_result_turn(last)
+                    {
                         messages.pop();
                     }
                 }

@@ -53,13 +53,51 @@ fn build_model_config(
     }
 }
 
-fn pop_trailing_user_message(messages: &mut Vec<Message>, reason: &str) {
-    if let Some(last) = messages.last() {
-        if matches!(&last.content, MessageContent::User { .. }) {
-            eprintln!("{reason}, removing last user message to keep history clean");
-            messages.pop();
-        }
+/// True when a user-role message is a tool-result turn rather than a
+/// genuine prompt: it carries an explicit `tool_use_result`, or its content
+/// array is all `tool_result` blocks. Mirrors the reactive_compact
+/// turn-start detection (`compact/strategies.rs`) so the failover paths and
+/// compaction agree on what a removable prompt looks like (#637).
+pub(crate) fn is_tool_result_turn(msg: &Message) -> bool {
+    let MessageContent::User {
+        message,
+        tool_use_result,
+        ..
+    } = &msg.content
+    else {
+        return false;
+    };
+    if tool_use_result.is_some() {
+        return true;
     }
+    match &message.content {
+        serde_json::Value::Array(arr) => {
+            !arr.is_empty()
+                && arr
+                    .iter()
+                    .all(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_result"))
+        }
+        _ => false,
+    }
+}
+
+fn pop_trailing_user_message(messages: &mut Vec<Message>, reason: &str) {
+    let Some(last) = messages.last() else {
+        return;
+    };
+    if !matches!(&last.content, MessageContent::User { .. }) {
+        return;
+    }
+    if is_tool_result_turn(last) {
+        // A 400/timeout on a tool-continuation turn must not discard the
+        // tool results the model was about to read (#637): leave history
+        // untouched and let validate_and_fix_tool_messages repair it at
+        // the next request.
+        eprintln!("{reason}: trailing user message is a tool-result turn; history left intact");
+        return;
+    }
+    eprintln!("{reason}, removing last user message to keep history clean");
+    messages.pop();
 }
 
 async fn fatal_api_outcome(
@@ -301,7 +339,7 @@ pub async fn call_api_with_fallback(
                 tx,
                 "API timeout",
                 "timeout",
-                "API call timed out after 5 minutes".to_string(),
+                format!("API call timed out after {timeout_secs}s"),
                 None,
             )
             .await;
@@ -347,5 +385,114 @@ mod tests {
             "max_tokens: 16384 > 8192 supported"
         ));
         assert!(!is_context_overflow_message("invalid context parameter"));
+    }
+
+    fn user_prompt(text: &str) -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: serde_json::json!(text),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        }
+    }
+
+    fn tool_result_turn() -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: serde_json::json!([
+                        { "type": "tool_result", "tool_use_id": "t1", "content": "out" }
+                    ]),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        }
+    }
+
+    /// Regression (#637): a fatal API outcome on a tool-continuation turn
+    /// must not discard the trailing tool-result message.
+    #[test]
+    fn pop_keeps_trailing_tool_result_turn() {
+        let mut messages = vec![user_prompt("run the tool"), tool_result_turn()];
+        pop_trailing_user_message(&mut messages, "Bad request");
+        assert_eq!(messages.len(), 2, "tool-result turn must survive");
+        assert!(is_tool_result_turn(messages.last().unwrap()));
+    }
+
+    #[test]
+    fn pop_still_removes_trailing_genuine_prompt() {
+        let mut messages = vec![
+            user_prompt("first"),
+            tool_result_turn(),
+            user_prompt("retry prompt"),
+        ];
+        pop_trailing_user_message(&mut messages, "Bad request");
+        assert_eq!(messages.len(), 2, "a genuine trailing prompt is removed");
+        assert!(is_tool_result_turn(messages.last().unwrap()));
+
+        let mut single = vec![user_prompt("only")];
+        pop_trailing_user_message(&mut single, "Bad request");
+        assert!(single.is_empty(), "plain prompt pop still works");
+    }
+
+    #[test]
+    fn tool_result_turn_detection_covers_both_shapes() {
+        // Shape 1: all-tool_result content array.
+        assert!(is_tool_result_turn(&tool_result_turn()));
+        // Shape 2: explicit tool_use_result payload.
+        let mut explicit = user_prompt("ignored");
+        if let MessageContent::User {
+            tool_use_result, ..
+        } = &mut explicit.content
+        {
+            *tool_use_result = Some(crate::models::message::ToolUseResult {
+                tool_use_id: "t1".to_string(),
+                output: serde_json::json!({}),
+                is_error: false,
+            });
+        }
+        assert!(is_tool_result_turn(&explicit));
+        // Mixed content (a real prompt with an embedded block) is not a
+        // tool-result turn.
+        let mut mixed = tool_result_turn();
+        if let MessageContent::User { message, .. } = &mut mixed.content {
+            message.content = serde_json::json!([
+                { "type": "tool_result", "tool_use_id": "t1", "content": "out" },
+                { "type": "text", "text": "and a note" }
+            ]);
+        }
+        assert!(!is_tool_result_turn(&mixed));
+        // Empty user content array is not a tool-result turn.
+        let mut empty_arr = mixed.clone();
+        if let MessageContent::User { message, .. } = &mut empty_arr.content {
+            message.content = serde_json::json!([]);
+        }
+        assert!(!is_tool_result_turn(&empty_arr));
+        // Assistant messages are never tool-result turns.
+        let assistant = Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::Assistant {
+                message: crate::models::message::ApiAssistantMessage {
+                    role: "assistant".to_string(),
+                    content: vec![],
+                    stop_reason: None,
+                    usage: None,
+                },
+                cost_usd: 0.0,
+                duration_ms: 0,
+            },
+        };
+        assert!(!is_tool_result_turn(&assistant));
     }
 }
