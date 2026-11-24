@@ -40,10 +40,19 @@ const CLI_SOURCE_MODULES = [
 ];
 
 function readCliSource(): string {
-  return CLI_SOURCE_MODULES.map((rel) => path.join(cliRoot, rel))
-    .filter((p) => fs.existsSync(p))
-    .map((p) => fs.readFileSync(p, "utf-8"))
-    .join("\n");
+  // Every listed module MUST exist (adversarial review of #398): the
+  // silent existence filter let a typo'd or renamed path drop out of the
+  // source pins without failing.
+  for (const rel of CLI_SOURCE_MODULES) {
+    const p = path.join(cliRoot, rel);
+    assert.ok(
+      fs.existsSync(p),
+      `CLI source module '${rel}' listed in CLI_SOURCE_MODULES does not exist`,
+    );
+  }
+  return CLI_SOURCE_MODULES.map((rel) =>
+    fs.readFileSync(path.join(cliRoot, rel), "utf-8"),
+  ).join("\n");
 }
 
 function extractFunction(source: string, signature: string): string {
