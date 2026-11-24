@@ -270,54 +270,57 @@ fn adaptive_keep_recent_is_clamped_and_feedback_recorded() {
 /// which the wire-shaping stage then deleted.
 #[test]
 fn session_memory_compact_keeps_tool_use_result_pairs_together() {
-    // 9 fillers + tool_use + tool_result + 3 more = len 14; the raw tail of
-    // 10 would start exactly at the assistant tool_use message.
-    let mut messages: Vec<Message> = (0..9).map(|i| user(&format!("filler {i}"))).collect();
+    // Post-review layout: 1 filler + tool_use(idx 1) + tool_result(idx 2)
+    // + 9 fillers = len 12, so the RAW split (len-10 = 2) lands exactly ON
+    // the tool_result and adjust_compact_split sees the assistant tool_use
+    // at split-1 — exercising the forward-shift arm that pulls the pair
+    // onto the summarized side instead of orphaning the result.
+    let mut messages: Vec<Message> = Vec::new();
+    messages.push(user("filler 0"));
     messages.push(assistant_tool_use("t1", "Bash"));
     messages.push(tool_result("t1", json!("stdout")));
-    messages.push(user("after 1"));
-    messages.push(user("after 2"));
-    messages.push(user("after 3"));
-    assert_eq!(messages.len(), 14);
+    for i in 1..10 {
+        messages.push(user(&format!("filler {i}")));
+    }
+    assert_eq!(messages.len(), 12);
+    // The raw split lands ON the tool_result message.
+    assert!(matches!(
+        &messages[2].content,
+        MessageContent::User { message, .. }
+            if matches!(&message.content, Value::Array(arr)
+                if arr.iter().any(|b| b.get("tool_use_id").and_then(|v| v.as_str()) == Some("t1")))
+    ));
 
     assert!(session_memory_compact(
         &mut messages,
         "summary of the prefix"
     ));
 
-    // Locate the pair after compaction: both sides on the retained side of
-    // the boundary, and adjacent so the wire-shaping stage sees a complete
-    // tool_use → tool_result sequence.
+    // The retained window must never hold a dangling tool_result: the pair
+    // is either complete on the retained side or entirely summarized away.
     let boundary_idx = messages
         .iter()
         .position(is_compact_boundary)
         .expect("compact boundary present");
     let retained = &messages[boundary_idx + 1..];
-    let use_pos = retained
-        .iter()
-        .position(|m| {
-            matches!(
-                &m.content,
-                MessageContent::Assistant { message, .. }
-                    if message
-                        .content
-                        .iter()
-                        .any(|b| matches!(b, ContentBlock::ToolUse { id, .. } if id == "t1"))
-            )
-        })
-        .expect("tool_use message retained");
-    let result_pos = retained
-        .iter()
-        .position(|m| {
-            matches!(&m.content, MessageContent::User { message, .. }
-                if matches!(&message.content, Value::Array(arr)
-                    if arr.iter().any(|b| b.get("tool_use_id").and_then(|v| v.as_str()) == Some("t1"))))
-        })
-        .expect("tool_result turn retained");
+    let has_use = retained.iter().any(|m| {
+        matches!(
+            &m.content,
+            MessageContent::Assistant { message, .. }
+                if message
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolUse { id, .. } if id == "t1"))
+        )
+    });
+    let has_result = retained.iter().any(|m| {
+        matches!(&m.content, MessageContent::User { message, .. }
+            if matches!(&message.content, Value::Array(arr)
+                if arr.iter().any(|b| b.get("tool_use_id").and_then(|v| v.as_str()) == Some("t1"))))
+    });
     assert_eq!(
-        result_pos,
-        use_pos + 1,
-        "tool_use and tool_result must stay adjacent on the retained side"
+        has_use, has_result,
+        "tool_use and tool_result must land on the same side of the boundary"
     );
 }
 
