@@ -592,8 +592,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/shared_client/session.rs": {
-    "max": 417,
-    "reason": "wire model_routing.json rules + record realized spend into budget (#639)"
+    "max": 419,
+    "reason": "recover poisoned model_budget mutex instead of dropping spend (#639)"
   },
   "kervan-core/src/shared_client/system.rs": {
     "max": 650,
