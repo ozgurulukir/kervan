@@ -18,6 +18,25 @@ import { fileURLToPath } from "node:url";
 const AFFECTED_FILES = ["cli.ts", "index.ts"];
 
 /**
+ * Extracted modules discovered from the FILESYSTEM, not a hand-maintained
+ * list (adversarial review of #398): a silent hand-list gap was exactly how
+ * the extracted cli/* modules lost scan coverage after the extraction.
+ */
+function listDirModules(relDir: string): string[] {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), relDir);
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+    .sort()
+    .map((f) => `${relDir}/${f}`);
+}
+
+const EXTRACTED_MODULES: string[] = [
+  ...listDirModules("cli"),
+  ...listDirModules("gateway/commands"),
+];
+
+/**
  * Extract all import/export specifiers from a TypeScript source string.
  * Matches patterns like:
  *   import ... from 'specifier'
@@ -56,20 +75,24 @@ describe("Property 1: Bug Condition — All relative imports include .js extensi
   // path.resolve turns into a bogus "C:\C:\..." drive-prefixed path.
   const dir = path.dirname(fileURLToPath(import.meta.url));
 
-  for (const file of AFFECTED_FILES) {
+  for (const file of [...AFFECTED_FILES, ...EXTRACTED_MODULES]) {
     it(`${file}: every relative import specifier ends with .js`, () => {
       const filePath = path.join(dir, file);
       const source = fs.readFileSync(filePath, "utf-8");
       const specifiers = extractImportSpecifiers(source);
 
-      // There must be at least one relative specifier in each affected file
-      const relativeSpecifiers = specifiers.filter((s) => s.startsWith("./"));
-      assert.ok(
-        relativeSpecifiers.length > 0,
-        `Expected at least one relative import in ${file}, found none`,
+      // There must be at least one relative specifier in each core file
+      const relativeSpecifiers = specifiers.filter(
+        (s) => s.startsWith("./") || s.startsWith("../"),
       );
+      if (AFFECTED_FILES.includes(file)) {
+        assert.ok(
+          specifiers.filter((s) => s.startsWith("./")).length > 0,
+          `Expected at least one relative import in ${file}, found none`,
+        );
+      }
 
-      // Assert every relative specifier ends with .js
+      // Assert every relative specifier ends with .js (or .json)
       for (const specifier of relativeSpecifiers) {
         assert.ok(
           !isBugCondition(specifier),
@@ -110,6 +133,7 @@ const ALL_SOURCE_FILES = [
   "toolHealth.ts",
   "search.ts",
   "sanitize.ts",
+  ...EXTRACTED_MODULES,
 ];
 
 /**
@@ -118,7 +142,7 @@ const ALL_SOURCE_FILES = [
  * never have .js appended.
  */
 const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
-  "cli.ts": ["readline", "path", "child_process", "fs", "os"],
+  "cli.ts": ["readline", "path", "fs"],
   "client.ts": ["net", "string_decoder"],
   "index.ts": [],
   "markdownRenderer.ts": [],
@@ -133,6 +157,21 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "toolHealth.ts": [],
   "search.ts": [],
   "sanitize.ts": [],
+  // Extracted modules (#398) — discovered by glob for the import-scan
+  // properties, but the snapshot map is explicit so a NEW bare import in
+  // an extracted module fails loudly instead of being defaulted to [].
+  "cli/spinner.ts": [],
+  "cli/doctor.ts": ["fs"],
+  "cli/globalRunners.ts": ["child_process", "fs"],
+  "cli/completions.ts": ["path", "fs"],
+  "cli/helpText.ts": [],
+  "cli/oneShot.ts": [],
+  "cli/imageExtract.ts": [],
+  "cli/daemonStartup.ts": ["child_process"],
+  "cli/voiceCommand.ts": ["readline", "path", "fs", "os", "child_process"],
+  "cli/pasteInput.ts": ["readline"],
+  "cli/voiceRecorder.ts": ["node:child_process"],
+  "cli/types.ts": ["readline"],
 };
 
 /**

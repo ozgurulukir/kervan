@@ -1,0 +1,208 @@
+/**
+ * The `/voice` REPL command: records audio via arecord (Enter stops), then
+ * transcribes with whisper-cli and submits the transcript as a chat message.
+ * Turn/debug state is reached through the injected seams so the REPL loop
+ * keeps owning its locals.
+ */
+
+import * as readline from "readline";
+import * as path from "path";
+import * as fs from "fs";
+import * as os from "os";
+import { execFileSync } from "child_process";
+import type { IpcClient } from "../client.js";
+import {
+  BOLD,
+  DIM,
+  FG_BRIGHT_WHITE,
+  FG_GREEN,
+  FG_ORANGE,
+  FG_RED,
+  FG_YELLOW,
+  RESET,
+} from "../colors.js";
+import { startVoiceRecorder } from "./voiceRecorder.js";
+import { startSpinner, stopSpinner } from "./spinner.js";
+import { applyPendingAttachments } from "./pendingAttachments.js";
+
+/** State seams the /voice handler shares with the REPL loop. */
+export interface VoiceCommandDeps {
+  client: IpcClient;
+  /** Re-prompt the REPL (rl.prompt()). */
+  prompt(): void;
+  /** Reset render state and arm the spinner for a new turn. */
+  beginTurn(): void;
+  /** First-query debug instrumentation (submit timestamp). */
+  markSubmit(): void;
+  /** Return the staged /doc attachments and clear the stage. */
+  takePendingAttachments(): Array<Record<string, unknown>>;
+}
+
+export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
+  const { client } = deps;
+  // Voice input: record audio via arecord, transcribe via whisper-cli
+  const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
+  const whisperModel =
+    process.env.WHISPER_MODEL ||
+    path.join(os.homedir(), ".kervan", "models", "ggml-base.bin");
+
+  // Check if whisper-cli is available
+  try {
+    execFileSync("which", [whisperBin], {
+      stdio: "ignore",
+    });
+  } catch {
+    console.log(`\n${FG_YELLOW}whisper-cli not found.${RESET}`);
+    console.log(
+      `${DIM}Install whisper.cpp and ensure 'whisper-cli' is in PATH.${RESET}`,
+    );
+    console.log(`${DIM}Or set WHISPER_CLI env var to the binary path.${RESET}`);
+    console.log(`${DIM}Model path: ${whisperModel}${RESET}`);
+    console.log(`${DIM}  Set WHISPER_MODEL env var to override.${RESET}\n`);
+    deps.prompt();
+    return;
+  }
+
+  // Check if model file exists
+  if (!fs.existsSync(whisperModel)) {
+    console.log(
+      `\n${FG_YELLOW}Whisper model not found at: ${whisperModel}${RESET}`,
+    );
+    console.log(`${DIM}Download a model:${RESET}`);
+    console.log(`${DIM}  mkdir -p ~/.kervan/models${RESET}`);
+    console.log(`${DIM}  curl -L -o ~/.kervan/models/ggml-base.bin \\${RESET}`);
+    console.log(
+      `${DIM}    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin${RESET}`,
+    );
+    console.log(
+      `${DIM}Or set WHISPER_MODEL env var to your model path.${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
+
+  const tmpWav = path.join(os.tmpdir(), `kervan-voice-${Date.now()}.wav`);
+
+  console.log(
+    `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
+  );
+
+  // Start recording with arecord (Linux) or sox/rec (fallback). A recorder
+  // that spawns then exits immediately (no device) is handled by the helper.
+  const recorderProc = await startVoiceRecorder(tmpWav);
+
+  if (!recorderProc) {
+    console.log(
+      `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
+  const recProc = recorderProc;
+
+  // Wait for Enter to stop recording
+  await new Promise<void>((resolve) => {
+    const stopRl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    stopRl.once("line", () => {
+      stopRl.close();
+      recProc.kill("SIGTERM");
+      resolve();
+    });
+  });
+
+  // Wait for process to exit
+  await new Promise<void>((resolve) => {
+    recProc.on("close", () => resolve());
+    setTimeout(() => {
+      recProc.kill("SIGKILL");
+      resolve();
+    }, 2000);
+  });
+
+  if (!fs.existsSync(tmpWav) || fs.statSync(tmpWav).size < 100) {
+    console.log(`${FG_YELLOW}Recording too short or failed.${RESET}\n`);
+    try {
+      fs.unlinkSync(tmpWav);
+    } catch {}
+    deps.prompt();
+    return;
+  }
+
+  // Transcribe with whisper-cli
+  startSpinner("Transcribing...");
+  try {
+    const result = execFileSync(
+      whisperBin,
+      [
+        "-m",
+        whisperModel,
+        "-f",
+        tmpWav,
+        "-l",
+        "auto",
+        "--no-timestamps",
+        "-otxt",
+      ],
+      {
+        encoding: "utf-8",
+        timeout: 30000,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    ).trim();
+
+    stopSpinner();
+
+    // Also check for .txt output file (whisper-cli sometimes writes to file)
+    let transcript = result;
+    const txtFile = tmpWav + ".txt";
+    if ((!transcript || transcript.length < 2) && fs.existsSync(txtFile)) {
+      transcript = fs.readFileSync(txtFile, "utf-8").trim();
+      try {
+        fs.unlinkSync(txtFile);
+      } catch {}
+    }
+
+    if (!transcript || transcript.length < 2) {
+      console.log(`${FG_YELLOW}Could not transcribe audio.${RESET}\n`);
+    } else {
+      console.log(`${FG_GREEN}📝 ${transcript}${RESET}\n`);
+
+      // Submit the transcribed text as a message
+      console.log(`${FG_BRIGHT_WHITE}${BOLD}You${RESET} ${transcript}`);
+      deps.beginTurn();
+      // Debug: record submit time
+      deps.markSubmit();
+      try {
+        // Voice submissions honor staged /doc attachments too.
+        const pending = deps.takePendingAttachments();
+        const voicePayload = applyPendingAttachments(
+          { prompt: transcript },
+          pending,
+        );
+        if (pending.length > 0) {
+          console.log(
+            `${DIM}  📎 Including ${pending.length} pending attachment(s) from /doc${RESET}`,
+          );
+        }
+        await client.request("submitMessage", voicePayload);
+      } catch (err) {
+        stopSpinner();
+        console.error(`${FG_RED}Request failed: ${err}${RESET}`);
+      }
+    }
+  } catch (err) {
+    stopSpinner();
+    console.error(`${FG_RED}Transcription failed: ${err}${RESET}`);
+  }
+
+  // Cleanup
+  try {
+    fs.unlinkSync(tmpWav);
+  } catch {}
+
+  deps.prompt();
+  return;
+}

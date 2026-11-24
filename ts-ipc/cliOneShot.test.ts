@@ -17,12 +17,42 @@ import path from "path";
 import { EventEmitter } from "events";
 import { transformSync } from "esbuild";
 
-const cliPath = fs.existsSync(path.resolve("ts-ipc/cli.ts"))
-  ? path.resolve("ts-ipc/cli.ts")
-  : path.resolve("cli.ts");
+const cliRoot = fs.existsSync(path.resolve("ts-ipc/cli.ts"))
+  ? path.resolve("ts-ipc")
+  : path.resolve(".");
+
+// The CLI entry plus its extracted modules (issue #398): the contract
+// assertions apply to the CLI program as a whole, wherever each helper
+// lives. Files are filtered by existence so the suite stays green while
+// extractions land incrementally.
+const CLI_SOURCE_MODULES = [
+  "cli.ts",
+  "cli/spinner.ts",
+  "cli/doctor.ts",
+  "cli/globalRunners.ts",
+  "cli/completions.ts",
+  "cli/helpText.ts",
+  "cli/oneShot.ts",
+  "cli/voiceCommand.ts",
+  "cli/pasteInput.ts",
+  "cli/imageExtract.ts",
+  "cli/daemonStartup.ts",
+];
 
 function readCliSource(): string {
-  return fs.readFileSync(cliPath, "utf-8");
+  // Every listed module MUST exist (adversarial review of #398): the
+  // silent existence filter let a typo'd or renamed path drop out of the
+  // source pins without failing.
+  for (const rel of CLI_SOURCE_MODULES) {
+    const p = path.join(cliRoot, rel);
+    assert.ok(
+      fs.existsSync(p),
+      `CLI source module '${rel}' listed in CLI_SOURCE_MODULES does not exist`,
+    );
+  }
+  return CLI_SOURCE_MODULES.map((rel) =>
+    fs.readFileSync(path.join(cliRoot, rel), "utf-8"),
+  ).join("\n");
 }
 
 function extractFunction(source: string, signature: string): string {
