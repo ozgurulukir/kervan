@@ -19,17 +19,61 @@ describe("server startup logging security", () => {
     );
   });
 
-  test("rpc passthrough is allowlist-gated and static responses carry security headers", () => {
+  test("rpc passthrough is allowlist-gated (behavioral) and static responses carry security headers (#675)", async () => {
+    const { handleRpcAction } = await import("./wsDispatch.js");
+    const { handleSlashCommand } = await import("./commands.js");
+    const sent: string[] = [];
+    const ipcCalls: Array<{ method: string; params: unknown }> = [];
+    const fakeWs = {
+      readyState: 1,
+      send(data: string) {
+        sent.push(data);
+      },
+      close() {},
+    };
+    const fakeIpc = {
+      async request<T>(method: string, params?: unknown): Promise<T> {
+        ipcCalls.push({ method, params });
+        return { ok: true } as T;
+      },
+    };
+
+    // (a) Non-allowlisted RPC method is rejected before any ipc.request call
+    await handleRpcAction({
+      method: "memoryDelete",
+      params: { id: "1" },
+      ipc: fakeIpc,
+      ws: fakeWs as never,
+      warn: () => {},
+    });
+    assert.equal(ipcCalls.length, 0);
+    assert.match(sent[0], /Unsupported rpc method/);
+
+    // (b) Allowlisted RPC method is forwarded
+    await handleRpcAction({
+      method: "talkTail",
+      params: { count: 5 },
+      ipc: fakeIpc,
+      ws: fakeWs as never,
+      warn: () => {},
+    });
+    assert.equal(ipcCalls.length, 1);
+    assert.equal(ipcCalls[0].method, "talkTail");
+
+    // (c) Submit with a slash command is intercepted pre-LLM without calling submitMessage
+    await handleSlashCommand({
+      prompt: "/nonexistent_cmd",
+      ipc: fakeIpc as never,
+      ws: fakeWs as never,
+    });
+    assert.equal(ipcCalls.length, 1);
+    assert.ok(sent.some((s) => s.includes("Unknown command")));
+
+    // Static responses must carry the security header set.
     const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
       ? path.resolve("gateways/web/src/server.ts")
       : path.resolve("src/server.ts");
     const code = fs.readFileSync(serverPath, "utf-8");
-
-    // The rpc case must consult the allowlist before forwarding anything to
-    // the daemon — a refactor that drops the gate re-opens a mutation
-    // pass-through (config/trust/permission surface) to any page payload.
-    assert.match(code, /!isRpcMethodAllowed\(rpcMethod\)/);
-    // Static responses must carry the security header set.
     assert.match(code, /securityResponseHeaders\(\)/);
   });
 });
@@ -384,12 +428,23 @@ describe("loopback Host-header gate (#468 finding 1)", () => {
   });
 
   test("the rpc passthrough rebuilds params before forwarding", async () => {
-    const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
-      ? path.resolve("gateways/web/src/server.ts")
-      : path.resolve("src/server.ts");
-    const code = fs.readFileSync(serverPath, "utf-8");
-    assert.match(code, /sanitizeRpcParams\(rpcMethod, msg\.params\)/);
-    assert.doesNotMatch(code, /ipc\.request\(rpcMethod, msg\.params/);
+    const { handleRpcAction } = await import("./wsDispatch.js");
+    const forwarded: Array<{ method: string; params: unknown }> = [];
+    await handleRpcAction({
+      method: "talkTail",
+      params: { count: 10, smuggled: "evil" },
+      ipc: {
+        async request<T>(method: string, params?: unknown): Promise<T> {
+          forwarded.push({ method, params });
+          return {} as T;
+        },
+      },
+      ws: { send() {} },
+      warn: () => {},
+    });
+    assert.deepEqual(forwarded, [
+      { method: "talkTail", params: { count: 10 } },
+    ]);
   });
 
   test("the permission action derives the rule gateway-side", async () => {

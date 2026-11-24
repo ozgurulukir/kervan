@@ -1,16 +1,7 @@
 /**
  * WhatsApp Gateway — main process.
- * Orchestrates: load config → Baileys init → daemon discover → message loop.
- * Handles inbound WhatsApp messages, outbound daemon responses,
- * graceful shutdown, and PID file management.
- *
- * Integrates: SenderTracker, PermissionManager, Commands, MediaHandler.
- *
- * Note: Hardware AES-256-CBC decrypt is broken on this host's CPU (Zhaoxin
- * KaiXian KX-7000 / VIA-derived family). Baileys and libsignal sources are
- * patched (via patch-package) to route through `_aes_cbc_shim.js`, which
- * delegates to a pure-JS AES implementation. See `_aes_cbc_shim.js` and
- * `src/cryptoPatch.ts`.
+ * Orchestrates config load, Baileys init, daemon discovery, message loop, and PID lifecycle.
+ * Hardware AES-256-CBC on Zhaoxin/VIA CPUs is patched via `_aes_cbc_shim.js` (`src/cryptoPatch.ts`).
  */
 import * as fs from "fs";
 import * as path from "path";
@@ -31,6 +22,7 @@ import {
   formatError,
 } from "./formatter.js";
 import { MessageQueue } from "./messageQueue.js";
+import { runReconnectLoop } from "./reconnect.js";
 import { createDaemonConnector, type DaemonInfo } from "./daemon.js";
 import { IpcClient } from "kervan-ipc/client";
 import {
@@ -242,7 +234,7 @@ export class WhatsAppGateway {
     client.onDisconnect(() => {
       if (!this.shuttingDown) {
         logger.warn("Daemon connection lost. Attempting reconnect...");
-        this.reconnectDaemon(sock, 1);
+        void this.reconnectDaemon(sock);
       }
     });
 
@@ -620,6 +612,9 @@ export class WhatsAppGateway {
         this.processingFlags.add(sender);
         this.startWatchdog(sender, sock);
 
+        const imagePaths = [
+          ...entry.text.matchAll(/\[Image path: ([^\]]+)\]/g),
+        ].map((m) => m[1]);
         try {
           if (this.ipcClient?.connected) {
             await this.ipcClient.request("submitMessage", {
@@ -627,11 +622,7 @@ export class WhatsAppGateway {
               sender: sender,
             });
           }
-          // Do NOT clear the processing flag here: the terminal `result` event
-          // still carries the answer and is attributed via `activeSender`.
-          // Clearing on the RPC response would release the slot before that
-          // event arrives, so the answer would be dropped. A dropped terminal
-          // event is instead recovered by the per-turn watchdog below (#470).
+          // Keep activeSender/processingFlags until terminal result/error or watchdog (#470).
         } catch (err: any) {
           logger.error(`submitMessage RPC error for ${sender}: ${err.message}`);
           const jid = this.replyTargetFor(sender);
@@ -644,6 +635,8 @@ export class WhatsAppGateway {
           }
           this.finishTurn(sender);
           continue;
+        } finally {
+          for (const p of imagePaths) this.mediaHandler.cleanup(p);
         }
 
         // Wait for the result event to complete before processing next
@@ -951,53 +944,56 @@ export class WhatsAppGateway {
    * Attempt to reconnect to a daemon after connection loss.
    * Uses exponential backoff up to reconnectMaxMs.
    */
-  private async reconnectDaemon(sock: any, attempt: number = 1): Promise<void> {
+  private async reconnectDaemon(sock: any): Promise<void> {
     this.sock = sock;
-    const RECONNECT_BASE_MS = 5_000;
     const maxMs = this.config.reconnectMaxMs || 300_000;
-    const delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, attempt - 1), maxMs);
-
-    logger.warn(`Reconnect attempt ${attempt} in ${delay}ms...`);
-    await new Promise((r) => setTimeout(r, delay));
-
-    try {
-      const { client, info, clientId } =
-        await this.daemonConnector.discoverAndConnect(
+    await runReconnectLoop({
+      baseMs: 5_000,
+      maxMs,
+      log: logger,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      onExhausted: () => {
+        this.permissionManager.cleanup();
+        this.mediaHandler.cleanupAll();
+        this.removePidFile();
+        process.exit(1);
+      },
+      connect: async () => {
+        const res = await this.daemonConnector.discoverAndConnect(
           60_000,
           5_000,
           this.config.sharedSessionId,
         );
-      this.ipcClient = client;
-      this.daemonInfo = info;
-      this.ownClientId = clientId;
-      this.watchClientIdChanges(client);
-      setDaemonInfo({
-        pid: info.pid,
-        session_id: info.session_id,
-        cwd: info.cwd,
-      });
-      await this.control?.close();
-      this.control = await attachControlChannel({
-        socketPath: info.socket,
-        initParams: buildDaemonInitParams(info, this.config.sharedSessionId),
-        fallbackClient: client,
-      });
-      setDaemonMetrics({
-        reconnectCount: this.daemonConnector.reconnectCount,
-        lastConnectAt: this.daemonConnector.lastConnectAt,
-      });
-      this.setupStreamHandler(sock);
-      client.onDisconnect(() => {
-        if (!this.shuttingDown) {
-          logger.warn("Daemon connection lost. Reconnecting...");
-          this.reconnectDaemon(sock, 1); // reset attempt
-        }
-      });
-      logger.info(`Reconnected to daemon pid=${info.pid}`);
-    } catch (err) {
-      logger.error(`Reconnect attempt ${attempt} failed: ${err}`);
-      this.reconnectDaemon(sock, attempt + 1);
-    }
+        const { client, info, clientId } = res;
+        this.ipcClient = client;
+        this.daemonInfo = info;
+        this.ownClientId = clientId;
+        this.watchClientIdChanges(client);
+        setDaemonInfo({
+          pid: info.pid,
+          session_id: info.session_id,
+          cwd: info.cwd,
+        });
+        await this.control?.close();
+        this.control = await attachControlChannel({
+          socketPath: info.socket,
+          initParams: buildDaemonInitParams(info, this.config.sharedSessionId),
+          fallbackClient: client,
+        });
+        setDaemonMetrics({
+          reconnectCount: this.daemonConnector.reconnectCount,
+          lastConnectAt: this.daemonConnector.lastConnectAt,
+        });
+        this.setupStreamHandler(sock);
+        client.onDisconnect(() => {
+          if (!this.shuttingDown) {
+            logger.warn("Daemon connection lost. Reconnecting...");
+            void this.reconnectDaemon(sock);
+          }
+        });
+        logger.info(`Reconnected to daemon pid=${info.pid}`);
+      },
+    });
   }
 
   /** 4.5 — Write PID file ~/.kervan/whatsapp-gateway.pid */
