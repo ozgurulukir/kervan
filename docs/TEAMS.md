@@ -474,10 +474,10 @@ daemon startup) and overridable per TeamTool call:
 | Knob                         | Default | Meaning                                                                                                                                                                               |
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `teams.max_tokens_per_agent` | unset   | Token cap per sub-agent. Unset by default: a tight cap (e.g. 50k) kills tool-heavy agents mid-recon before they produce any work. Turns, cost, and the timeout still bound execution. |
-| `teams.max_cost_per_agent`   | `1.0`   | Cost cap in USD per sub-agent.                                                                                                                                                        |
+| `teams.max_cost_per_agent`   | `5.0`   | Cost cap in USD per sub-agent. A runaway guard, not a spend target: $1 cut real work off mid-task (a sub-agent can pass $1 before it commits anything), so the team total is meant to bind first. |
 | `teams.agent_timeout_secs`   | `900`   | Wall-clock timeout per sub-agent — sized for test suites and builds, not just single tool calls.                                                                                      |
 | `teams.default_turn_limit`   | `50`    | Baseline per-agent turn cap (one turn = one model round-trip; recon alone costs ~5). Intentionally loose: the cost cap and timeout are the real safety bounds.                        |
-| `teams.max_total_budget_usd` | `10.0`  | Team-total cost ceiling. Kept above `max_subagents_per_team × max_cost_per_agent` so a fully-staffed team is limited per agent, not by the shared pot.                                |
+| `teams.max_total_budget_usd` | `50.0`  | Team-total cost ceiling. Kept above `max_subagents_per_team × max_cost_per_agent` so a fully-staffed team is limited per agent, not by the shared pot.                                |
 
 A TeamTool call can override these per call with the top-level `policy`
 object (keys left out inherit the config; unknown keys fail validation).
@@ -517,7 +517,7 @@ updated from each agent's authoritative usage (and its partials on
 abort/timeout), every spawn is denied once a cap is met, and each agent
 stops at its next turn boundary with `budget_exceeded` when the shared
 spend trips. Teams created without a budget inherit
-`teams.max_total_budget_usd` (default $10) as a cost-only cap — an
+`teams.max_total_budget_usd` (default $50) as a cost-only cap — an
 explicit team budget always wins. At close, the executor emits ONE
 `task.completed` rollup line (agent `team-rollup`: agents count, token
 total, cost, wall duration, per-agent detail) so every terminal path —

@@ -351,10 +351,10 @@ fn default_teams_max_subagents() -> usize {
 }
 
 fn default_teams_max_budget() -> f64 {
-    // Must exceed max_subagents_per_team × max_cost_per_agent (8 × $1) or the
-    // team-total cap — not the per-agent cap — becomes the binding constraint
-    // on a fully-staffed team.
-    10.0
+    // Must exceed max_subagents_per_team × max_cost_per_agent (8 × $5 = $40) or
+    // the team-total cap — not the per-agent cap — becomes the binding
+    // constraint on a fully-staffed team.
+    50.0
 }
 
 fn default_teams_turn_limit() -> u32 {
