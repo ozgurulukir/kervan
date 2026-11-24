@@ -36,6 +36,7 @@ import {
   createPendingTurnTracker,
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
+import { SessionTurnRegistry, terminalStreamType } from "./sessionTurns.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
@@ -78,6 +79,15 @@ const DATA_ALLOWED_ROOT = resolveDataRoot();
 // ─── Server defaults ────────────────────────────────────────────
 const DEFAULT_WEB_HOST = "127.0.0.1";
 const DEFAULT_WEB_PORT = 8080;
+
+/**
+ * How long a websocket-less IPC connection may keep observing an in-flight
+ * run (#651 detached observer). Generous — agent turns with long tool calls
+ * are legitimate — but bounded, so a wedged daemon cannot pin the connection
+ * (and its session-turn record) forever. On cap, the deferred teardown
+ * rejects the in-flight submit RPC and the record goes inactive.
+ */
+const DETACHED_TURN_CAP_MS = 10 * 60_000;
 
 function loadExpectedToken(): string {
   if (process.env.KERVAN_WEB_TOKEN) {
@@ -572,6 +582,12 @@ async function main() {
     });
   }
 
+  // Per-session turn state that outlives websocket connections (#651): the
+  // browser's busy flag is client-only, so without a server-side record a
+  // tab that dropped mid-turn reconnected with a stale busy nothing could
+  // contradict. Keyed by shared session id ("home" / "web").
+  const sessionTurns = new SessionTurnRegistry();
+
   wss.on("connection", async (ws: WebSocket, req: http.IncomingMessage) => {
     // A receiver error on this socket (oversized frame per maxPayload,
     // invalid UTF-8, protocol violation) must not reach uncaughtException —
@@ -746,7 +762,17 @@ async function main() {
     // the browser never gets to supply one.
     const pendingPermissions = new PendingPermissionTracker();
 
+    // Assigned once the control channel exists (below); until then a daemon
+    // drop during the attach await has nothing extra to tear down.
+    let teardownIpc = () => {};
+    // Stream tap unsubscribe for a tab that attached while a run streams on
+    // another connection (#651) — assigned with the init reply.
+    let unsubscribeTurnStream: () => void = () => {};
+
     const notifyDaemonDown = (err: Error) => {
+      // Daemon loss also ends the detached-observer wait (#651): nothing
+      // left to observe, release the connection now.
+      teardownIpc();
       if (ws.readyState === WebSocket.OPEN) {
         logger.error(`[web] daemon IPC disconnected: ${err.message}`);
         ws.send(
@@ -789,9 +815,25 @@ async function main() {
         );
         return;
       }
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "stream", data: params }));
+      // #651: the terminal settles THIS connection's own run. When the tab
+      // is gone, the outcome must survive for the next init; when the tab
+      // sees the event itself, it needs no carried outcome.
+      const terminal = terminalStreamType(p?.type);
+      if (terminal && pendingTurns.hasPending()) {
+        sessionTurns.recordTerminal(
+          sharedSessionId,
+          terminal,
+          ws.readyState !== WebSocket.OPEN,
+        );
       }
+      const frame = JSON.stringify({ type: "stream", data: params });
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(frame);
+      }
+      // A tab that (re)attached while a run streams on THIS connection
+      // receives the run here (#651): its own IPC client never sees the
+      // run's events (foreign ownership stamp), so the origin taps them out.
+      sessionTurns.broadcast(sharedSessionId, frame);
     });
 
     // The daemon reassigns this connection's client id when the shared
@@ -847,6 +889,31 @@ async function main() {
       onDisconnect: notifyDaemonDown,
     });
 
+    // IPC teardown, deferred when a turn is still streaming at ws close
+    // (#651 detached observer). Idempotent — daemon loss, ws close and the
+    // run-settle path all funnel here.
+    let ipcTornDown = false;
+    let detachedCapTimer: NodeJS.Timeout | null = null;
+    teardownIpc = () => {
+      if (ipcTornDown) return;
+      ipcTornDown = true;
+      if (detachedCapTimer) {
+        clearTimeout(detachedCapTimer);
+        detachedCapTimer = null;
+      }
+      ipc.disconnect();
+      control.close();
+    };
+    // When this connection is only the detached observer of a run and its
+    // own dispatch has settled (the submit RPC's finally), release what the
+    // close deferred. Gated on THIS connection's counter — another tab's
+    // in-flight run on the shared session is none of its business.
+    const maybeReleaseDetached = () => {
+      if (ws.readyState !== WebSocket.OPEN && !pendingTurns.hasPending()) {
+        teardownIpc();
+      }
+    };
+
     // Handle messages from browser
     ws.on("message", async (raw: Buffer) => {
       let msg: { action: string; [k: string]: unknown };
@@ -879,15 +946,20 @@ async function main() {
             if (attachments) submitParams.attachments = attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
             pendingTurns.begin();
+            sessionTurns.begin(sharedSessionId);
             try {
               const result = await ipc.request(
                 "submitMessage",
                 submitParams,
                 0,
               );
-              ws.send(JSON.stringify({ type: "submitDone", data: result }));
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "submitDone", data: result }));
+              }
             } finally {
               pendingTurns.end();
+              sessionTurns.end(sharedSessionId);
+              maybeReleaseDetached();
             }
             break;
           }
@@ -902,11 +974,16 @@ async function main() {
             // no timeout (0 disables). It can emit stream events of its own,
             // so it counts as a pending turn for the response guard.
             pendingTurns.begin();
+            sessionTurns.begin(sharedSessionId);
             try {
               const result = await ipc.request("compact", undefined, 0);
-              ws.send(JSON.stringify({ type: "compactDone", data: result }));
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "compactDone", data: result }));
+              }
             } finally {
               pendingTurns.end();
+              sessionTurns.end(sharedSessionId);
+              maybeReleaseDetached();
             }
             break;
           }
@@ -1022,8 +1099,15 @@ async function main() {
             void handleFormAction(
               {
                 ipc,
-                beginTurn: () => pendingTurns.begin(),
-                endTurn: () => pendingTurns.end(),
+                beginTurn: () => {
+                  pendingTurns.begin();
+                  sessionTurns.begin(sharedSessionId);
+                },
+                endTurn: () => {
+                  pendingTurns.end();
+                  sessionTurns.end(sharedSessionId);
+                  maybeReleaseDetached();
+                },
               },
               ws,
               msg as FormMsg,
@@ -1098,18 +1182,75 @@ async function main() {
     ws.on("close", () => {
       logger.info("WebSocket client disconnected");
       closeDataWatchers(ws);
-      ipc.disconnect();
-      control.close();
+      unsubscribeTurnStream();
+      // Only an in-flight dispatch of THIS connection justifies staying
+      // attached: another tab's run on the shared session is observed by
+      // that tab's own connection, and a socket-less observer for it would
+      // only add a stray cap timer.
+      if (ipcTornDown || !pendingTurns.hasPending()) {
+        teardownIpc();
+        return;
+      }
+      // Detached observer (#651): a run is still streaming on this IPC
+      // connection. The daemon drops a run whose writer is gone, so tearing
+      // down now would kill it mid-flight AND leave no terminal outcome for
+      // the next init — the exact stale-busy-on-reconnect shape. Keep the
+      // connection attached so the run finishes and `recordTerminal` caps
+      // the session record; the settle path or daemon loss releases it. The
+      // cap bounds a wedged daemon.
+      detachedCapTimer = setTimeout(() => {
+        logger.warn(
+          `[web] detached turn cap elapsed (session=${sharedSessionId}); releasing IPC`,
+        );
+        // A tab that reattached onto this run must not stay busy on an
+        // outcome the gateway can no longer observe — settle it with a
+        // synthetic terminal error (its stream handler clears the flag).
+        sessionTurns.broadcast(
+          sharedSessionId,
+          JSON.stringify({
+            type: "stream",
+            data: {
+              type: "error",
+              code: "detached_turn_cap",
+              message:
+                "The gateway stopped observing this turn (10m cap); its final state is unknown.",
+            },
+          }),
+        );
+        sessionTurns.releaseSinks(sharedSessionId);
+        teardownIpc();
+      }, DETACHED_TURN_CAP_MS);
+      detachedCapTimer.unref();
     });
 
     // Every handler is wired; only now tell the browser we are ready. It
     // replies to "init" immediately (session tokens, history tail) and the
     // WebSocket discards events emitted while no listener is attached.
+    //
+    // #651: attachView + subscribe + the init send are ONE synchronous
+    // block — a stream notification cannot interleave, so a tab never
+    // misses a terminal that lands between the reconcile check and the
+    // stream tap. `turn_active`/`turn_outcome` are the gateway's
+    // authoritative per-session turn state; the client reconciles its busy
+    // flag from them instead of trusting its in-memory queryStartTime.
+    const turnView = sessionTurns.attachView(sharedSessionId);
+    if (turnView.active) {
+      unsubscribeTurnStream = sessionTurns.subscribe(
+        sharedSessionId,
+        (frame) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(frame);
+        },
+      );
+    }
     logger.info("Initialize done, sending to browser");
     ws.send(
       JSON.stringify({
         type: "init",
-        data: initResult,
+        data: {
+          ...initResult,
+          turn_active: turnView.active,
+          turn_outcome: turnView.outcome,
+        },
         cwd: wsCwd,
         daemon: { pid: daemon.pid },
       }),

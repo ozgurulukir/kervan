@@ -1802,9 +1802,69 @@ $("btn-download-pdf").onclick = () => {
 })();
 
 // Helper sub-handlers for handleTabMessage
+// #651: pure busy-reconcile decision — the gateway's per-session turn state
+// vs the tab's in-memory guess. `serverActive` is tri-state: true/false when
+// the init carried `turn_active` (authoritative), undefined from a legacy
+// gateway without the field (keep the in-memory guess). `reset` means the
+// busy flag was stale: the turn ended while this tab was detached, so the
+// caller must also reset the turn's stream fields, not just unlock.
+function reconcileTurnAction(serverActive, clientBusy, outcome) {
+  if (typeof serverActive !== "boolean")
+    return { busy: clientBusy, reset: false };
+  // An unreported terminal outcome settles the turn regardless of the
+  // active flag: the outcome is recorded only when the owning socket was
+  // gone at terminal time, so a reattaching tab that receives both
+  // `turn_active: true` and an outcome caught the settle mid-race —
+  // trusting the flag alone would go busy and then go deaf when the
+  // dispatch's finally drains the taps (adversarial review of #651).
+  if (outcome === "result" || outcome === "error")
+    return { busy: false, reset: true };
+  if (serverActive) return { busy: true, reset: false };
+  return { busy: false, reset: clientBusy };
+}
+
 function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   s.sessionId = msg.data.session_id || "";
   s.msgCount = msg.data.message_count || 0;
+  // #651: reconcile busy against the gateway's server-side turn record.
+  // queryStartTime is a client-only guess restored from memory on every
+  // render; after a reconnect only the gateway knows whether the session's
+  // turn is still live or ended while this tab was detached. A live turn
+  // keeps/restores the busy state — the tab is stream-tapped server-side,
+  // so output flows and the tapped terminal clears the flag naturally.
+  const reconcile = reconcileTurnAction(
+    msg.data.turn_active,
+    s.queryStartTime > 0,
+    msg.data.turn_outcome,
+  );
+  if (reconcile.reset) {
+    // Same stream fields the terminal handlers reset, so a half-drawn
+    // stream cannot wedge the next render.
+    s.currentText = "";
+    s.thinkingText = "";
+    s._thinkingEl = null;
+    s.isStreaming = false;
+    s.toolCount = 0;
+    s.currentAssistantEl = null;
+    s._currentTextEl = null;
+    s.loopNum = 0;
+    s.loopToolCount = 0;
+    s.lastStreamType = "";
+    if (isActive() && msg.data.turn_outcome)
+      addSystemMessage(
+        "\u2139\uFE0F Previous turn " +
+          (msg.data.turn_outcome === "error"
+            ? "ended with an error"
+            : "finished") +
+          " while reconnecting.",
+      );
+  }
+  s.queryStartTime = reconcile.busy
+    ? s.queryStartTime > 0
+      ? s.queryStartTime
+      : Date.now()
+    : 0;
+  if (isActive()) setBusy(reconcile.busy);
   if (isActive()) {
     updateSessionInfo(tab, cwd);
     setStatus("Connected", "connected");
