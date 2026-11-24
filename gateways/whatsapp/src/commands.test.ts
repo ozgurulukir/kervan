@@ -190,3 +190,17 @@ test("/team help surfaces every canonical subcommand", () => {
   const help = formatHelp();
   assert.ok(help.includes("/team"), "/help must list /team");
 });
+
+test("WhatsApp COMMAND_REGISTRY includes every canonical command and gates privileged ones in groups (#672/#673)", async () => {
+  const { CANONICAL_COMMAND_REGISTRY } = await import("kervan-ipc/gateway");
+  for (const cmd of Object.keys(CANONICAL_COMMAND_REGISTRY)) {
+    assert.ok(cmd in COMMAND_REGISTRY, `${cmd} missing from WhatsApp registry`);
+  }
+  const ipc = mockIpcClient(() => ({}));
+  const out = await dispatchCommand({
+    ...makeCtx("/shutdown", ipc),
+    isPrivateChat: false,
+  });
+  assert.match(out ?? "", /only available in a direct message/);
+  assert.equal(ipc.calls.length, 0);
+});

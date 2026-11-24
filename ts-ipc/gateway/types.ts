@@ -56,6 +56,15 @@ export interface ProjectInfo {
 export interface CommandDefinition {
   description: string;
   usage?: string;
+  /** Mutates durable daemon state, grants trust, or disrupts the session; restricted to DMs (#672). */
+  privileged?: boolean;
+}
+
+export interface GatewayAuthContext {
+  /** True only for 1-to-1 direct messages; false for group chats and web clients. */
+  isPrivateChat: boolean;
+  transport?: string;
+  senderId?: string;
 }
 
 export interface ParsedCommand {

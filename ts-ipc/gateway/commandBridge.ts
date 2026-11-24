@@ -8,7 +8,10 @@
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
 import { handleGatewayMesh } from "./commands/mesh.js";
-import { CANONICAL_COMMAND_REGISTRY } from "./commands/registry.js";
+import {
+  CANONICAL_COMMAND_REGISTRY,
+  isPrivilegedCommand,
+} from "./commands/registry.js";
 import { handleGatewayCatalog } from "./commands/catalog.js";
 import { handleGatewayTeam } from "./commands/team.js";
 import {
@@ -83,6 +86,7 @@ import type {
   DaemonInfo,
   DaemonMetrics,
   ExportResult,
+  GatewayAuthContext,
   GitCommitResult,
   GitDiffResult,
   GitStatusResult,
@@ -104,7 +108,7 @@ import {
   type ToolHealthData,
 } from "../index.js";
 
-export { CANONICAL_COMMAND_REGISTRY };
+export { CANONICAL_COMMAND_REGISTRY, isPrivilegedCommand };
 
 export interface IpcTarget {
   connected?: boolean;
@@ -213,8 +217,12 @@ export class GatewayCommandBridge {
     name: string,
     args: string = "",
     control?: IpcTarget,
+    auth?: GatewayAuthContext,
   ): Promise<string | null> {
     const cmd = name.toLowerCase();
+    if (auth && !auth.isPrivateChat && isPrivilegedCommand(cmd)) {
+      return `🔒 ${cmd} is only available in a direct message (privileged command).`;
+    }
     switch (cmd) {
       case "/compact":
         return this.handleCompact();
@@ -287,6 +295,8 @@ export class GatewayCommandBridge {
         return this.handleTrust(args);
       case "/shutdown":
         return this.handleShutdown();
+      case "/quit":
+        return "Disconnected gateway (daemon stays running).";
       case "/clear":
         return this.handleClear();
       case "/help":
