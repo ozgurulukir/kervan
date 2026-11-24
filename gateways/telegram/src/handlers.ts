@@ -13,6 +13,7 @@ import {
   CANONICAL_COMMAND_REGISTRY,
   GatewayCommandBridge,
   telegramHtmlFormatter,
+  type GatewayAuthContext,
   type GatewaySessionState,
 } from "kervan-ipc/gateway";
 import type {
@@ -56,7 +57,11 @@ export interface CommandHandlerDeps {
 
 export type CommandHandlerTable = Record<
   string,
-  (args: string, chatId: number) => Promise<string> | string
+  (
+    args: string,
+    chatId: number,
+    auth?: GatewayAuthContext,
+  ) => Promise<string> | string
 >;
 
 export function createCommandHandlers(
@@ -91,8 +96,12 @@ export function createCommandHandlers(
   }
 
   function shared(cmd: string) {
-    return async (args: string): Promise<string> => {
-      const result = await newBridge().dispatch(cmd, args, control);
+    return async (
+      args: string,
+      _chatId: number,
+      auth?: GatewayAuthContext,
+    ): Promise<string> => {
+      const result = await newBridge().dispatch(cmd, args, control, auth);
       return result ?? `Unknown command: ${cmd}`;
     };
   }

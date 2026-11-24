@@ -39,31 +39,6 @@ export function isGroupChatId(chatId: number): boolean {
   return Number.isSafeInteger(chatId) && chatId < 0;
 }
 
-/** Commands that mutate durable daemon state or grant trust (#469). */
-export const PRIVILEGED_COMMANDS: ReadonlySet<string> = new Set([
-  "/trust",
-  "/config",
-  "/task",
-  "/task_stop",
-  "/cron",
-  "/wake",
-  "/team",
-  "/mesh",
-]);
-
-/**
- * Privileged commands are refused outside direct messages (#469): in a group
- * the escalation chain "any member → durable global trust → agent that reads
- * and writes outside project directories" collapses authorization to "anyone
- * in the room".
- */
-export function isPrivilegedCommandAllowed(
-  command: string,
-  isPrivateChat: boolean,
-): boolean {
-  return !PRIVILEGED_COMMANDS.has(command) || isPrivateChat;
-}
-
 export function warnIfGroupWithoutSenderAllowlist(
   allowedUserIds: readonly number[],
   allowedChatIds: readonly number[],

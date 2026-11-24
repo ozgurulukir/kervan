@@ -450,6 +450,7 @@ export class WhatsAppGateway {
             args: text,
             sender: senderPhone,
             jid: replyJid,
+            isPrivateChat: !isGroup,
             sock,
           });
           if (result) {

@@ -34,7 +34,6 @@ import { splitMessage } from "./messageSplitter.js";
 import {
   isAllowedChat,
   isAllowedSender,
-  isPrivilegedCommandAllowed,
   isPromptBoundReply,
   warnIfGroupWithoutSenderAllowlist,
 } from "./authorization.js";
@@ -1147,18 +1146,6 @@ async function main() {
     // Command routing
     const parsed = parseCommand(msg.text);
     if (parsed && isRegisteredCommand(msg.text)) {
-      if (
-        !isPrivilegedCommandAllowed(parsed.command, msg.chat.type === "private")
-      ) {
-        logger.info(
-          `Refused privileged command ${parsed.command} in non-DM chat ${chatId} (user ${senderId})`,
-        );
-        await sendMessage(
-          chatId,
-          `🔒 /${parsed.command.replace(/^\//, "")} is only available in a direct message with the bot (durable-state command, #469).`,
-        );
-        return;
-      }
       if (parsed.command === "/trust" || parsed.command === "/config") {
         logger.info(
           `[audit] ${parsed.command} by user=${senderId} chat=${chatId}: ${parsed.args}`,
@@ -1167,7 +1154,12 @@ async function main() {
       const handler = commandHandlers[parsed.command];
       if (handler) {
         try {
-          const result = await handler(parsed.args, chatId);
+          const auth = {
+            isPrivateChat: msg.chat.type === "private",
+            transport: "telegram",
+            senderId: String(senderId),
+          };
+          const result = await handler(parsed.args, chatId, auth);
           if (result) {
             // Sanitize before splitting so escaping counts toward the
             // 4096-char cap; daemon text that smuggled in tags renders

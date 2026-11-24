@@ -3,9 +3,11 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+  CANONICAL_COMMAND_REGISTRY,
   GatewayCommandBridge,
-  parseCommand,
+  isPrivilegedCommand,
   isRegisteredCommand,
+  parseCommand,
   type GatewaySessionState,
 } from "./commandBridge.js";
 import { markdownFormatter } from "./formatters/markdown.js";
@@ -1522,5 +1524,61 @@ describe("task/cron/spec subcommands never fall through to a mutation (#628)", (
     const output = await bridge.handleSpec("edit");
     assert.match(output, /Usage/);
     assert.equal(called, false);
+  });
+
+  it("every canonical command has a dispatch case and /quit returns disconnect message (#673)", async () => {
+    const src = fs.readFileSync(
+      fileURLToPath(new URL("./commandBridge.ts", import.meta.url)),
+      "utf-8",
+    );
+    const dispatchStart = src.indexOf("async dispatch(");
+    const dispatchEnd = src.indexOf("formatTasks(", dispatchStart);
+    const dispatchBody = src.slice(dispatchStart, dispatchEnd);
+    const cases = new Set(
+      [...dispatchBody.matchAll(/case\s+"(\/[a-z_-]+)"\s*:/g)].map((m) => m[1]),
+    );
+    const canonical = new Set(Object.keys(CANONICAL_COMMAND_REGISTRY));
+    const missing = [...canonical].filter((c) => !cases.has(c));
+    assert.deepEqual(missing, [], "canonical commands missing dispatch case");
+
+    const bridge = new GatewayCommandBridge(
+      {
+        async request() {
+          return {};
+        },
+      },
+      markdownFormatter,
+    );
+    const quitOut = await bridge.dispatch("/quit");
+    assert.ok(quitOut && quitOut.length > 0);
+  });
+
+  it("privileged commands are refused in non-DM auth contexts without calling IPC (#672)", async () => {
+    let ipcCalls = 0;
+    const mockClient = {
+      async request() {
+        ipcCalls++;
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    for (const [cmd, def] of Object.entries(CANONICAL_COMMAND_REGISTRY)) {
+      if (def.privileged) {
+        assert.equal(isPrivilegedCommand(cmd), true);
+        const out = await bridge.dispatch(cmd, "", undefined, {
+          isPrivateChat: false,
+          transport: "web",
+        });
+        assert.match(out ?? "", /only available in a direct message/);
+      }
+    }
+    assert.equal(ipcCalls, 0);
+
+    // Non-privileged commands are allowed in non-DM contexts
+    const helpOut = await bridge.dispatch("/help", "", undefined, {
+      isPrivateChat: false,
+      transport: "web",
+    });
+    assert.ok(helpOut && helpOut.length > 0);
   });
 });

@@ -65,6 +65,7 @@ export async function handleSlashCommand(
         parsed.command,
         parsed.args,
         ctx.control,
+        { isPrivateChat: false, transport: "web" },
       );
       reply = res ?? `Command \`${cmdName}\` completed with no output.`;
     } catch (err: any) {
@@ -103,6 +104,9 @@ export async function handleSlashCommand(
         data: { success },
       }),
     );
+    if (parsed?.command === "/quit") {
+      ctx.ws.close(1000, "Quit requested");
+    }
   }
 
   return true;

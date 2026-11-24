@@ -4,7 +4,6 @@ import {
   isAllowedChat,
   isAllowedSender,
   isGroupChatId,
-  isPrivilegedCommandAllowed,
 } from "./authorization.js";
 
 describe("telegram authorization (#469)", () => {
@@ -29,27 +28,5 @@ describe("telegram authorization (#469)", () => {
   test("group chat ids are negative", () => {
     assert.equal(isGroupChatId(-1001234), true);
     assert.equal(isGroupChatId(42), false);
-  });
-
-  test("privileged commands require a DM, others do not", () => {
-    for (const cmd of [
-      "/trust",
-      "/config",
-      "/task",
-      "/task_stop",
-      "/cron",
-      "/wake",
-      "/team",
-      "/mesh",
-    ]) {
-      assert.equal(
-        isPrivilegedCommandAllowed(cmd, false),
-        false,
-        `${cmd} must be refused outside a DM`,
-      );
-      assert.equal(isPrivilegedCommandAllowed(cmd, true), true);
-    }
-    assert.equal(isPrivilegedCommandAllowed("/help", false), true);
-    assert.equal(isPrivilegedCommandAllowed("/health", false), true);
   });
 });

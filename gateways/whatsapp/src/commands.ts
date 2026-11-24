@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import {
+  CANONICAL_COMMAND_REGISTRY,
   GatewayCommandBridge,
   whatsappFormatter,
   parseCommand as sharedParseCommand,
@@ -32,6 +33,7 @@ export interface CommandContext {
   args: string;
   sender: string;
   jid: string;
+  isPrivateChat?: boolean;
   sock: any;
 }
 
@@ -199,159 +201,48 @@ function makeSharedHandler(cmdName: string) {
       "home",
       sharedSessionState,
     );
-    const res = await bridge.dispatch(cmdName, ctx.args, ctx.control);
+    const res = await bridge.dispatch(cmdName, ctx.args, ctx.control, {
+      isPrivateChat: ctx.isPrivateChat ?? true,
+      transport: "whatsapp",
+      senderId: ctx.sender,
+    });
     return res ?? `Unknown command: ${cmdName}`;
   };
 }
 
-export const COMMAND_REGISTRY: Record<string, Command> = {
-  "/team": {
-    name: "/team",
-    description: "Multi-agent team workflow orchestration",
-    usage:
-      "/team list | run <template|task> | status <id> | results <id> | pause <id> | resume <id> | abort <id>",
-    handler: makeSharedHandler("/team"),
-  },
-  "/compact": {
-    name: "/compact",
-    description: "Compact conversation context",
-    handler: makeSharedHandler("/compact"),
-  },
-  "/think": {
-    name: "/think",
-    description: "Extended thinking mode prompt",
-    handler: makeSharedHandler("/think"),
-  },
-  "/model": {
-    name: "/model",
-    description: "View or switch model",
-    usage: "/model [name]",
-    handler: makeSharedHandler("/model"),
-  },
-  "/history": {
-    name: "/history",
-    description: "View recent conversation",
-    usage: "/history [n]",
-    handler: makeSharedHandler("/history"),
-  },
-  "/search": {
-    name: "/search",
-    description: "Search conversation history",
-    usage: "/search <query>",
-    handler: makeSharedHandler("/search"),
-  },
-  "/export": {
-    name: "/export",
-    description: "Export conversation history",
-    handler: makeSharedHandler("/export"),
-  },
-  "/abort": {
-    name: "/abort",
-    description: "Abort current task",
-    handler: makeSharedHandler("/abort"),
-  },
-  "/git": {
-    name: "/git",
-    description: "Show git status",
-    handler: makeSharedHandler("/git"),
-  },
-  "/diff": {
-    name: "/diff",
-    description: "Show git diff",
-    handler: makeSharedHandler("/diff"),
-  },
-  "/commit": {
-    name: "/commit",
-    description: "Commit git changes",
-    usage: "/commit <message>",
-    handler: makeSharedHandler("/commit"),
-  },
-  "/tools": {
-    name: "/tools",
-    description: "List registered tools",
-    handler: makeSharedHandler("/tools"),
-  },
-  "/health": {
-    name: "/health",
-    description: "Tool health overview",
-    usage: "/health [all]",
-    handler: makeSharedHandler("/health"),
-  },
-  "/mcp": {
-    name: "/mcp",
-    description: "List MCP servers",
-    handler: makeSharedHandler("/mcp"),
-  },
-  "/skills": {
-    name: "/skills",
-    description: "List loaded skills",
-    handler: makeSharedHandler("/skills"),
-  },
-  "/plugins": {
-    name: "/plugins",
-    description: "List installed plugins",
-    handler: makeSharedHandler("/plugins"),
-  },
-  "/projects": {
-    name: "/projects",
-    description: "List projects",
-    handler: makeSharedHandler("/projects"),
-  },
-  "/task": {
-    name: "/task",
-    description: "Create, list, or inspect background tasks",
-    usage: "/task <description> | run|list|status|stop",
-    handler: makeSharedHandler("/task"),
-  },
-  "/tasks": {
-    name: "/tasks",
-    description: "List background tasks",
-    handler: makeSharedHandler("/tasks"),
-  },
-  "/task_stop": {
-    name: "/task_stop",
-    description: "Stop background task",
-    usage: "/task_stop <id>",
-    handler: makeSharedHandler("/task_stop"),
-  },
-  "/cron": {
-    name: "/cron",
-    description: "Manage cron jobs",
-    handler: makeSharedHandler("/cron"),
-  },
-  "/help": {
-    name: "/help",
-    description: "Show help",
-    handler: async () => formatHelp(),
-  },
-  "/status": {
-    name: "/status",
-    description: "Show gateway status",
-    handler: handleStatus,
-  },
-  "/start": {
-    name: "/start",
-    description: "Show welcome message",
-    handler: async () =>
-      "⛵ *Kervan WhatsApp Gateway*\n\nWelcome to Kervan!\n\nSend a message to chat with the AI, or use slash commands.\nType /help to see all available commands.",
-  },
-  "/clear": {
-    name: "/clear",
-    description: "Clear current session context",
-    handler: makeSharedHandler("/clear"),
-  },
+const SURFACE_ONLY_COMMANDS: Record<string, Command> = {
   "/gateway": {
     name: "/gateway",
     description: "Gateway operations",
     usage: "/gateway status|ping|logs",
     handler: handleGateway,
   },
-  "/spec": {
-    name: "/spec",
-    description: "Spec management",
-    usage: "/spec list|new|show|status|run|edit",
-    handler: makeSharedHandler("/spec"),
-  },
+};
+
+const LOCAL_OVERRIDES: Record<string, Command["handler"]> = {
+  "/help": async () => formatHelp(),
+  "/status": handleStatus,
+  "/start": async () =>
+    "⛵ *Kervan WhatsApp Gateway*\n\nWelcome to Kervan!\n\nSend a message to chat with the AI, or use slash commands.\nType /help to see all available commands.",
+};
+
+export const SURFACE_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(
+  Object.keys(SURFACE_ONLY_COMMANDS),
+);
+
+export const COMMAND_REGISTRY: Record<string, Command> = {
+  ...Object.fromEntries(
+    Object.entries(CANONICAL_COMMAND_REGISTRY).map(([name, def]) => [
+      name,
+      {
+        name,
+        description: def.description,
+        usage: def.usage,
+        handler: LOCAL_OVERRIDES[name] ?? makeSharedHandler(name),
+      },
+    ]),
+  ),
+  ...SURFACE_ONLY_COMMANDS,
 };
 
 // ── Dispatch ───────────────────────────────────────────────────────────────

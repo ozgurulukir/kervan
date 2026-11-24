@@ -18,24 +18,29 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     usage: "/mcp [refresh [server]]",
   },
   "/plugins": { description: "List installed plugins" },
-  "/compact": { description: "Compact conversation context" },
+  "/compact": { description: "Compact conversation context", privileged: true },
   "/think": { description: "Toggle extended thinking mode tips" },
   "/model": {
     description: "View or switch model",
     usage: "/model [name]",
+    privileged: true,
   },
   "/diff": { description: "Show git diff" },
   "/commit": {
     description: "Commit git changes",
     usage: "/commit <message>",
+    privileged: true,
   },
   "/git": { description: "Show git status" },
-  "/abort": { description: "Abort the current task" },
+  "/abort": { description: "Abort the current task", privileged: true },
   "/help": { description: "Show available commands" },
   "/status": { description: "Show gateway and daemon status" },
   "/start": { description: "Show the welcome message" },
-  "/clear": { description: "Clear the current session conversation" },
-  "/shutdown": { description: "Shut down the daemon" },
+  "/clear": {
+    description: "Clear the current session conversation",
+    privileged: true,
+  },
+  "/shutdown": { description: "Shut down the daemon", privileged: true },
   "/quit": {
     description: "Disconnect gateway; daemon stays running",
     usage: "Disconnect gateway",
@@ -43,24 +48,29 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/memory": {
     description: "Manage long-term memory",
     usage: "/memory list|add <text>|delete <id>|clear|stats|archive",
+    privileged: true,
   },
   "/cron": {
     description: "Scheduled cron jobs",
     usage: "/cron list|add|remove|toggle",
+    privileged: true,
   },
   "/wake": {
     description: "Event-driven wake subscriptions",
     usage: "/wake list|history|remove|toggle",
+    privileged: true,
   },
   "/projects": {
     description: "Manage projects and background fleet",
     usage:
       "/projects [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
+    privileged: true,
   },
   "/project": {
     description: "Manage projects and background fleet",
     usage:
       "/project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
+    privileged: true,
   },
   "/home": {
     description: "Switch to Home HQ orchestrator session",
@@ -73,11 +83,13 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/task": {
     description: "Background tasks: create, list, status, stop",
     usage: "/task <description> | run|list|status|stop",
+    privileged: true,
   },
   "/tasks": { description: "List background tasks" },
   "/task_stop": {
     description: "Stop a background task",
     usage: "/task_stop <id>",
+    privileged: true,
   },
   "/history": {
     description: "Recent conversation",
@@ -101,15 +113,18 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
       "Inspect fleet mesh status, discover peers, and manage trust tiers",
     usage:
       "/mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]",
+    privileged: true,
   },
   "/spec": {
     description: "Spec-driven development workflow",
     usage: "/spec list|new|show|status|run|edit",
+    privileged: true,
   },
   "/team": {
     description: "Multi-agent team workflow orchestration",
     usage:
       "/team list | /team run <template|task> | /team status <id> | /team results <id> | /team pause <id> | /team resume <id> | /team abort <id>",
+    privileged: true,
   },
   "/rate": {
     description: "Rate the last assistant response",
@@ -132,11 +147,17 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/config": {
     description: "View or reload configuration: /config [reload|show]",
     usage: "/config [reload|show]",
+    privileged: true,
   },
   "/trust": {
     description:
       "Workspace trust registry (authenticated operator command; grants persist to the global config)",
     usage:
       "/trust list | add <path> [--scope full|read-only] | revoke <path|sha256>",
+    privileged: true,
   },
 };
+
+export function isPrivilegedCommand(command: string): boolean {
+  return CANONICAL_COMMAND_REGISTRY[command.toLowerCase()]?.privileged === true;
+}

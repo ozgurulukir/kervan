@@ -765,6 +765,7 @@ async function handleMessage(event: FeishuEvent): Promise<void> {
           args: parsed.args,
           sender,
           chatId,
+          isPrivateChat: event.chat_type === "p2p",
           sendReply: (r: string) => sendReply(chatId, r),
         });
         if (result) {
