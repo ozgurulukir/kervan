@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1931,
-    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
+    "max": 1940,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -496,8 +496,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/extraction.rs": {
-    "max": 366,
-    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
+    "max": 415,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mesh/framing.rs": {
     "max": 370,
@@ -512,8 +512,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/mailbox.rs": {
-    "max": 2915,
-    "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448); cap raised for the mandatory #633 regression test on with_ttl_secs saturation/clamp (+25 lines of tests only)"
+    "max": 2924,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mesh/noise.rs": {
     "max": 510,
@@ -544,8 +544,8 @@
     "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
   },
   "kervan-core/src/mesh/worker.rs": {
-    "max": 709,
-    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
+    "max": 716,
+    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
   },
   "kervan-core/src/mesh_cli.rs": {
     "max": 837,
