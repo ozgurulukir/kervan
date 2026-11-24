@@ -27,11 +27,18 @@ pub fn handle_model_list() -> Value {
     })
 }
 
-/// Route task description to the optimal model.
+/// Route task description to the optimal model using the default config path.
 pub fn handle_model_route(task: &str) -> Value {
-    // Operator rules from ~/.kervan/model_routing.json — without them the
+    let path =
+        crate::engine::session_persistence::default_kervan_home_dir().join("model_routing.json");
+    handle_model_route_in(task, &path)
+}
+
+/// Route task description to the optimal model using an explicit routing config path (#683).
+pub fn handle_model_route_in(task: &str, routing_path: &std::path::Path) -> Value {
+    // Operator rules from model_routing.json — without them the
     // routing decision is the hardcoded default regardless of input (#639).
-    let router = ModelRouter::from_config();
+    let router = ModelRouter::from_config_in(routing_path);
     let decision = router.route(task, 0, 0.5);
     json!({
         "selected_model": decision.selected_model,
@@ -51,4 +58,28 @@ pub fn handle_model_budget() -> Value {
         "remaining_daily": budget.remaining_daily(),
         "remaining_monthly": budget.remaining_monthly(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn handle_model_route_in_uses_configured_routing_rules() {
+        let dir = tempdir().unwrap();
+        let routing_path = dir.path().join("model_routing.json");
+        std::fs::write(
+            &routing_path,
+            serde_json::json!({
+                "rules": [],
+                "default": "glm-5.2"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let routed = handle_model_route_in("run lint-check on src", &routing_path);
+        assert_eq!(routed["selected_model"], "glm-5.2");
+    }
 }

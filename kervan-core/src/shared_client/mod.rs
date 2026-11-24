@@ -1,10 +1,8 @@
-//! Shared-mode client RPC handling.
-//!
-//! Contains [`handle_shared_client`] — the per-connection request loop — and
-//! dispatches to domain-specific submodules.
-
+//! Shared-mode client RPC handling and request loop.
 #![allow(clippy::too_many_arguments, clippy::ptr_arg)]
 
+pub(crate) mod broadcast;
+pub(crate) use broadcast::spawn_shared_broadcast;
 pub(crate) mod catalog;
 pub(crate) mod cron;
 pub(crate) mod git;
@@ -38,7 +36,7 @@ use kervan_core::ipc::protocol::JsonRpcMessage;
 use kervan_core::ipc::router::{parse_client_method, ClientMethod};
 use kervan_core::ipc::server::{IpcConnection, IpcError, IpcWriter};
 
-use crate::{spawn_shared_broadcast, SharedState};
+use crate::SharedState;
 
 use self::catalog::*;
 use self::cron::*;
