@@ -221,7 +221,7 @@ pub(super) async fn scm_permissions_set_mode(
     let Some(parsed_mode) = permissions::manager::parse_mode_str(&mode) else {
         let mut g = writer.lock().await;
         let _ = g
-            .send_error(Some(id), -32602, "Unsupported mode: auto".into())
+            .send_error(Some(id), -32602, format!("Unsupported mode: {mode}"))
             .await;
         return;
     };
