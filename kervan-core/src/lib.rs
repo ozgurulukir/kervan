@@ -21,5 +21,6 @@ pub mod platform;
 pub mod skills_install;
 pub mod state;
 pub mod team_cli;
+pub mod text_util;
 pub mod tools;
 pub mod utils;

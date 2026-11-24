@@ -636,15 +636,9 @@ fn truncate_output(output: &str, max_bytes: usize, hit_cap: bool) -> String {
         return output.to_string();
     }
 
-    let mut end = max_bytes.min(output.len());
-    while end > 0 && !output.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!(
-        "{}\n[output truncated at {} bytes]",
-        &output[..end],
-        max_bytes
-    )
+    let mut bounded = output.to_string();
+    crate::text_util::truncate_utf8_bytes(&mut bounded, max_bytes);
+    format!("{bounded}\n[output truncated at {max_bytes} bytes]")
 }
 
 #[cfg(test)]

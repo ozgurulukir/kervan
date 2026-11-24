@@ -6,6 +6,7 @@ use crate::api::client::CreateMessageRequest;
 use crate::engine::query_engine::{CachedRule, QueryLoopConfig, ThinkingConfig};
 use crate::engine::query_loop::validate_and_fix_tool_messages;
 use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
+use crate::text_util::truncate_utf8_bytes;
 
 /// Load project instructions from AGENTS.md, .kervan/KERVAN.md, and KERVAN.md.
 ///
@@ -44,25 +45,13 @@ fn read_instruction_file(path: &Path, max_bytes: usize) -> std::io::Result<(Stri
 /// Separator injected between rendered instruction blocks.
 const BLOCK_SEPARATOR: &str = "\n\n---\n\n";
 
-/// Longest UTF-8-safe prefix of `s` that fits in `max_bytes`.
-fn truncate_utf8(s: &mut String, max_bytes: usize) {
-    if s.len() <= max_bytes {
-        return;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s.truncate(end);
-}
-
 /// Body of a truncated block: UTF-8-safe content plus the visible warning
 /// marker. The marker is kept whenever it fits; when the remaining budget is
 /// too small even for the marker, the content is still emitted so a tiny total
 /// cap does not drop the first file entirely.
 fn fit_truncated_body(content: String, byte_len: usize, body_budget: usize) -> String {
     let mut body = content;
-    truncate_utf8(&mut body, body_budget);
+    truncate_utf8_bytes(&mut body, body_budget);
     loop {
         let warning = format!(
             "\n\n[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
@@ -79,9 +68,13 @@ fn fit_truncated_body(content: String, byte_len: usize, body_budget: usize) -> S
             return body;
         }
         let target = body.len() - overflow;
-        truncate_utf8(&mut body, target);
+        truncate_utf8_bytes(&mut body, target);
     }
 }
+
+#[cfg(test)]
+#[path = "api_builder_truncate_tests.rs"]
+mod truncate_tests;
 
 /// Visible stand-in for a file that could not fit even its header. Returns
 /// `None` when the marker itself would exceed the remaining budget, so the
