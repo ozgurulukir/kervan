@@ -10,6 +10,10 @@ encoding the break).
 
 ## [Unreleased]
 
+### Changed
+
+- docs/agents: wire-or-remove becomes five ordered arms in [`docs/WIRE-OR-REMOVE.md`](docs/WIRE-OR-REMOVE.md), applied first-match-first: **delete** when nothing claims the capability, **leave it** when a reservation older than the PR, compiler-reachability and persisted config all hold, **port and delete** when the code is a second implementation of a job a live path already owns (the shape `622a1ffb` resolved for `engine/permission_gate/`), **retract and delete** when the claim is false (`50f62997` + `docs/FEATURES.md`, and the `mode: "Auto"` no-op now tracked as #681), otherwise **wire**. Reachable is no longer wired — `modelRoute` served constants for months — and a `#[cfg(test)]` caller, a call from another dead function or `#[allow(dead_code)]` do not count as one (#680)
+
 ## [2026.11.7] — 2026-11-21
 
 ### Changed (breaking)
