@@ -41,7 +41,7 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 3. Update the matching `CHANGELOG.md` section and the literal version pins
    in the docs (`README.md` title, `docs/USAGE.md`,
    `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
-4. Run `npm run verify-all` and the gateway test commands.
+4. Run `npm run verify-all` (includes format check, lint, typecheck, `cargo check`, `npm test`, and `cargo test`) and `node --test scripts/*.test.mjs`.
 5. Commit the version and changelog changes.
 6. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
 7. Push the commit and tag together: `git push origin HEAD v<version>`.
@@ -65,6 +65,7 @@ updates) the GitHub Release for that tag with these assets:
 
 - `kervan-core` — the daemon
 - `kervan-team` — the multi-agent team CLI
+- `SHA256SUMS` — SHA-256 checksums for the release binaries (`sha256sum -c SHA256SUMS`)
 - `release-metadata.txt` — version, commit, platform and toolchain versions
 
 The job declares `contents: write` scoped to itself; every other job keeps the

@@ -55,12 +55,15 @@ $(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null || true)"
 done
 
 rust_changed=0
+ts_changed=0
 if [ "$unknown" = "1" ]; then
   # Could not work out what is being pushed: check everything, not nothing.
   rust_changed=1
+  ts_changed=1
 else
   if printf '%s\n' "$files" | grep -qE '\.rs$'; then rust_changed=1; fi
   if printf '%s\n' "$files" | grep -qE 'Cargo\.(toml|lock)$'; then rust_changed=1; fi
+  if printf '%s\n' "$files" | grep -qE '\.(ts|tsx|js|mjs)$'; then ts_changed=1; fi
 fi
 
 echo "pre-push: checking file-length ratchet…"
@@ -70,10 +73,15 @@ node scripts/check-file-length.mjs || exit 1
 # its own rules are self-tested here too: a checker that silently stops
 # refusing growth is worse than no checker, and this is what catches it
 # locally while CI is unavailable.
-node --test scripts/check-file-length.test.mjs scripts/check-function-length.test.mjs || exit 1
+node --test scripts/check-file-length.test.mjs scripts/check-function-length.test.mjs scripts/install-launchers.test.mjs scripts/release-artifacts.test.mjs scripts/release-sync-version.test.mjs || exit 1
+
+if [ "$ts_changed" = "1" ]; then
+  echo "pre-push: TS/JS changed → running kervan-ipc tests…"
+  npm test -w kervan-ipc || exit 1
+fi
 
 if [ "$rust_changed" = "0" ]; then
-  echo "pre-push: no Rust changes in this push — tests not needed"
+  echo "pre-push: no Rust changes in this push — Rust tests not needed"
   exit 0
 fi
 

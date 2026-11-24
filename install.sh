@@ -76,30 +76,27 @@ if [ ! -f "$INSTALL_DIR/workspace/.gitignore" ]; then
   printf "*\n!.gitignore\n" > "$INSTALL_DIR/workspace/.gitignore"
 fi
 
-# 4. Copy Rust binaries (unlink first to avoid ETXTBUSY if daemon is running)
-rm -f "$INSTALL_DIR/bin/kervan-core"
-cp "$SCRIPT_DIR/kervan-core/target/release/kervan-core" "$INSTALL_DIR/bin/kervan-core"
-chmod +x "$INSTALL_DIR/bin/kervan-core"
+# 4. Copy Rust binaries atomically via sibling staging + .prev backup (#676)
+install_binary_atomic() {
+  local src="$1" dest="$2"
+  local stage="${dest}.new"
+  cp "$src" "$stage" && chmod +x "$stage"
+  [ -f "$dest" ] && cp -f "$dest" "${dest}.prev"
+  mv -f "$stage" "$dest"
+}
+
+install_binary_atomic "$SCRIPT_DIR/kervan-core/target/release/kervan-core" "$INSTALL_DIR/bin/kervan-core"
 echo "✓ Rust binary kervan-core → $INSTALL_DIR/bin/"
 
+if [ ! -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
+  echo "⚠️  kervan-team binary not found in target/release/ — building kervan-team..."
+  (cd "$SCRIPT_DIR/kervan-core" && cargo build --release --bin kervan-team --quiet)
+fi
 if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
-  rm -f "$INSTALL_DIR/bin/kervan-team"
-  cp "$SCRIPT_DIR/kervan-core/target/release/kervan-team" "$INSTALL_DIR/bin/kervan-team"
-  chmod +x "$INSTALL_DIR/bin/kervan-team"
+  install_binary_atomic "$SCRIPT_DIR/kervan-core/target/release/kervan-team" "$INSTALL_DIR/bin/kervan-team"
   rm -f "$BIN_DIR/kervan-team"
   ln -sf "$INSTALL_DIR/bin/kervan-team" "$BIN_DIR/kervan-team"
   echo "✓ Rust binary kervan-team → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-team"
-else
-  echo "⚠️  kervan-team binary not found in target/release/ — building kervan-team..."
-  (cd "$SCRIPT_DIR/kervan-core" && cargo build --release --bin kervan-team --quiet)
-  if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
-    rm -f "$INSTALL_DIR/bin/kervan-team"
-    cp "$SCRIPT_DIR/kervan-core/target/release/kervan-team" "$INSTALL_DIR/bin/kervan-team"
-    chmod +x "$INSTALL_DIR/bin/kervan-team"
-    rm -f "$BIN_DIR/kervan-team"
-    ln -sf "$INSTALL_DIR/bin/kervan-team" "$BIN_DIR/kervan-team"
-    echo "✓ Rust binary kervan-team → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-team"
-  fi
 fi
 
 # 5. Copy workspace packages (ts-ipc and gateways)
