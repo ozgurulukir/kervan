@@ -377,16 +377,19 @@ kervan-whatsapp         # long-running process
 /spec        Spec workflow: /spec list|new|edit|show|status|run
 /status      Daemon connection & session overview
 /tasks       Full alias of /task (run|list|status|stop)
-
-**`/task` subcommand arity** (all surfaces, #628): the reserved words are
-recognized only at exact arity — `list` (1 token), `status <id>` (2), `stop <id>`
-(≤2), and `run <desc>` (≥2). Any other shape falls through to **task creation**,
-so `/task list` lists tasks while `/task list the pending invoices` creates a
-task titled "list the pending invoices". Quote or reword descriptions that
-begin with a reserved word.
 /clear       Clear conversation context (clears the terminal screen in the interactive CLI)
 /exit        (CLI-only) Exit terminal REPL
 ```
+
+> **`/task` subcommand arity (gateway surfaces, `CommandBridge`)**: on chat
+> gateways, the reserved words are recognized only at exact arity — `list`
+> (1 token), `status <id>` (2), `stop <id>` (≤2), and `run <desc>` (≥2);
+> a bare `/task status` (1 token) returns a missing-argument error. Any other
+> shape falls through to **task creation**, so `/task list` lists tasks while
+> `/task list the pending invoices` creates a task titled "list the pending
+> invoices". Quote or reword descriptions that begin with a reserved word.
+> (In the CLI/TUI, `/task` only dispatches `run|list|status|stop` and prints
+> usage for other subcommands.)
 
 ### One-shot subcommands (no REPL)
 
