@@ -218,7 +218,7 @@ impl ModelRouter {
             return router;
         };
         router.set_rules(config.rules);
-        if let Some(default_model) = config.default_model {
+        if let Some(default_model) = config.default_model.filter(|s| !s.trim().is_empty()) {
             // Register an unknown target with zero pricing so the fallback
             // rule can fire; the budget estimator then reports zero cost
             // for it instead of fabricating Claude pricing.

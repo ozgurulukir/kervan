@@ -118,9 +118,11 @@ pub(super) async fn scm_submit_message(
             // std mutex — bounded, once per completed turn.
             if let EngineEvent::Result(result) = &event {
                 if result.total_cost_usd > 0.0 {
-                    if let Ok(mut budget) = task_shared.model_budget.lock() {
-                        budget.record_cost(result.total_cost_usd);
-                    }
+                    let mut budget = task_shared
+                        .model_budget
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    budget.record_cost(result.total_cost_usd);
                 }
             }
             // Broadcast to all clients, stamped with this run's owner so
