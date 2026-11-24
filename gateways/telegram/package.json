@@ -11,10 +11,10 @@
   "dependencies": {
     "kervan-ipc": "*",
     "mammoth": "^1.12.0",
-    "node-telegram-bot-api": "^2.4.0",
+    "node-telegram-bot-api": "^2.4.1",
     "pdf-parse": "^2.4.5",
-    "pdfkit": "^0.20.2",
-    "undici": "^8.12.4"
+    "pdfkit": "^0.21.0",
+    "undici": "^8.13.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
