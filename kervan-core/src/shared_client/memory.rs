@@ -1,6 +1,8 @@
 use std::path::Path;
 
 use kervan_core::engine;
+use kervan_core::engine::memory::store::MemoryError;
+use kervan_core::engine::memory::MemoryEntry;
 use kervan_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
@@ -115,6 +117,26 @@ pub(super) async fn scm_memory_stats(
     let _ = conn_guard.send_response(id, serde_json::json!(stats)).await;
 }
 
+/// JSON-RPC verdict for a `memoryArchive` attempt: the response payload, or the
+/// error message to send.
+///
+/// The store keeps three outcomes apart, and so must the reply (#667 review):
+/// `Ok(Some)` archived the entry, `Ok(None)` means the id is genuinely absent,
+/// and `Err(Degraded { .. })` means the whole-file rewrite was refused because
+/// the store's last read of `memory.jsonl` failed — the memory may still be
+/// sitting in that file, so answering "not found" would be a lie.
+fn archive_reply(
+    mem_id: &str,
+    result: Result<Option<MemoryEntry>, MemoryError>,
+) -> Result<serde_json::Value, String> {
+    match result {
+        Ok(Some(entry)) => Ok(serde_json::json!({"archived": entry})),
+        Ok(None) => Err(format!("Memory not found: {}", mem_id)),
+        Err(e @ MemoryError::Degraded { .. }) => Err(e.to_string()),
+        Err(e) => Err(format!("Memory archive failed: {}", e)),
+    }
+}
+
 pub(super) async fn scm_memory_archive(
     shared: &SharedState,
     cwd: &Path,
@@ -127,17 +149,15 @@ pub(super) async fn scm_memory_archive(
         .store_for(cwd)
         .archive_by_id(&mem_id, &shared.memory_archive)
         .await;
+    let reply = archive_reply(&mem_id, archived);
     let mut conn_guard = writer.lock().await;
-    match archived {
-        Some(entry) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"archived": entry}))
-                .await;
+    match reply {
+        Ok(payload) => {
+            let _ = conn_guard.send_response(id, payload).await;
         }
-        None => {
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Memory not found: {}", mem_id))
-                .await;
+        Err(message) => {
+            eprintln!("ERROR: memory archive failed for {}: {}", mem_id, message);
+            let _ = conn_guard.send_error(Some(id), -32000, message).await;
         }
     }
 }
@@ -202,4 +222,51 @@ pub(super) async fn scm_memory_cleanup(shared: &SharedState, writer: WriterRef<'
             }),
         )
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> MemoryEntry {
+        MemoryEntry {
+            id: "abcd1234".to_string(),
+            content: "archived fact".to_string(),
+            category: kervan_core::engine::memory::MemoryCategory::Fact,
+            created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            source: "op".to_string(),
+            importance: 0.5,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: true,
+        }
+    }
+
+    #[test]
+    fn archive_reply_keeps_degraded_apart_from_not_found() {
+        let ok =
+            archive_reply("abcd1234", Ok(Some(entry()))).expect("an archived entry is a success");
+        assert_eq!(ok["archived"]["id"], "abcd1234");
+
+        let absent =
+            archive_reply("abcd1234", Ok(None)).expect_err("an absent id is an error reply");
+        assert_eq!(absent, "Memory not found: abcd1234");
+
+        // The refusal must reach the client as a degraded store, naming the file
+        // it did not touch — never as "not found" (#667 review).
+        let refusal = archive_reply(
+            "abcd1234",
+            Err(MemoryError::Degraded {
+                reason: "read failed: Is a directory (os error 21)".to_string(),
+                path: "/tmp/memory.jsonl".to_string(),
+            }),
+        )
+        .expect_err("a degraded refusal is an error reply");
+        assert!(refusal.contains("degraded"), "got {refusal:?}");
+        assert!(refusal.contains("/tmp/memory.jsonl"), "got {refusal:?}");
+        assert!(
+            !refusal.contains("not found"),
+            "a degraded refusal must not claim the memory is missing: {refusal:?}"
+        );
+    }
 }

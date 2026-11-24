@@ -34,6 +34,40 @@ rendered within a character budget (`memory.prompt_char_budget`, default
 and when entries don't fit, a trailing note points the model at the
 `MemorySearch` tool. Exact-content duplicates are dropped at load time.
 
+**Degraded loads refuse to rewrite:** a non-`NotFound` read error
+(`EACCES`, `EISDIR`, a corrupt mount) does not yield a silently-empty store. The
+store comes back _degraded_ — `degraded_reason()` names the failure — and every
+operation that would publish the in-memory snapshot over the file refuses instead
+of erasing the real `memory.jsonl`. Each path reports the refusal in its own
+vocabulary, and the differences matter:
+
+| operation                                        | outcome while degraded                                                                                                     |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `delete`, `clear`                                | `Err(MemoryError::Degraded { .. })`; nothing mutated                                                                       |
+| `archive_by_id`                                  | `Err(MemoryError::Degraded { .. })`, **not** `Ok(None)` — the IPC layer replies with the refusal, never `Memory not found` |
+| `archive_low_importance`                         | an empty `ArchiveResult::default()`; nothing moved into the archive                                                        |
+| `record_recall`                                  | the recall is **dropped**: no boost is applied and nothing is written                                                      |
+| `upsert_deliverable_decision`, `upsert_incident` | `Err(MemoryError::Degraded { .. })` at function entry, so the _insert_ branch is refused as well as the update             |
+| `restore_from_archive`                           | allowed — appends one restored line, never republishes                                                                     |
+| `run_maintenance`                                | archives nothing (refused as above), but still runs the archive's own `cleanup()`, so `deleted_count` is _not_ zero        |
+
+Policy: **dedup-promising operations refuse on a degraded store, because the
+in-memory index cannot see what is on disk and would duplicate; plain appends are
+allowed, because appending one line never republishes existing entries.** So
+`add` / `add_with_importance` (i.e. `memory_add`) keep working — the new line
+lands in the file the load could not parse — while the upserts, which must find
+an existing entry to update, are refused even for what looks like an insert.
+Every guard is re-checked _inside_ the `persist` critical section, so a
+`switch_project` that fails to read the new project's file cannot slip a rewrite
+between the check and the mutation.
+
+The marker is cleared only by a successful `switch_project` or by a restart:
+there is no runtime reload, so a repaired file is not picked up until one of
+those two happens. `try_archive_memories` rolls its own in-memory push back when
+the archive write fails, and `archive_low_importance` restores the exact
+pre-archive snapshot (order included) rather than appending the removed entries at
+the end.
+
 **Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
 in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,
 so credentials/injection text never enter the store), deduplicated (an exact

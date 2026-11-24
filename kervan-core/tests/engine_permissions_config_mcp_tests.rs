@@ -4,6 +4,7 @@ use kervan_core::config::{modify_config_file, reload_config_from_path_with_cwd};
 use kervan_core::engine::api_builder::build_dynamic_reminder;
 use kervan_core::engine::cross_session_db::{CrossSessionDb, SessionIndex};
 use kervan_core::engine::git_info::GitInfo;
+use kervan_core::engine::memory::store::MemoryError;
 use kervan_core::engine::memory::{MemoryArchive, MemoryCategory, MemoryStore};
 use kervan_core::engine::query_engine::{
     AdaptiveCompactTracker, MicroCompactConfig, QueryLoopConfig, ThinkingConfig,
@@ -201,11 +202,12 @@ async fn test_memory_short_prefix_delete_and_archive_rejected() {
     let del_err = store.delete("sec").await;
     assert!(del_err.is_err(), "delete with <8 char prefix must fail");
 
-    // Prefix < 8 characters must be rejected for archive_by_id (#517)
+    // Prefix < 8 characters must be rejected for archive_by_id (#517) — as an
+    // invalid id, not as "not found" (they are different answers, #667 review).
     let arch_res = store.archive_by_id("sec", &archive).await;
     assert!(
-        arch_res.is_none(),
-        "archive_by_id with <8 char prefix must return None"
+        matches!(arch_res, Err(MemoryError::InvalidId(_))),
+        "archive_by_id with <8 char prefix must return InvalidId, got {arch_res:?}"
     );
 
     // Valid 8-char prefix succeeds
