@@ -52,154 +52,148 @@ pub(super) async fn scm_submit_message(
     let task_session_id = session_id.to_string();
     let task_client_id = client_id;
     tokio::spawn(async move {
-        // Declared first so it drops last: releases
-        // the submitter even if the drain panics.
-        let mut submitter_guard = SubmitterGuard {
-            session: task_session.clone(),
-            client_id: task_client_id,
-            armed: true,
-        };
-        let mut rx = {
+        let rx = {
             let mut engine = task_session.engine_write().await;
             engine
                 .submit_message_with_attachments(prompt_str, attachments)
                 .await
         };
+        drain_submit_events(
+            rx,
+            task_shared.model_budget.clone(),
+            task_shared.session_registry.clone(),
+            task_session,
+            task_writer,
+            task_session_id,
+            task_client_id,
+            id,
+        )
+        .await;
+    });
+    ScmFlow::Continue
+}
 
-        let mut disconnected = false;
-        let mut turn_finished = false;
-        // Structured failure of the terminal event, if any — the RPC reply
-        // below reports the turn as an error instead of an unconditional
-        // "complete" (an Error event alone used to be replied as success).
-        let mut terminal_error: Option<(String, String)> = None;
-        while let Some(event) = rx.recv().await {
-            // Render Loop Headers to TUI on turn events
-            match &event {
-                EngineEvent::TurnStart {
-                    turn_id,
-                    agent_label,
-                    ..
-                } => {
-                    render_loop_header(*turn_id, agent_label.as_deref());
-                }
-                EngineEvent::TurnEnd {
-                    turn_id,
-                    tool_count,
-                    duration_ms,
-                    ..
-                } => {
-                    update_loop_header(*turn_id, *tool_count, *duration_ms);
-                }
-                _ => {}
-            }
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn drain_submit_events(
+    mut rx: tokio::sync::mpsc::Receiver<EngineEvent>,
+    model_budget: Arc<std::sync::Mutex<kervan_core::engine::model_router::budget::BudgetManager>>,
+    session_registry: Arc<kervan_core::engine::shared_session::SessionRegistry>,
+    task_session: Arc<SharedSession>,
+    task_writer: Arc<tokio::sync::Mutex<kervan_core::ipc::server::IpcWriter>>,
+    task_session_id: String,
+    task_client_id: ClientId,
+    id: RequestId,
+) {
+    // Declared first so it drops last: releases submitter even if drain panics.
+    let mut submitter_guard = SubmitterGuard {
+        session: task_session.clone(),
+        client_id: task_client_id,
+        armed: true,
+    };
+    let mut disconnected = false;
+    let mut turn_finished = false;
+    let mut terminal_error: Option<(String, String)> = None;
+    while let Some(event) = rx.recv().await {
+        match &event {
+            EngineEvent::TurnStart {
+                turn_id,
+                agent_label,
+                ..
+            } => render_loop_header(*turn_id, agent_label.as_deref()),
+            EngineEvent::TurnEnd {
+                turn_id,
+                tool_count,
+                duration_ms,
+                ..
+            } => update_loop_header(*turn_id, *tool_count, *duration_ms),
+            _ => {}
+        }
 
-            let terminal_event = matches!(&event, EngineEvent::Result(_) | EngineEvent::Error(_));
-            if terminal_event {
-                // Arm before broadcasting: this client's broadcast task then
-                // skips the terminal event, which the direct write below
-                // delivers. Deterministic — the flag is set before the event
-                // can enter the broadcast channel.
-                task_session.arm_terminal_handoff(task_client_id).await;
+        let terminal_event = matches!(&event, EngineEvent::Result(_) | EngineEvent::Error(_));
+        if terminal_event {
+            task_session.arm_terminal_handoff(task_client_id).await;
+        }
+        terminal_error = match &event {
+            EngineEvent::Error(err) => Some((err.code.clone(), err.message.clone())),
+            EngineEvent::Result(result) => result
+                .error
+                .as_ref()
+                .map(|e| (e.code.clone(), e.message.clone())),
+            _ => None,
+        };
+        // Record realized spend into daemon-wide budget tracker (#639).
+        if let EngineEvent::Result(result) = &event {
+            if result.total_cost_usd > 0.0 {
+                let mut budget = model_budget.lock().unwrap_or_else(|e| e.into_inner());
+                budget.record_cost(result.total_cost_usd);
             }
-            // Capture a structured failure so the RPC reply reports the
-            // turn as an error instead of an unconditional "complete"
-            // (an Error event alone used to be replied as success).
-            terminal_error = match &event {
-                EngineEvent::Error(err) => Some((err.code.clone(), err.message.clone())),
-                EngineEvent::Result(result) => result
-                    .error
-                    .as_ref()
-                    .map(|e| (e.code.clone(), e.message.clone())),
-                _ => None,
-            };
-            // Record realized spend into the daemon-wide budget tracker
-            // (#639): without this, `model.budget` reported a permanent
-            // zero. `record_cost` persists a small JSON file under the
-            // std mutex — bounded, once per completed turn.
-            if let EngineEvent::Result(result) = &event {
-                if result.total_cost_usd > 0.0 {
-                    let mut budget = task_shared
-                        .model_budget
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    budget.record_cost(result.total_cost_usd);
-                }
-            }
-            // Broadcast to all clients, stamped with this run's owner so
-            // every observer can tell whose turn produced the event. Without
-            // the stamp, chat gateways accumulate and replay OTHER runs'
-            // events (telegram message duplication).
-            task_session.broadcast_as(event.clone(), Some(task_client_id));
+        }
+        task_session.broadcast_as(event.clone(), Some(task_client_id));
 
-            // Also send directly to the submitting client — stamped with its
-            // own id so the gateway can prove the event belongs to its run.
+        {
+            let mut conn_guard = task_writer.lock().await;
+            if send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id))
+                .await
+                .is_err()
             {
-                let mut conn_guard = task_writer.lock().await;
-                if send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id))
-                    .await
-                    .is_err()
-                {
-                    disconnected = true;
-                    turn_finished = terminal_event;
-                    break;
-                }
-            }
-
-            if terminal_event {
-                turn_finished = true;
+                disconnected = true;
+                turn_finished = terminal_event;
                 break;
             }
         }
 
-        if turn_finished {
-            let mut engine = task_session.engine_write().await;
-            engine.sync_messages().await;
-            drop(engine);
-            // Persist before releasing the submitter or handling disconnect.
-            if let Err(e) = task_shared
-                .session_registry
-                .persist_session(&task_session_id)
-                .await
-            {
-                eprintln!(
-                    "[daemon] session {} persistence warning: {}",
-                    task_session_id, e
-                );
-            }
+        if terminal_event {
+            turn_finished = true;
+            break;
         }
+    }
 
-        // Release submitter AFTER the loop ends to prevent
-        // the broadcast task from re-delivering the Result event.
-        task_session.release_submitter(task_client_id).await;
-        submitter_guard.armed = false;
+    // Always sync and persist partial or completed turns, even on client disconnect (#666).
+    {
+        let mut engine = task_session.engine_write().await;
+        engine.sync_messages().await;
+    }
+    if let Err(e) = session_registry.persist_session(&task_session_id).await {
+        eprintln!(
+            "[daemon] session {} persistence warning: {}",
+            task_session_id, e
+        );
+    }
 
-        if disconnected {
-            // The loop will notice the dead socket on its
-            // next recv and run the disconnect cleanup.
-            return;
+    // Release submitter AFTER the loop ends to prevent broadcast re-delivery.
+    task_session.release_submitter(task_client_id).await;
+    submitter_guard.armed = false;
+
+    if disconnected {
+        return;
+    }
+
+    if !turn_finished && terminal_error.is_none() {
+        terminal_error = Some((
+            "STREAM_CLOSED".to_string(),
+            "Turn stream closed without a terminal event".to_string(),
+        ));
+    }
+
+    let mut conn_guard = task_writer.lock().await;
+    match terminal_error {
+        Some((code, message)) => {
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "status": "error",
+                        "error": {"code": code, "message": message}
+                    }),
+                )
+                .await;
         }
-
-        let mut conn_guard = task_writer.lock().await;
-        match terminal_error {
-            Some((code, message)) => {
-                let _ = conn_guard
-                    .send_response(
-                        id,
-                        serde_json::json!({
-                            "status": "error",
-                            "error": {"code": code, "message": message}
-                        }),
-                    )
-                    .await;
-            }
-            None => {
-                let _ = conn_guard
-                    .send_response(id, serde_json::json!({"status": "complete"}))
-                    .await;
-            }
+        None => {
+            let _ = conn_guard
+                .send_response(id, serde_json::json!({"status": "complete"}))
+                .await;
         }
-    });
-    ScmFlow::Continue
+    }
 }
 
 pub(super) async fn scm_abort(session: &Arc<SharedSession>, writer: WriterRef<'_>, id: RequestId) {
@@ -417,3 +411,7 @@ pub(super) async fn scm_switch_model(
         .await;
     ScmFlow::Continue
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

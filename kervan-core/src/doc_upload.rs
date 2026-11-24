@@ -124,7 +124,7 @@ fn build_pdf_attachment_from_handle(file: &mut std::fs::File) -> Result<Value, D
 /// at an explicit cap with a truncation trailer, wrapped in a provenance
 /// envelope so a document is distinguishable from something the user typed
 /// (#460 finding 4).
-const DOCX_TEXT_CAP_CHARS: usize = 400_000;
+const DOCX_TEXT_CAP_BYTES: usize = 400_000;
 
 fn build_docx_attachment_from_handle(
     path: &Path,
@@ -136,17 +136,18 @@ fn build_docx_attachment_from_handle(
         .map_err(|e| DocError::ParseError(e.to_string()))?;
 
     let mut clamped = text;
-    if clamped.len() > DOCX_TEXT_CAP_CHARS {
-        clamped.truncate(DOCX_TEXT_CAP_CHARS);
-        while !clamped.is_char_boundary(clamped.len()) {
-            clamped.pop();
+    if clamped.len() > DOCX_TEXT_CAP_BYTES {
+        let mut cut = DOCX_TEXT_CAP_BYTES;
+        while cut > 0 && !clamped.is_char_boundary(cut) {
+            cut -= 1;
         }
+        clamped.truncate(cut);
         clamped.push_str(
             "
 [document truncated at ",
         );
-        clamped.push_str(&DOCX_TEXT_CAP_CHARS.to_string());
-        clamped.push_str(" chars]");
+        clamped.push_str(&DOCX_TEXT_CAP_BYTES.to_string());
+        clamped.push_str(" bytes]");
     }
 
     Ok(json!({
@@ -204,5 +205,17 @@ mod tests {
         let text = result["text"].as_str().unwrap();
         assert!(text.contains("Hello World"));
         assert!(text.contains("Second paragraph"));
+    }
+
+    #[test]
+    fn docx_cap_truncation_is_char_safe() {
+        // 399_999 ASCII bytes, then a 2-byte 'ş' straddling byte 400_000 (#665).
+        let body = format!("{}{}", "a".repeat(399_999), "ş".repeat(2000));
+        let docx = crate::docx_extract::tests::build_docx_fixture(&[body.as_str()]);
+        let tmp = NamedTempFile::with_suffix(".docx").unwrap();
+        std::fs::write(tmp.path(), &docx).unwrap();
+        let result = build_attachment_from_file(tmp.path()).unwrap();
+        let text = result["text"].as_str().unwrap();
+        assert!(text.contains("[document truncated at 400000 bytes]"));
     }
 }

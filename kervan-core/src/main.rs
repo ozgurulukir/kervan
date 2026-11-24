@@ -31,10 +31,9 @@ mod windows_service;
 
 use api::unified::UnifiedClient;
 use config::KervanConfig;
-use engine::query_engine::{EngineEvent, QueryEngine, QueryEngineConfig, ThinkingConfig};
+use engine::query_engine::{QueryEngine, QueryEngineConfig, ThinkingConfig};
 use engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use engine::task_manager::TaskManager;
-use ipc::events::{engine_event_params_with_owner, engine_event_to_notification};
 use ipc::server::{IpcConnection, IpcWriter};
 use permissions::gate::PermissionGate;
 use permissions::PermissionBridge;
@@ -411,50 +410,7 @@ fn build_shared_engine(
     })
 }
 
-fn spawn_shared_broadcast(
-    writer: Arc<TokioMutex<IpcWriter>>,
-    session: Arc<SharedSession>,
-    client_id: ClientId,
-    mut rx: tokio::sync::broadcast::Receiver<(EngineEvent, Option<ClientId>)>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok((event, owner)) => {
-                    // hand-off it would receive the Result/Error a second
-                    // time (duplicated assistant messages on chat gateways).
-                    if matches!(event, EngineEvent::Result(_) | EngineEvent::Error(_))
-                        && session.take_terminal_handoff(client_id).await
-                    {
-                        continue;
-                    }
-                    if session.is_active_submitter(client_id).await {
-                        continue;
-                    }
-                    let notif = engine_event_to_notification(&event);
-                    // Stamp the notification with the owning client's id so
-                    // gateways can drop other runs' events (telegram message
-                    // duplication). Background runs broadcast with `owner ==
-                    // None` and stay untagged — distinguishable from any
-                    // connected client's run.
-                    let params = engine_event_params_with_owner(&event, owner);
-                    let mut conn_guard = writer.lock().await;
-                    if conn_guard
-                        .send_notification(&notif.method, params)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    eprintln!("Shared client {} lagged by {} events", client_id, n);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    })
-}
+use shared_client::spawn_shared_broadcast;
 
 // Carries exactly the loop state that must move with a client switch.
 #[allow(clippy::too_many_arguments)]
