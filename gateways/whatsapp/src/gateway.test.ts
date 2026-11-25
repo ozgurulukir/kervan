@@ -951,6 +951,8 @@ test("prepareRun honours its seams: no ambient home, state root decides all", ()
   const gateway = new WhatsAppGateway({ configPath });
   const { logFile } = (gateway as any).prepareRun(seams, {
     ...DEFAULT_WHATSAPP_CONFIG,
+    phoneNumber: "+15550000001",
+    proxy: "socks5://127.0.0.1:1080",
   });
 
   assert.equal(logFile, path.join(root, "logs", "kervan-whatsapp.log"));
@@ -959,6 +961,10 @@ test("prepareRun honours its seams: no ambient home, state root decides all", ()
     path.join(root, "whatsapp-auth"),
     "the session must read the state root's credential dir, not os.homedir()",
   );
+  // The operator's proxy and pairing hint reach the session: dropping them leaves
+  // the gateway connecting directly, silently bypassing the configured proxy.
+  assert.equal((gateway as any).session.proxyUrl, "socks5://127.0.0.1:1080");
+  assert.equal((gateway as any).session.pairingPhone, "+15550000001");
   assert.equal(
     (gateway as any).pidFile,
     path.join(root, "whatsapp-gateway.pid"),
