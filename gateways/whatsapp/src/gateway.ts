@@ -70,7 +70,6 @@ const MAX_OUTBOUND_CHUNKS = 20;
 
 export interface GatewayOptions {
   configPath?: string;
-  pidFile?: string;
 }
 
 export class WhatsAppGateway {
@@ -88,8 +87,6 @@ export class WhatsAppGateway {
   private configPath: string;
   /** Pid file path, or `null` with no state root (resolved in `prepareRun`). */
   private pidFile: string | null = null;
-  /** Explicit `--pid-file` override; otherwise the state root decides. */
-  private pidFileOverride: string | null;
 
   private senderTracker: SenderTracker;
   private permissionManager: PermissionManager;
@@ -118,7 +115,6 @@ export class WhatsAppGateway {
   constructor(options?: GatewayOptions) {
     this.configPath = options?.configPath ?? defaultConfigPath();
     // Path resolution (and refusal) happens in prepareRun(), not here (#705).
-    this.pidFileOverride = options?.pidFile ?? null;
     this.daemonConnector = createDaemonConnector();
     this.rateLimiter = new RateLimiter();
     this.messageQueue = new MessageQueue();
@@ -131,14 +127,17 @@ export class WhatsAppGateway {
    *  refuse, adopt a pre-#705 credential dir, open the log `/gateway` reports,
    *  pin the pid file, and build the session on that credential dir. The seams
    *  are honoured, so a test drives this without touching the operator home. */
-  private prepareRun(seams: StateRootSeams): { logFile: string | null } {
+  private prepareRun(
+    seams: StateRootSeams,
+    config: WhatsAppConfig,
+  ): { logFile: string | null } {
     const logFile = prepareStateRoot(seams);
     const authDir = requireAuthDir(seams);
-    this.pidFile = this.pidFileOverride ?? pidFilePath(seams);
+    this.pidFile = pidFilePath(seams);
     this.session = new SessionManager(
       authDir,
-      this.config.phoneNumber ?? undefined,
-      this.config.proxy ?? undefined,
+      config.phoneNumber ?? undefined,
+      config.proxy ?? undefined,
     );
     return { logFile };
   }
@@ -165,7 +164,7 @@ export class WhatsAppGateway {
     }
 
     // From here the gateway holds state; prepareRun() resolves all of it once.
-    const { logFile } = this.prepareRun(seams);
+    const { logFile } = this.prepareRun(seams, this.config);
 
     // Validate allowlist entries
     const validAllow = validateAllowFrom(this.config);

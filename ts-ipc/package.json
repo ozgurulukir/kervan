@@ -13,7 +13,6 @@
     "./security": "./security.ts",
     "./trust": "./trust.ts",
     "./config": "./config.ts",
-    "./brand": "./brand.ts",
     "./gateway": "./gateway/index.ts"
   },
   "scripts": {

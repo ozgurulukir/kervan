@@ -67,5 +67,8 @@ export function brandUserHomeOpt(): string | null {
  */
 export function expandTilde(p: string, home: string | null): string | null {
   if (!p.startsWith("~")) return p;
+  // Only a bare `~` means the operator's home. `~someone` is not supported: it
+  // must be refused rather than silently become `<home>someone/...`.
+  if (p.length > 1 && p[1] !== "/" && p[1] !== path.sep) return null;
   return home ? path.join(home, p.slice(1)) : null;
 }

@@ -316,7 +316,7 @@ export function kervanHomeOpt(): string | null {
 }
 
 /** Operator's real user home (`user_home_opt()`, #669) — never relocated. */
-export { brandUserHomeOpt as kervanUserHomeOpt } from "./brand.js";
+export { brandUserHomeOpt as kervanUserHomeOpt, expandTilde } from "./brand.js";
 
 const NO_STATE_ROOT_SAVE =
   "No state root: neither KERVAN_HOME nor HOME/USERPROFILE is set, so there is nowhere to save config.json";

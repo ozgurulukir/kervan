@@ -15,8 +15,7 @@
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { expandTilde } from "kervan-ipc/brand";
-import { kervanHomeOpt, kervanUserHomeOpt } from "kervan-ipc/config";
+import * as homePaths from "kervan-ipc/config";
 import { ConnectionWatches } from "./dataWatch.js";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
@@ -81,7 +80,7 @@ export function resolveDataRoot(): string | null {
   // Shared helper (#181): the trimmed KERVAN_HOME resolution the CLI and
   // ts-ipc use, so a whitespace-padded env value cannot fork a second
   // data root away from where the daemon writes the feed.
-  const home = kervanHomeOpt();
+  const home = homePaths.kervanHomeOpt();
   return home ? path.resolve(home) : null;
 }
 
@@ -112,10 +111,10 @@ export function isDataPathAllowed(
 export function safeDataPath(
   root: string,
   p: unknown,
-  userHome: () => string | null = kervanUserHomeOpt,
+  userHome: () => string | null = homePaths.kervanUserHomeOpt,
 ): string | null {
   if (typeof p !== "string" || p.length === 0) return null;
-  const expanded = expandTilde(p, userHome());
+  const expanded = homePaths.expandTilde(p, userHome());
   if (expanded === null) return null; // `~` and no resolvable home (#669)
   const resolved = path.resolve(expanded);
   const base = path.resolve(root);

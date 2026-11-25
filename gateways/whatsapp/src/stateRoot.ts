@@ -187,10 +187,11 @@ export function prepareStateRoot(seams: StateRootSeams = {}): string | null {
 export function writePidFileAt(file: string, data: object): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // `mode` applies only at creation, so a pid file written by an older release
+    // is still 0644: tighten it *before* the new content (pid, phone number,
+    // session id) is written, rather than exposing it for the length of a write.
+    if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
     fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
-    // `mode` applies only at creation: a pid file written by an older release is
-    // still 0644 and names the phone number, so tighten whatever is there.
-    fs.chmodSync(file, 0o600);
     logger.info(`PID file written: ${file}`);
   } catch (err) {
     logger.warn(`Failed to write PID file ${file}: ${String(err)}`);

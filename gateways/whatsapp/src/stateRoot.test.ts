@@ -7,6 +7,7 @@ import {
   AUTH_DIR_NAME,
   CREDS_FILE_NAME,
   adoptLegacyAuthDir,
+  enableFileLogging,
   authDirPath,
   hasCredentials,
   legacyAuthDirPath,
@@ -265,30 +266,6 @@ test("no legacy directory means no migration work", () => {
   });
 });
 
-test("prepareStateRoot adopts, then logs into the file /gateway reports", () => {
-  withDirs(({ root, home }) => {
-    const legacy = path.join(home, ".kervan", AUTH_DIR_NAME);
-    fs.mkdirSync(legacy, { recursive: true });
-    fs.writeFileSync(path.join(legacy, CREDS_FILE_NAME), "{}");
-
-    // No `warn` seam: the notice goes through the logger, which is the point —
-    // an operator has to be able to find the adoption in the log afterwards.
-    const file = prepareStateRoot({
-      resolve: () => root,
-      userHome: () => home,
-    });
-
-    assert.equal(file, path.join(root, "logs", "kervan-whatsapp.log"));
-    assert.ok(hasCredentials(path.join(root, AUTH_DIR_NAME)));
-    assert.equal(fs.existsSync(legacy), false);
-    assert.match(
-      fs.readFileSync(file as string, "utf8"),
-      /Adopted the WhatsApp credentials/,
-    );
-    assert.equal(fs.statSync(path.join(root, "logs")).mode & 0o777, 0o700);
-  });
-});
-
 test("prepareStateRoot refuses a rootless host before it logs anything", () => {
   const exit = (code: number) => {
     throw new Error(`exit ${code}`);
@@ -315,5 +292,42 @@ test("writePidFileAt is 0600 even over a pid file an older release wrote", () =>
     removePidFileAt(file);
     assert.equal(fs.existsSync(file), false);
     removePidFileAt(file); // already gone: not an error
+  });
+});
+test("enableFileLogging installs the pointer through the seam", () => {
+  // The seam is what keeps the process-global `setLogFile` out of tests; without
+  // this assertion, dropping it (`setLogFile(file)` unconditionally) is invisible.
+  withDirs(({ root }) => {
+    const seen: string[] = [];
+    const file = enableFileLogging({
+      resolve: () => root,
+      logSink: (f) => seen.push(f),
+    });
+    assert.equal(file, path.join(root, "logs", "kervan-whatsapp.log"));
+    assert.deepEqual(seen, [file]);
+  });
+});
+
+test("prepareStateRoot adopts, then logs into the file /gateway reports", () => {
+  withDirs(({ root, home }) => {
+    const legacy = path.join(home, ".kervan", AUTH_DIR_NAME);
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(path.join(legacy, CREDS_FILE_NAME), "{}");
+
+    // No `warn` seam: the notice goes through the logger, which is the point —
+    // an operator has to be able to find the adoption in the log afterwards.
+    const file = prepareStateRoot({
+      resolve: () => root,
+      userHome: () => home,
+    });
+
+    assert.equal(file, path.join(root, "logs", "kervan-whatsapp.log"));
+    assert.ok(hasCredentials(path.join(root, AUTH_DIR_NAME)));
+    assert.equal(fs.existsSync(legacy), false);
+    assert.match(
+      fs.readFileSync(file as string, "utf8"),
+      /Adopted the WhatsApp credentials/,
+    );
+    assert.equal(fs.statSync(path.join(root, "logs")).mode & 0o777, 0o700);
   });
 });

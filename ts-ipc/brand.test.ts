@@ -128,4 +128,6 @@ test("expandTilde uses the real home, and refuses `~` without one", () => {
   assert.equal(expandTilde("rel/a.md", "/home/operator"), "rel/a.md");
   // No home: refused rather than left as a cwd-relative literal (#669).
   assert.equal(expandTilde("~/notes/a.md", null), null);
+  // `~someone` is not the operator's home: refused, never `<home>someone/...`.
+  assert.equal(expandTilde("~foo/x", "/home/operator"), null);
 });

@@ -3,6 +3,7 @@ import test from "node:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { DEFAULT_WHATSAPP_CONFIG } from "kervan-ipc/config";
 import { WhatsAppGateway } from "./gateway.js";
 
 function createMockSock() {
@@ -112,21 +113,36 @@ test("WhatsAppGateway start throws error when allowFrom is empty or invalid", as
     },
   );
 
+  // The throw above is *after* the state-root step, so these assertions pin that
+  // `start()` still calls `prepareRun()`: deleting the call leaves a dead gateway
+  // (no session, no adoption) that would otherwise pass every test in the repo.
+  const stateRootDir = path.join(tmpDir, "state");
+  assert.equal(
+    (gateway as any).session.authDir,
+    path.join(stateRootDir, "whatsapp-auth"),
+  );
+  assert.equal(
+    (gateway as any).pidFile,
+    path.join(tmpDir, "state", "whatsapp-gateway.pid"),
+  );
+
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 test("WhatsAppGateway PID file management", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-pid-test-"));
   const pidFile = path.join(tmpDir, "whatsapp-gateway.pid");
-  const gateway = new WhatsAppGateway({ pidFile });
+  const gateway = new WhatsAppGateway();
   // `start()` resolves the pid path in `prepareRun()`; do the same, hermetically.
-  (gateway as any).config = { phoneNumber: null, proxy: null };
-  (gateway as any).prepareRun({
-    resolve: () => path.join(tmpDir, "state"),
-    userHome: () => path.join(tmpDir, "home"),
-    warn: () => {},
-    logSink: () => {},
-  });
+  (gateway as any).prepareRun(
+    {
+      resolve: () => tmpDir,
+      userHome: () => path.join(tmpDir, "home"),
+      warn: () => {},
+      logSink: () => {},
+    },
+    { ...DEFAULT_WHATSAPP_CONFIG },
+  );
   assert.equal((gateway as any).pidFile, pidFile);
 
   // Call writePidFile
@@ -933,10 +949,9 @@ test("prepareRun honours its seams: no ambient home, state root decides all", ()
     JSON.stringify({ whatsapp: { enabled: true, allowFrom: [] } }),
   );
   const gateway = new WhatsAppGateway({ configPath });
-  // The config load lives in start(); the run step only reads phone/proxy.
-  (gateway as any).config = { phoneNumber: null, proxy: null };
-
-  const { logFile } = (gateway as any).prepareRun(seams);
+  const { logFile } = (gateway as any).prepareRun(seams, {
+    ...DEFAULT_WHATSAPP_CONFIG,
+  });
 
   assert.equal(logFile, path.join(root, "logs", "kervan-whatsapp.log"));
   assert.equal(
