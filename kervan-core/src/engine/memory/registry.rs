@@ -36,7 +36,13 @@ pub struct MemoryStoreRegistry {
 
 impl MemoryStoreRegistry {
     pub fn new(default: Arc<MemoryStore>) -> Self {
-        Self::with_default_path(default, MemoryStore::default_memory_path())
+        // An unresolvable state root yields the empty sentinel: the default
+        // store is [`MemoryStore::no_root`], so there is no file for a project
+        // store to collide with and the guard below cannot match (#669).
+        Self::with_default_path(
+            default,
+            MemoryStore::default_memory_path().unwrap_or_default(),
+        )
     }
 
     /// Build a registry whose default store lives at an explicit path. The

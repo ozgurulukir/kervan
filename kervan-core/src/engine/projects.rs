@@ -36,7 +36,8 @@ impl Default for ProjectRegistry {
 
 impl ProjectRegistry {
     pub fn new() -> Self {
-        let file_path = crate::brand::home().join(PROJECTS_FILE);
+        // State path (#669): override, user home, then the inert sentinel.
+        let file_path = crate::brand::state_path(PROJECTS_FILE);
         let entries = Self::load(&file_path);
         eprintln!("Projects: loaded {} entries", entries.len());
         Self {

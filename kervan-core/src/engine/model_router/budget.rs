@@ -251,12 +251,11 @@ impl Default for BudgetManager {
     }
 }
 
-/// Get the default budget file path: `~/.kervan/budget.json`.
+/// Get the default budget file path: `$KERVAN_HOME/budget.json`, else
+/// `<user home>/.kervan/budget.json`, else the empty "no state root" sentinel
+/// (reads default, writes fail — never `/tmp` or a relative `.kervan`) (#669).
 fn budget_file_path() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".kervan").join("budget.json")
+    crate::brand::state_path("budget.json")
 }
 
 #[cfg(test)]

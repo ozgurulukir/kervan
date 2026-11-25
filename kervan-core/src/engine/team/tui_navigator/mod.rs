@@ -21,8 +21,10 @@ use crate::engine::catalog::events::CatalogEventLog;
 
 /// Launch the interactive full-terminal cockpit navigator for a given target URN or path.
 pub fn launch_navigator(target: &str, custom_db_path: Option<&Path>) -> Result<(), String> {
-    let default_path = Path::new(".kervan/catalog-events.db");
-    let db_path = custom_db_path.unwrap_or(default_path);
+    // The fallback is the resolved state-root file path (#669): the empty
+    // sentinel with no state root, never a cwd-relative `./.kervan`.
+    let default_path = crate::brand::state_path("catalog-events.db");
+    let db_path = custom_db_path.unwrap_or(default_path.as_path());
 
     if !db_path.exists() {
         return Err(format!(

@@ -917,11 +917,9 @@ impl TeamExecutor {
 
         // Team completion hook: tag agent sessions with terminal timestamp and upsert to registry
         let now = chrono::Utc::now().to_rfc3339();
-        let sessions_dir = self
-            .kit
-            .sessions_dir
-            .clone()
-            .unwrap_or_else(crate::engine::session_persistence::default_sessions_dir);
+        let sessions_dir = self.kit.sessions_dir.clone().unwrap_or_else(|| {
+            crate::engine::session_persistence::default_sessions_dir().unwrap_or_default()
+        });
         let cwd_str = result
             .team
             .cwd
@@ -933,7 +931,9 @@ impl TeamExecutor {
             .iter()
             .filter_map(|a| a.session_id.clone())
             .collect();
-        if !sids.is_empty() {
+        // No state root: nowhere to registry-tag the agent sessions, so skip
+        // rather than fail closed write-by-write (#669).
+        if !sids.is_empty() && !sessions_dir.as_os_str().is_empty() {
             let created_at = result.team.created_at.clone();
             let team_id = result.team.id.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -2851,10 +2851,9 @@ impl TeamExecutor {
         // Always sync messages back and persist snapshot even on failure/timeout for post-mortem auditability
         engine.sync_messages().await;
 
-        let sessions_dir = kit
-            .sessions_dir
-            .clone()
-            .unwrap_or_else(crate::engine::session_persistence::default_sessions_dir);
+        let sessions_dir = kit.sessions_dir.clone().unwrap_or_else(|| {
+            crate::engine::session_persistence::default_sessions_dir().unwrap_or_default()
+        });
         let now = chrono::Utc::now().to_rfc3339();
         let parent_id = if team_id_for_events.is_empty() {
             None

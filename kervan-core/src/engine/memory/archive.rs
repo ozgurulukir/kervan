@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
+use tracing::error;
 
 use crate::engine::memory::{DecayConfig, MemoryEntry};
 
@@ -44,15 +45,37 @@ impl MemoryArchive {
             .store(max, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Load the memory archive from the global ~/.kervan/memory_archive.jsonl.
-    ///
-    /// Creates an empty archive if the file doesn't exist.
+    /// Load the memory archive from the resolved state root
+    /// (`$KERVAN_HOME/memory_archive.jsonl`, else `<user home>/.kervan/…`);
+    /// [`Self::no_root`] when no state root resolves (#669).
     pub fn load() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let file_path = PathBuf::from(&home).join(".kervan").join(ARCHIVE_FILE);
+        Self::home_path().map_or_else(Self::no_root, |path| Self::bind(path, "memories"))
+    }
+
+    /// `<state root>/<ARCHIVE_FILE>`, or `None` when no state root resolves.
+    fn home_path() -> Option<PathBuf> {
+        crate::brand::home_opt().map(|home| home.join(ARCHIVE_FILE))
+    }
+
+    /// An archive bound to no file: every read is empty, every write fails.
+    fn no_root() -> Self {
+        error!(
+            "No state root: neither {} nor HOME/USERPROFILE is set — the memory archive is \
+             disabled for this process (nothing read, nothing written)",
+            crate::brand::env("HOME")
+        );
+        Self {
+            entries: Mutex::new(Vec::new()),
+            file_path: Mutex::new(PathBuf::new()),
+            max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
+        }
+    }
+
+    /// Bind an archive to `file_path`, reading whatever is already there.
+    fn bind(file_path: PathBuf, label: &str) -> Self {
         let entries = Self::read_file(&file_path);
         eprintln!(
-            "Loaded {} archived memories from {}",
+            "Loaded {} archived {label} from {}",
             entries.len(),
             file_path.display()
         );
@@ -66,12 +89,7 @@ impl MemoryArchive {
     /// Load an archive from an explicit file path (test seam) — tests must
     /// never touch the user's real `~/.kervan` archive.
     pub fn load_with_path(file_path: PathBuf) -> Self {
-        let entries = Self::read_file(&file_path);
-        Self {
-            entries: Mutex::new(entries),
-            file_path: Mutex::new(file_path),
-            max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
-        }
+        Self::bind(file_path, "memories")
     }
 
     /// Load archive with custom configuration.
@@ -82,26 +100,17 @@ impl MemoryArchive {
     }
 
     /// Load project-level archive from <cwd>/.kervan/memory_archive.jsonl.
-    /// Falls back to global archive if project doesn't have .kervan/.
+    /// Falls back to the global archive, then to [`Self::no_root`] (#669).
     pub fn load_for_project(cwd: &std::path::Path) -> Self {
-        let project_path = cwd.join(".kervan").join(ARCHIVE_FILE);
         let file_path = if cwd.join(".kervan").exists() {
-            project_path
+            cwd.join(".kervan").join(ARCHIVE_FILE)
         } else {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(&home).join(".kervan").join(ARCHIVE_FILE)
+            match Self::home_path() {
+                Some(global) => global,
+                None => return Self::no_root(),
+            }
         };
-        let entries = Self::read_file(&file_path);
-        eprintln!(
-            "Loaded {} archived project memories from {}",
-            entries.len(),
-            file_path.display()
-        );
-        Self {
-            entries: Mutex::new(entries),
-            file_path: Mutex::new(file_path),
-            max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
-        }
+        Self::bind(file_path, "project memories")
     }
 
     /// Read archived memories from file.
@@ -119,7 +128,17 @@ impl MemoryArchive {
     }
 
     /// Write all archived memories to file asynchronously.
+    ///
+    /// An empty path means "no state root" (see [`Self::no_root`]): refuse,
+    /// because `with_extension` on an empty path yields a cwd-relative temp
+    /// name and would seed a stray file (#669).
     async fn write_all_async(path: &Path, entries: &[MemoryEntry]) -> std::io::Result<()> {
+        if path.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "no state root to write memory_archive.jsonl under",
+            ));
+        }
         let lines: Vec<String> = entries
             .iter()
             .filter_map(|e| serde_json::to_string(e).ok())
@@ -405,241 +424,5 @@ impl MemoryArchive {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::memory::store::MemoryCategory;
-
-    fn create_test_memory(id: &str, importance: f64) -> MemoryEntry {
-        MemoryEntry {
-            id: id.to_string(),
-            content: format!("test content for {}", id),
-            category: MemoryCategory::Fact,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source: "test".to_string(),
-            importance,
-            recall_count: 0,
-            last_recalled_at: None,
-            archived: false,
-        }
-    }
-
-    /// Fresh archive in a throwaway directory (the TempDir must stay bound
-    /// for the test's lifetime, hence the tuple).
-    async fn fresh_archive() -> (tempfile::TempDir, MemoryArchive) {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = MemoryArchive::load_with_path(dir.path().join("archive.jsonl"));
-        (dir, archive)
-    }
-
-    #[tokio::test]
-    async fn test_archive_single_memory() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let memory = create_test_memory("test-archive-1", 0.05);
-        let archived = archive.archive_memory(memory.clone()).await;
-
-        assert!(archived.archived);
-        assert_eq!(archived.id, "test-archive-1");
-
-        // Cleanup
-        archive.delete_archived("test-archive-1").await;
-    }
-
-    #[tokio::test]
-    async fn test_archive_multiple_memories() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let memories = vec![
-            create_test_memory("test-multi-1", 0.05),
-            create_test_memory("test-multi-2", 0.03),
-        ];
-
-        let result = archive.archive_memories(memories).await;
-
-        assert_eq!(result.archived_ids.len(), 2);
-        assert!(result.archived_ids.contains(&"test-multi-1".to_string()));
-        assert!(result.archived_ids.contains(&"test-multi-2".to_string()));
-        assert_eq!(result.deleted_count, 0);
-
-        // Verify they're in the archive
-        let listed = archive.list_archived().await;
-        assert!(listed.iter().any(|e| e.id == "test-multi-1"));
-        assert!(listed.iter().any(|e| e.id == "test-multi-2"));
-
-        // Cleanup
-    }
-
-    #[tokio::test]
-    async fn test_restore_memory() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let memory = create_test_memory("test-restore", 0.05);
-        archive.archive_memory(memory).await;
-
-        let restored = archive.restore_memory("test-restore").await;
-
-        assert!(restored.is_some());
-        let restored = restored.unwrap();
-        assert_eq!(restored.id, "test-restore");
-        assert!(!restored.archived); // Should be unmarked
-
-        // Should no longer be in archive
-        let listed = archive.list_archived().await;
-        assert!(!listed.iter().any(|e| e.id == "test-restore"));
-    }
-
-    #[tokio::test]
-    async fn test_restore_nonexistent() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let result = archive.restore_memory("nonexistent").await;
-        assert!(result.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_get_archived() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let memory = create_test_memory("test-get", 0.05);
-        archive.archive_memory(memory).await;
-
-        let retrieved = archive.get_archived("test-get").await;
-        assert!(retrieved.is_some());
-        assert_eq!(retrieved.unwrap().id, "test-get");
-
-        // Should still be in archive
-        let listed = archive.list_archived().await;
-        assert!(listed.iter().any(|e| e.id == "test-get"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_archived() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let memory = create_test_memory("test-delete", 0.05);
-        archive.archive_memory(memory).await;
-
-        let deleted = archive.delete_archived("test-delete").await;
-        assert!(deleted);
-
-        // Should no longer be in archive
-        let listed = archive.list_archived().await;
-        assert!(!listed.iter().any(|e| e.id == "test-delete"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_nonexistent() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let deleted = archive.delete_archived("nonexistent").await;
-        assert!(!deleted);
-    }
-
-    #[tokio::test]
-    async fn test_list_archived() {
-        let (_dir, archive) = fresh_archive().await;
-
-        assert!(archive.list_archived().await.is_empty());
-
-        let memories = vec![
-            create_test_memory("test-list-1", 0.05),
-            create_test_memory("test-list-2", 0.03),
-        ];
-        archive.archive_memories(memories).await;
-
-        let listed = archive.list_archived().await;
-        assert_eq!(listed.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_clear() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let memories = vec![
-            create_test_memory("test-clear-1", 0.05),
-            create_test_memory("test-clear-2", 0.03),
-        ];
-        archive.archive_memories(memories).await;
-
-        let count = archive.clear().await;
-        assert_eq!(count, 2);
-        assert!(archive.list_archived().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_count() {
-        let (_dir, archive) = fresh_archive().await;
-
-        assert_eq!(archive.count().await, 0);
-
-        let memories = vec![
-            create_test_memory("test-count-1", 0.05),
-            create_test_memory("test-count-2", 0.03),
-        ];
-        archive.archive_memories(memories).await;
-
-        assert_eq!(archive.count().await, 2);
-    }
-
-    #[tokio::test]
-    async fn test_search() {
-        let (_dir, archive) = fresh_archive().await;
-
-        let mut memory1 = create_test_memory("test-search-1", 0.05);
-        memory1.content = "Important fact about Rust programming".to_string();
-
-        let mut memory2 = create_test_memory("test-search-2", 0.03);
-        memory2.content = "User prefers dark mode".to_string();
-
-        archive.archive_memories(vec![memory1, memory2]).await;
-
-        // Search for "rust"
-        let results = archive.search("rust").await;
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "test-search-1");
-
-        // Search for "prefers"
-        let results = archive.search("prefers").await;
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "test-search-2");
-
-        // Search for "test" (should match neither)
-        let results = archive.search("nonexistent_keyword").await;
-        assert!(results.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_cleanup() {
-        // Create archive with low max_entries for testing
-        let (_dir, archive) = fresh_archive().await;
-
-        // Manually set low limit
-        {
-            let mut entries = archive.entries.lock().await;
-            // Add more entries than max
-            for i in 0..5 {
-                entries.push(create_test_memory(&format!("test-cleanup-{}", i), 0.05));
-            }
-        }
-
-        // Trigger cleanup with manual file write
-        let count = archive.cleanup().await;
-        // Should not trigger cleanup since we didn't set max_entries
-        assert_eq!(count, 0);
-    }
-
-    #[tokio::test]
-    async fn test_needs_cleanup() {
-        let (_dir, archive) = fresh_archive().await;
-
-        assert!(!archive.needs_cleanup().await);
-
-        // Add many entries
-        let memories: Vec<MemoryEntry> = (0..1001)
-            .map(|i| create_test_memory(&format!("test-needs-{}", i), 0.05))
-            .collect();
-        archive.archive_memories(memories).await;
-
-        // Note: archive_memories performs cleanup, so this depends on max_entries
-    }
-}
+#[path = "archive_tests.rs"]
+mod tests;

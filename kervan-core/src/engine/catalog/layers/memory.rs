@@ -14,7 +14,9 @@ use super::IndexLayer;
 /// Ecosystem adapter for long-term memory records (`memory.jsonl`)
 /// and persistent knowledge stores.
 pub struct MemoryLayer {
-    home_dir: Option<PathBuf>,
+    /// Explicit state root (`$KERVAN_HOME`, else `~/.kervan`); `None` resolves
+    /// it from the environment on every scan.
+    state_root: Option<PathBuf>,
 }
 
 impl Default for MemoryLayer {
@@ -25,12 +27,15 @@ impl Default for MemoryLayer {
 
 impl MemoryLayer {
     pub fn new() -> Self {
-        Self { home_dir: None }
+        Self { state_root: None }
     }
 
-    pub fn with_home_dir(home: PathBuf) -> Self {
+    /// Bind the layer to an explicit state root — the same value
+    /// [`crate::brand::home_opt`] returns, so an injected root and the resolved
+    /// default mean one thing (#669).
+    pub fn with_state_root(root: PathBuf) -> Self {
         Self {
-            home_dir: Some(home),
+            state_root: Some(root),
         }
     }
 }
@@ -45,7 +50,7 @@ impl IndexLayer for MemoryLayer {
         let mut entries = Vec::new();
         let project_slug = NamingTemplateEngine::detect_project_slug(project_root).await;
 
-        let global_home = self.home_dir.clone().or_else(default_home_dir);
+        let state_root = self.state_root.clone().or_else(crate::brand::home_opt);
         let targets = [
             (
                 "project-memory",
@@ -54,8 +59,8 @@ impl IndexLayer for MemoryLayer {
             ),
             (
                 "global-memory",
-                global_home
-                    .map(|h| h.join(".kervan").join("memory.jsonl"))
+                state_root
+                    .map(|root| root.join("memory.jsonl"))
                     .unwrap_or_default(),
                 "global",
             ),
@@ -177,10 +182,6 @@ impl IndexLayer for MemoryLayer {
     }
 }
 
-fn default_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,7 +202,7 @@ mod tests {
             .unwrap();
 
         let temp_home = tempdir().unwrap();
-        let global_mem = temp_home.path().join(".kervan").join("memory.jsonl");
+        let global_mem = temp_home.path().join("memory.jsonl");
         fs::create_dir_all(global_mem.parent().unwrap())
             .await
             .unwrap();
@@ -209,7 +210,7 @@ mod tests {
             .await
             .unwrap();
 
-        let layer = MemoryLayer::with_home_dir(temp_home.path().to_path_buf());
+        let layer = MemoryLayer::with_state_root(temp_home.path().to_path_buf());
         let entries = layer.scan(temp.path()).await.unwrap();
         assert_eq!(entries.len(), 2);
         let proj_entry = entries.iter().find(|e| e.name == "project:store").unwrap();

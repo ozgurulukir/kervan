@@ -64,6 +64,14 @@ const MAX_TEMPLATE_FILE_BYTES: u64 = 256 * 1024;
 /// the host. Oversized files are refused for the same reason.
 fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> {
     let path_str = spec.template.strip_prefix("file:")?;
+    if base_dir.as_os_str().is_empty() {
+        // No state root means no fixture directory: a relative join here would
+        // silently read the process cwd (#669).
+        eprintln!(
+            "[fixture-render] WARN no fixture directory (no state root) — ignoring '{path_str}'"
+        );
+        return None;
+    }
     let rel = Path::new(path_str.trim());
     if let Err(e) = crate::fs_atomic::validate_in_tree_rel(rel) {
         eprintln!("[fixture-render] WARN rejecting template path '{path_str}': {e}");
@@ -102,9 +110,12 @@ fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> 
 }
 
 /// Renders a fixture prompt using the default fixture directory as the base
-/// for `file:` template references.
+/// for `file:` template references. With no state root there is no fixture
+/// directory, so `file:` references resolve to nothing — never to the cwd
+/// (#669).
 pub fn render_template(spec: &FixtureSpec, ctx: &FixtureContext) -> String {
-    render_template_with_base(spec, ctx, &super::default_fixture_dir())
+    let base = super::default_fixture_dir().unwrap_or_default();
+    render_template_with_base(spec, ctx, &base)
 }
 
 /// Renders a fixture prompt template against `ctx`.

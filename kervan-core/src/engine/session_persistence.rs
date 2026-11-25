@@ -12,6 +12,10 @@
 //! └── archive/               # archived sessions (>7 days inactive)
 //! ```
 
+pub use super::session_dirs::{
+    default_home_workspace_dir, default_home_workspace_dir_in, default_kervan_home_dir,
+    default_sessions_dir,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -74,6 +78,15 @@ pub fn session_directory_path(sessions_dir: &Path, session_id: &str) -> io::Resu
 }
 
 fn reject_symlinked_path_prefix(path: &Path) -> io::Result<()> {
+    // The empty path is the cross-module "no state root" sentinel (#669).
+    // Refuse it here so no `join("registry.json")` can turn a caller's
+    // `unwrap_or_default()` into a cwd-relative write.
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no state root (KERVAN_HOME / HOME): session storage is disabled",
+        ));
+    }
     let mut current = Some(path);
     while let Some(candidate) = current {
         if let Ok(metadata) = fs::symlink_metadata(candidate) {
@@ -205,49 +218,6 @@ pub struct PersistedSession {
     pub parent_id: Option<String>,
 }
 
-/// Compute the default sessions directory: `~/.kervan/sessions/`.
-pub fn default_sessions_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".kervan").join("sessions")
-}
-
-/// Compute the home scratchpad workspace directory: `<kervan_dir>/workspace`.
-/// Creates the directory and ensures `.gitignore` is present so temporary scratch files are ignored.
-pub fn default_home_workspace_dir_in(kervan_dir: &Path) -> PathBuf {
-    let workspace = kervan_dir.join("workspace");
-    if let Err(e) = fs::create_dir_all(&workspace) {
-        warn!(
-            "[session-persistence] WARNING: failed to create home workspace dir {}: {}",
-            workspace.display(),
-            e
-        );
-    } else {
-        let _ = crate::platform::perms::secure_dir(&workspace);
-        let gitignore = workspace.join(".gitignore");
-        if !gitignore.exists() {
-            let _ = fs::write(&gitignore, "*\n!.gitignore\n");
-            let _ = crate::platform::perms::secure_file(&gitignore);
-        }
-    }
-    workspace
-}
-
-/// Compute the default kervan base directory (`~/.kervan/` or `$KERVAN_HOME`).
-pub fn default_kervan_home_dir() -> PathBuf {
-    std::env::var("KERVAN_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(home).join(".kervan")
-        })
-}
-
-/// Compute the default home scratchpad workspace directory (`~/.kervan/workspace/` or `$KERVAN_HOME/workspace`).
-pub fn default_home_workspace_dir() -> PathBuf {
-    let kervan_dir = default_kervan_home_dir();
-    default_home_workspace_dir_in(&kervan_dir)
-}
-
 /// Ensure a directory exists, creating it (and parents) if needed.
 fn ensure_dir(dir: &Path) -> io::Result<()> {
     reject_symlinked_path_prefix(dir)?;
@@ -257,6 +227,14 @@ fn ensure_dir(dir: &Path) -> io::Result<()> {
 
 /// Ensure the session storage directory exists without following symlinks.
 pub fn ensure_session_storage_dir(dir: &Path) -> io::Result<()> {
+    // `create_dir_all("")` succeeds, which is exactly how a coalesced `None`
+    // used to look like a real directory (#669).
+    if dir.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no state root (KERVAN_HOME / HOME): session storage is disabled",
+        ));
+    }
     ensure_dir(dir)
 }
 
@@ -852,6 +830,10 @@ fn prune_cross_session_index(sessions_dir: &Path, session_ids: &[String]) {
 ///
 /// Returns the list of archived session IDs.
 pub fn archive_stale_sessions(sessions_dir: &Path, max_age_days: u64) -> io::Result<Vec<String>> {
+    if sessions_dir.as_os_str().is_empty() {
+        // No state root: nothing to archive, and certainly no `./archive` (#669).
+        return Ok(Vec::new());
+    }
     let _guard = persistence_lock().lock().unwrap_or_else(|e| e.into_inner());
     archive_stale_sessions_unlocked(sessions_dir, max_age_days)
 }
@@ -2213,5 +2195,20 @@ mod tests {
             "archived session must be pruned from the cross-session index"
         );
         assert!(reopened.get_session_messages("pruned-session").is_empty());
+    }
+    /// Regression (#669): the empty path is the "no state root" sentinel. A
+    /// caller that coalesced `None` into `PathBuf::default()` must fail in these
+    /// helpers, or `join("registry.json")` silently becomes a cwd-relative file.
+    /// Deleting the guard in `reject_symlinked_path_prefix` must break this.
+    #[test]
+    fn every_path_helper_refuses_the_empty_sessions_dir() {
+        let empty = Path::new("");
+        assert!(session_artifact_path(empty, "sess", "json").is_err());
+        assert!(session_directory_path(empty, "sess").is_err());
+        assert!(ensure_session_storage_dir(empty).is_err());
+        assert!(upsert_registry_entry(empty, "sess", "/tmp", "t0", "t1").is_err());
+        assert!(archive_stale_sessions(empty, 0)
+            .unwrap_or_default()
+            .is_empty());
     }
 }

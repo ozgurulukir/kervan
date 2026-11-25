@@ -905,6 +905,11 @@ Concurrent readers keep working during writes.
         let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let prev_home = std::env::var("HOME").ok();
+        // `KERVAN_HOME` wins over `HOME` in the state-root resolver: leaving the
+        // developer's export in place would point the "default store" assertion
+        // at their real one and make it vacuous (#669).
+        let prev_kervan_home = std::env::var(brand::env("HOME")).ok();
+        std::env::remove_var(brand::env("HOME"));
         std::env::set_var("HOME", temp_dir.path());
 
         let adr_path = temp_dir.path().join("0003-flag-value-adr.md");
@@ -935,6 +940,9 @@ Mis-typed invocations surface as errors, not surprise persists.
             std::env::set_var("HOME", val);
         } else {
             std::env::remove_var("HOME");
+        }
+        if let Some(val) = prev_kervan_home {
+            std::env::set_var(brand::env("HOME"), val);
         }
 
         assert!(

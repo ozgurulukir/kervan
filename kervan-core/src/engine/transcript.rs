@@ -250,14 +250,17 @@ impl TranscriptWriter {
         &self.session_id
     }
 
-    /// Return the sessions directory path (`~/.kervan/sessions`).
+    /// Return the sessions directory path (`$KERVAN_HOME/sessions`, else
+    /// `<user home>/.kervan/sessions`); one home rule, shared with
+    /// persistence. `NotFound` when no state root resolves: the caller then
+    /// writes no transcript instead of one under `/tmp` or `./.kervan` (#669).
     fn sessions_dir() -> Result<PathBuf, std::io::Error> {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, "HOME directory not found")
-            })?;
-        Ok(PathBuf::from(home).join(".kervan").join("sessions"))
+        crate::engine::session_persistence::default_sessions_dir().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no state root (KERVAN_HOME / HOME) for sessions",
+            )
+        })
     }
 }
 
@@ -435,10 +438,7 @@ pub fn rebuild_messages_from_transcript_limited(
 /// the cwd wins regardless of which surface wrote it, and the resuming
 /// session inherits another surface's history and memory summary.
 pub fn find_latest_session_for_cwd(cwd: &str, preferred_session_id: &str) -> Option<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()?;
-    let sessions_dir = PathBuf::from(home).join(".kervan").join("sessions");
+    let sessions_dir = crate::brand::home_opt()?.join("sessions");
     find_latest_session_for_cwd_in(&sessions_dir, cwd, preferred_session_id)
 }
 

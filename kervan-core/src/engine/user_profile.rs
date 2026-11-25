@@ -395,9 +395,7 @@ impl Default for UserProfileManager {
 impl UserProfileManager {
     /// Create a new manager, loading existing profile or creating default.
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir = PathBuf::from(&home).join(".kervan");
-        Self::with_path(dir.join("USER.md"))
+        Self::with_path(crate::brand::state_path("USER.md"))
     }
 
     /// Create a manager bound to an explicit profile path. Hermetic tests use
@@ -636,10 +634,10 @@ mod wiring_tests {
     /// so point HOME at a temp dir to keep the developer's real profile intact.
     #[test]
     fn merge_session_stats_accumulates_and_persists() {
-        let tmp = std::env::temp_dir().join(format!("kervan-profile-test-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let prev_home = std::env::var("HOME").ok();
-        std::env::set_var("HOME", &tmp);
+        let tmp = tempfile::TempDir::new().expect("temp home dir");
+        // One crate-wide home-env lock: this test swaps HOME, so it must not
+        // race the other home-swapping tests (see `brand_home::test_env`).
+        let _env = crate::brand_home::test_env::HomeEnv::new(Some(tmp.path()), None);
 
         let mgr = UserProfileManager::new();
         // Fresh profile -> empty -> no prompt fragment.
@@ -680,12 +678,5 @@ mod wiring_tests {
         let frag = reloaded.build_prompt_fragment().expect("non-empty profile");
         assert!(frag.contains("Test User"));
         assert!(frag.contains("Turkish"));
-
-        // Restore HOME and clean up.
-        match prev_home {
-            Some(h) => std::env::set_var("HOME", h),
-            None => std::env::remove_var("HOME"),
-        }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -1,8 +1,8 @@
 //! Bundled-skill installer + provenance marker (#372, PR 1 of 2).
 //!
 //! The shipped first-party skills live in the release tree's `.kervan/skills/`
-//! and get copied into the operator's skills root (`<brand home>/skills`,
-//! [`brand::home`]) at install time. `install.sh` used to do that with a bare
+//! and get copied into the operator's skills root (`<state root>/skills`,
+//! [`brand::state_dir`]) at install time. `install.sh` used to do that with a bare
 //! `cp -r`, which has two problems the issue named: a reinstall silently
 //! clobbers operator edits, and every entry in the skills root is
 //! indistinguishable from a user-authored skill (`source: user` forever).
@@ -1133,9 +1133,12 @@ pub fn utc_timestamp() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
 }
 
-/// The skills root the installer writes to: `<brand home>/skills` (#372).
-pub fn default_target() -> PathBuf {
-    brand::home().join("skills")
+/// The skills root the installer writes to: `<state root>/skills` (#372).
+///
+/// `None` when no state root resolves — the installer then refuses rather than
+/// writing skills somewhere discovery will never scan (#669).
+pub fn default_target() -> Option<PathBuf> {
+    brand::state_dir("skills")
 }
 
 #[cfg(test)]
@@ -1681,8 +1684,12 @@ mod tests {
     #[test]
     fn default_target_ends_with_the_skills_component() {
         // Pure path composition (no env mutation): the installer always writes
-        // under the brand home that discovery scans.
-        assert!(default_target().ends_with("skills"));
+        // under the state root that discovery scans.
+        match default_target() {
+            Some(target) => assert!(target.ends_with("skills")),
+            // No state root in this process: refusing is the contract.
+            None => assert_eq!(crate::brand::home_opt(), None),
+        }
     }
 
     #[test]

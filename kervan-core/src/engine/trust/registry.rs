@@ -112,11 +112,11 @@ fn resolve_existing_ancestors(abs: &Path) -> PathBuf {
 /// resolved: [`git_toplevel`] then fails closed instead of dropping the
 /// home-tree guard.
 fn canonical_home() -> Option<PathBuf> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()
-        .map(PathBuf::from)
-        .filter(|p| p.components().next().is_some())?;
+    // Deliberately the *real* user home, not `brand::home_opt()`: this guards
+    // the operator's home tree against one grant covering it wholesale, and
+    // relocating kervan's state root with `KERVAN_HOME` must not relocate the
+    // tree the guard protects (#669).
+    let home = crate::brand::user_home_opt()?;
     Some(fs_canonicalize(&home).unwrap_or(home))
 }
 

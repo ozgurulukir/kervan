@@ -68,8 +68,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
-    "max": 1302,
-    "reason": "grandfathered over-limit CLI runner; one-time logging subscriber init so offline commands keep their config and memory warnings (#433, #604)"
+    "max": 1310,
+    "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/brand.rs": {
     "max": 310,
@@ -188,20 +188,20 @@
     "reason": "guard empty user content array in is_tool_result_turn + regression test (#637)"
   },
   "kervan-core/src/engine/fixture/engine/mod.rs": {
-    "max": 390,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 397,
+    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/engine/fixture/engine/tests.rs": {
     "max": 678,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/fixture/registry.rs": {
-    "max": 367,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 374,
+    "reason": "regression tests for the no-state-root sentinel (#669)"
   },
   "kervan-core/src/engine/fixture/render.rs": {
-    "max": 368,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 379,
+    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/engine/fixture/router/mod.rs": {
     "max": 333,
@@ -288,8 +288,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/session_memory.rs": {
-    "max": 434,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 464,
+    "reason": "regression tests for the no-state-root sentinel (#669)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
     "max": 2218,
@@ -376,8 +376,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/template/engine.rs": {
-    "max": 773,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 798,
+    "reason": "regression tests for the no-state-root sentinel (#669)"
   },
   "kervan-core/src/engine/template/engine_tests.rs": {
     "max": 340,
@@ -492,8 +492,8 @@
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/events_feed.rs": {
-    "max": 480,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 492,
+    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/mesh/extraction.rs": {
     "max": 429,
@@ -524,8 +524,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3167,
-    "reason": "pre-sign scrub (#643), cross-node consent gate + cap + permit release (#636)"
+    "max": 3176,
+    "reason": "inbound-execution refusal names the no-state-root condition on the Some(empty) shape (#669)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 363,
@@ -604,16 +604,16 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/skills_cli.rs": {
-    "max": 757,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 764,
+    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/skills_install.rs": {
-    "max": 2327,
-    "reason": "PR #496 skills discovery hardening"
+    "max": 2334,
+    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3233,
-    "reason": "constructs the daemon-wide budget tracker in SharedState (#639)"
+    "max": 3246,
+    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,

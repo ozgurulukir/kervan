@@ -105,14 +105,18 @@ fn default_rules() -> Vec<WarmupRule> {
     ]
 }
 
-/// Returns the warmup config path: `~/.kervan/warmup.json`.
+/// Returns the warmup config path: `$KERVAN_HOME/warmup.json`, else
+/// `<user home>/.kervan/warmup.json`, else the empty "no state root" sentinel
+/// (defaults are used and nothing is seeded) (#669).
 pub fn warmup_config_path() -> PathBuf {
-    crate::brand::home().join("warmup.json")
+    crate::brand::state_path("warmup.json")
 }
 
-/// Returns the warmup stats path: `~/.kervan/warmup_stats.json`.
+/// Returns the warmup stats path; same resolution as [`warmup_config_path`]
+/// (`warmup_stats.json`), so stats are never written under `/tmp` or a
+/// cwd-relative `./.kervan` (#669).
 pub fn warmup_stats_path() -> PathBuf {
-    crate::brand::home().join("warmup_stats.json")
+    crate::brand::state_path("warmup_stats.json")
 }
 
 impl WarmupConfig {

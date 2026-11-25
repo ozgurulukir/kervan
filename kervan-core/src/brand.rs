@@ -5,8 +5,6 @@
 //! test at the bottom keeps derived prefixes consistent with
 //! [`URN_NAMESPACE`] so a half-flip cannot merge silently.
 
-use std::path::PathBuf;
-
 /// Product brand name.
 pub const BRAND_NAME: &str = "kervan";
 
@@ -117,54 +115,15 @@ pub fn env(name: &str) -> String {
     format!("{ENV_PREFIX}{name}")
 }
 
-/// Brand home root: the `KERVAN_HOME` override when set (trimmed; blank
-/// falls through — issue #181 semantics, mirrored by the TS `brandHome()`
-/// helper), else `HOME_DIR_NAME` under the user home. Callers that seed
-/// security-sensitive roots should use [`home_opt`] so an empty environment
-/// seeds nothing instead of a relative `./.kervan`.
-pub fn home() -> PathBuf {
-    home_opt().unwrap_or_else(|| PathBuf::from(".").join(HOME_DIR_NAME))
-}
-
-/// Like [`home`], but `None` when neither `KERVAN_HOME` nor a user home
-/// (`HOME`/`USERPROFILE`) can be resolved. Security-sensitive seeding must
-/// use this: falling back to a relative `./.kervan` (or, worse, `/tmp`) would
-/// pre-grant a path any local process can create or replace.
-pub fn home_opt() -> Option<PathBuf> {
-    home_opt_from(
-        std::env::var(env("HOME")).ok(),
-        std::env::var("HOME").ok(),
-        std::env::var("USERPROFILE").ok(),
-    )
-}
-
-/// Pure resolver behind [`home_opt`] — takes the raw env values so it can be
-/// tested hermetically without mutating process-wide environment variables.
-fn home_opt_from(
-    override_value: Option<String>,
-    home_value: Option<String>,
-    userprofile_value: Option<String>,
-) -> Option<PathBuf> {
-    if let Some(dir) = normalized_env_dir(override_value) {
-        return Some(PathBuf::from(dir));
-    }
-    home_value
-        .or(userprofile_value)
-        .map(|h| PathBuf::from(h).join(HOME_DIR_NAME))
-}
+/// State-root resolvers live in [`crate::brand_home`] (#669); re-exported here
+/// so `crate::brand::home_opt()` stays the public name.
+pub use crate::brand_home::{home_opt, state_dir, state_path, user_home_opt};
 
 /// Builds a namespaced URN head for a sub-namespace: `urn("node")` yields
 /// `urn:kervan:node:` (the trailing colon is supplied here, so callers pass
 /// the bare sub-namespace).
 pub fn urn(ns: &str) -> String {
     format!("{URN_NAMESPACE}{ns}:")
-}
-
-/// Normalized home-dir env value: trimmed, empty/whitespace → `None`.
-fn normalized_env_dir(value: Option<String>) -> Option<String> {
-    value
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
 }
 
 #[cfg(test)]
@@ -206,21 +165,6 @@ mod tests {
         assert_eq!(category, IndexCategory::Artifact);
         assert_eq!(project, "proj");
         assert_eq!(resource_id, "id");
-
-        // home() default: HOME_DIR_NAME under the user home. The KERVAN_HOME
-        // override is cleared hermetically for this assertion (save/restore,
-        // same pattern as the config env tests).
-        let saved = std::env::var(env("HOME")).ok();
-        std::env::remove_var(env("HOME"));
-        let default_home = home();
-        if let Some(v) = saved {
-            std::env::set_var(env("HOME"), v);
-        }
-        let rendered = default_home.to_string_lossy().to_string();
-        assert!(
-            rendered.ends_with(HOME_DIR_NAME),
-            "default home '{rendered}' must end with {HOME_DIR_NAME}"
-        );
     }
 
     #[test]
@@ -281,30 +225,6 @@ mod tests {
         assert!(
             rendered.starts_with(base),
             "display_version '{rendered}' must be anchored on the Cargo base '{base}'"
-        );
-    }
-
-    #[test]
-    fn home_opt_from_seeds_nothing_when_no_home_is_resolvable() {
-        // Empty environment (systemd, `env -i`) must resolve to None so callers
-        // seed no writable root instead of falling back to /tmp or ./.kervan.
-        assert_eq!(home_opt_from(None, None, None), None);
-        assert_eq!(home_opt_from(Some("   ".into()), None, None), None);
-    }
-
-    #[test]
-    fn home_opt_from_honours_kervan_home_and_user_home() {
-        assert_eq!(
-            home_opt_from(Some("/relocated".into()), Some("/home/u".into()), None),
-            Some(PathBuf::from("/relocated"))
-        );
-        assert_eq!(
-            home_opt_from(None, Some("/home/u".into()), None),
-            Some(PathBuf::from("/home/u").join(HOME_DIR_NAME))
-        );
-        assert_eq!(
-            home_opt_from(None, None, Some("C:\\Users\\u".into())),
-            Some(PathBuf::from("C:\\Users\\u").join(HOME_DIR_NAME))
         );
     }
 }

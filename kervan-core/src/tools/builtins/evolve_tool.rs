@@ -9,6 +9,7 @@
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::engine::evolution::{is_safe_skill_name, EvolutionEngine};
@@ -141,18 +142,7 @@ Guidelines for skill creation:
                     .and_then(|v| v.as_str())
                     .unwrap_or("Auto-created by evolution engine");
 
-                let scope = input
-                    .get("scope")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("personal");
-                let skills_dir = if scope == "project" {
-                    context.cwd.join(".kervan").join("skills")
-                } else {
-                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                    std::path::PathBuf::from(home)
-                        .join(".kervan")
-                        .join("skills")
-                };
+                let skills_dir = skill_target_dir(&input, &context.cwd)?;
                 let _ = tokio::fs::create_dir_all(&skills_dir).await;
                 let skill_path = skills_dir.join(format!("{}.md", name));
 
@@ -191,18 +181,7 @@ Guidelines for skill creation:
                     .and_then(|v| v.as_str())
                     .unwrap_or("Improved based on usage");
 
-                let scope = input
-                    .get("scope")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("personal");
-                let skills_dir = if scope == "project" {
-                    context.cwd.join(".kervan").join("skills")
-                } else {
-                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                    std::path::PathBuf::from(home)
-                        .join(".kervan")
-                        .join("skills")
-                };
+                let skills_dir = skill_target_dir(&input, &context.cwd)?;
                 let skill_path = skills_dir.join(format!("{}.md", name));
 
                 // Read existing to get version (async: `call` is on the runtime).
@@ -341,3 +320,22 @@ Guidelines for skill creation:
 }
 
 const EVOLUTION_DIR: &str = "evolution";
+
+/// Skill directory for a create/improve call: `<cwd>/.kervan/skills` for the
+/// project scope, else the operator's personal skills root. A tool that WRITES
+/// skill files must refuse when no home resolves, instead of seeding
+/// `/tmp/.kervan` or a cwd-relative `./.kervan` (#669).
+fn skill_target_dir(input: &Value, cwd: &Path) -> Result<PathBuf, ToolError> {
+    if input.get("scope").and_then(|v| v.as_str()) == Some("project") {
+        return Ok(cwd.join(".kervan").join("skills"));
+    }
+    crate::brand::home_opt()
+        .map(|home| home.join("skills"))
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "No state root for a personal skill: neither KERVAN_HOME nor HOME/USERPROFILE is \
+                 set. Pass scope \"project\" to write under <cwd>/.kervan/skills, or set KERVAN_HOME."
+                    .to_string(),
+            )
+        })
+}

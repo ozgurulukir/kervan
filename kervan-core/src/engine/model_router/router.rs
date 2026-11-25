@@ -239,12 +239,11 @@ impl ModelRouter {
         router
     }
 
-    /// [`ModelRouter::from_config_in`] at the documented default path.
+    /// [`ModelRouter::from_config_in`] at the documented default path — the
+    /// empty sentinel with no state root, which reads no rules (defaults only)
+    /// instead of a cwd-relative config (#669).
     pub fn from_config() -> Self {
-        Self::from_config_in(
-            &crate::engine::session_persistence::default_kervan_home_dir()
-                .join("model_routing.json"),
-        )
+        Self::from_config_in(&crate::brand::state_path("model_routing.json"))
     }
 }
 

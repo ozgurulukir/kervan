@@ -319,13 +319,11 @@ impl TrendAnalyzer {
     }
 }
 
+/// `$KERVAN_HOME/telemetry.db`, else `<user home>/.kervan/telemetry.db`; the
+/// empty sentinel — never `/tmp`, never a cwd-relative `./.kervan` — when no
+/// state root resolves (#669).
 fn default_db_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| "/tmp".to_string());
-    std::path::PathBuf::from(home)
-        .join(".kervan")
-        .join("telemetry.db")
+    crate::brand::state_path("telemetry.db")
 }
 
 #[cfg(test)]

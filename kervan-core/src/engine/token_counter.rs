@@ -219,13 +219,13 @@ impl TokenCounter {
         self.last_known_message_count = baseline.last_known_message_count;
     }
 
-    /// Return the path for a session's baseline file.
+    /// Return the path for a session's baseline file, or `None` when no state
+    /// root resolves — the counter then calibrates from scratch instead of
+    /// reading/writing a baseline under `/tmp` or `./.kervan` (#669).
     fn baseline_path(session_id: &str) -> Option<PathBuf> {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .ok()?;
+        let sessions_dir = crate::engine::session_persistence::default_sessions_dir()?;
         crate::engine::session_persistence::session_artifact_path(
-            &PathBuf::from(home).join(".kervan").join("sessions"),
+            &sessions_dir,
             session_id,
             "baseline.json",
         )

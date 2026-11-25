@@ -1464,12 +1464,17 @@ fn normalized_env_dir(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Returns the config file path: ~/.kervan/config.json (or KERVAN_CONFIG_PATH if set).
+/// Returns the config file path: `$KERVAN_HOME/config.json`, else
+/// `~/.kervan/config.json` (or `KERVAN_CONFIG_PATH` when set).
+///
+/// With no state root this is the **empty sentinel**: no global config is read
+/// (defaults apply) and saving fails, so a repo-planted `./.kervan/config.json`
+/// in the daemon's cwd can never become the global authority (#669).
 pub fn config_path() -> PathBuf {
     if let Some(custom) = normalized_env_dir(std::env::var("KERVAN_CONFIG_PATH").ok()) {
         return PathBuf::from(custom);
     }
-    crate::brand::home().join("config.json")
+    crate::brand::state_path("config.json")
 }
 
 /// Load ONLY the global config from ~/.kervan/config.json.

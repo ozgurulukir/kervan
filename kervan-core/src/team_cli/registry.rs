@@ -28,13 +28,11 @@ pub struct MatchResult {
 
 pub fn load_registry() -> Result<Vec<DagRegistryEntry>, String> {
     let mut candidates = Vec::new();
-    if let Ok(kervan_home) = std::env::var("KERVAN_HOME") {
-        candidates.push(format!("{}/fixtures/dag_registry.json", kervan_home));
-        candidates.push(format!("{}/templates/dag_registry.json", kervan_home));
-    }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        candidates.push(format!("{}/.kervan/fixtures/dag_registry.json", home));
-        candidates.push(format!("{}/.kervan/templates/dag_registry.json", home));
+    // One state-root resolution (`$KERVAN_HOME`, else `<user home>/.kervan`) so
+    // an isolated run cannot read the operator's real `~/.kervan` (#669).
+    if let Some(home) = crate::brand::home_opt() {
+        candidates.push(format!("{}/fixtures/dag_registry.json", home.display()));
+        candidates.push(format!("{}/templates/dag_registry.json", home.display()));
     }
     candidates.push(".kervan/fixtures/dag_registry.json".to_string());
     candidates.push("tests/fixtures/dag_registry.json".to_string());

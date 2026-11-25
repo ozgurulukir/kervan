@@ -110,9 +110,10 @@ function Install-BundledSkills([string]$SourceSkills, [string]$TargetHome) {
         return
     }
     $cliArgs = @('skills', 'install', '--bundled', '--source', $SourceSkills)
-    # Pin the target explicitly: brand::home() returns KERVAN_HOME verbatim,
-    # and the daemon may be running under a DIFFERENT KERVAN_HOME (LocalSystem
-    # mode uses the service-scoped one), so both roots get the same set.
+    # Pin the target explicitly: brand::state_dir("skills") resolves through
+    # KERVAN_HOME (trimmed, verbatim), and the daemon may be running under a
+    # DIFFERENT KERVAN_HOME (LocalSystem mode uses the service-scoped one), so
+    # both roots get the same set.
     $previousHome = $env:KERVAN_HOME
     $env:KERVAN_HOME = $TargetHome
     try {
@@ -250,10 +251,11 @@ if ($RunAs -eq 'CurrentUser') {
 try {
     $svcEnv = @("KERVAN_SOCKET_DIR=$socketDir")
     if ($serviceHome) {
-        # Two resolver families: brand::home() returns KERVAN_HOME VERBATIM,
-        # while HOME-direct readers (memory store, cron, evolution) append
-        # '.kervan'. Pin HOME to the parent and KERVAN_HOME to its .kervan
-        # child so BOTH families land in one visible data root.
+        # One resolver: every state path goes through brand::home_opt(), which
+        # returns KERVAN_HOME (trimmed, verbatim) when set and falls back to
+        # HOME/USERPROFILE + '.kervan' otherwise. Pin KERVAN_HOME to the .kervan
+        # child so all state lands in one visible root; HOME stays pinned to the
+        # parent as the fallback for a process started without KERVAN_HOME.
         $svcEnv += "HOME=$serviceHome"
         $svcEnv += "KERVAN_HOME=$(Join-Path $serviceHome '.kervan')"
     }

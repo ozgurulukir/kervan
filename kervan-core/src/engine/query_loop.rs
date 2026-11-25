@@ -2083,29 +2083,21 @@ mod turn_loop_control_tests {
 
     /// Swap HOME to a tempdir for the duration of the test: `run_query_loop`
     /// opens the cross-session DB at `~/.kervan/cross_session.db`, and tests
-    /// must stay hermetic (never touch the real home).
+    /// must stay hermetic (never touch the real home). Goes through the
+    /// crate-wide [`crate::brand_home::test_env`] lock so it cannot race another
+    /// test's home swap; `KERVAN_HOME` is unset for the same reason.
     struct TempHome {
-        previous: Option<std::ffi::OsString>,
+        _env: crate::brand_home::test_env::HomeEnv,
         _dir: tempfile::TempDir,
     }
 
     impl TempHome {
         fn new() -> Self {
             let dir = tempfile::TempDir::new().expect("temp home dir");
-            let previous = std::env::var_os("HOME");
-            std::env::set_var("HOME", dir.path());
+            let env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), None);
             Self {
-                previous,
+                _env: env,
                 _dir: dir,
-            }
-        }
-    }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
             }
         }
     }

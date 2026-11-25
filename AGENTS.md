@@ -83,6 +83,7 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 - **Tenant Boundaries**: Remote peer requests for deliverables or search records must strictly verify `peer.allows_project(&project)`. Untrusted peers or unlisted projects fail closed.
 - **Worktree Containment**: Remote task execution is strictly confined to designated git worktrees via `assert_worktree_containment`. Directory traversal (`../`) is blocked.
 - **Config Isolation**: Workspace configs (`<cwd>/.kervan/config.json`) cannot alter credentials, permissions, or mesh trust tiers. Global `~/.kervan/config.json` is the sole authority.
+- **State-Root Resolution**: `kervan_core::brand_home` is the only place that answers "where does kervan keep its per-user state?" — never `std::env::var("HOME")` inline, never a hardcoded `.kervan` join onto a home, never a `/tmp/.kervan` or cwd-relative `./.kervan` fallback (#669). Shapes: `home_opt()` for callers that can express "no root", `state_dir(name)` for directory stores, `state_path(file)` for constructors that force a `PathBuf` (empty sentinel: read nothing, write fails), `user_home_opt()` for guards and `~` expansion, which mean the operator's real home rather than the relocated state root. There is no eager `PathBuf` variant on purpose — it could only invent a fallback — and nothing may `join` onto a `state_path` sentinel. Tests that mutate `KERVAN_HOME`/`HOME`/`USERPROFILE` take `brand_home::test_env::HomeEnv` — one crate-wide lock, save/install/restore on drop.
 
 ### D. Concurrency & Async I/O
 

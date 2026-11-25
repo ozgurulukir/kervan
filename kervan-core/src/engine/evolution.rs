@@ -359,10 +359,17 @@ impl EvolutionEngine {
     /// Uses the daemon home root (`KERVAN_HOME` override, then `~/.kervan`)
     /// for personal cross-project learning.
     pub fn new(_cwd: &Path) -> Self {
-        let home = crate::brand::home();
-        let base_dir = home.join(EVOLUTION_DIR);
-        let skills_dir = home.join("skills");
-        let _ = std::fs::create_dir_all(&skills_dir);
+        // No state root: nothing is seeded and the empty paths below make every
+        // write fail, instead of learning into a cwd-relative `./.kervan` (#669).
+        let home = crate::brand::home_opt();
+        let base_dir = home
+            .as_ref()
+            .map(|h| h.join(EVOLUTION_DIR))
+            .unwrap_or_default();
+        let skills_dir = home.as_ref().map(|h| h.join("skills")).unwrap_or_default();
+        if !skills_dir.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(&skills_dir);
+        }
         Self {
             base_dir,
             task_count: Mutex::new(0),
@@ -560,7 +567,8 @@ impl EvolutionEngine {
         if !is_safe_skill_name(candidate_name) {
             return Err("Cannot promote skill because the candidate name is invalid. Use letters, numbers, '-' or '_'.".into());
         }
-        let skills_dir = crate::brand::home().join("skills");
+        let skills_dir = crate::brand::state_dir("skills")
+            .ok_or("Cannot promote skill: no state root (KERVAN_HOME / HOME) is set")?;
         let _ = std::fs::create_dir_all(&skills_dir);
 
         let skill_path = skills_dir.join(format!("{}.md", candidate_name));

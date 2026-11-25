@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 ///
 /// Priority:
 /// 1. `config.mesh.state_dir` (if specified and non-empty)
-/// 2. `crate::engine::session_persistence::default_kervan_home_dir()` (`~/.kervan/` or `$KERVAN_HOME`)
+/// 2. the state root (`$KERVAN_HOME`, else `~/.kervan`), or the **empty
+///    sentinel** when no state root resolves — never a cwd-relative directory
+///    (#669)
 pub fn resolve_mesh_state_dir(config: Option<&MeshConfig>) -> PathBuf {
-    let default_base = crate::engine::session_persistence::default_kervan_home_dir();
+    let default_base = crate::brand::home_opt().unwrap_or_default();
     resolve_mesh_state_dir_in(config, &default_base)
 }
 
@@ -45,6 +47,12 @@ pub fn resolve_mesh_state_dir_in(config: Option<&MeshConfig>, default_base: &Pat
 
 /// Returns the `(identity_path, peers_path)` pair under `state_dir`.
 pub fn mesh_state_paths(state_dir: &Path) -> (PathBuf, PathBuf) {
+    if state_dir.as_os_str().is_empty() {
+        // No state root: empty sentinels, so the identity load finds nothing
+        // and creating one fails, instead of writing `./mesh_identity.json`
+        // into whatever directory the daemon happens to be launched from (#669).
+        return (PathBuf::new(), PathBuf::new());
+    }
     (
         state_dir.join("mesh_identity.json"),
         state_dir.join("mesh_peers.json"),
@@ -91,7 +99,7 @@ mod tests {
         let resolved_public = resolve_mesh_state_dir(Some(&cfg_relative));
         assert_eq!(
             resolved_public,
-            crate::engine::session_persistence::default_kervan_home_dir()
+            crate::brand::home_opt().unwrap_or_default()
         );
     }
 

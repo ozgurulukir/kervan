@@ -37,8 +37,10 @@ impl ToolResultStore {
     /// The base directory is `~/.kervan/sessions/{session_id}/tool-results/`.
     /// It is created lazily on first persist.
     pub fn for_session(session_id: &str) -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let sessions_dir = PathBuf::from(home).join(".kervan").join("sessions");
+        // No state root => empty base dir, and `persist` already refuses that
+        // instead of writing under `/tmp` or a cwd-relative `./.kervan` (#669).
+        let sessions_dir =
+            crate::engine::session_persistence::default_sessions_dir().unwrap_or_default();
         let base_dir =
             crate::engine::session_persistence::session_directory_path(&sessions_dir, session_id)
                 .map(|path| path.join("tool-results"))

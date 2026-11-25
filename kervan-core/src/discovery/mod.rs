@@ -18,10 +18,11 @@ pub mod skills_tests;
 // Skill/plugin/MCP discovery used to resolve the user home from raw `$HOME`
 // only, so a daemon started with `KERVAN_HOME=/srv/kervan` silently read
 // `$HOME/.kervan/...` and lost every relocated user-scope artifact. The
-// daemon's own home resolver is [`brand::home()`] (`KERVAN_HOME` when set,
-// trimmed, blank falls through; else `$HOME/.kervan`) — the helper #348
-// moved cron/evolution/session state onto. These types give the whole
-// discovery layer one shared, injectable resolution:
+// daemon's own state-root resolver is [`brand::home_opt`] (`KERVAN_HOME` when
+// set, trimmed, blank falls through; else `$HOME/.kervan`; `None` in an empty
+// environment) — the same rule #348 moved cron/evolution/session state onto.
+// These types give the whole discovery layer one shared, injectable
+// resolution:
 //
 //   brand home root   `<KERVAN_HOME | $HOME/.kervan>/…`   ← scanned FIRST
 //   legacy root       `$HOME/.kervan/…`                   ← compat, SECOND
@@ -51,7 +52,7 @@ pub(crate) struct KervanRoot {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UserHomes {
     /// Brand home: `KERVAN_HOME` when set, else `$HOME/.kervan`
-    /// ([`brand::home`]) — note this already includes `HOME_DIR_NAME`, so a
+    /// ([`brand::home_opt`]) — note this already includes `HOME_DIR_NAME`, so a
     /// root-relative path is `<brand>/skills`, not `<brand>/.kervan/skills`.
     pub(crate) brand: Option<PathBuf>,
     /// Legacy pre-#371 base: the raw user home that `.kervan/…` hangs off.
@@ -59,8 +60,8 @@ pub(crate) struct UserHomes {
 }
 
 impl UserHomes {
-    /// Production resolution: [`brand::home`] plus `$HOME` (respecting
-    /// `USERPROFILE` like [`brand::home`] does).
+    /// Production resolution: [`brand::home_opt`] plus `$HOME` (respecting
+    /// `USERPROFILE` the same way).
     pub(crate) fn from_env() -> Self {
         Self {
             brand: brand_home_from_env(),
@@ -129,10 +130,9 @@ pub(crate) fn same_root(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// [`brand::home`] for discovery (#371), or `None` when neither `KERVAN_HOME`
-/// nor a user home is set — in that (empty-environment) case
-/// `brand::home()` yields a relative `./.kervan`, and discovery must add no
-/// user root at all rather than start scanning the process cwd.
+/// [`brand::home_opt`] for discovery (#371): `None` when neither `KERVAN_HOME`
+/// nor a user home is set, in which case discovery adds no user root at all
+/// rather than start scanning a cwd-relative `./.kervan` (#669).
 fn brand_home_from_env() -> Option<PathBuf> {
     brand::home_opt()
 }
@@ -140,8 +140,5 @@ fn brand_home_from_env() -> Option<PathBuf> {
 /// Raw user home (`$HOME`, else `$USERPROFILE`) — the legacy pre-#371 base
 /// that `.kervan/…` and `.agents/…` roots hang off.
 fn user_home_from_env() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()
-        .map(PathBuf::from)
+    brand::user_home_opt()
 }

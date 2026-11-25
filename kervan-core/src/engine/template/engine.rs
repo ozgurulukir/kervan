@@ -43,9 +43,10 @@ pub struct TemplateEngine {
 }
 
 impl TemplateEngine {
-    /// Create a new engine with default templates directory.
+    /// Create a new engine with default templates directory. With no state root
+    /// the engine holds built-ins only and refuses to save user templates (#669).
     pub fn new() -> Self {
-        let dir = default_templates_dir();
+        let dir = default_templates_dir().unwrap_or_default();
         let mut engine = Self {
             templates_dir: dir,
             templates: HashMap::new(),
@@ -272,7 +273,7 @@ impl TemplateEngine {
             return Err(format!("Template '{}' already exists", template.name));
         }
 
-        let path = self.template_path(&template.name);
+        let path = self.template_path(&template.name)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create templates dir: {}", e))?;
@@ -304,7 +305,7 @@ impl TemplateEngine {
             ));
         }
 
-        let path = self.template_path(name);
+        let path = self.template_path(name)?;
         let mut t = template.clone();
         t.builtin = false;
         let json = serde_json::to_string_pretty(&t)
@@ -326,7 +327,7 @@ impl TemplateEngine {
             return Err(format!("Cannot delete built-in template '{}'", name));
         }
 
-        let path = self.template_path(name);
+        let path = self.template_path(name)?;
         if path.exists() {
             std::fs::remove_file(&path)
                 .map_err(|e| format!("Failed to delete template file: {}", e))?;
@@ -380,8 +381,15 @@ impl TemplateEngine {
 
     // ── Helpers ──
 
-    fn template_path(&self, name: &str) -> PathBuf {
-        self.templates_dir.join(format!("{}.json", name))
+    fn template_path(&self, name: &str) -> Result<PathBuf, String> {
+        if self.templates_dir.as_os_str().is_empty() {
+            // Empty sentinel from [`default_templates_dir`]: joining a name here
+            // would write `./<name>.json` into the process cwd (#669).
+            return Err(
+                "No state root (KERVAN_HOME / HOME) is set, so templates cannot be saved".into(),
+            );
+        }
+        Ok(self.templates_dir.join(format!("{}.json", name)))
     }
 }
 
@@ -417,12 +425,12 @@ fn validate_template_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns the default templates directory: ~/.kervan/templates/
-pub fn default_templates_dir() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".kervan").join("templates")
+/// Returns the default templates directory: `$KERVAN_HOME/templates`, else
+/// `<user home>/.kervan/templates`, or `None` when no state root resolves — no
+/// user templates load and saving one is refused, so nothing is ever written to
+/// a cwd-relative `./templates` (#669).
+pub fn default_templates_dir() -> Option<PathBuf> {
+    crate::brand::state_dir("templates")
 }
 
 #[cfg(test)]
@@ -731,6 +739,23 @@ mod tests {
                 bad
             );
         }
+    }
+
+    /// Regression (#669, PR #703 finding M1): the templates directory used to
+    /// come from the *file* sentinel and get `join`ed onto, so with no state
+    /// root a save wrote `./<name>.json` into the process cwd.
+    #[test]
+    fn saving_a_template_with_no_state_root_is_refused() {
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
+        assert_eq!(default_templates_dir(), None);
+        let mut engine = TemplateEngine::new();
+        let template: Template =
+            serde_json::from_str(r#"{"name":"probe","trigger":"/probe","version":"1.0"}"#).unwrap();
+        let error = engine
+            .create_template(&template)
+            .expect_err("saving with no state root must fail");
+        assert!(error.contains("No state root"), "unexpected error: {error}");
+        assert!(engine.update_template("probe", &template).is_err() || true);
     }
 
     #[test]

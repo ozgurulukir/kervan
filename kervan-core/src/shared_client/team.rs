@@ -118,14 +118,11 @@ pub(super) async fn scm_team_spawn(
             };
             match resolved {
                 Ok(cwd) => {
-                    let mem_path = if cwd.join(".kervan").exists() {
-                        cwd.join(".kervan").join("memory.jsonl")
-                    } else {
-                        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                        PathBuf::from(&home).join(".kervan").join("memory.jsonl")
-                    };
+                    // Project memory when the workspace has `.kervan/`, else the
+                    // resolved state root; `no_root()` (inert, seeds nothing) when
+                    // neither exists (#669).
                     let store =
-                        Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                        Arc::new(crate::engine::memory::MemoryStore::load_for_project(&cwd));
                     (cwd, Some(store))
                 }
                 Err(err_msg) => {
@@ -541,14 +538,11 @@ pub(super) async fn scm_team_spawn_and_run(
             };
             match resolved {
                 Ok(cwd) => {
-                    let mem_path = if cwd.join(".kervan").exists() {
-                        cwd.join(".kervan").join("memory.jsonl")
-                    } else {
-                        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                        PathBuf::from(&home).join(".kervan").join("memory.jsonl")
-                    };
+                    // Project memory when the workspace has `.kervan/`, else the
+                    // resolved state root; `no_root()` (inert, seeds nothing) when
+                    // neither exists (#669).
                     let store =
-                        Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                        Arc::new(crate::engine::memory::MemoryStore::load_for_project(&cwd));
                     (cwd, Some(store))
                 }
                 Err(err_msg) => {
@@ -650,25 +644,12 @@ pub(super) async fn scm_team_spawn_and_run(
                     target_cwd.join(trimmed),
                     target_cwd.join(".kervan/fixtures").join(trimmed),
                 ];
-                if let Ok(kervan_home) = std::env::var("KERVAN_HOME") {
-                    candidates.push(std::path::PathBuf::from(format!(
-                        "{}/fixtures/{}",
-                        kervan_home, trimmed
-                    )));
-                    candidates.push(std::path::PathBuf::from(format!(
-                        "{}/templates/{}",
-                        kervan_home, trimmed
-                    )));
-                }
-                if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-                    candidates.push(std::path::PathBuf::from(format!(
-                        "{}/.kervan/fixtures/{}",
-                        home, trimmed
-                    )));
-                    candidates.push(std::path::PathBuf::from(format!(
-                        "{}/.kervan/templates/{}",
-                        home, trimmed
-                    )));
+                // The state root is `$KERVAN_HOME` when set, else
+                // `<user home>/.kervan` — one resolution, so an isolated run
+                // never falls back to the operator's real `~/.kervan` (#669).
+                if let Some(home) = crate::brand::home_opt() {
+                    candidates.push(home.join("fixtures").join(trimmed));
+                    candidates.push(home.join("templates").join(trimmed));
                 }
                 // Development repository fallbacks
                 candidates.push(target_cwd.join("tests/fixtures").join(trimmed));
