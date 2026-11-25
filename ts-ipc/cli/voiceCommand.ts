@@ -59,8 +59,8 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   const { client } = deps;
   // Voice input: record audio via arecord, transcribe via whisper-cli
   const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
-  // State root, with a read-only fallback to the pre-#669 real-home model and
-  // WHISPER_MODEL still winning (#669).
+  // State root, with a read-only fallback to the pre-#705 real-home model and
+  // WHISPER_MODEL still winning (#705).
   const whisperModel = resolveWhisperModel();
 
   // Check if whisper-cli is available

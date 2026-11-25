@@ -265,8 +265,11 @@ tool result unless a tool declares a tighter limit.
 
 `~/.kervan/warmup.json` (auto-created) stores context-warmup tuning.
 
-WhatsApp session credentials are stored under `~/.kervan/whatsapp-auth/`
-(the directory restricted to the owner `0700`, credential files `0600`).
+WhatsApp session credentials are stored under the state root's
+`whatsapp-auth/` (`~/.kervan/whatsapp-auth/` unless `KERVAN_HOME` relocates it),
+with the directory restricted to the owner `0700` and credential files `0600`. A
+directory written by a pre-#705 release in `~/.kervan` is adopted once, by moving
+it into the state root (see the `KERVAN_HOME` rule above).
 
 ### `mcp.json` — MCP servers
 

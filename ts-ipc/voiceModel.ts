@@ -1,11 +1,11 @@
 /**
- * Where `/voice` looks for the whisper.cpp model (#669).
+ * Where `/voice` looks for the whisper.cpp model (#705).
  *
  * The model is a downloaded asset, not kervan state: it is large, re-fetchable,
  * and read-only here. So this resolver follows the state root (a relocated
  * `KERVAN_HOME` must not lose `/voice`) and then falls back — read-only, without
- * copying anything — to the `~/.kervan/models/` location a pre-#669 release
- * used, which is still where every instruction in the docs points.
+ * copying anything — to the `<real home>/.kervan/models/` location a pre-#705
+ * release used, which is where an operator's existing model usually sits.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -29,7 +29,7 @@ export function stateRootModelPath(seams: VoiceModelSeams = {}): string | null {
   return root ? path.join(root, "models", WHISPER_MODEL_NAME) : null;
 }
 
-/** `<real home>/.kervan/models/ggml-base.bin`, the pre-#669 location. */
+/** `<real home>/.kervan/models/ggml-base.bin`, the pre-#705 location. */
 export function legacyModelPath(seams: VoiceModelSeams = {}): string | null {
   const home = (seams.userHome ?? kervanUserHomeOpt)();
   return home ? path.join(home, ".kervan", "models", WHISPER_MODEL_NAME) : null;
@@ -45,8 +45,8 @@ export function resolveWhisperModel(
   env: NodeJS.ProcessEnv = process.env,
   seams: VoiceModelSeams = {},
 ): string {
-  const override = env.WHISPER_MODEL;
-  if (override && override.trim() !== "") return override;
+  const override = (env.WHISPER_MODEL ?? "").trim();
+  if (override !== "") return override;
   const exists = seams.exists ?? fs.existsSync;
   const stateRoot = stateRootModelPath(seams);
   if (stateRoot && exists(stateRoot)) return stateRoot;

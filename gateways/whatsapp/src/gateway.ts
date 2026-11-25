@@ -37,7 +37,7 @@ import {
 } from "kervan-ipc/trust";
 import { createLogger } from "kervan-ipc/logger";
 import { SessionManager } from "./session.js";
-import { requireLogFile, requirePidFile } from "./stateRoot.js";
+import { pidFilePath, prepareStateRoot } from "./stateRoot.js";
 // New modules
 import { SenderTracker } from "./senderTracker.js";
 import { LATE_PERMISSION_ACK, PermissionManager } from "./permission.js";
@@ -70,7 +70,8 @@ export interface GatewayOptions {
 export class WhatsAppGateway {
   private config!: WhatsAppConfig;
   private configWatcher: fs.FSWatcher | null = null;
-  private session: SessionManager;
+  /** Baileys session; created in `start()` once the config checks pass. */
+  private session!: SessionManager;
   private daemonConnector: ReturnType<typeof createDaemonConnector>;
   private ipcClient: IpcClient | null = null;
   private control: ControlChannel | null = null;
@@ -79,7 +80,8 @@ export class WhatsAppGateway {
   private messageQueue: MessageQueue;
   private shuttingDown = false;
   private configPath: string;
-  private pidFile: string;
+  /** Pid file path, or `null` with no state root (refused in `start()`). */
+  private pidFile: string | null;
 
   // New module instances
   private senderTracker: SenderTracker;
@@ -108,9 +110,8 @@ export class WhatsAppGateway {
 
   constructor(options?: GatewayOptions) {
     this.configPath = options?.configPath ?? defaultConfigPath();
-    // State root, not `os.homedir()` (#669); refuses when there is none.
-    this.pidFile = options?.pidFile ?? requirePidFile();
-    this.session = new SessionManager(undefined, undefined); // phone set after config load
+    // Pure path only: resolution/refusal happens in start() (#705).
+    this.pidFile = options?.pidFile ?? pidFilePath();
     this.daemonConnector = createDaemonConnector();
     this.rateLimiter = new RateLimiter();
     this.messageQueue = new MessageQueue();
@@ -135,6 +136,12 @@ export class WhatsAppGateway {
       );
       process.exit(0);
     }
+
+    // From here the gateway holds state: refuse a rootless host, adopt a pre-#705
+    // credential directory once, and log where `/gateway` says we do.
+    const logFile = prepareStateRoot({
+      warn: (line: string) => logger.warn(line),
+    });
 
     // Validate allowlist entries
     const validAllow = validateAllowFrom(this.config);
@@ -212,7 +219,7 @@ export class WhatsAppGateway {
     setGatewayInfo({
       pid: process.pid,
       startTime: Date.now(),
-      logFile: requireLogFile(),
+      logFile: logFile ?? "",
       name: "WhatsApp",
     });
 
@@ -990,11 +997,12 @@ export class WhatsAppGateway {
     });
   }
 
-  /** 4.5 — Write the pid file into the state root (#669) */
+  /** 4.5 — Write the pid file into the state root (#705) */
   private writePidFile(): void {
+    if (!this.pidFile) return; // unreachable: start() refuses a rootless host
     const pidData = {
       pid: process.pid,
-      phone: this.session.getPhoneNumber(),
+      phone: this.session?.getPhoneNumber() ?? null,
       daemon_session_id: this.daemonInfo?.session_id ?? null,
       started_at: new Date().toISOString(),
     };
@@ -1009,6 +1017,7 @@ export class WhatsAppGateway {
   }
 
   private removePidFile(): void {
+    if (!this.pidFile) return;
     try {
       fs.unlinkSync(this.pidFile);
     } catch {

@@ -14,9 +14,8 @@
  */
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { kervanHomeOpt } from "kervan-ipc/config";
+import { kervanHomeOpt, kervanUserHomeOpt } from "kervan-ipc/config";
 import { ConnectionWatches } from "./dataWatch.js";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
@@ -101,6 +100,12 @@ export function isDataPathAllowed(
   return allowed.has(rel.split(path.sep).join("/"));
 }
 
+/** `~` is the operator's real home (`user_home_opt()`), never the state root. */
+function expandUserHome(p: string): string {
+  const home = kervanUserHomeOpt();
+  return home ? path.join(home, p.slice(1)) : p;
+}
+
 /**
  * Resolve a spec-declared path to the absolute path to read, or null when it
  * leaves the root. The lexical check runs first; for files already on disk
@@ -111,7 +116,7 @@ export function isDataPathAllowed(
  */
 export function safeDataPath(root: string, p: unknown): string | null {
   if (typeof p !== "string" || p.length === 0) return null;
-  const expanded = p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p;
+  const expanded = p.startsWith("~") ? expandUserHome(p) : p;
   const resolved = path.resolve(expanded);
   const base = path.resolve(root);
   if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;

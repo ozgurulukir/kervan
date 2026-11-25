@@ -59,10 +59,10 @@ test("a model present under the state root is preferred over the legacy one", ()
   );
 });
 
-// Regression (#669): relocating KERVAN_HOME must not break `/voice` for an
+// Regression (#705): relocating KERVAN_HOME must not break `/voice` for an
 // operator whose model is still in the real home — the legacy path is read, not
 // copied and not downloaded again.
-test("falls back to the pre-#669 real-home model read-only", () => {
+test("falls back to the pre-#705 real-home model read-only", () => {
   const legacy = path.join("/home/o", ".kervan", "models", WHISPER_MODEL_NAME);
   assert.equal(
     resolveWhisperModel({}, seams("/srv/kervan", "/home/o", [legacy])),

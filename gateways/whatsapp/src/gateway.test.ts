@@ -850,3 +850,43 @@ test("waitForResult resolves directly from finishTurn without polling (#609)", a
     "resolver must be removed after firing",
   );
 });
+
+// Regression (#705): resolving the credential directory used to run inside the
+// constructor, so a bare `new WhatsAppGateway()` with `KERVAN_HOME` set moved the
+// operator's real `~/.kervan/whatsapp-auth` — every unit test did it.
+test("constructing a gateway never moves credentials", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-hermetic-"));
+  const home = path.join(base, "home");
+  const root = path.join(base, "state");
+  const legacy = path.join(home, ".kervan", "whatsapp-auth");
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, "creds.json"), '{"me":{"id":"1"}}');
+  fs.mkdirSync(root);
+  const saved = {
+    home: process.env.HOME,
+    kervan: process.env.KERVAN_HOME,
+    config: process.env.KERVAN_CONFIG_PATH,
+  };
+  try {
+    process.env.HOME = home;
+    process.env.KERVAN_HOME = root;
+    process.env.KERVAN_CONFIG_PATH = path.join(base, "config.json");
+    const gateway = new WhatsAppGateway();
+    assert.ok(gateway, "construction must succeed without touching the fs");
+    assert.ok(
+      fs.existsSync(path.join(legacy, "creds.json")),
+      "the legacy credential directory must still be in place",
+    );
+    assert.equal(fs.existsSync(path.join(root, "whatsapp-auth")), false);
+  } finally {
+    for (const [key, value] of Object.entries({
+      HOME: saved.home,
+      KERVAN_HOME: saved.kervan,
+      KERVAN_CONFIG_PATH: saved.config,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

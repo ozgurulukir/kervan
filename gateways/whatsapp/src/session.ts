@@ -46,10 +46,13 @@ const logger = {
   child: () => logger,
 } as any;
 
+/**
+ * The credential directory for this process — **pure**: it resolves the state
+ * root and throws when there is none, but it never moves, creates or reads
+ * anything, so constructing a `SessionManager` (including in a test) is inert.
+ * The one-time adoption of a pre-#705 directory happens once, at gateway start.
+ */
 export function getAuthDir(): string {
-  // State root, not `os.homedir()` (#669): a relocated KERVAN_HOME keeps its
-  // credentials, and a rootless host refuses instead of inventing a path. A
-  // pre-#669 directory in the real home is adopted once, by move.
   return requireAuthDir();
 }
 

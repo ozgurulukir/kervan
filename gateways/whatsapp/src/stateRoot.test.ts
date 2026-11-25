@@ -5,15 +5,18 @@ import * as path from "node:path";
 import { test } from "node:test";
 import {
   AUTH_DIR_NAME,
+  CREDS_FILE_NAME,
+  adoptLegacyAuthDir,
   authDirPath,
+  hasCredentials,
   legacyAuthDirPath,
   logFilePath,
   pidFilePath,
   requireAuthDir,
-  requirePidFile,
+  requireStateRoot,
 } from "./stateRoot.js";
 
-/** A root and a real home in separate tempdirs, cleaned up afterwards. */
+/** A state root and a real home in separate tempdirs, cleaned up afterwards. */
 function withDirs(fn: (dirs: { root: string; home: string }) => void): void {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-state-"));
   const root = path.join(base, "state");
@@ -33,6 +36,13 @@ function seedCredentials(dir: string): void {
   fs.writeFileSync(path.join(dir, "creds.json"), '{"me":{"id":"123"}}');
 }
 
+// The directory name is migration surface: a rename would silently orphan every
+// existing install, so pin the literal instead of comparing the constant to itself.
+test("the credential directory keeps its historical name", () => {
+  assert.equal(AUTH_DIR_NAME, "whatsapp-auth");
+  assert.equal(CREDS_FILE_NAME, "creds.json");
+});
+
 test("every path hangs off the state root, never the real home", () => {
   withDirs(({ root, home }) => {
     const seams = { resolve: () => root, userHome: () => home };
@@ -41,90 +51,136 @@ test("every path hangs off the state root, never the real home", () => {
       logFilePath(seams),
       path.join(root, "logs", "kervan-whatsapp.log"),
     );
-    assert.equal(authDirPath(seams), path.join(root, AUTH_DIR_NAME));
+    assert.equal(authDirPath(seams), path.join(root, "whatsapp-auth"));
     assert.equal(
       legacyAuthDirPath(seams),
-      path.join(home, ".kervan", AUTH_DIR_NAME),
+      path.join(home, ".kervan", "whatsapp-auth"),
     );
   });
 });
 
-// Regression (#669): no root must yield no path at all — never `/tmp`, never the
-// cwd, and never the credentials of whatever `.kervan` the process happens to see.
-test("no state root means no path", () => {
+// The wiring this module exists for: with no seam injected, the paths must follow
+// the ambient resolver, not a hardcoded home (#705).
+test("with no seam injected the paths follow KERVAN_HOME", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-env-"));
+  const saved = {
+    home: process.env.HOME,
+    userprofile: process.env.USERPROFILE,
+    kervan: process.env.KERVAN_HOME,
+  };
+  try {
+    process.env.KERVAN_HOME = base;
+    assert.equal(authDirPath(), path.join(base, "whatsapp-auth"));
+    assert.equal(pidFilePath(), path.join(base, "whatsapp-gateway.pid"));
+    // Blank means unset, so the resolver falls through rather than rooting at "".
+    process.env.KERVAN_HOME = "   ";
+    process.env.HOME = "/home/operator";
+    assert.equal(
+      authDirPath(),
+      path.join("/home/operator", ".kervan", AUTH_DIR_NAME),
+    );
+  } finally {
+    for (const [key, value] of Object.entries({
+      HOME: saved.home,
+      USERPROFILE: saved.userprofile,
+      KERVAN_HOME: saved.kervan,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("no state root means no path, and a named refusal", () => {
   const seams = { resolve: () => null, userHome: () => "/home/o" };
   assert.equal(pidFilePath(seams), null);
   assert.equal(logFilePath(seams), null);
   assert.equal(authDirPath(seams), null);
+  // A constructor gets an exception, never a process kill.
+  assert.throws(() => requireAuthDir(seams), /No state root/);
 });
 
-test("requirePidFile refuses rootless and returns the path otherwise", () => {
+test("requireStateRoot exits 1 through the injected hook", () => {
   const exits: number[] = [];
-  const refusing = {
+  const seams = {
     resolve: () => null,
     exit: (code: number) => {
       exits.push(code);
       throw new Error(`exit ${code}`);
     },
   };
-  assert.throws(() => requirePidFile(refusing), /exit 1/);
+  assert.throws(() => requireStateRoot(seams), /exit 1/);
   assert.deepEqual(exits, [1]);
   withDirs(({ root }) => {
-    assert.equal(
-      requirePidFile({ resolve: () => root }),
-      path.join(root, "whatsapp-gateway.pid"),
-    );
+    assert.doesNotThrow(() => requireStateRoot({ resolve: () => root }));
   });
 });
 
-// The migration that makes (a) a no-relink change: the credentials a pre-#669
+// The migration that makes this a no-relink change: the credentials a pre-#705
 // release wrote in the real home are moved, not abandoned or copied.
-test("adopts pre-#669 credentials by moving them into the state root", () => {
+test("adopts pre-#705 credentials by moving them into the state root", () => {
   withDirs(({ root, home }) => {
     const legacy = path.join(home, ".kervan", AUTH_DIR_NAME);
     seedCredentials(legacy);
     const notices: string[] = [];
-    const dir = requireAuthDir({
+    adoptLegacyAuthDir({
       resolve: () => root,
       userHome: () => home,
       warn: (line: string) => notices.push(line),
     });
-    assert.equal(dir, path.join(root, AUTH_DIR_NAME));
-    assert.ok(fs.existsSync(path.join(dir, "creds.json")));
-    assert.equal(
-      fs.existsSync(legacy),
-      false,
-      "legacy dir must be moved, not copied",
-    );
+    const target = path.join(root, AUTH_DIR_NAME);
+    assert.ok(fs.existsSync(path.join(target, "creds.json")));
+    assert.equal(fs.existsSync(legacy), false, "moved, not copied");
     assert.equal(notices.length, 1);
     assert.match(notices[0]!, /Adopted the WhatsApp credentials/);
   });
 });
 
-test("never deletes or overrides credentials the state root already has", () => {
+test("never touches credentials the state root already has", () => {
   withDirs(({ root, home }) => {
     seedCredentials(path.join(root, AUTH_DIR_NAME));
     seedCredentials(path.join(home, ".kervan", AUTH_DIR_NAME));
     const notices: string[] = [];
-    const dir = requireAuthDir({
+    adoptLegacyAuthDir({
       resolve: () => root,
       userHome: () => home,
       warn: (line: string) => notices.push(line),
     });
-    assert.equal(dir, path.join(root, AUTH_DIR_NAME));
     assert.ok(fs.existsSync(path.join(home, ".kervan", AUTH_DIR_NAME)));
-    assert.deepEqual(notices, [], "no adoption happened, so nothing to report");
+    assert.deepEqual(notices, []);
   });
 });
 
-// A cross-device state root cannot be renamed into: say so, and never silently
-// fall back to the legacy directory — two credential roots would split a session.
-test("reports a cross-filesystem legacy dir instead of falling back to it", () => {
+// An auth directory the gateway created on an earlier run holds no session, so it
+// must not shadow a legacy one — otherwise a cross-filesystem migration is lost
+// after a single start and never retried.
+test("an empty state-root auth dir does not block adoption", () => {
+  withDirs(({ root, home }) => {
+    fs.mkdirSync(path.join(root, AUTH_DIR_NAME)); // created by a previous start
+    seedCredentials(path.join(home, ".kervan", AUTH_DIR_NAME));
+    const notices: string[] = [];
+    adoptLegacyAuthDir({
+      resolve: () => root,
+      userHome: () => home,
+      warn: (line: string) => notices.push(line),
+    });
+    assert.ok(
+      fs.existsSync(path.join(root, AUTH_DIR_NAME, "creds.json")),
+      "the legacy session must be adopted despite the empty directory",
+    );
+    assert.match(notices[0]!, /Adopted the WhatsApp credentials/);
+  });
+});
+
+// A cross-device state root cannot be renamed into: say so, never silently fall
+// back, and keep warning on every start until the operator resolves it.
+test("reports a cross-filesystem legacy dir, and retries it next start", () => {
   withDirs(({ root, home }) => {
     const legacy = path.join(home, ".kervan", AUTH_DIR_NAME);
     seedCredentials(legacy);
     const notices: string[] = [];
-    const dir = requireAuthDir({
+    const failing = {
       resolve: () => root,
       userHome: () => home,
       warn: (line: string) => notices.push(line),
@@ -133,35 +189,75 @@ test("reports a cross-filesystem legacy dir instead of falling back to it", () =
         err.code = "EXDEV";
         throw err;
       },
-    });
-    // The credentials stay where they are; the gateway is pointed at the state
-    // root (so it asks for a re-link) rather than at a second, legacy root.
-    assert.equal(dir, path.join(root, AUTH_DIR_NAME));
+    };
+    adoptLegacyAuthDir(failing);
     assert.ok(fs.existsSync(path.join(legacy, "creds.json")));
-    assert.equal(fs.existsSync(dir), false);
-    assert.equal(notices.length, 1);
+    assert.equal(fs.existsSync(path.join(root, AUTH_DIR_NAME)), false);
     assert.match(notices[0]!, /another filesystem/);
-    assert.match(
-      notices[0]!,
-      new RegExp(legacy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-    );
+    assert.match(notices[0]!, /Re-link the device/);
+    assert.ok(notices[0]!.includes(legacy));
+    // Second start: still not adopted, so it is reported again (no silent skip).
+    adoptLegacyAuthDir(failing);
+    assert.equal(notices.length, 2);
+  });
+});
+
+test("a non-EXDEV rename failure keeps the credentials and reports it", () => {
+  withDirs(({ root, home }) => {
+    const legacy = path.join(home, ".kervan", AUTH_DIR_NAME);
+    seedCredentials(legacy);
+    const notices: string[] = [];
+    adoptLegacyAuthDir({
+      resolve: () => root,
+      userHome: () => home,
+      warn: (line: string) => notices.push(line),
+      rename: () => {
+        const err = new Error("denied") as NodeJS.ErrnoException;
+        err.code = "EACCES";
+        throw err;
+      },
+    });
+    assert.ok(fs.existsSync(path.join(legacy, "creds.json")));
+    assert.match(notices[0]!, /EACCES/);
+  });
+});
+
+test("a symlinked destination prefix is refused before any move", () => {
+  withDirs(({ home }) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-link-"));
+    try {
+      const linked = path.join(base, "state-link");
+      fs.symlinkSync(home, linked); // the "state root" is a symlink to the home
+      seedCredentials(path.join(home, ".kervan", AUTH_DIR_NAME));
+      assert.throws(
+        () =>
+          adoptLegacyAuthDir({
+            resolve: () => linked,
+            userHome: () => home,
+            warn: () => {},
+          }),
+        /symbolic link/,
+      );
+      assert.ok(
+        fs.existsSync(path.join(home, ".kervan", AUTH_DIR_NAME, "creds.json")),
+        "nothing may be moved when the destination prefix is a symlink",
+      );
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
 test("no legacy directory means no migration work", () => {
   withDirs(({ root, home }) => {
     const notices: string[] = [];
-    const dir = requireAuthDir({
+    adoptLegacyAuthDir({
       resolve: () => root,
       userHome: () => home,
       warn: (line: string) => notices.push(line),
     });
-    assert.equal(dir, path.join(root, AUTH_DIR_NAME));
-    assert.equal(
-      fs.existsSync(dir),
-      false,
-      "the gateway creates it, not the resolver",
-    );
+    assert.equal(fs.existsSync(path.join(root, AUTH_DIR_NAME)), false);
     assert.deepEqual(notices, []);
+    assert.equal(hasCredentials(path.join(root, AUTH_DIR_NAME), {}), false);
   });
 });
