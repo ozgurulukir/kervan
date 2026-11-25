@@ -201,8 +201,8 @@ impl ExtractionGuard {
         base_worktree: &Path,
         target_path: &Path,
     ) -> Result<PathBuf, ExtractionError> {
-        // Disallow empty paths
-        if target_path.as_os_str().is_empty() {
+        // Disallow empty paths; an empty base is the no-root sentinel (#669).
+        if target_path.as_os_str().is_empty() || base_worktree.as_os_str().is_empty() {
             return Err(ExtractionError::WorktreeEscape {
                 base: base_worktree.display().to_string(),
                 target: target_path.display().to_string(),

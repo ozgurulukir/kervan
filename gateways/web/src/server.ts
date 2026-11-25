@@ -1084,7 +1084,7 @@ async function main() {
             break;
           }
           case "data": {
-            // SmartUI live binding: read/watch a whitelisted file
+            // SmartUI live binding; a null root (no state root, #669) is refused by the channel.
             void handleDataAction(DATA_ALLOWED_ROOT, ws, msg as DataMsg);
             break;
           }

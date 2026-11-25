@@ -1,8 +1,4 @@
-/**
- * Mailbox escalation push (issue #159): tails the daemon's fleet event feed
- * (`<KERVAN_HOME>/events/live.jsonl`, the only `mailbox.escalation`
- * transport) and pushes each one to the operator chat; failures only log.
- */
+/** Mailbox escalation push (#159): tails the `mailbox.escalation` feed under the state root. */
 import * as fs from "fs";
 import * as path from "path";
 
@@ -18,10 +14,9 @@ const DEFAULT_DEDUPE_CAPACITY = 512;
 const PAST_END = Number.MAX_SAFE_INTEGER; // read past end -> current size
 
 /**
- * One `mailbox.escalation` feed row: `correlation_id` is the lost envelope's
- * message_id, `reason` is `expired` | `stale` | `inbox_overflow` |
- * `outbound_evicted`, `node` the sending node id, `type` the message type.
- * Fields are optional from the consumer's side — parse defensively.
+ * One `mailbox.escalation` row: `correlation_id` (the lost message_id), `reason`
+ * (`expired` | `stale` | `inbox_overflow` | `outbound_evicted`), `node`, `type`.
+ * Optional throughout — parse defensively.
  */
 export interface MailboxEscalationRecord {
   ts?: string;
@@ -137,10 +132,9 @@ export interface EscalationPumpDeps {
 
 /**
  * Incremental escalation pump: byte-offset tail + line reassembly + bounded
- * dedupe + push. `poll` is idempotent and failure-isolated; the pump never
- * throws. On rotation (size shrinks below the tracked offset — the daemon
- * renames live.jsonl to live.1.jsonl and recreates it) the offset resets and
- * the partial-line buffer is dropped with the dead generation.
+ * dedupe + push. `poll` is idempotent and never throws. On rotation (size drops
+ * below the tracked offset — live.jsonl becomes live.1.jsonl) the offset resets
+ * and the partial-line buffer is dropped with the dead generation.
  */
 export function createEscalationPump(deps: EscalationPumpDeps) {
   const capacity = deps.dedupeCapacity ?? DEFAULT_DEDUPE_CAPACITY;
@@ -148,9 +142,8 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
   let offset = 0;
   let rest = "";
   let seekPromise: Promise<void> | null = null;
-  // Caller-supplied handler, isolated (#181): a throwing onError inside a
-  // catch must not poison the memoized seek promise or kill the pump —
-  // the handler is a logging sink, never pump-fatal.
+  // Caller-supplied handler, isolated (#181): a throwing onError inside a catch
+  // must not poison the seek promise or kill the pump — it is a logging sink.
   const safeOnError = (err: unknown) => {
     try {
       deps.onError?.(err);
@@ -253,7 +246,7 @@ export type EscalationPushHandle = { stop(): void };
 
 /** Wire the pump to the daemon's events dir; every failure degrades to a log. */
 export function startEscalationPush(deps: {
-  kervanHome: string;
+  kervanHome: string | null;
   chatId: number;
   sendMessage: (chatId: number, text: string) => Promise<unknown>;
   log?: (line: string) => void;
@@ -261,6 +254,11 @@ export function startEscalationPush(deps: {
   retryMs?: number;
 }): EscalationPushHandle {
   const log = deps.log ?? (() => {});
+  // A `null` root (#669) means no feed: stay off rather than tail `./events`.
+  if (!deps.kervanHome) {
+    log("escalation push disabled: no state root (KERVAN_HOME / HOME)");
+    return { stop() {} };
+  }
   const debounceMs = deps.debounceMs ?? ESCALATION_POLL_DEBOUNCE_MS;
   const retryMs = deps.retryMs ?? ESCALATION_WATCH_RETRY_MS;
   const feedPath = path.join(deps.kervanHome, "events", FEED_FILE_NAME);

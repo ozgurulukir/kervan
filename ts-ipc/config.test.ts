@@ -36,14 +36,16 @@ test("configPath respects precedence: customPath > KERVAN_CONFIG_PATH > KERVAN_H
     process.env.KERVAN_HOME = "/env/home";
     assert.strictEqual(configPath(), path.join("/env/home", "config.json"));
 
-    // 4. Default ~/.kervan/config.json
+    // 4. Default ~/.kervan/config.json — exactly the resolver's own rule
+    // (trimmed HOME, else trimmed USERPROFILE, else the empty sentinel), with
+    // no `os.homedir()` and no `.` fallback (#669).
     delete process.env.KERVAN_HOME;
-    const defaultPath = path.join(
-      process.env.HOME || process.env.USERPROFILE || os.homedir() || ".",
-      ".kervan",
-      "config.json",
+    const userHome =
+      process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
+    assert.strictEqual(
+      configPath(),
+      userHome ? path.join(userHome, ".kervan", "config.json") : "",
     );
-    assert.strictEqual(configPath(), defaultPath);
   } finally {
     if (origConfigPath !== undefined)
       process.env.KERVAN_CONFIG_PATH = origConfigPath;
@@ -415,5 +417,51 @@ test("loadConfig preserves a configured feishu.allowedUserIds allowlist", () => 
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Regression (#669): with no state root the config path is the empty sentinel,
+ * so no cwd-relative `./.kervan/config.json` can become authoritative and no
+ * write can land in the process cwd.
+ */
+test("no state root: config path is the empty sentinel and saving refuses", () => {
+  const orig = {
+    home: process.env.HOME,
+    userprofile: process.env.USERPROFILE,
+    kervan: process.env.KERVAN_HOME,
+    configPath: process.env.KERVAN_CONFIG_PATH,
+  };
+  const restore = (key: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  try {
+    // Blank values mean unset, not "the current directory" (#181/#669).
+    process.env.HOME = "   ";
+    process.env.USERPROFILE = "";
+    process.env.KERVAN_HOME = "";
+    delete process.env.KERVAN_CONFIG_PATH;
+
+    assert.strictEqual(configPath(), "");
+    // Reads stay resilient: no global config, so defaults apply.
+    assert.doesNotThrow(() => loadConfig());
+    // Writes fail loudly instead of seeding `./config.json` in the cwd.
+    assert.throws(() => saveConfig(createDefaultConfig()), /No state root/);
+    // An explicit custom path is still honored — the sentinel is only the
+    // implicit-resolution outcome.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-"));
+    try {
+      const custom = path.join(dir, "explicit.json");
+      saveConfig(createDefaultConfig(), custom);
+      assert.ok(fs.existsSync(custom));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    restore("HOME", orig.home);
+    restore("USERPROFILE", orig.userprofile);
+    restore("KERVAN_HOME", orig.kervan);
+    restore("KERVAN_CONFIG_PATH", orig.configPath);
   }
 });

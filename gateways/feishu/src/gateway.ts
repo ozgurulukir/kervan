@@ -36,6 +36,7 @@ import {
   workspaceUntrustedMessage,
 } from "kervan-ipc/trust";
 import { loadConfig } from "kervan-ipc/config";
+import { logFilePath, pidFilePath, requireStateRoot } from "./stateRoot.js";
 import { TurnSession, type TurnEvent } from "kervan-ipc/gateway";
 import { isAllowedChat, isAllowedSender } from "./authorization.js";
 import { reconnectToDaemon } from "./reconnect.js";
@@ -97,8 +98,10 @@ const BOT_OPEN_ID =
 const PREVIEW_CHARS = 200;
 /** Characters of tool output kept in error notifications. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
-const PID_FILE = path.join(process.env.HOME || "/tmp", ".kervan-feishu.pid");
-const LOG_DIR = path.join(process.env.HOME || "/tmp", ".kervan", "logs");
+// Resolved once per process (#669). `null` means no state root: the gateway
+// refuses to start rather than writing a pid/log into `/tmp` or the cwd.
+const PID_FILE = pidFilePath();
+const LOG_FILE = logFilePath();
 
 function loadAllowedChatIds(): string[] {
   try {
@@ -129,6 +132,7 @@ const FLAGS = {
 // ── PID file management ────────────────────────────────────────────────────
 
 function writePidFile(): void {
+  if (!PID_FILE) return; // unreachable: requireStateRoot() runs before main()
   try {
     fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
     fs.writeFileSync(PID_FILE, String(process.pid));
@@ -139,6 +143,7 @@ function writePidFile(): void {
 }
 
 function removePidFile(): void {
+  if (!PID_FILE) return;
   try {
     if (fs.existsSync(PID_FILE)) {
       fs.unlinkSync(PID_FILE);
@@ -434,7 +439,7 @@ export class DaemonBridge {
     setGatewayInfo({
       pid: process.pid,
       startTime: Date.now(),
-      logFile: path.join(LOG_DIR, "kervan-feishu.log"),
+      logFile: LOG_FILE ?? "",
       name: "Feishu",
     });
     logger.info(
@@ -823,8 +828,10 @@ async function main() {
   // ── Setup logging ──
   if (FLAGS.debug) setLogLevel("DEBUG");
   try {
-    fs.mkdirSync(LOG_DIR, { recursive: true });
-    setLogFile(path.join(LOG_DIR, "kervan-feishu.log"));
+    if (LOG_FILE) {
+      fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+      setLogFile(LOG_FILE);
+    }
   } catch {}
 
   logger.info("═══════════════════════════════════════");
@@ -994,6 +1001,7 @@ const isMainEntry = (() => {
 })();
 
 if (isMainEntry) {
+  requireStateRoot((line) => logger.error(line));
   main().catch((err) => {
     // Structured workspace-trust deny: fail closed with the operator-facing
     // remediation — no inline approval on a messaging surface.

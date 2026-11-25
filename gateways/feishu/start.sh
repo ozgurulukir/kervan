@@ -10,8 +10,30 @@
 set -e
 cd "$(dirname "$0")"
 
-PID_FILE="$HOME/.kervan-feishu.pid"
-LOG_FILE="$HOME/.kervan/logs/kervan-feishu.log"
+# Runtime paths live under the state root (#669): never a `/tmp` fallback, and
+# never a hardcoded `$HOME/.kervan` that a relocated KERVAN_HOME would miss.
+# `KERVAN_HOME` is trimmed here exactly as `brandHomeOpt()` trims it, so the
+# script and the gateway can never disagree about which root they mean.
+TRIM() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+KERVAN_HOME_TRIMMED=$(TRIM "${KERVAN_HOME:-}")
+HOME_TRIMMED=$(TRIM "${HOME:-}")
+if [ -n "$KERVAN_HOME_TRIMMED" ]; then
+  STATE_ROOT="$KERVAN_HOME_TRIMMED"
+elif [ -n "$HOME_TRIMMED" ]; then
+  STATE_ROOT="$HOME_TRIMMED/.kervan"
+else
+  echo "[feishu] ❌ No state root: set KERVAN_HOME or HOME" >&2
+  exit 1
+fi
+PID_FILE="$STATE_ROOT/feishu-gateway.pid"
+LOG_FILE="$STATE_ROOT/logs/kervan-feishu.log"
+# Pre-#669 releases wrote `$HOME/.kervan-feishu.pid`. Fall back to it for one
+# release so `--status`/`--stop` still see a gateway started by an older install
+# instead of reporting it dead and inviting a second copy.
+LEGACY_PID_FILE="${HOME_TRIMMED:+$HOME_TRIMMED/.kervan-feishu.pid}"
+if [ ! -f "$PID_FILE" ] && [ -n "$LEGACY_PID_FILE" ] && [ -f "$LEGACY_PID_FILE" ]; then
+  PID_FILE="$LEGACY_PID_FILE"
+fi
 
 # ── Commands ──
 

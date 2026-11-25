@@ -1457,7 +1457,7 @@ impl Default for KervanConfig {
 
 /// Normalized home-dir env value: trimmed, empty/whitespace → `None`
 /// (issue #181 — a whitespace-padded `KERVAN_HOME` must not fork a second
-/// config root; the TS `kervanHome()` helper applies the same trim).
+/// config root; the TS `kervanHomeOpt()` helper applies the same trim).
 fn normalized_env_dir(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
@@ -2925,7 +2925,7 @@ pub(crate) mod tests {
 
     #[test]
     fn env_home_dirs_are_trimmed_and_blank_rejected() {
-        // Issue #181: the Rust side matches the TS `kervanHome()` helper —
+        // Issue #181: the Rust side matches the TS `kervanHomeOpt()` helper —
         // a whitespace-padded KERVAN_HOME resolves to the same root, and a
         // blank one falls through instead of forking a hidden config root.
         assert_eq!(

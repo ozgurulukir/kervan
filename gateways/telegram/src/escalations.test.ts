@@ -539,3 +539,49 @@ describe("feed generation recovery (#181)", () => {
     }
   });
 });
+
+describe("startEscalationPush with no state root", () => {
+  // Regression (#669): a null root must disable the pump rather than tail a
+  // cwd-relative `./events/live.jsonl`. The feed is planted inside a tempdir
+  // that is chdir'd into — a cwd fallback would push the appended row, so the
+  // assertion is not a mere "nothing happened".
+  test("stays off, logs once, and never tails a cwd-relative feed", async () => {
+    const logged: string[] = [];
+    const pushed: string[] = [];
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-noroot-"));
+    fs.mkdirSync(path.join(dir, "events"));
+    const feed = path.join(dir, "events", "live.jsonl");
+    fs.writeFileSync(feed, JSON.stringify(escalationRow()) + "\n");
+    process.chdir(dir);
+    try {
+      const handle = startEscalationPush({
+        kervanHome: null,
+        chatId: 999,
+        sendMessage: async (_chatId: number, text: string) => {
+          pushed.push(text);
+        },
+        log: (line: string) => logged.push(line),
+        debounceMs: 5,
+        retryMs: 5,
+      });
+      try {
+        // Appended after start: pre-existing rows are history for a live pump,
+        // so only a real tail would push this one.
+        fs.appendFileSync(
+          feed,
+          JSON.stringify(escalationRow({ correlation_id: "msg-live" })) + "\n",
+        );
+        await new Promise((r) => setTimeout(r, 60));
+        assert.deepEqual(pushed, []);
+        assert.equal(logged.length, 1);
+        assert.match(logged[0]!, /no state root/i);
+      } finally {
+        handle.stop();
+      }
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

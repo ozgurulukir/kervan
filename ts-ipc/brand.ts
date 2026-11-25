@@ -4,7 +4,6 @@
  * Every identity-bearing constant lives here; consumers derive their strings
  * from these values, so a future rename is a one-file edit.
  */
-import * as os from "node:os";
 import * as path from "node:path";
 
 /** Product brand name. */
@@ -28,14 +27,21 @@ export function brandEnv(name: string): string {
 }
 
 /**
- * Brand home root: the `KERVAN_HOME` override when set (trimmed; blank
- * falls through — issue #181 semantics, mirrored by the Rust
- * `brand_home::home_opt()` resolver), else `HOME_DIR_NAME` under the user home.
+ * State-root resolver — the TypeScript half of `brand_home::home_opt()` (#669).
+ *
+ * The `KERVAN_HOME` override when set (trimmed; blank falls through — issue
+ * #181 semantics), else `HOME_DIR_NAME` under the user home (`HOME`, else
+ * `USERPROFILE`), else `null`.
+ *
+ * Deliberately env-only and `Option`-shaped: `os.homedir()` would read the
+ * passwd entry and resolve a root the Rust daemon does not use, and no
+ * `.`-relative fallback exists — a caller that cannot express "no root" must
+ * refuse, because `./.kervan` is a directory any local process can pre-create
+ * with symlinks.
  */
-export function brandHome(): string {
-  const envHome = process.env[brandEnv("HOME")]?.trim();
-  if (envHome) return envHome;
-  const home =
-    process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
-  return path.join(home, HOME_DIR_NAME);
+export function brandHomeOpt(): string | null {
+  const override = process.env[brandEnv("HOME")]?.trim();
+  if (override) return override;
+  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
+  return home ? path.join(home, HOME_DIR_NAME) : null;
 }
