@@ -45,7 +45,6 @@ import {
   writePidFileAt,
   type StateRootSeams,
 } from "./stateRoot.js";
-// New modules
 import { SenderTracker } from "./senderTracker.js";
 import { LATE_PERMISSION_ACK, PermissionManager } from "./permission.js";
 import {
@@ -87,10 +86,11 @@ export class WhatsAppGateway {
   private messageQueue: MessageQueue;
   private shuttingDown = false;
   private configPath: string;
-  /** Pid file path, or `null` with no state root (refused in `start()`). */
-  private pidFile: string | null;
+  /** Pid file path, or `null` with no state root (resolved in `prepareRun`). */
+  private pidFile: string | null = null;
+  /** Explicit `--pid-file` override; otherwise the state root decides. */
+  private pidFileOverride: string | null;
 
-  // New module instances
   private senderTracker: SenderTracker;
   private permissionManager: PermissionManager;
   private mediaHandler: MediaHandler;
@@ -117,8 +117,8 @@ export class WhatsAppGateway {
 
   constructor(options?: GatewayOptions) {
     this.configPath = options?.configPath ?? defaultConfigPath();
-    // Pure path only: resolution/refusal happens in start() (#705).
-    this.pidFile = options?.pidFile ?? pidFilePath();
+    // Path resolution (and refusal) happens in prepareRun(), not here (#705).
+    this.pidFileOverride = options?.pidFile ?? null;
     this.daemonConnector = createDaemonConnector();
     this.rateLimiter = new RateLimiter();
     this.messageQueue = new MessageQueue();
@@ -127,9 +127,23 @@ export class WhatsAppGateway {
     this.mediaHandler = new MediaHandler();
   }
 
-  /**
-   * 4.1 — Start the gateway: load config → Baileys init → daemon discover → message loop.
-   */
+  /** Everything the run needs from the state root, resolved **once** (#705):
+   *  refuse, adopt a pre-#705 credential dir, open the log `/gateway` reports,
+   *  pin the pid file, and build the session on that credential dir. The seams
+   *  are honoured, so a test drives this without touching the operator home. */
+  private prepareRun(seams: StateRootSeams): { logFile: string | null } {
+    const logFile = prepareStateRoot(seams);
+    const authDir = requireAuthDir(seams);
+    this.pidFile = this.pidFileOverride ?? pidFilePath(seams);
+    this.session = new SessionManager(
+      authDir,
+      this.config.phoneNumber ?? undefined,
+      this.config.proxy ?? undefined,
+    );
+    return { logFile };
+  }
+
+  /** 4.1 — Start: config → Baileys init → daemon discover → message loop. */
   async start(seams: StateRootSeams = {}): Promise<void> {
     logger.info("WhatsApp Gateway starting...");
 
@@ -138,9 +152,8 @@ export class WhatsAppGateway {
     this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
 
     if (!this.config.enabled) {
-      // An empty `configPath` means no state root resolved, so the loader fell
-      // back to DEFAULT_WHATSAPP_CONFIG (`enabled: false`). Reporting "disabled
-      // in configuration" there hides the real cause from the operator.
+      // An empty `configPath` = no state root, so the loader used the default
+      // (`enabled: false`): "disabled in configuration" would hide the cause.
       if (!this.configPath) {
         logger.error(NO_STATE_ROOT);
         process.exit(1);
@@ -151,9 +164,8 @@ export class WhatsAppGateway {
       process.exit(0);
     }
 
-    // From here the gateway holds state: refuse a rootless host, adopt a pre-#705
-    // credential directory once, and log where `/gateway` says we do.
-    const logFile = prepareStateRoot(seams);
+    // From here the gateway holds state; prepareRun() resolves all of it once.
+    const { logFile } = this.prepareRun(seams);
 
     // Validate allowlist entries
     const validAllow = validateAllowFrom(this.config);
@@ -185,11 +197,6 @@ export class WhatsAppGateway {
     });
 
     // Initialize Baileys session with phone number from config
-    this.session = new SessionManager(
-      requireAuthDir(seams),
-      this.config.phoneNumber ?? undefined,
-      this.config.proxy ?? undefined,
-    );
     logger.info("Initializing WhatsApp connection...");
     const sock = await this.session.initialize();
     this.sock = sock;
@@ -257,8 +264,7 @@ export class WhatsAppGateway {
     // Write PID file (4.5)
     this.writePidFile();
 
-    // Last-resort containment: log unexpected throws/rejections and stay
-    // up (no systemd unit restarts this surface; see deploy/systemd).
+    // Last-resort containment: log unexpected throws and stay up (deploy/systemd).
     installGatewayErrorHandlers(logger);
 
     // Set up graceful shutdown (4.4)
@@ -585,10 +591,7 @@ export class WhatsAppGateway {
     this.turnWatchdogs.set(sender, watchdog);
   }
 
-  /**
-   * Process queued messages for a sender, one at a time.
-   * Uses SenderTracker for JID lookup instead of passing jid directly.
-   */
+  /** Process queued messages for a sender, one at a time (JID via tracker). */
   private async processQueue(sender: string, sock: any): Promise<void> {
     if (this.messageQueue.isProcessing(sender)) return;
     this.messageQueue.startProcessing(sender);
@@ -953,10 +956,7 @@ export class WhatsAppGateway {
     process.on("SIGINT", () => shutdown("SIGINT"));
   }
 
-  /**
-   * Attempt to reconnect to a daemon after connection loss.
-   * Uses exponential backoff up to reconnectMaxMs.
-   */
+  /** Reconnect after connection loss, backing off up to `reconnectMaxMs`. */
   private async reconnectDaemon(sock: any): Promise<void> {
     this.sock = sock;
     const maxMs = this.config.reconnectMaxMs || 300_000;

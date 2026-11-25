@@ -13,6 +13,8 @@ import {
   logFilePath,
   pidFilePath,
   prepareStateRoot,
+  removePidFileAt,
+  writePidFileAt,
   requireAuthDir,
   requireStateRoot,
 } from "./stateRoot.js";
@@ -295,4 +297,23 @@ test("prepareStateRoot refuses a rootless host before it logs anything", () => {
     () => prepareStateRoot({ resolve: () => null, userHome: () => null, exit }),
     /exit 1/,
   );
+});
+
+test("writePidFileAt is 0600 even over a pid file an older release wrote", () => {
+  withDirs(({ root }) => {
+    const file = path.join(root, "whatsapp-gateway.pid");
+    // Fresh write, then the upgrade case: the previous writer left it 0644 while
+    // the content names the phone number and the daemon session id.
+    writePidFileAt(file, { pid: 1 });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+
+    fs.chmodSync(file, 0o644);
+    writePidFileAt(file, { pid: 2 });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, 2);
+
+    removePidFileAt(file);
+    assert.equal(fs.existsSync(file), false);
+    removePidFileAt(file); // already gone: not an error
+  });
 });

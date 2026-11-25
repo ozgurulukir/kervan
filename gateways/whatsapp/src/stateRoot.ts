@@ -39,6 +39,8 @@ export interface StateRootSeams {
   exit?: (code: number) => never;
   warn?: (line: string) => void;
   rename?: (from: string, to: string) => void;
+  /** Where the log-file pointer is installed; default `setLogFile`. */
+  logSink?: (file: string) => void;
   exists?: (file: string) => boolean;
 }
 
@@ -138,7 +140,7 @@ export function adoptLegacyAuthDir(seams: StateRootSeams = {}): void {
   if (!hasCredentials(legacy, seams) || hasCredentials(target, seams)) return;
   // A symlinked prefix is a security condition, not a transient failure: refuse
   // loudly (the gateway exits) instead of depositing credentials wherever the
-  // link points. This runs before anything is created or moved.
+  // link points. It runs before the credential directory is created or moved.
   assertNoSymlinkedPrefix(path.dirname(target));
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -186,6 +188,9 @@ export function writePidFileAt(file: string, data: object): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
+    // `mode` applies only at creation: a pid file written by an older release is
+    // still 0644 and names the phone number, so tighten whatever is there.
+    fs.chmodSync(file, 0o600);
     logger.info(`PID file written: ${file}`);
   } catch (err) {
     logger.warn(`Failed to write PID file ${file}: ${String(err)}`);
@@ -207,7 +212,7 @@ export function enableFileLogging(seams: StateRootSeams = {}): string | null {
   if (!file) return null;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    setLogFile(file);
+    (seams.logSink ?? setLogFile)(file);
     return file;
   } catch (err) {
     warn(seams, `Could not open ${file} for logging: ${String(err)}`);

@@ -96,6 +96,7 @@ test("WhatsAppGateway start throws error when allowFrom is empty or invalid", as
     resolve: () => path.join(tmpDir, "state"),
     userHome: () => path.join(tmpDir, "home"),
     warn: () => {},
+    logSink: () => {}, // the process logger is global: keep it out of a tempdir
   };
 
   await assert.rejects(
@@ -118,6 +119,15 @@ test("WhatsAppGateway PID file management", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-pid-test-"));
   const pidFile = path.join(tmpDir, "whatsapp-gateway.pid");
   const gateway = new WhatsAppGateway({ pidFile });
+  // `start()` resolves the pid path in `prepareRun()`; do the same, hermetically.
+  (gateway as any).config = { phoneNumber: null, proxy: null };
+  (gateway as any).prepareRun({
+    resolve: () => path.join(tmpDir, "state"),
+    userHome: () => path.join(tmpDir, "home"),
+    warn: () => {},
+    logSink: () => {},
+  });
+  assert.equal((gateway as any).pidFile, pidFile);
 
   // Call writePidFile
   (gateway as any).writePidFile();
@@ -897,4 +907,53 @@ test("constructing a gateway never moves credentials", () => {
     }
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("prepareRun honours its seams: no ambient home, state root decides all", () => {
+  // Round-3 blocking finding: `start(seams)` merely *passed* a seam; nothing
+  // asserted the consequence, so `prepareStateRoot({})` moved the operator's real
+  // `~/.kervan/whatsapp-auth` while every test stayed green. This drives the same
+  // step with a seeded decoy home and asserts every path it resolves.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-run-test-"));
+  const root = path.join(tmpDir, "state");
+  const home = path.join(tmpDir, "home");
+  const legacy = path.join(home, ".kervan", "whatsapp-auth");
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, "creds.json"), "{}");
+
+  const seams = {
+    resolve: () => root,
+    userHome: () => home,
+    warn: () => {},
+    logSink: () => {},
+  };
+  const configPath = path.join(tmpDir, "config.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ whatsapp: { enabled: true, allowFrom: [] } }),
+  );
+  const gateway = new WhatsAppGateway({ configPath });
+  // The config load lives in start(); the run step only reads phone/proxy.
+  (gateway as any).config = { phoneNumber: null, proxy: null };
+
+  const { logFile } = (gateway as any).prepareRun(seams);
+
+  assert.equal(logFile, path.join(root, "logs", "kervan-whatsapp.log"));
+  assert.equal(
+    (gateway as any).session.authDir,
+    path.join(root, "whatsapp-auth"),
+    "the session must read the state root's credential dir, not os.homedir()",
+  );
+  assert.equal(
+    (gateway as any).pidFile,
+    path.join(root, "whatsapp-gateway.pid"),
+  );
+  assert.equal(
+    fs.existsSync(path.join(root, "whatsapp-auth", "creds.json")),
+    true,
+  );
+  assert.equal(fs.existsSync(legacy), false, "the decoy home must be emptied");
+  assert.equal(fs.existsSync(path.join(home, ".kervan", "logs")), false);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

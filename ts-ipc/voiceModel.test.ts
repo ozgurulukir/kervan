@@ -81,3 +81,14 @@ test("with nothing on disk, the message points at the state root", () => {
     path.join("/home/o", ".kervan", "models", WHISPER_MODEL_NAME),
   );
 });
+
+test("with no coverride, no state root and no home there is no path to name", () => {
+  // A bare `ggml-base.bin` here became `mkdir -p .` in the /voice hint — the
+  // cwd-relative model directory #669 deleted. Nothing to name means null.
+  assert.equal(resolveWhisperModel({}, seams(null, null)), null);
+  // A blank WHISPER_MODEL is unset (issue #181 semantics), not a path.
+  assert.equal(
+    resolveWhisperModel({ WHISPER_MODEL: "   " }, seams(null, null)),
+    null,
+  );
+});

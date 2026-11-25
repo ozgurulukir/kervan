@@ -40,11 +40,15 @@ export function legacyModelPath(seams: VoiceModelSeams = {}): string | null {
  * override, else a model already present under the state root, else one left in
  * the legacy location, else the state-root path (so the "not found" message
  * names the place to download into).
+ *
+ * `null` means there is **nowhere** to name: no override and neither a state
+ * root nor a real home. A bare `ggml-base.bin` here would turn the download hint
+ * into `mkdir -p .` — the cwd-relative model directory #669 deleted.
  */
 export function resolveWhisperModel(
   env: NodeJS.ProcessEnv = process.env,
   seams: VoiceModelSeams = {},
-): string {
+): string | null {
   const override = (env.WHISPER_MODEL ?? "").trim();
   if (override !== "") return override;
   const exists = seams.exists ?? fs.existsSync;
@@ -52,5 +56,5 @@ export function resolveWhisperModel(
   if (stateRoot && exists(stateRoot)) return stateRoot;
   const legacy = legacyModelPath(seams);
   if (legacy && exists(legacy)) return legacy;
-  return stateRoot ?? legacy ?? WHISPER_MODEL_NAME;
+  return stateRoot ?? legacy;
 }

@@ -26,3 +26,13 @@ test("disconnect is idempotent before initialization", async () => {
   assert.equal(session.getSocket(), null);
   assert.equal(session.getLifecycleState(), "stopping");
 });
+
+test("SessionManager requires an explicit auth dir (no ambient default)", () => {
+  // Round-3 finding: making the parameter optional with a real-home default
+  // compiled clean and passed every test, restoring the deleted `getAuthDir()`.
+  // `@ts-expect-error` flips to a tsc error ("unused directive") the moment the
+  // parameter becomes optional, so the single-source rule is compile-enforced.
+  // @ts-expect-error — the gateway resolves the credential dir, once, via its seams.
+  const session = new SessionManager();
+  assert.equal(session.isConnected(), false);
+});

@@ -58,3 +58,14 @@ export function brandHomeOpt(): string | null {
 export function brandUserHomeOpt(): string | null {
   return process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || null;
 }
+
+/**
+ * Expand a leading `~` to the operator's **real** home — `user_home_opt()`
+ * semantics, so a relocated `KERVAN_HOME` never retargets it. `null` means the
+ * path starts with `~` and no home resolves: there is nothing to expand it to,
+ * and leaving it as a cwd-relative literal would let the cwd define `~`.
+ */
+export function expandTilde(p: string, home: string | null): string | null {
+  if (!p.startsWith("~")) return p;
+  return home ? path.join(home, p.slice(1)) : null;
+}

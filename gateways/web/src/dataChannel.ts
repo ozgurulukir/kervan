@@ -15,6 +15,7 @@
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
+import { expandTilde } from "kervan-ipc/brand";
 import { kervanHomeOpt, kervanUserHomeOpt } from "kervan-ipc/config";
 import { ConnectionWatches } from "./dataWatch.js";
 
@@ -108,12 +109,14 @@ export function isDataPathAllowed(
  * (not the realpath) so the watch tracks the name the daemon rewrites.
  * Root containment only — the artifact allowlist is applied on top.
  */
-export function safeDataPath(root: string, p: unknown): string | null {
+export function safeDataPath(
+  root: string,
+  p: unknown,
+  userHome: () => string | null = kervanUserHomeOpt,
+): string | null {
   if (typeof p !== "string" || p.length === 0) return null;
-  // `~` is the operator's real home (`user_home_opt()`), never the state root;
-  // with no home resolvable there is nothing to expand to and containment refuses.
-  const home = p.startsWith("~") ? kervanUserHomeOpt() : null;
-  const expanded = home ? path.join(home, p.slice(1)) : p;
+  const expanded = expandTilde(p, userHome());
+  if (expanded === null) return null; // `~` and no resolvable home (#669)
   const resolved = path.resolve(expanded);
   const base = path.resolve(root);
   if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;
