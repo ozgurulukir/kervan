@@ -2947,6 +2947,14 @@ pub(crate) mod tests {
     /// be able to enable it. Asserted at the SSOT allowlist, and defensively
     /// over every key so a future `trust_gate.*` addition cannot leak in
     /// through the `teams`/`catalog`-style section walk either.
+    /// The audit-line knobs are global-only for the same reason the trust gate
+    /// is: a repo-local config must not be able to silence its own telemetry.
+    #[test]
+    fn telemetry_and_upstream_caps_are_not_project_overridable() {
+        assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"teams.telemetry_emit"));
+        assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"teams.max_upstream_chars"));
+    }
+
     #[test]
     fn trust_gate_keys_are_not_project_overridable() {
         assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"trust_gate.allow_skill_scripts"));

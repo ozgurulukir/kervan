@@ -566,6 +566,9 @@ test("the runs chip counts grouped rollups, never folded wrapper teams", async (
   assert.equal(ui.teleRunCount(groups), 1);
   // The raw-line count would have said 2 — that is the bug the chip had.
   assert.equal(evs.filter((r) => r.isRollup).length, 2);
+  // And it counts rollups, not merely group entries: the agent-only slice of
+  // the same window is 0 runs even though it is non-empty.
+  assert.equal(ui.teleRunCount(groups.filter((g) => g.kind === "agent")), 0);
   // Defensive: a non-array argument cannot throw a render loop down.
   assert.equal(ui.teleRunCount(null), 0);
 });

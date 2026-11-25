@@ -64,8 +64,8 @@
     "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3257,
-    "reason": "leveled tracing macros replace startup warnings (#604)"
+    "max": 3265,
+    "reason": "regression test that the audit-line knobs stay global-only, matching the doc claim (#708)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
