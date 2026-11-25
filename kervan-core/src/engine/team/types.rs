@@ -446,6 +446,23 @@ pub struct AgentTeam {
     /// publication).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub metadata: HashMap<String, String>,
+
+    /// Whether this team's terminal close emits the 24C telemetry rollup line
+    /// (`agent = "team-rollup"`). Defaults to `true`; the fixture dispatcher
+    /// clears it for its one-agent wrapper teams, whose spend is already on
+    /// the feed as `fixture.run.end` plus the agent's own `task.completed`
+    /// line. Serialized only when `false`, so snapshots from before this
+    /// field existed still deserialize to `true`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub emit_rollup: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl AgentTeam {
@@ -468,6 +485,7 @@ impl AgentTeam {
             cwd: None,
             worktree: None,
             metadata: HashMap::new(),
+            emit_rollup: true,
         }
     }
 
@@ -479,6 +497,15 @@ impl AgentTeam {
     /// Configure worktree isolation for this team.
     pub fn with_worktree(mut self, config: crate::engine::team::worktree::WorktreeConfig) -> Self {
         self.worktree = Some(config);
+        self
+    }
+
+    /// Suppress this team's telemetry rollup line. The per-agent
+    /// `task.completed` lines stay on unconditionally; use this for wrapper
+    /// teams that are not real orchestration (the fixture dispatcher's
+    /// one-agent teams), so a run is not counted twice on the feed.
+    pub fn without_rollup(mut self) -> Self {
+        self.emit_rollup = false;
         self
     }
 
@@ -761,6 +788,28 @@ mod tests {
         assert_eq!(team.mode, TeamMode::Parallel);
         assert_eq!(team.status, TeamStatus::Pending);
         assert!(team.agents.is_empty());
+    }
+
+    #[test]
+    fn team_rollup_is_emitted_unless_opted_out() {
+        // Default: every real team accounts for itself on the feed.
+        assert!(AgentTeam::new("t", "task").emit_rollup);
+        assert!(!AgentTeam::new("t", "task").without_rollup().emit_rollup);
+    }
+
+    #[test]
+    fn emit_rollup_survives_serde_and_defaults_true_for_old_snapshots() {
+        let off = AgentTeam::new("fixture-x", "task").without_rollup();
+        let json = serde_json::to_value(&off).unwrap();
+        // Serialized only when false — an opted-out team stays opted out.
+        assert_eq!(json["emit_rollup"], serde_json::json!(false));
+        let back: AgentTeam = serde_json::from_value(json).unwrap();
+        assert!(!back.emit_rollup);
+        // A snapshot written before this field existed deserializes to true.
+        let mut legacy = serde_json::to_value(AgentTeam::new("t", "task")).unwrap();
+        legacy.as_object_mut().unwrap().remove("emit_rollup");
+        let legacy_team: AgentTeam = serde_json::from_value(legacy).unwrap();
+        assert!(legacy_team.emit_rollup);
     }
 
     #[test]

@@ -150,9 +150,10 @@ sole agent id is the run id), so a fixture run reaches the feed three times:
 rollup. `teleRow` keeps the run id parsed out of the `fixture.run.end` reason,
 and `teleGroup` drops both task-side copies, so the fixture group is the only
 place that spend is drawn and the run chip counts grouped rollups (a wrapper
-team is not a task run). The feed itself still carries all three lines — this
-is a rendering fold, not a schema change, so external consumers apply the rule
-above.
+team is not a task run). New fixture runs no longer write the wrapper rollup at
+all — the dispatcher opts the team out with `AgentTeam::without_rollup` — but
+rows written before that landed still carry all three, so the fold stays and
+covers history. External consumers apply the aggregation rule above either way.
 
 ## Live data binding
 

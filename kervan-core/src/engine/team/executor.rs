@@ -410,6 +410,13 @@ fn subagent_engine_config(
     }
 }
 
+/// Pure 24C rollup gate: the executor-level knob and the team-level opt-out
+/// must both allow the write. Split out so the two-flag truth table is
+/// testable without a feed.
+fn should_emit_rollup(team: &AgentTeam, telemetry_emit: bool) -> bool {
+    telemetry_emit && team.emit_rollup
+}
+
 impl TeamExecutor {
     /// Stamp the caller's workspace trust scope onto a kit clone for agent
     /// execution. See [`Self::trust_scope`].
@@ -709,10 +716,13 @@ impl TeamExecutor {
 
     /// 24C telemetry: ONE `task.completed` rollup line per team close under
     /// `agent="team-rollup"`, gated by `teams.telemetry_emit` (held on the
-    /// executor, not a process global). The per-agent 24A feed events stay
-    /// unconditionally on.
+    /// executor, not a process global) AND by the team's own `emit_rollup`
+    /// flag (cleared for wrapper teams that are not real orchestration — the
+    /// fixture dispatcher's one-agent teams, already reported by
+    /// `fixture.run.end`). The per-agent 24A feed events stay unconditionally
+    /// on in both cases.
     fn emit_team_rollup(&self, team: &AgentTeam, success: bool) {
-        if !self.telemetry_emit {
+        if !should_emit_rollup(team, self.telemetry_emit) {
             return;
         }
         emit_global(team_rollup_event(team, success));
@@ -3013,6 +3023,17 @@ impl TeamExecutor {
 mod tests {
     use super::*;
     use crate::api::client::ApiClientConfig;
+
+    #[test]
+    fn rollup_gate_requires_both_flags() {
+        let normal = AgentTeam::new("t", "task");
+        let wrapper = AgentTeam::new("fixture-t", "task").without_rollup();
+        // (telemetry_emit, team.emit_rollup) -> emit?
+        assert!(should_emit_rollup(&normal, true));
+        assert!(!should_emit_rollup(&normal, false)); // teams.telemetry_emit off
+        assert!(!should_emit_rollup(&wrapper, true)); // team opted out
+        assert!(!should_emit_rollup(&wrapper, false));
+    }
 
     fn make_api_client() -> Arc<UnifiedClient> {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {

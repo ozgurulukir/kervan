@@ -523,8 +523,12 @@ explicit team budget always wins. At close, the executor emits ONE
 total, cost, wall duration, per-agent detail) so every terminal path —
 including timeouts and operator aborts — is accounted; the
 `teams.telemetry_emit` knob (default `true`) gates that rollup only,
-never the per-agent feed events. Both carry the same cost, so summing
-every `task.completed` line double counts a team run —
+never the per-agent feed events; a team can also opt out of its own rollup
+(`AgentTeam::without_rollup`), which the fixture dispatcher does for its
+one-agent wrapper teams — their spend is already `fixture.run.end` plus the
+agent's line, so no wrapper rollup is written. Both lines carry the same
+cost, so summing every `task.completed` line double counts an orchestrated
+team run —
 [Cost rollups and double counting](SMARTUI.md#cost-rollups-and-double-counting)
 has the aggregation rule and the verification check.
 
