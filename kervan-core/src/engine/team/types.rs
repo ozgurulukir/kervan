@@ -453,15 +453,11 @@ pub struct AgentTeam {
     /// the feed as `fixture.run.end` plus the agent's own `task.completed`
     /// line.
     ///
-    /// Runtime policy, not wire state: skipped in BOTH serde directions. A DAG
-    /// file or an IPC `team` payload that carried `"emit_rollup": false` could
-    /// otherwise silence its own audit line, and the feed is meant to stay a
-    /// complete audit substrate. It is also never written, so snapshots and
-    /// DAG JSON are byte-identical to before the field existed, and an older
-    /// binary reading a newer snapshot cannot be fooled into thinking a team
-    /// opted out. The explicit `default = "default_true"` matters: a bare
-    /// `skip` would deserialize to `bool::default() == false`, silently
-    /// opting every DAG-loaded team out of its rollup.
+    /// Runtime policy, not wire state: skipped in BOTH serde directions, so a
+    /// DAG file or an IPC `team` payload cannot silence its own audit line
+    /// and snapshots stay byte-identical to before the field existed. The
+    /// explicit `default` matters — a bare `skip` would deserialize to
+    /// `bool::default() == false`, opting every DAG-loaded team out.
     #[serde(skip_serializing, skip_deserializing, default = "default_true")]
     pub emit_rollup: bool,
 }

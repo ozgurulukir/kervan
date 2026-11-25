@@ -1858,13 +1858,10 @@
    *  must never be claimed as rollup children (#162 item 7). */
   function teleGroup(evs) {
     const out = [];
-    // A fixture run is drawn ONCE, by its own spend group (fixture.run.end).
-    // The fixture dispatcher executes each run as a one-agent AgentTeam
-    // (`fixture-<id>`, whose sole agent id IS the run id), so the same spend
-    // also reaches the feed as that agent's `task.completed` line and as the
-    // wrapper team's rollup — three lines, one run. Fold both task-side copies
-    // out: the fixture group stays the single representation, and a wrapper
-    // team neither poses as a task team nor inflates the run chip.
+    // A fixture run is drawn ONCE, by its own spend group. Each run executes
+    // as a one-agent AgentTeam whose sole agent id IS the run id, so the same
+    // spend also reaches the feed as that agent's line and as the wrapper
+    // team's rollup — three lines, one run. Fold both task-side copies out.
     const fxRunIds = new Set();
     evs.forEach((r) => {
       if (r.isFixture && r.runId) fxRunIds.add(String(r.runId));
@@ -1876,10 +1873,9 @@
         i++;
         continue;
       }
+      // A node-badged row (dispatch.remote) is a peer's attribution of a
+      // different execution, never a duplicate of the local run.end.
       if (!r.isRollup && !r.node && fxRunIds.has(String(r.agent))) {
-        // The fixture group already reports this run's spend. A node-badged
-        // row (dispatch.remote) is a peer's attribution of a different
-        // execution, so it is never folded away.
         i++;
         continue;
       }
