@@ -476,6 +476,71 @@ test("teleGroup keeps an unrelated older line beside a fixture wrapper rollup", 
   );
 });
 
+test("teleGroup folds across interleaved foreign lines (no adjacency assumed)", async () => {
+  const ui = loadSmartUi();
+  // Oldest first, as the feed is: the run's agent line, then somebody else's
+  // line, then the wrapper rollup, then the run end. The fold matches on ids,
+  // never on "the next row", so the foreign line must survive untouched and
+  // the two fixture-side copies must still vanish.
+  const runId = "inbox-duty:1760000000:3";
+  const wrapper = [
+    { agent: runId, status: "completed", tokens: 420, cost_usd: 0.0073 },
+  ];
+  const evs = [
+    ui.teleRow(agentLine(runId, 320, 100, { cost_usd: 0.0073 })),
+    ui.teleRow(agentLine("someone-else", 40, 10)),
+    ui.teleRow(rollup(wrapper, { team_id: "team-fixture" })),
+    ui.teleRow(fixtureRun()),
+  ].filter((r): r is TeleRow => r !== null);
+  assert.deepEqual(
+    ui.teleGroup(evs).map((g) => [g.kind, g.row.agent]),
+    [["agent", "someone-else"]],
+  );
+});
+
+test("teleGroup never folds a rollup with no children or no detail", async () => {
+  const ui = loadSmartUi();
+  // `[].every(...)` is true: without the length guard an empty-agents rollup
+  // (aborted run, nothing spawned) would be mistaken for a fixture wrapper
+  // and silently disappear, deflating the run chip. A rollup that carries no
+  // agents_detail at all must survive the same way.
+  const evs = [
+    ui.teleRow(rollup([], { team_id: "team-empty" })),
+    ui.teleRow(rollup(null, { team_id: "team-legacy" })),
+    ui.teleRow(fixtureRun()),
+  ].filter((r): r is TeleRow => r !== null);
+  assert.deepEqual(
+    ui.teleGroup(evs).map((g) => [g.kind, g.row.agent]),
+    [
+      ["rollup", "team-rollup"],
+      ["rollup", "team-rollup"],
+    ],
+  );
+});
+
+test("teleGroup keeps a node-badged line even when its agent is a run id", async () => {
+  const ui = loadSmartUi();
+  // A fixture dispatched to a peer reports under the peer's node badge. That
+  // row is somebody else's attribution, not a duplicate of the local
+  // run.end, so it is never folded away.
+  const runId = "inbox-duty:1760000000:3";
+  const remote = ui.teleRow({
+    kind: "task.completed",
+    ts: "2026-10-16T00:00:01Z",
+    agent: runId,
+    node: "peer-01",
+    extras: { tokens: 12, cost_usd: 0.001 },
+  });
+  const evs = [remote, ui.teleRow(fixtureRun())].filter(
+    (r): r is TeleRow => r !== null,
+  );
+  assert.notEqual(evs[0].node, "");
+  assert.deepEqual(
+    ui.teleGroup(evs).map((g) => [g.kind, g.row.node]),
+    [["agent", evs[0].node]],
+  );
+});
+
 test("teleFixtureTotals sums the fixture group separately from task runs", async () => {
   const ui = loadSmartUi();
   const f1 = ui.teleRow(fixtureRun());

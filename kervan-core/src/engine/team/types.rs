@@ -451,18 +451,23 @@ pub struct AgentTeam {
     /// (`agent = "team-rollup"`). Defaults to `true`; the fixture dispatcher
     /// clears it for its one-agent wrapper teams, whose spend is already on
     /// the feed as `fixture.run.end` plus the agent's own `task.completed`
-    /// line. Serialized only when `false`, so snapshots from before this
-    /// field existed still deserialize to `true`.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    /// line.
+    ///
+    /// Runtime policy, not wire state: skipped in BOTH serde directions. A DAG
+    /// file or an IPC `team` payload that carried `"emit_rollup": false` could
+    /// otherwise silence its own audit line, and the feed is meant to stay a
+    /// complete audit substrate. It is also never written, so snapshots and
+    /// DAG JSON are byte-identical to before the field existed, and an older
+    /// binary reading a newer snapshot cannot be fooled into thinking a team
+    /// opted out. The explicit `default = "default_true"` matters: a bare
+    /// `skip` would deserialize to `bool::default() == false`, silently
+    /// opting every DAG-loaded team out of its rollup.
+    #[serde(skip_serializing, skip_deserializing, default = "default_true")]
     pub emit_rollup: bool,
 }
 
 fn default_true() -> bool {
     true
-}
-
-fn is_true(v: &bool) -> bool {
-    *v
 }
 
 impl AgentTeam {
@@ -798,18 +803,30 @@ mod tests {
     }
 
     #[test]
-    fn emit_rollup_survives_serde_and_defaults_true_for_old_snapshots() {
+    fn emit_rollup_is_runtime_only_never_on_the_wire() {
+        // It is never serialized — not even when false — so snapshots and DAG
+        // JSON are byte-identical to before the field existed.
         let off = AgentTeam::new("fixture-x", "task").without_rollup();
         let json = serde_json::to_value(&off).unwrap();
-        // Serialized only when false — an opted-out team stays opted out.
-        assert_eq!(json["emit_rollup"], serde_json::json!(false));
-        let back: AgentTeam = serde_json::from_value(json).unwrap();
-        assert!(!back.emit_rollup);
-        // A snapshot written before this field existed deserializes to true.
-        let mut legacy = serde_json::to_value(AgentTeam::new("t", "task")).unwrap();
-        legacy.as_object_mut().unwrap().remove("emit_rollup");
-        let legacy_team: AgentTeam = serde_json::from_value(legacy).unwrap();
-        assert!(legacy_team.emit_rollup);
+        assert!(json.get("emit_rollup").is_none());
+        assert!(serde_json::to_value(AgentTeam::new("t", "task"))
+            .unwrap()
+            .get("emit_rollup")
+            .is_none());
+        // And it is never deserialized: an untrusted DAG / IPC payload cannot
+        // opt a team out of its own audit line.
+        let mut tampered = serde_json::to_value(AgentTeam::new("t", "task")).unwrap();
+        tampered
+            .as_object_mut()
+            .unwrap()
+            .insert("emit_rollup".into(), serde_json::json!(false));
+        let parsed: AgentTeam = serde_json::from_value(tampered).unwrap();
+        assert!(parsed.emit_rollup, "wire input must not silence the rollup");
+        // A snapshot written before this field existed still round-trips.
+        let legacy: AgentTeam =
+            serde_json::from_value(serde_json::to_value(AgentTeam::new("t", "task")).unwrap())
+                .unwrap();
+        assert!(legacy.emit_rollup);
     }
 
     #[test]

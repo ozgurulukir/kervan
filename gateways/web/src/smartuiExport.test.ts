@@ -273,6 +273,54 @@ test("toMarkdown escapes pipes, folds newlines and pads rows", () => {
 });
 
 // ── telemetry: the export mirrors the panel ────────────────────
+test("teleExportRows counts a fixture run once — legacy rollup or not", () => {
+  const ui = loadSmartUi();
+  // The export re-groups through the same teleGroup path the panel draws, so
+  // the fixture fold has to hold here too: one spend line per run, Kind
+  // "fixture", and no wrapper-team rollup header inventing a second team.
+  const runId = "inbox-duty:1760000000:3";
+  const runEnd = {
+    ts: "2026-10-16T10:00:02Z",
+    kind: "fixture.run.end",
+    extras: {
+      reason: `fixture 'inbox-duty' run ${runId}`,
+      tokens_used: 420,
+      cost_usd: 0.0073,
+      duration_ms: 2000,
+      ok: true,
+    },
+  };
+  const agent = {
+    ts: "2026-10-16T10:00:01Z",
+    kind: "task.completed",
+    agent: runId,
+    extras: { tokens: 420, cost_usd: 0.0073, duration_ms: 2000 },
+  };
+  const wrapperRollup = {
+    ts: "2026-10-16T10:00:01Z",
+    kind: "task.completed",
+    agent: "team-rollup",
+    extras: {
+      rollup: true,
+      tokens_total: 420,
+      cost_usd: 0.0073,
+      duration_ms: 2000,
+      agents: 1,
+      agents_detail: [{ agent: runId, tokens: 420, cost_usd: 0.0073 }],
+    },
+  };
+
+  for (const evs of [
+    [agent, runEnd],
+    [agent, wrapperRollup, runEnd],
+  ]) {
+    const rows = ui.teleExportRows(model(ui, evs));
+    const kinds = rows.map((r) => r[2]);
+    assert.deepEqual(kinds, ["fixture"], JSON.stringify(evs, null, 1));
+    assert.equal(rows[0][5], "0.0073", "the run's spend appears exactly once");
+  }
+});
+
 test("teleExportRows exports the drawn row list: rollup, children, fixtures", () => {
   const ui = loadSmartUi();
   const evs = [

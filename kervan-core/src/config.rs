@@ -486,7 +486,10 @@ pub struct TeamsConfig {
     /// Telemetry emit (default true, 24C): gates the ONE team-rollup
     /// `task.completed` line emitted per team execution onto the fleet
     /// event feed. The per-agent 24A feed events stay unconditionally on —
-    /// this knob only silences the telemetry-enriched rollup emit.
+    /// this knob only silences the telemetry-enriched rollup emit. It is
+    /// the operator-side gate; the code-side one is
+    /// `AgentTeam::without_rollup` (never deserialized, used by the fixture
+    /// dispatcher's wrapper teams).
     #[serde(default = "default_true")]
     pub telemetry_emit: bool,
     /// Maximum characters of any single upstream agent result injected into a

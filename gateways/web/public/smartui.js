@@ -1756,7 +1756,9 @@
    *  render burn extras — tokens_in / tokens_out / tool_calls — only when
    *  present. fixture.run.end rows are the fixture spend group (#162 item
    *  7): isFixture set, isRollup never — the panel renders them separately
-   *  from the agent task rollups. */
+   *  from the agent task rollups — plus the run id parsed out of the reason
+   *  (`runId`), which is how teleGroup recognises that run's two task-side
+   *  copies. */
   function teleRow(ev) {
     if (!ev || typeof ev !== "object") return null;
     const kind = ev.kind;
@@ -1874,8 +1876,11 @@
         i++;
         continue;
       }
-      if (!r.isRollup && fxRunIds.has(String(r.agent))) {
-        i++; // the fixture group already reports this run's spend
+      if (!r.isRollup && !r.node && fxRunIds.has(String(r.agent))) {
+        // The fixture group already reports this run's spend. A node-badged
+        // row (dispatch.remote) is a peer's attribution of a different
+        // execution, so it is never folded away.
+        i++;
         continue;
       }
       if (
