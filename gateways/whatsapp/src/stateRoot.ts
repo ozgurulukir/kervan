@@ -154,7 +154,8 @@ export function adoptLegacyAuthDir(seams: StateRootSeams = {}): void {
         seams,
         `Could not move the WhatsApp credentials from ${legacy} into ${target} (${
           code ?? String(err)
-        }); they are untouched and the gateway will start a fresh session.`,
+        }); the legacy files are left where they are — if another gateway
+          process adopted them first, this is harmless.`,
       );
       return;
     }
@@ -171,9 +172,33 @@ export function adoptLegacyAuthDir(seams: StateRootSeams = {}): void {
  * `/gateway` reports (#705). Returns that log path, or `null` when unavailable.
  */
 export function prepareStateRoot(seams: StateRootSeams = {}): string | null {
+  // The log file is opened *first*: the refusal and the adoption notices below
+  // are the ones an operator must be able to find afterwards, and `setLogFile`
+  // is what puts them in the file `/gateway` reports.
+  const file = enableFileLogging(seams);
   requireStateRoot(seams);
   adoptLegacyAuthDir(seams);
-  return enableFileLogging(seams);
+  return file;
+}
+
+/** Write the pid file `0600` (it names the phone number and the session id). */
+export function writePidFileAt(file: string, data: object): void {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
+    logger.info(`PID file written: ${file}`);
+  } catch (err) {
+    logger.warn(`Failed to write PID file ${file}: ${String(err)}`);
+  }
+}
+
+/** Remove the pid file, ignoring one that is already gone. */
+export function removePidFileAt(file: string): void {
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    /* ignore */
+  }
 }
 
 /** Open `<state root>/logs/kervan-whatsapp.log` for logging and return it. */
@@ -181,7 +206,7 @@ export function enableFileLogging(seams: StateRootSeams = {}): string | null {
   const file = logFilePath(seams);
   if (!file) return null;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     setLogFile(file);
     return file;
   } catch (err) {

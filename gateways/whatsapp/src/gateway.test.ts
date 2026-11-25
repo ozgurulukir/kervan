@@ -90,9 +90,17 @@ test("WhatsAppGateway start throws error when allowFrom is empty or invalid", as
 
   const gateway = new WhatsAppGateway({ configPath });
 
+  // `start()` reaches the state root (adoption + log file), so it gets seams: a
+  // unit test must never touch the operator's real `~/.kervan/whatsapp-auth`.
+  const seams = {
+    resolve: () => path.join(tmpDir, "state"),
+    userHome: () => path.join(tmpDir, "home"),
+    warn: () => {},
+  };
+
   await assert.rejects(
     async () => {
-      await gateway.start();
+      await gateway.start(seams);
     },
     (err: Error) => {
       assert.match(

@@ -63,6 +63,18 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   // WHISPER_MODEL still winning (#705).
   const whisperModel = resolveWhisperModel();
 
+  // No state root and no WHISPER_MODEL leaves a bare file name, which would turn
+  // the download hint below into `mkdir -p .` — a cwd-relative model directory,
+  // the exact invention the state-root resolver deleted (#669). Refuse instead.
+  if (!path.isAbsolute(whisperModel)) {
+    console.log(`\n${FG_YELLOW}No whisper model location resolves.${RESET}`);
+    console.log(
+      `${DIM}Set WHISPER_MODEL to your model path, or set KERVAN_HOME/HOME so the state root resolves.${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
+
   // Check if whisper-cli is available
   try {
     execFileSync("which", [whisperBin], {

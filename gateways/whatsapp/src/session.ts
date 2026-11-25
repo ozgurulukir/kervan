@@ -7,7 +7,6 @@ import * as path from "path";
 import * as readline from "readline";
 import { createLogger } from "kervan-ipc/logger";
 import { retryDelayMs, type SessionLifecycleState } from "kervan-ipc/gateway";
-import { requireAuthDir } from "./stateRoot.js";
 // Single source of truth for reconnect backoff and lifecycle states (the SDK's
 // gateway/sessionManager.ts); the local copies used to drift.
 export { retryDelayMs };
@@ -45,16 +44,6 @@ const logger = {
   fatal: (...args: any[]) => log("error", ["[Baileys fatal]", ...args]),
   child: () => logger,
 } as any;
-
-/**
- * The credential directory for this process — **pure**: it resolves the state
- * root and throws when there is none, but it never moves, creates or reads
- * anything, so constructing a `SessionManager` (including in a test) is inert.
- * The one-time adoption of a pre-#705 directory happens once, at gateway start.
- */
-export function getAuthDir(): string {
-  return requireAuthDir();
-}
 
 function secureAuthDirectory(authDir: string): void {
   rejectSymlinkedPathPrefix(authDir);
@@ -145,8 +134,14 @@ export class SessionManager {
   private stopping = false;
   private lifecycleState: SessionLifecycleState = "idle";
 
-  constructor(authDir?: string, pairingPhone?: string, proxyUrl?: string) {
-    this.authDir = authDir ?? getAuthDir();
+  /**
+   * `authDir` is required: the credential directory is resolved **once**, by the
+   * gateway's `requireAuthDir`, which is also what performs the one-time
+   * adoption. Re-resolving here would read ambient env behind the gateway's back
+   * and let a test silently point at the operator's real session.
+   */
+  constructor(authDir: string, pairingPhone?: string, proxyUrl?: string) {
+    this.authDir = authDir;
     this.pairingPhone = pairingPhone ?? null;
     this.proxyUrl = proxyUrl ?? null;
   }

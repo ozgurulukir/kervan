@@ -100,12 +100,6 @@ export function isDataPathAllowed(
   return allowed.has(rel.split(path.sep).join("/"));
 }
 
-/** `~` is the operator's real home (`user_home_opt()`), never the state root. */
-function expandUserHome(p: string): string {
-  const home = kervanUserHomeOpt();
-  return home ? path.join(home, p.slice(1)) : p;
-}
-
 /**
  * Resolve a spec-declared path to the absolute path to read, or null when it
  * leaves the root. The lexical check runs first; for files already on disk
@@ -116,7 +110,10 @@ function expandUserHome(p: string): string {
  */
 export function safeDataPath(root: string, p: unknown): string | null {
   if (typeof p !== "string" || p.length === 0) return null;
-  const expanded = p.startsWith("~") ? expandUserHome(p) : p;
+  // `~` is the operator's real home (`user_home_opt()`), never the state root;
+  // with no home resolvable there is nothing to expand to and containment refuses.
+  const home = p.startsWith("~") ? kervanUserHomeOpt() : null;
+  const expanded = home ? path.join(home, p.slice(1)) : p;
   const resolved = path.resolve(expanded);
   const base = path.resolve(root);
   if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   brandEnv,
   brandHomeOpt,
+  brandUserHomeOpt,
   BRAND_NAME,
   ENV_PREFIX,
   HOME_DIR_NAME,
@@ -96,4 +97,24 @@ test("brandHomeOpt falls back to USERPROFILE when HOME is unset", () => {
       path.join("C:\\Users\\operator", HOME_DIR_NAME),
     );
   });
+});
+
+test("brandUserHomeOpt ignores a relocated state root", () => {
+  // `user_home_opt()` semantics (#669): a relocated KERVAN_HOME must not move
+  // "the operator's real home". WhatsApp's one-time credential adoption depends
+  // on this — point it at the state root and a relocated host looks for its
+  // pre-#705 session in `<state root>/.kervan/whatsapp-auth`, finds nothing, and
+  // silently re-pairs.
+  withHomeEnv({ home: "/home/operator", kervan: "/srv/kervan-state" }, () => {
+    assert.equal(brandUserHomeOpt(), "/home/operator");
+  });
+});
+
+test("brandUserHomeOpt resolves null with no real home", () => {
+  withHomeEnv(
+    { home: null, userprofile: null, kervan: "/srv/kervan-state" },
+    () => {
+      assert.equal(brandUserHomeOpt(), null);
+    },
+  );
 });

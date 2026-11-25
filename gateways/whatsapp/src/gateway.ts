@@ -4,7 +4,6 @@
  * Hardware AES-256-CBC on Zhaoxin/VIA CPUs is patched via `_aes_cbc_shim.js` (`src/cryptoPatch.ts`).
  */
 import * as fs from "fs";
-import * as path from "path";
 import {
   defaultConfigPath,
   loadWhatsAppConfig,
@@ -37,7 +36,15 @@ import {
 } from "kervan-ipc/trust";
 import { createLogger } from "kervan-ipc/logger";
 import { SessionManager } from "./session.js";
-import { pidFilePath, prepareStateRoot } from "./stateRoot.js";
+import {
+  NO_STATE_ROOT,
+  pidFilePath,
+  prepareStateRoot,
+  removePidFileAt,
+  requireAuthDir,
+  writePidFileAt,
+  type StateRootSeams,
+} from "./stateRoot.js";
 // New modules
 import { SenderTracker } from "./senderTracker.js";
 import { LATE_PERMISSION_ACK, PermissionManager } from "./permission.js";
@@ -123,7 +130,7 @@ export class WhatsAppGateway {
   /**
    * 4.1 — Start the gateway: load config → Baileys init → daemon discover → message loop.
    */
-  async start(): Promise<void> {
+  async start(seams: StateRootSeams = {}): Promise<void> {
     logger.info("WhatsApp Gateway starting...");
 
     // Load config
@@ -131,6 +138,13 @@ export class WhatsAppGateway {
     this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
 
     if (!this.config.enabled) {
+      // An empty `configPath` means no state root resolved, so the loader fell
+      // back to DEFAULT_WHATSAPP_CONFIG (`enabled: false`). Reporting "disabled
+      // in configuration" there hides the real cause from the operator.
+      if (!this.configPath) {
+        logger.error(NO_STATE_ROOT);
+        process.exit(1);
+      }
       logger.info(
         "WhatsApp is disabled in configuration (whatsapp.enabled = false). Exiting.",
       );
@@ -139,9 +153,7 @@ export class WhatsAppGateway {
 
     // From here the gateway holds state: refuse a rootless host, adopt a pre-#705
     // credential directory once, and log where `/gateway` says we do.
-    const logFile = prepareStateRoot({
-      warn: (line: string) => logger.warn(line),
-    });
+    const logFile = prepareStateRoot(seams);
 
     // Validate allowlist entries
     const validAllow = validateAllowFrom(this.config);
@@ -174,7 +186,7 @@ export class WhatsAppGateway {
 
     // Initialize Baileys session with phone number from config
     this.session = new SessionManager(
-      undefined,
+      requireAuthDir(seams),
       this.config.phoneNumber ?? undefined,
       this.config.proxy ?? undefined,
     );
@@ -1000,29 +1012,16 @@ export class WhatsAppGateway {
   /** 4.5 — Write the pid file into the state root (#705) */
   private writePidFile(): void {
     if (!this.pidFile) return; // unreachable: start() refuses a rootless host
-    const pidData = {
+    writePidFileAt(this.pidFile, {
       pid: process.pid,
       phone: this.session?.getPhoneNumber() ?? null,
       daemon_session_id: this.daemonInfo?.session_id ?? null,
       started_at: new Date().toISOString(),
-    };
-    try {
-      const dir = path.dirname(this.pidFile);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(this.pidFile, JSON.stringify(pidData, null, 2));
-      logger.info(`PID file written: ${this.pidFile}`);
-    } catch (err) {
-      logger.warn(`Failed to write PID file: ${err}`);
-    }
+    });
   }
 
   private removePidFile(): void {
-    if (!this.pidFile) return;
-    try {
-      fs.unlinkSync(this.pidFile);
-    } catch {
-      /* ignore */
-    }
+    if (this.pidFile) removePidFileAt(this.pidFile);
   }
 
   /**
