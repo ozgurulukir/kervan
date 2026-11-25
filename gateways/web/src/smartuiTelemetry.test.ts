@@ -48,6 +48,7 @@ interface TeleApi {
   nodeBadge: (node: unknown) => string;
   teleRow: (ev: unknown) => TeleRow | null;
   teleGroup: (evs: TeleRow[]) => { kind: "rollup" | "agent"; row: TeleRow }[];
+  teleRunCount: (groups: unknown) => number;
   teleFixtureTotals: (rows: TeleRow[]) => {
     runs: number;
     tokens: number;
@@ -449,7 +450,7 @@ test("teleGroup folds a fixture wrapper team out of the task groups", async () =
 
 test("teleGroup drops a fixture run's agent line when no rollup exists", async () => {
   const ui = loadSmartUi();
-  // teams.telemetry.emit off ⇒ no wrapper rollup, but the agent line still
+  // teams.telemetry_emit off ⇒ no wrapper rollup, but the agent line still
   // lands. The fixture group is still the single representation.
   const runId = "inbox-duty:1760000000:3";
   const evs = [
@@ -520,9 +521,10 @@ test("teleGroup never folds a rollup with no children or no detail", async () =>
 
 test("teleGroup keeps a node-badged line even when its agent is a run id", async () => {
   const ui = loadSmartUi();
-  // A fixture dispatched to a peer reports under the peer's node badge. That
-  // row is somebody else's attribution, not a duplicate of the local
-  // run.end, so it is never folded away.
+  // A node badge means "attributed to a peer, not this node" — the emitter
+  // sets it on dispatch.remote / mailbox lines, never on task.completed. A
+  // future remote fixture executor could produce exactly this shape, so the
+  // fold must leave such a row alone instead of trusting the agent string.
   const runId = "inbox-duty:1760000000:3";
   const remote = ui.teleRow({
     kind: "task.completed",
@@ -539,6 +541,33 @@ test("teleGroup keeps a node-badged line even when its agent is a run id", async
     ui.teleGroup(evs).map((g) => [g.kind, g.row.node]),
     [["agent", evs[0].node]],
   );
+});
+
+test("the runs chip counts grouped rollups, never folded wrapper teams", async () => {
+  const ui = loadSmartUi();
+  // The chip is the panel's "N runs" claim (docs/SMARTUI.md, INTERNALS.md).
+  // It must count the grouped headers teleGroup actually draws, so a fixture
+  // wrapper team — folded into the fixture group — is not a task run, while
+  // per-agent child lines are not runs on their own.
+  const runId = "inbox-duty:1760000000:3";
+  const wrapper = [
+    { agent: runId, status: "completed", tokens: 420, cost_usd: 0.0073 },
+  ];
+  const realTeam = [{ agent: "a1", status: "completed", tokens: 10 }];
+  const evs = [
+    ui.teleRow(rollup(realTeam, { team_id: "team-real" })),
+    ui.teleRow(agentLine("a1", 6, 4)),
+    ui.teleRow(rollup(wrapper, { team_id: "team-fixture" })),
+    ui.teleRow(agentLine(runId, 320, 100)),
+    ui.teleRow(fixtureRun()),
+  ].filter((r): r is TeleRow => r !== null);
+  const groups = ui.teleGroup(evs);
+  // One real task team; the two wrapper-side copies are gone.
+  assert.equal(ui.teleRunCount(groups), 1);
+  // The raw-line count would have said 2 — that is the bug the chip had.
+  assert.equal(evs.filter((r) => r.isRollup).length, 2);
+  // Defensive: a non-array argument cannot throw a render loop down.
+  assert.equal(ui.teleRunCount(null), 0);
 });
 
 test("teleFixtureTotals sums the fixture group separately from task runs", async () => {

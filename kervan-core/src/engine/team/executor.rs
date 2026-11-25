@@ -708,7 +708,7 @@ impl TeamExecutor {
         Ok(())
     }
 
-    /// 24C telemetry knob override (`teams.telemetry.emit`). Default true;
+    /// 24C telemetry knob override (`teams.telemetry_emit`). Default true;
     /// wired from config at the executor construction sites that hold
     /// `TeamsConfig`.
     pub fn with_telemetry_emit(mut self, enabled: bool) -> Self {

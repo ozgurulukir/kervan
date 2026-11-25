@@ -1754,11 +1754,9 @@
    *  into a display row (or null). dispatch.remote rows carry the executing
    *  node identity as an 8-char badge (same slice as the activity feed) and
    *  render burn extras — tokens_in / tokens_out / tool_calls — only when
-   *  present. fixture.run.end rows are the fixture spend group (#162 item
-   *  7): isFixture set, isRollup never — the panel renders them separately
-   *  from the agent task rollups — plus the run id parsed out of the reason
-   *  (`runId`), which is how teleGroup recognises that run's two task-side
-   *  copies. */
+   *  present. fixture.run.end rows are the fixture spend group (#162 item 7):
+   *  isFixture set, isRollup never, plus the run id parsed out of the reason
+   *  (`runId`) — how teleGroup recognises that run's two task-side copies. */
   function teleRow(ev) {
     if (!ev || typeof ev !== "object") return null;
     const kind = ev.kind;
@@ -1858,10 +1856,10 @@
    *  must never be claimed as rollup children (#162 item 7). */
   function teleGroup(evs) {
     const out = [];
-    // A fixture run is drawn ONCE, by its own spend group. Each run executes
-    // as a one-agent AgentTeam whose sole agent id IS the run id, so the same
-    // spend also reaches the feed as that agent's line and as the wrapper
-    // team's rollup — three lines, one run. Fold both task-side copies out.
+    // A fixture run is drawn ONCE, by its own spend group. It executes as a
+    // one-agent AgentTeam whose sole agent id IS the run id, so its spend also
+    // reaches the feed as that agent's line and as the wrapper's rollup —
+    // three lines, one run. Fold both task-side copies out.
     const fxRunIds = new Set();
     evs.forEach((r) => {
       if (r.isFixture && r.runId) fxRunIds.add(String(r.runId));
@@ -2052,6 +2050,13 @@
     };
   }
 
+  /** "N runs" chip: completed runs are the grouped rollup headers, never raw
+   *  rollup lines (a fixture wrapper team's is folded) nor per-agent lines. */
+  function teleRunCount(groups) {
+    const list = Array.isArray(groups) ? groups : [];
+    return list.filter((g) => g && g.kind === "rollup").length;
+  }
+
   /** Fixture group header: its own totals (runs / cost / tokens). */
   function teleFixtureHeader(totals) {
     const row = el("div", "sui-tl-row");
@@ -2237,12 +2242,10 @@
       dom.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
       if (fixtureGroup.header) list.appendChild(fixtureGroup.header);
       fixtureGroup.rows.forEach((n) => list.appendChild(n));
-      // Completed runs = rollups; per-agent lines are their children.
-      // Fixture runs are counted in the fixture group's own header.
-      // Count the grouped headers, not the raw rollup lines: a fixture
-      // wrapper team's rollup is folded into the fixture group, so it is not
-      // a task run.
-      const runs = groups.filter((g) => g.kind === "rollup").length;
+      // Completed runs = grouped rollup headers; per-agent lines are their
+      // children, and a fixture wrapper team's folded rollup is not a task
+      // run (its spend is counted in the fixture group's own header).
+      const runs = teleRunCount(groups);
       chip.textContent = runs + (runs === 1 ? " run" : " runs");
     }
 
@@ -2378,6 +2381,7 @@
     feedTone,
     feedTrustBadge,
     nodeBadge,
+    teleRunCount,
     mergeFeedRows,
     // #317: tier-1 client-side feed filter — the three ANDed predicates
     // (text / kind / tone), the view pipeline (filter → cap → newest-first),

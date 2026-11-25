@@ -16,8 +16,8 @@
     "reason": "reconnect history replay and tool-label helpers live in the same classic script (#662)"
   },
   "gateways/web/public/smartui.js": {
-    "max": 2437,
-    "reason": "fixture run fold in teleGroup so one run is drawn once, plus the run-id parse that keys it (#708)"
+    "max": 2441,
+    "reason": "teleRunCount helper so the runs-chip claim is assertable, plus the fold it counts (#708)"
   },
   "gateways/web/src/mailboxApi.ts": {
     "max": 428,
@@ -600,8 +600,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3246,
-    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
+    "max": 3250,
+    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,

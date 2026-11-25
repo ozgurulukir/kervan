@@ -1279,9 +1279,12 @@ To enable multi-host distributed fleet communications across physical machines a
   one-agent wrapper teams, whose spend is already on the feed as
   `fixture.run.end` plus that agent's line, so a fixture run is not counted a
   third time. The flag is code-only runtime policy, never wire state:
-  `#[serde(skip)]` keeps it out of both serde directions, so a DAG file or an
-  IPC `team` payload cannot opt a team out of its own audit line and snapshots
-  stay byte-identical to before the field existed.
+  `#[serde(skip_serializing, skip_deserializing, default = "default_true")]`
+  keeps it out of both serde directions, so a DAG file or an IPC `team`
+  payload cannot opt a team out of its own audit line and snapshots stay
+  byte-identical to before the field existed. The explicit `default` is load
+  bearing — a bare `skip` deserializes to `bool::default() == false`, which
+  would opt every DAG-loaded team out.
 - **SmartUI panel**: a `telemetry` component (spec-mounted via `{"type":"telemetry"}`) renders rollup groups with per-agent child rows and proportional token bars, polling the feed every 5s. Pure model helpers (`teleRow` field mapping, `teleGroup` newest-first grouping) are exported on `window.SmartUI` and pinned by `src/smartuiTelemetry.test.ts`: a rollup is OLDER than its agents in feed order, so `agents_detail` is authoritative (same-agent standalone lines between it and the next older rollup are skipped as duplicates, unknown-agent lines render bare), the no-detail fallback claims the following (older) standalone lines, in-flight lines newer than every rollup render bare, and failed runs (`ok:false` / `status:"failed"`) get an error-tone dot and badge. The "N runs" chip counts rollups (completed runs), not per-agent lines — "grouped" ones after the fixture fold, i.e. a wrapper team's folded rollup no longer inflates the count.
 
 ### Live team budget enforcement (#162 item 6) (`team/executor.rs`)

@@ -81,7 +81,7 @@ What the feed carries for a single team execution:
   `rollup: true`, `team_id`, `success`, `agents`, `tokens_total`, `cost_usd`
   (the sum of the child rows), `duration_ms`, and
   `agents_detail[]{agent, status, tokens, cost_usd}`. Built by `rollup_fields`
-  (`kervan-core/src/engine/team/budget.rs`) and gated by `teams.telemetry.emit`
+  (`kervan-core/src/engine/team/budget.rs`) and gated by `teams.telemetry_emit`
   (default `true`), so it is absent — not zero — when that knob is off.
 - **Optionally one `fixture.run.end`** for fixture-driven work, repeating the
   same run's `cost_usd`; the renderer keeps that spend in its own group and
@@ -97,7 +97,7 @@ yields $2.12; the real spend is $1.06.
   counted once).
 - Per-team breakdown → rollup rows only: `rollup == true`, with
   `agents_detail[]` authoritative for the children.
-- Never both. Mixing them is the 2x error above. With `teams.telemetry.emit`
+- Never both. Mixing them is the 2x error above. With `teams.telemetry_emit`
   disabled only the child rows exist; with an old window whose children
   rotated out, only the rollup survives — a consumer that hardcodes one source
   sees zero in the other case.
@@ -154,6 +154,14 @@ team is not a task run). New fixture runs no longer write the wrapper rollup at
 all — the dispatcher opts the team out with `AgentTeam::without_rollup` — but
 rows written before that landed still carry all three, so the fold stays and
 covers history. External consumers apply the aggregation rule above either way.
+
+Two boundaries worth knowing. The run id is `<fixture>:<epoch-second>:<seq>`,
+where `<seq>` is per-process and not persisted, so a restart inside the same
+second can reuse one — harmless for the fold (each run still keeps its own
+`fixture.run.end`, so nothing is double-counted or zeroed), but it means the id
+is not a durable key. And the fold matches on ids, never on adjacency: a
+node-badged line (`dispatch.remote`, a peer's attribution) whose agent happens
+to match a run id is left alone, because it is not a copy of the local run.
 
 ## Live data binding
 
@@ -504,11 +512,16 @@ Pure helpers, storage-injected, also exported on `window.SmartUI`:
   row, and the render-level survival: a rebuild from the store, an in-place
   repaint after a click, and a persistence round-trip — plus a source guard
   that the bar is built from the store and never with `innerHTML`).
-- Fixture folding: `gateways/web/src/smartuiTelemetry.test.ts` (`teleRow`
-  exposing the fixture run id, a wrapper team's rollup plus its agent line
-  collapsing into the fixture group only, the same fold when
-  `teams.telemetry.emit` left no rollup, and an unrelated older in-flight line
-  surviving beside a fixture wrapper).
+- Fixture folding: `gateways/web/src/smartuiTelemetry.test.ts` — `teleRow`
+  exposing the fixture run id; a wrapper team's rollup plus its agent line
+  collapsing into the fixture group only; the same fold when
+  `teams.telemetry_emit` left no rollup; an unrelated older in-flight line
+  surviving beside a fixture wrapper; the fold working across interleaved
+  foreign lines (ids, not adjacency); a rollup with `agents_detail: []` or none
+  at all never being mistaken for a wrapper; a node-badged row surviving; and
+  `teleRunCount` counting grouped rollup headers only — plus
+  `gateways/web/src/smartuiExport.test.ts` ("one fixture run, one export row")
+  proving the export re-groups through the same `teleGroup` path.
 - Browser pages: `/smartui-demo.html` (static component samples, including a
   `"searchable": true` / `"reactions": true` `activity-feed` over a static
   sample feed answered by a demo-side data transport, so the toolbar, the
