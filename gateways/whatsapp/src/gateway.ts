@@ -37,9 +37,9 @@ import {
 import { createLogger } from "kervan-ipc/logger";
 import { SessionManager } from "./session.js";
 import {
-  NO_STATE_ROOT,
   pidFilePath,
   prepareStateRoot,
+  refuseNoStateRoot,
   removePidFileAt,
   requireAuthDir,
   writePidFileAt,
@@ -153,14 +153,11 @@ export class WhatsAppGateway {
     if (!this.config.enabled) {
       // An empty `configPath` = no state root, so the loader used the default
       // (`enabled: false`): "disabled in configuration" would hide the cause.
-      if (!this.configPath) {
-        logger.error(NO_STATE_ROOT);
-        process.exit(1);
-      }
+      if (!this.configPath) refuseNoStateRoot(seams);
       logger.info(
         "WhatsApp is disabled in configuration (whatsapp.enabled = false). Exiting.",
       );
-      process.exit(0);
+      (seams.exit ?? process.exit)(0);
     }
 
     // From here the gateway holds state; prepareRun() resolves all of it once.

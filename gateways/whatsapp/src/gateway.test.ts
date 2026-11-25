@@ -129,6 +129,30 @@ test("WhatsAppGateway start throws error when allowFrom is empty or invalid", as
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+test("a rootless host is refused, not reported as disabled in configuration", async () => {
+  // Ground truth for the round-3 SHOULD-FIX: `loadWhatsAppConfig("")` returns the
+  // default (`enabled: false`) because there is no state root to read a config
+  // from, so the old code exited 0 with "disabled in configuration" — hiding the
+  // real cause. The refusal goes through `seams.exit`, so it is assertable.
+  const exitSpy = (code: number) => {
+    throw new Error(`exit ${code}`);
+  };
+  const rootless = new WhatsAppGateway({ configPath: "" });
+  await assert.rejects(async () => rootless.start({ exit: exitSpy }), /exit 1/);
+
+  // …and a real config that says `enabled: false` still exits 0 with its own
+  // message: the two causes must not be confused in either direction.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-disabled-"));
+  const configPath = path.join(tmpDir, "config.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ whatsapp: { enabled: false } }),
+  );
+  const disabled = new WhatsAppGateway({ configPath });
+  await assert.rejects(async () => disabled.start({ exit: exitSpy }), /exit 0/);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
 test("WhatsAppGateway PID file management", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-pid-test-"));
   const pidFile = path.join(tmpDir, "whatsapp-gateway.pid");

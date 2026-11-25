@@ -98,11 +98,15 @@ export function requireAuthDir(seams: StateRootSeams = {}): string {
   return dir;
 }
 
+/** Log the rootless refusal and terminate **through the seam** (exit 1). */
+export function refuseNoStateRoot(seams: StateRootSeams = {}): never {
+  logger.error(NO_STATE_ROOT);
+  return (seams.exit ?? process.exit)(1);
+}
+
 /** Entry-point refusal: log and exit 1 when no state root resolves. */
 export function requireStateRoot(seams: StateRootSeams = {}): void {
-  if (authDirPath(seams)) return;
-  logger.error(NO_STATE_ROOT);
-  (seams.exit ?? process.exit)(1);
+  if (!authDirPath(seams)) refuseNoStateRoot(seams);
 }
 
 /** Refuse to deposit credentials through a symlinked prefix (#705). */
