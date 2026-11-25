@@ -375,8 +375,8 @@ pub(super) async fn scm_projects_new(
     description: Option<String>,
 ) {
     let expanded = if cwd.starts_with('~') {
-        let home = std::env::var("HOME").unwrap_or_default();
-        cwd.replacen('~', &home, 1)
+        let home = crate::brand::user_home_opt().unwrap_or_default();
+        cwd.replacen('~', &home.to_string_lossy(), 1)
     } else if std::path::Path::new(&cwd).is_relative() {
         work_cwd.join(&cwd).to_string_lossy().to_string()
     } else {

@@ -92,7 +92,9 @@ impl FixtureEngine {
         let mut engine = Self {
             registry,
             last_run: std::collections::HashMap::new(),
-            state_path: default_fixture_dir().join(".state.json"),
+            state_path: default_fixture_dir()
+                .map(|dir| dir.join(".state.json"))
+                .unwrap_or_default(),
             dispatcher,
             context_fn,
             hop: std::sync::Mutex::new(HopTracker::default()),
@@ -173,6 +175,11 @@ impl FixtureEngine {
     /// schedule (see [`Self::load_state`]). A successful rewrite clears the
     /// corrupt-state quarantine.
     fn persist_state(&mut self) {
+        if self.state_path.as_os_str().is_empty() {
+            // No state root: keep no run state rather than inventing a
+            // cwd-relative `./.state.json` (#669).
+            return;
+        }
         let mut map = serde_json::Map::new();
         for (id, dt) in &self.last_run {
             map.insert(id.clone(), serde_json::Value::String(dt.to_rfc3339()));

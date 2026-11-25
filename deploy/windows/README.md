@@ -61,7 +61,7 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 
 LocalSystem 的 `%TEMP%` 是 `C:\Windows\Temp`，`~` 是 systemprofile —— 服务把发现元数据写到 `C:\Windows\Temp\kervan-sockets\`，而用户 CLI 在自己的 `%TEMP%\kervan-sockets\` 里扫描，永远找不到。固定 `KERVAN_SOCKET_DIR` 后，`kervan-core`（`paths::socket_dir`）与 `ts-ipc`（`getSocketDir`）在所有平台优先读取该变量，服务与客户端必然在同一个目录/管道上会合。未设置该变量时，Unix 行为与历史完全一致（Linux 固定 socket 仍 rooted 于 `$XDG_RUNTIME_DIR`）。
 
-同理，服务的配置/trust/记忆主目录通过服务级 `HOME` **和** `KERVAN_HOME` 固定：`brand::home()` **原样返回** `KERVAN_HOME`，而记忆存储等子系统直接读 `$HOME` 再追加 `.kervan`（无 `$USERPROFILE` 回退）。因此安装器把 `HOME` 指到父目录 `C:\ProgramData\kervan\home`、`KERVAN_HOME` 指到其 `.kervan` 子目录 —— 两族解析器最终都落在 `C:\ProgramData\kervan\home\.kervan`，而不是 systemprofile 或 `C:\tmp`。
+同理，服务的配置/trust/记忆主目录通过服务级 `HOME` **和** `KERVAN_HOME` 固定：`brand::home_opt()` **原样返回**（trim 后）`KERVAN_HOME`，而记忆、cron、evolution、session 等所有状态路径都走同一个解析器（不再有直接读 `$HOME` 的子系统），因此 `KERVAN_HOME` 一个变量即可把整个状态根钉在 `C:\ProgramData\kervan\home\.kervan`；`HOME` 仍被钉在父目录，作为解析器在 `KERVAN_HOME` 缺失时的回退，而不是 systemprofile 或 `C:\tmp`。
 
 ## 验证服务运行
 

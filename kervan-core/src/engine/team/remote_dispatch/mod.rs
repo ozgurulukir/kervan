@@ -157,8 +157,7 @@ impl super::executor::TeamExecutor {
             // No live registry handle: fall back to the on-disk pinned registry. The
             // read must stay off the async path, and without a transport server every
             // peer resolves as unreachable below (fail-closed).
-            let default_path = crate::engine::session_persistence::default_kervan_home_dir()
-                .join("mesh_peers.json");
+            let default_path = crate::brand::state_path("mesh_peers.json");
             if default_path.exists() {
                 if let Ok(Ok(reg)) =
                     tokio::task::spawn_blocking(move || PeerRegistry::load_or_create(&default_path))

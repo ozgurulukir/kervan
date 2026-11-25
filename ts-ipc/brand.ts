@@ -30,7 +30,7 @@ export function brandEnv(name: string): string {
 /**
  * Brand home root: the `KERVAN_HOME` override when set (trimmed; blank
  * falls through — issue #181 semantics, mirrored by the Rust
- * `brand::home()` helper), else `HOME_DIR_NAME` under the user home.
+ * `brand_home::home_opt()` resolver), else `HOME_DIR_NAME` under the user home.
  */
 export function brandHome(): string {
   const envHome = process.env[brandEnv("HOME")]?.trim();

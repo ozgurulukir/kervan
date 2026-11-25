@@ -1075,6 +1075,7 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
    - Mirrors `kervan_core::config::KervanConfig` models into strongly-typed TypeScript interfaces (`KervanConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, `TeamsConfig`, `CatalogConfig`, `MemoryDecayConfig`, `NetworkConfig`).
 2. **Standard Path Resolution**:
    - Unifies path precedence across Rust and TypeScript: `customPath` > `KERVAN_CONFIG_PATH` > `KERVAN_HOME/config.json` > `~/.kervan/config.json`. The env handling never diverges (issue #181): every surface reads the home through the shared `kervanHome()` helper (trimmed, blank = unset), the web data channel and the CLI's telegram gateway launcher included, and the Rust `config_path` applies the same trim to both `KERVAN_HOME` and `KERVAN_CONFIG_PATH` — a whitespace-padded value resolves to the same root everywhere instead of forking a second one.
+   - **One state-root resolver (#669)**: `kervan_core::brand_home` is the only place that answers "where does kervan keep its per-user state?" — `KERVAN_HOME` when set (trimmed, blank = unset), else `$HOME_DIR_NAME` under `HOME`/`USERPROFILE` (each also trimmed, blank = unset), else **nothing**. It exposes four shapes, one per caller kind: `home_opt() -> Option<PathBuf>` for callers that can express "no root"; `state_dir(name) -> Option<PathBuf>` for directory-valued stores (sessions, workspace, skills, templates, fixtures, events, mesh sandbox); `state_path(file)` returning the **empty-`PathBuf` sentinel** for constructors whose signature forces a `PathBuf` (they read nothing and their writes fail, instead of inventing a location); and `user_home_opt()` for the _real_ user home, ignoring `KERVAN_HOME`, which guards (`$HOME/.ssh` stays the operator's tree however kervan is relocated) and `~` expansion genuinely mean. There is deliberately **no eager `PathBuf` variant**: a `PathBuf` shape has to invent something for "no root", and every invention (`.`, `/tmp`) is the bug. Two rules follow from the sentinel: never `join` a name onto a `state_path` result (that is why directory callers take `state_dir`), and every consumer of a coalesced `None` must refuse — the session-persistence layer rejects the empty directory, the template engine refuses to save, the fixture loop keeps no run state, and the mesh worktree sandbox fails to create. Every resolver is a read: nothing creates a directory, a file or an env var at resolution time, so seeding decisions stay with the caller that can refuse. The pre-#669 fallbacks — `/tmp/.kervan` and a cwd-relative `./.kervan` — are gone: both handed any local process a writable directory it could pre-create with symlinks, and each reader resolved it differently. Tests that mutate `KERVAN_HOME`/`HOME`/`USERPROFILE` take one crate-wide lock (`brand_home::test_env::HomeEnv`), which saves, installs and restores all three on drop — including on panic — so `cargo test`'s parallel threads cannot interleave two home swaps.
 3. **Atomic Persistence & File Security**:
    - `saveConfig()` writes via a PID-and-timestamp-tagged `.tmp` file and performs an atomic rename, strictly enforcing `0600` file permissions on POSIX platforms.
 4. **Credential Resolution & Secret Masking**:
@@ -1401,9 +1402,11 @@ platform installers call it; **neither reimplements it** —
 
 ### Algorithm
 
-1. Resolve target = `<brand::home()>/skills`; `brand::home()` returns
-   `KERVAN_HOME` verbatim (else `$HOME/.kervan`), so the installer always pins
-   `KERVAN_HOME` to the exact root it means.
+1. Resolve target = `<state root>/skills` via `brand::state_dir("skills")`;
+   the state root is `KERVAN_HOME` when set (trimmed, blank = unset), else
+   `$HOME/.kervan` under `HOME`/`USERPROFILE`, so the installer always pins
+   `KERVAN_HOME` to the exact root it means — and with none of them set there
+   is no target and the install is refused (#669).
 2. Read the marker fail-soft (`read_marker_fail_soft`): absent/unparsable →
    treat every on-disk entry as user-owned.
 3. Enumerate the source tree: each directory (with `SKILL.md`) is a

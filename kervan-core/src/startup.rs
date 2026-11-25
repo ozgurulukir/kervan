@@ -50,6 +50,17 @@ use tools::builtins::{
 
 use crate::{resolve_daemon_socket, SharedState};
 
+/// Give the sandbox the state root the daemon actually uses (`$KERVAN_HOME`
+/// when set, else `<user home>/.kervan`) — never a hardcoded `/root` and never
+/// a `/tmp/.kervan` seed (#669) — plus its working directory.
+fn mount_state_root(cfg: &mut engine::sandbox::SandboxConfig, cwd: &str) {
+    if let Some(kervan_dir) = crate::brand::home_opt().filter(|d| d.exists()) {
+        cfg.rw_mounts.push(kervan_dir.display().to_string());
+    }
+    cfg.rw_mounts.push("/tmp".to_string());
+    cfg.workdir = Some(cwd.to_string());
+}
+
 /// Parsed daemon launch options (CLI flags + resolved sandbox config).
 #[derive(Clone, Debug)]
 pub(super) struct CliOptions {
@@ -287,26 +298,14 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
                 ..SandboxConfig::default()
             };
             cfg.rw_mounts.push(cwd_str.clone());
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
-            let kervan_dir = format!("{}/.kervan", home);
-            if std::path::Path::new(&kervan_dir).exists() {
-                cfg.rw_mounts.push(kervan_dir);
-            }
-            cfg.rw_mounts.push("/tmp".to_string());
-            cfg.workdir = Some(cwd_str.clone());
+            mount_state_root(&mut cfg, &cwd_str);
             Some(Arc::new(cfg))
         }
         Some(None) => {
             eprintln!("[sandbox] No mode specified, auto-detecting...");
             let mut cfg = engine::sandbox::SandboxConfig::auto_detect();
             cfg.rw_mounts.push(cwd_str.clone());
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
-            let kervan_dir = format!("{}/.kervan", home);
-            if std::path::Path::new(&kervan_dir).exists() {
-                cfg.rw_mounts.push(kervan_dir);
-            }
-            cfg.rw_mounts.push("/tmp".to_string());
-            cfg.workdir = Some(cwd_str.clone());
+            mount_state_root(&mut cfg, &cwd_str);
             eprintln!("[sandbox] Auto-detected: {}", cfg.description());
             Some(Arc::new(cfg))
         }
@@ -1135,7 +1134,7 @@ pub(super) async fn reseed_skill_catalog(
 /// 8-char-hash `-main` session is migrated forward on boot.
 pub(super) fn resolve_session_id(cwd_str: &str) -> String {
     resolve_session_id_in(
-        &engine::session_persistence::default_sessions_dir(),
+        &engine::session_persistence::default_sessions_dir().unwrap_or_default(),
         cwd_str,
     )
 }
@@ -1145,17 +1144,21 @@ fn resolve_session_id_in(sessions_dir: &std::path::Path, cwd_str: &str) -> Strin
     let cwd_key = crate::cwd_hash(cwd_str);
     let session_id = format!("{}-main", cwd_key);
     let legacy_id = format!("{}-main", crate::legacy_cwd_hash(cwd_str));
-    // No-op unless a legacy main session actually exists.
-    if let Err(error) = engine::session_persistence::migrate_legacy_session(
-        sessions_dir,
-        &legacy_id,
-        &session_id,
-        cwd_str,
-    ) {
-        eprintln!(
-            "[session-registry] WARNING: legacy main-session migration skipped: {}",
-            error
-        );
+    // No-op unless a legacy main session actually exists. With no state root
+    // there is nothing to migrate — the id stays deterministic, and no
+    // cwd-relative sessions directory is consulted (#669).
+    if !sessions_dir.as_os_str().is_empty() {
+        if let Err(error) = engine::session_persistence::migrate_legacy_session(
+            sessions_dir,
+            &legacy_id,
+            &session_id,
+            cwd_str,
+        ) {
+            eprintln!(
+                "[session-registry] WARNING: legacy main-session migration skipped: {}",
+                error
+            );
+        }
     }
     eprintln!("Session ID: {} (cwd: {})", session_id, cwd_str);
     session_id
@@ -1207,7 +1210,10 @@ pub(super) fn build_home_orchestrator_prompt() -> &'static str {
 
 /// Resolve the append system prompt, injecting the Orchestrator prompt only when session is 'home'.
 pub(super) fn resolve_append_prompt(base_prompt: Option<&str>, session_id: &str) -> Option<String> {
-    let kervan_home = engine::session_persistence::default_kervan_home_dir();
+    // No state root: no user persona is loadable, so hand the injected variant
+    // the empty sentinel — it reads nothing rather than a cwd-relative file
+    // (#669).
+    let kervan_home = engine::session_persistence::default_kervan_home_dir().unwrap_or_default();
     resolve_append_prompt_in(&kervan_home, base_prompt, session_id)
 }
 
@@ -1919,7 +1925,14 @@ fn start_fixture_engine(shared: &SharedState) {
         .dir
         .clone()
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(crate::engine::fixture::default_fixture_dir);
+        .or_else(crate::engine::fixture::default_fixture_dir);
+    let Some(dir) = dir else {
+        eprintln!(
+            "[fixture] no state root (KERVAN_HOME / HOME) and no configured dir — \
+             fixtures disabled, nothing loaded"
+        );
+        return;
+    };
     let Ok(registry) = crate::engine::fixture::FixtureRegistry::load(&dir) else {
         eprintln!("[fixture] WARNING: registry load failed");
         return;

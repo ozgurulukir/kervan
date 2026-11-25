@@ -1512,6 +1512,15 @@ impl MeshStreamRouter {
             .abort
             .register(&request.call_id, node_id, owner_tier)
             .await;
+        // No state root resolves to `Some(empty)`, so key this on emptiness, not
+        // absence: the containment guard refuses and the log must say why (#669).
+        if self
+            .sandbox_base
+            .as_ref()
+            .is_none_or(|p| p.as_os_str().is_empty())
+        {
+            eprintln!("[mesh] no sandbox base (no state root) — inbound execution refused");
+        }
         let ctx = ToolContext {
             cwd: self.sandbox_base.clone().unwrap_or_default(),
             abort_signal: Arc::new(abort_rx),

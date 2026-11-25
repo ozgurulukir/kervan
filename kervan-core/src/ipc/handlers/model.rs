@@ -29,8 +29,7 @@ pub fn handle_model_list() -> Value {
 
 /// Route task description to the optimal model using the default config path.
 pub fn handle_model_route(task: &str) -> Value {
-    let path =
-        crate::engine::session_persistence::default_kervan_home_dir().join("model_routing.json");
+    let path = crate::brand::state_path("model_routing.json");
     handle_model_route_in(task, &path)
 }
 

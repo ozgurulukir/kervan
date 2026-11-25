@@ -64,8 +64,8 @@ pub fn detect_system_capabilities(extra_caps: &[String]) -> Vec<String> {
 
     // 2. Rust toolchain detection
     if std::path::Path::new("/usr/bin/cargo").exists()
-        || std::env::var("HOME")
-            .map(|h| std::path::Path::new(&h).join(".cargo/bin/cargo").exists())
+        || crate::brand::user_home_opt()
+            .map(|h| h.join(".cargo/bin/cargo").exists())
             .unwrap_or(false)
     {
         caps.push("rust".to_string());

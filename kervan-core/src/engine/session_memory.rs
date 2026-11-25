@@ -42,11 +42,31 @@ pub struct SessionMemory {
 
 impl SessionMemory {
     /// Load an existing session memory file. Returns empty string if missing.
+    ///
+    /// With no state root there is nowhere to keep it: the returned value holds
+    /// the empty sentinel, so it reads nothing and [`Self::update`] writes
+    /// nothing — it can never fall back to a cwd-relative `./.kervan` (#669).
     pub fn load(session_id: &str) -> Self {
-        Self::load_in(
-            &crate::engine::session_persistence::default_sessions_dir(),
-            session_id,
-        )
+        match crate::engine::session_persistence::default_sessions_dir() {
+            Some(sessions_dir) => Self::load_in(&sessions_dir, session_id),
+            None => {
+                eprintln!(
+                    "[session-memory] no state root (KERVAN_HOME / HOME) — session memory \
+                     disabled for this process, nothing read or written"
+                );
+                Self::disabled()
+            }
+        }
+    }
+
+    /// A session memory that reads and writes nothing.
+    fn disabled() -> Self {
+        Self {
+            file_path: std::path::PathBuf::new(),
+            content: Mutex::new(String::new()),
+            last_update_count: Mutex::new(0),
+            updating: AtomicBool::new(false),
+        }
     }
 
     /// Directory-injectable variant of [`load`] (test seam) — tests must
@@ -413,6 +433,16 @@ mod tests {
         let summary = "# Session Memory\n- persisted before returning".to_string();
         sm.update(summary.clone()).await;
         assert_eq!(std::fs::read_to_string(sm.file_path()).unwrap(), summary);
+    }
+
+    /// Regression (#669): `load` used to derive `<state root>/sessions` from the
+    /// eager `brand::home()`, which fabricated `./.kervan` and then created it.
+    #[test]
+    fn load_with_no_state_root_holds_the_empty_sentinel() {
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
+        let sm = SessionMemory::load("probe-session");
+        assert!(sm.file_path().as_os_str().is_empty());
+        assert_eq!(sm.get(), "");
     }
 
     /// Regression (issue #409 defect 3): the background summariser had no

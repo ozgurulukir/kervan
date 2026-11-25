@@ -326,15 +326,13 @@ fn build_shared_engine(
         let tools = shared.tool_registry.snapshot_without(&excluded_refs);
 
         let mut home_write = vec![cwd.clone()];
-        let kervan_dir = engine::session_persistence::default_sessions_dir()
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
-                    .join(".kervan")
-            });
-        if !home_write.contains(&kervan_dir) {
-            home_write.push(kervan_dir);
+        // Grant the state root itself (`$KERVAN_HOME`, else `~/.kervan`). With
+        // no state root there is nothing extra to grant, so nothing is invented
+        // (#669).
+        if let Some(kervan_dir) = crate::brand::home_opt() {
+            if !home_write.contains(&kervan_dir) {
+                home_write.push(kervan_dir);
+            }
         }
         (
             tools,
@@ -1019,6 +1017,57 @@ pub fn run_daemon_main_with_shutdown_check() {
     }
 }
 
+/// Backfill historical session snapshots into the cross-session search index.
+///
+/// Idempotent (already-indexed sessions are skipped) and off the startup path;
+/// daemon mode only, since one-shot CLI runs must not pay the scan. With no
+/// state root there are no snapshots to read, so it is skipped outright rather
+/// than scanning a cwd-relative `./sessions` (#669).
+fn backfill_cross_session_index(is_daemon: bool) {
+    let Some(sessions_dir) = engine::session_persistence::default_sessions_dir() else {
+        eprintln!("[cross-session] no state root (KERVAN_HOME / HOME) — snapshot backfill skipped");
+        return;
+    };
+    if !is_daemon {
+        return;
+    }
+    tokio::task::spawn_blocking(
+        move || match engine::cross_session_db::CrossSessionDb::new() {
+            Ok(db) => {
+                let (sessions, messages) = db.backfill_from_snapshots(&sessions_dir);
+                if sessions > 0 {
+                    eprintln!(
+                        "[cross-session] backfill: imported {} historical session(s) ({} messages)",
+                        sessions, messages
+                    );
+                }
+            }
+            Err(e) => eprintln!("[cross-session] backfill skipped: {}", e),
+        },
+    );
+}
+
+/// Bootstrap the permanent home base session. With no state root there is
+/// nowhere to persist it, so it is skipped rather than seeded (#669).
+fn bootstrap_home_session(model: &str) {
+    match engine::session_persistence::default_sessions_dir() {
+        Some(sessions_dir) => {
+            let home_dir = startup::home_directory();
+            if let Err(e) =
+                startup::bootstrap_home_session_in(&sessions_dir, &home_dir, model)
+            {
+                eprintln!(
+                    "[session-registry] WARNING: failed to bootstrap home session: {}",
+                    e
+                );
+            }
+        }
+        None => eprintln!(
+            "[session-registry] WARNING: no state root (KERVAN_HOME / HOME) — home session bootstrap skipped"
+        ),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -1140,44 +1189,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // same instance is shared with cleanup and the IPC handlers.
     let memory_stores = Arc::new(engine::memory::MemoryStoreRegistry::with_default_path(
         Arc::clone(&memory_store),
-        engine::memory::MemoryStore::default_memory_path(),
+        // Same resolution the store itself used; the empty sentinel means "no
+        // state root", where the default store is inert anyway (#669).
+        engine::memory::MemoryStore::default_memory_path().unwrap_or_default(),
     ));
 
     // Reuse existing project session or create a new one
     let session_id = startup::resolve_session_id(&opts.cwd_str);
 
-    // Bootstrap permanent home base session
-    let home_dir = startup::home_directory();
-    if let Err(e) = startup::bootstrap_home_session_in(
-        &engine::session_persistence::default_sessions_dir(),
-        &home_dir,
-        &kervan_config.model,
-    ) {
-        eprintln!(
-            "[session-registry] WARNING: failed to bootstrap home session: {}",
-            e
-        );
-    }
+    bootstrap_home_session(&kervan_config.model);
 
-    // Backfill historical session snapshots into the cross-session search
-    // index. Idempotent (already-indexed sessions are skipped) and runs in
-    // the background so startup never waits on it; daemon mode only —
-    // one-shot CLI runs must not pay the scan.
-    if opts.is_daemon {
-        tokio::task::spawn_blocking(|| match engine::cross_session_db::CrossSessionDb::new() {
-            Ok(db) => {
-                let (sessions, messages) = db
-                    .backfill_from_snapshots(&engine::session_persistence::default_sessions_dir());
-                if sessions > 0 {
-                    eprintln!(
-                        "[cross-session] backfill: imported {} historical session(s) ({} messages)",
-                        sessions, messages
-                    );
-                }
-            }
-            Err(e) => eprintln!("[cross-session] backfill skipped: {}", e),
-        });
-    }
+    backfill_cross_session_index(opts.is_daemon);
 
     // Daemon-wide singletons shared by the kit, the tools and SharedState
     let tool_health = engine::tool_health::ToolHealthHandle::default();
@@ -1361,8 +1383,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .dir
             .clone()
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(crate::engine::fixture::default_fixture_dir);
-        crate::engine::fixture::FixtureRegistry::declared_toolbelt_union(&dir)
+            .or_else(crate::engine::fixture::default_fixture_dir);
+        match dir {
+            Some(dir) => crate::engine::fixture::FixtureRegistry::declared_toolbelt_union(&dir),
+            // No state root and no configured dir: nothing is declared.
+            None => Vec::new(),
+        }
     } else {
         Vec::new()
     };

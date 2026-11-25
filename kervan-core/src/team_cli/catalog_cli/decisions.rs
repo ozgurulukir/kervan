@@ -14,8 +14,10 @@ pub fn resolve_memory_path(project_arg: Option<&str>) -> PathBuf {
         if p.exists() {
             return p.join(".kervan").join("memory.jsonl");
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let projects_file = PathBuf::from(&home).join(".kervan").join("projects.json");
+        // Read-only CLI: the state-root file path (never `/tmp`), and the empty
+        // sentinel when no root resolves so the read simply finds nothing rather
+        // than seeding or going cwd-relative (#669).
+        let projects_file = crate::brand::state_path("projects.json");
         if let Ok(content) = std::fs::read_to_string(&projects_file) {
             if let Ok(entries) =
                 serde_json::from_str::<Vec<crate::engine::projects::ProjectEntry>>(&content)
@@ -35,8 +37,7 @@ pub fn resolve_memory_path(project_arg: Option<&str>) -> PathBuf {
     if local.exists() {
         return local.to_path_buf();
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".kervan").join("memory.jsonl")
+    crate::brand::state_path("memory.jsonl")
 }
 
 pub async fn cmd_decisions(args: &[String]) -> Result<(), String> {

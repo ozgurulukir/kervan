@@ -11,9 +11,12 @@ use std::sync::Mutex;
 
 use super::types::{DailyStats, SessionSnapshot, ToolUsageStat, UsageStats};
 
-/// Default path for the telemetry database.
+/// Default path for the telemetry database: `$KERVAN_HOME/telemetry.db`, else
+/// `<user home>/.kervan/telemetry.db`, else the empty "no state root" sentinel
+/// (opening fails, `TelemetryCollector::new` reports it) — never `/tmp` or a
+/// cwd-relative `./.kervan` (#669).
 fn default_db_path() -> PathBuf {
-    crate::brand::home().join("telemetry.db")
+    crate::brand::state_path("telemetry.db")
 }
 
 /// Collects and queries telemetry data from a local SQLite database.

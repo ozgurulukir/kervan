@@ -293,9 +293,10 @@ impl Default for WakeManager {
     }
 }
 
-/// Default persisted-subscription location: ~/.kervan/wake.json.
+/// Default persisted-subscription location: `$KERVAN_HOME/wake.json`, else
+/// `<user home>/.kervan/wake.json`; the empty sentinel when no root (#669).
 pub fn default_wake_path() -> PathBuf {
-    crate::brand::home().join(WAKE_FILE)
+    crate::brand::state_path(WAKE_FILE)
 }
 
 impl WakeManager {

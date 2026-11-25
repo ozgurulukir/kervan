@@ -222,14 +222,10 @@ impl TeamTool {
 
             match resolved {
                 Ok((cwd, label)) => {
-                    let mem_path = if cwd.join(".kervan").exists() {
-                        cwd.join(".kervan").join("memory.jsonl")
-                    } else {
-                        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                        PathBuf::from(&home).join(".kervan").join("memory.jsonl")
-                    };
+                    // Project memory when the workspace has `.kervan/`, else the
+                    // resolved state root; an inert store when neither exists (#669).
                     let store =
-                        Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                        Arc::new(crate::engine::memory::MemoryStore::load_for_project(&cwd));
                     Ok((cwd, label, Some(store)))
                 }
                 Err(err_msg) => Err(ToolError::ExecutionFailed(format!(
@@ -242,7 +238,10 @@ impl TeamTool {
             let is_home_context = {
                 let default_workspace =
                     crate::engine::session_persistence::default_home_workspace_dir();
-                let home_env = std::env::var("HOME").ok().map(PathBuf::from);
+                // The operator's *real* home: this decides whether the caller sits
+                // in Home Base, which stays the home directory even when
+                // `KERVAN_HOME` relocates the state root (#669).
+                let home_env = crate::brand::user_home_opt();
                 caller_cwd == default_workspace
                     || home_env.as_ref().is_some_and(|h| caller_cwd == h)
                     || caller_cwd.ends_with(".kervan/workspace")
@@ -274,15 +273,8 @@ impl TeamTool {
                                 single.description, single.cwd
                             );
                             let cwd = PathBuf::from(&single.cwd);
-                            let mem_path = if cwd.join(".kervan").exists() {
-                                cwd.join(".kervan").join("memory.jsonl")
-                            } else {
-                                let home =
-                                    std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                                PathBuf::from(&home).join(".kervan").join("memory.jsonl")
-                            };
                             let store = Arc::new(
-                                crate::engine::memory::MemoryStore::load_with_path(mem_path),
+                                crate::engine::memory::MemoryStore::load_for_project(&cwd),
                             );
                             return Ok((cwd, Some(single.description.clone()), Some(store)));
                         }

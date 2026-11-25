@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// 1. Explicit override in `configured` (`mesh.remote_worktree_base`)
 /// 2. `<kervan_home>/mesh/worktrees` (from global user home, never cwd)
 pub fn resolve_remote_worktree_base(configured: Option<&str>) -> PathBuf {
-    let kervan_home = crate::engine::session_persistence::default_kervan_home_dir();
+    let kervan_home = crate::brand::home_opt().unwrap_or_default();
     resolve_remote_worktree_base_in(configured, &kervan_home)
 }
 
@@ -26,11 +26,23 @@ pub fn resolve_remote_worktree_base_in(configured: Option<&str>, home_dir: &Path
             return PathBuf::from(trimmed);
         }
     }
+    if home_dir.as_os_str().is_empty() {
+        // No state root and no configured override: the empty sentinel, so
+        // [`ensure_sandbox_dir`] refuses instead of creating `./mesh/worktrees`
+        // under the daemon's launch directory (#669).
+        return PathBuf::new();
+    }
     home_dir.join("mesh").join("worktrees")
 }
 
 /// Ensures the sandbox directory exists with 0700 permissions (lazy creation on first use).
 pub fn ensure_sandbox_dir(dir: &Path) -> Result<(), io::Error> {
+    if dir.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no state root (KERVAN_HOME / HOME) for the mesh worktree sandbox",
+        ));
+    }
     if dir.exists() {
         return Ok(());
     }
@@ -52,6 +64,16 @@ pub fn ensure_sandbox_dir(dir: &Path) -> Result<(), io::Error> {
 
 #[cfg(test)]
 mod tests {
+    /// Regression (#669, PR #703): with no state root the resolution must not
+    /// degrade to `<cwd>/mesh/worktrees`, and the directory helper must refuse
+    /// the empty sentinel instead of `create_dir_all`-ing it.
+    #[test]
+    fn no_state_root_yields_the_empty_sentinel_and_ensure_refuses_it() {
+        let empty = super::resolve_remote_worktree_base_in(None, std::path::Path::new(""));
+        assert_eq!(empty, std::path::PathBuf::new());
+        assert!(super::ensure_sandbox_dir(&empty).is_err());
+    }
+
     use super::*;
     use tempfile::TempDir;
 

@@ -24,7 +24,6 @@
 // line-sized observability sink; the only multi-syscall path is the
 // one-rename rotation.
 
-use crate::engine::session_persistence::default_kervan_home_dir;
 use crate::mesh::wire_scrubber::WireScrubber;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -227,16 +226,24 @@ impl EventsFeed {
         })
     }
 
-    /// Default feed location: `~/.kervan/events/live.jsonl` (or `$KERVAN_HOME`).
+    /// Default feed location: `<state root>/events/live.jsonl` — the empty
+    /// sentinel when no state root resolves, so a reader finds nothing instead
+    /// of a cwd-relative feed (#669).
     pub fn default_path() -> PathBuf {
-        default_kervan_home_dir()
-            .join("events")
-            .join(FEED_FILE_NAME)
+        crate::brand::state_path(&format!("events/{FEED_FILE_NAME}"))
     }
 
-    /// Creates a feed writer at the default home location.
+    /// Creates a feed writer at the default state-root location. `NotFound`
+    /// when no state root resolves: the caller degrades to a dropped-record
+    /// handle rather than writing somewhere discovery never looks (#669).
     pub fn open_default() -> std::io::Result<Self> {
-        Self::open_in(default_kervan_home_dir().join("events"))
+        let dir = crate::brand::state_dir("events").ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no state root (KERVAN_HOME / HOME) for the event feed",
+            )
+        })?;
+        Self::open_in(dir)
     }
 
     /// Appends one scrubbed feed record. Errors are swallowed by design —
@@ -313,7 +320,12 @@ fn dead_handle() -> EventsFeed {
 /// Install the global feed at the default home location. Called once by the
 /// daemon bootstrap; first install wins for the process lifetime.
 pub fn init_global_default() -> &'static Arc<EventsFeed> {
-    init_global_at(default_kervan_home_dir().join("events"))
+    match crate::brand::state_dir("events") {
+        Some(dir) => init_global_at(dir),
+        // No state root: install the dead handle so `emit_global` is a no-op
+        // for this process, exactly as in a test build (#669).
+        None => FEED.get_or_init(|| Arc::new(dead_handle())),
+    }
 }
 
 /// Install the global feed against an explicit directory (first caller wins;

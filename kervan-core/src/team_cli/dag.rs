@@ -11,13 +11,12 @@ pub fn resolve_dag_path(dag_file: &str) -> Result<String, String> {
         dag_file.to_string(),
         format!(".kervan/fixtures/{}", dag_file),
     ];
-    if let Ok(kervan_home) = std::env::var("KERVAN_HOME") {
-        candidates.push(format!("{}/fixtures/{}", kervan_home, dag_file));
-        candidates.push(format!("{}/templates/{}", kervan_home, dag_file));
-    }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        candidates.push(format!("{}/.kervan/fixtures/{}", home, dag_file));
-        candidates.push(format!("{}/.kervan/templates/{}", home, dag_file));
+    // One state-root resolution: `$KERVAN_HOME` when set, else
+    // `<user home>/.kervan` — an isolated run must never reach the operator's
+    // real `~/.kervan` (#669).
+    if let Some(home) = crate::brand::home_opt() {
+        candidates.push(format!("{}/fixtures/{}", home.display(), dag_file));
+        candidates.push(format!("{}/templates/{}", home.display(), dag_file));
     }
     candidates.push(format!("tests/fixtures/{}", dag_file));
     candidates.push(format!("kervan-core/tests/fixtures/{}", dag_file));

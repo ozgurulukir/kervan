@@ -4,15 +4,15 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "gateways/telegram/src/gateway.ts::main": {
-    "max": 1097,
+    "max": 1090,
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#12": {
-    "max": 668,
+    "max": 625,
     "reason": "reconnect turn-state subscription (#651)"
   },
   "gateways/web/src/server.ts::main": {
-    "max": 953,
+    "max": 920,
     "reason": "reconnect turn-state reconciliation (#651)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
@@ -28,7 +28,7 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/engine/team/executor.rs::execute_single_agent": {
-    "max": 357,
+    "max": 356,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/main.rs::handle_client": {
@@ -36,15 +36,11 @@
     "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 854,
+    "max": 846,
     "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
     "max": 909,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
-  },
-  "kervan-core/src/shared_client/team.rs::scm_team_spawn_and_run": {
-    "max": 306,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli.ts::<arrow>#4": {
@@ -56,7 +52,7 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 1338,
+    "max": 1328,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli/commands/project.ts::execute": {

@@ -166,10 +166,13 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
-    /// Path of the global long-term memory file (`$HOME/.kervan/memory.jsonl`).
-    pub fn default_memory_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        PathBuf::from(home).join(".kervan").join(MEMORY_FILE)
+    /// Path of the global long-term memory file — `$KERVAN_HOME/memory.jsonl`,
+    /// else `<user home>/.kervan/memory.jsonl`. `None` when neither resolves
+    /// (`env -i`, systemd, cron): the caller must then seed **nothing**, rather
+    /// than a `/tmp/.kervan` or a cwd-relative `./.kervan` path that any local
+    /// process can pre-create (#669).
+    pub fn default_memory_path() -> Option<PathBuf> {
+        crate::brand::home_opt().map(|home| home.join(MEMORY_FILE))
     }
 
     /// Path of a project's memory file (`<cwd>/.kervan/memory.jsonl`).
@@ -177,9 +180,41 @@ impl MemoryStore {
         cwd.join(".kervan").join(MEMORY_FILE)
     }
 
-    /// Load global memories from ~/.kervan/memory.jsonl.
+    /// The memory file a session rooted at `cwd` owns: the project's own
+    /// `<cwd>/.kervan/memory.jsonl` when that directory exists, else the global
+    /// file. `None` when the project has no `.kervan/` **and** no state root
+    /// resolves — the caller then seeds nothing (#669).
+    pub fn path_for_cwd(cwd: &std::path::Path) -> Option<PathBuf> {
+        if cwd.join(".kervan").exists() {
+            Some(Self::project_memory_path(cwd))
+        } else {
+            Self::default_memory_path()
+        }
+    }
+
+    /// A store bound to no file at all: every read is empty and every write
+    /// fails, so a process with no resolvable state root seeds nothing. The
+    /// degraded marker makes the dedup/upsert paths refuse with the same reason
+    /// the log carries instead of republishing an empty snapshot (#667, #669).
+    pub fn no_root() -> Self {
+        error!(
+            "No state root: neither {} nor HOME/USERPROFILE is set — long-term memory is \
+             disabled for this process (nothing read, nothing written)",
+            crate::brand::env("HOME")
+        );
+        let store = Self::from_entries(Vec::new(), PathBuf::new());
+        store.set_degraded(Some(
+            "no state root (KERVAN_HOME / HOME) to root memory.jsonl under".into(),
+        ));
+        store
+    }
+
+    /// Load global memories from the resolved state root.
     pub fn load() -> Self {
-        Self::load_with_path(Self::default_memory_path())
+        match Self::default_memory_path() {
+            Some(path) => Self::load_with_path(path),
+            None => Self::no_root(),
+        }
     }
 
     /// Load memories from an explicit file path (test seam) — tests must
@@ -250,12 +285,12 @@ impl MemoryStore {
     }
 
     /// Load project-level memories from <cwd>/.kervan/memory.jsonl.
-    /// Falls back to global if project dir doesn't have .kervan/.
+    ///
+    /// Falls back to the global store when the project has no `.kervan/`, and
+    /// to [`Self::no_root`] when nothing resolves at all (#669).
     pub fn load_for_project(cwd: &std::path::Path) -> Self {
-        let file_path = if cwd.join(".kervan").exists() {
-            Self::project_memory_path(cwd)
-        } else {
-            Self::default_memory_path()
+        let Some(file_path) = Self::path_for_cwd(cwd) else {
+            return Self::no_root();
         };
         match Self::read_file(&file_path) {
             Ok(entries) => {
@@ -290,11 +325,17 @@ impl MemoryStore {
         if let Some(handle) = self.pending_recall_write.lock().await.take() {
             handle.abort();
         }
-        let new_path = if cwd.join(".kervan").exists() {
-            cwd.join(".kervan").join(MEMORY_FILE)
-        } else {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(&home).join(".kervan").join(MEMORY_FILE)
+        let Some(new_path) = Self::path_for_cwd(cwd) else {
+            // No project `.kervan/` and no resolvable state root: staying on the
+            // current file is the no-op outcome — switching to `/tmp/.kervan` or
+            // a cwd-relative `./.kervan` would move the single-writer file under
+            // a path any local process can pre-create (#669).
+            error!(
+                "Cannot switch memory store to {}: no .kervan/ in the project and no \
+                 resolvable state root — keeping the current memory file",
+                cwd.display()
+            );
+            return;
         };
         let new_entries = match Self::read_file_async(&new_path).await {
             Ok(e) => {

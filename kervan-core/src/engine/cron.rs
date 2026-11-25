@@ -100,10 +100,10 @@ impl Default for CronManager {
 
 impl CronManager {
     pub fn new() -> Self {
-        // Shared home resolution: the KERVAN_HOME override wins, then
-        // ~/.kervan (brand::home) — a KERVAN_HOME-scoped environment must
-        // not leak cron state into the real home.
-        let config_path = crate::brand::home().join(CRON_FILE);
+        // Shared state-root resolution (KERVAN_HOME, else ~/.kervan): a scoped
+        // environment must not leak cron state into the real home, and no root
+        // at all leaves the empty sentinel — reads nothing, writes fail (#669).
+        let config_path = crate::brand::state_path(CRON_FILE);
         let manager = Self::new_with_path(config_path);
         info!("Cron: loaded jobs from {}", manager.config_path.display());
         manager

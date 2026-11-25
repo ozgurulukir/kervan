@@ -178,9 +178,11 @@ impl FixtureRegistry {
     }
 }
 
-/// Default fixture directory: `<kervan_home>/_fixture/`.
-pub fn default_fixture_dir() -> PathBuf {
-    crate::engine::session_persistence::default_kervan_home_dir().join("_fixture")
+/// Default fixture directory: `<state root>/_fixture/`, or `None` when no
+/// state root resolves — fixtures are then simply not loaded, instead of being
+/// read from a cwd-relative `./.kervan/_fixture` (#669).
+pub fn default_fixture_dir() -> Option<PathBuf> {
+    crate::brand::state_dir("_fixture")
 }
 
 #[cfg(test)]
@@ -283,11 +285,16 @@ mod tests {
     }
 
     #[test]
-    fn default_fixture_dir_is_under_kervan_home() {
-        // Composed the same way as the other engine state dirs:
-        // `default_kervan_home_dir().join(<subdir>)`.
-        let dir = default_fixture_dir();
-        assert!(dir.ends_with("_fixture"));
+    fn default_fixture_dir_is_the_state_root_subdir_or_none() {
+        // Regression (#669): with no state root this used to resolve to a
+        // cwd-relative `./.kervan/_fixture`.
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
+        assert_eq!(default_fixture_dir(), None);
+        drop(_env);
+        match default_fixture_dir() {
+            Some(dir) => assert!(dir.ends_with("_fixture")),
+            None => assert_eq!(crate::brand::home_opt(), None),
+        }
     }
 
     #[test]

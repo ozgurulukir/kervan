@@ -129,9 +129,16 @@ fn run_install(args: &[String]) -> i32 {
     // The target and version are resolved here (env-reading) so the actual
     // install stays a pure function of its request — that is what keeps the
     // tests hermetic without process-global `KERVAN_HOME` mutation.
+    let Some(target) = default_target() else {
+        eprintln!(
+            "error: no state root (KERVAN_HOME / HOME) is set, so there is nowhere to install \
+             skills — set KERVAN_HOME or HOME and retry"
+        );
+        return 1;
+    };
     install_into(
         &parsed,
-        default_target(),
+        target,
         kervan_core::brand::display_version(),
         skills_install::utc_timestamp(),
     )

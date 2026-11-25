@@ -301,9 +301,9 @@ pub struct SessionRegistry {
 }
 
 impl SessionRegistry {
-    /// Create an empty registry with default persistence directory.
+    /// Create an empty registry with the default persistence directory (#669).
     pub fn new() -> Self {
-        Self::with_persistence_dir(session_persistence::default_sessions_dir())
+        Self::with_persistence_dir(session_persistence::default_sessions_dir().unwrap_or_default())
     }
 
     /// Create an empty registry with a custom persistence directory.
