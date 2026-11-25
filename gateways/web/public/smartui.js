@@ -1771,13 +1771,17 @@
     const ex = ev.extras && typeof ev.extras === "object" ? ev.extras : ev;
     if (kind === "fixture.run.end") {
       // The emitter folds the fixture id into the reason text:
-      // "fixture '<id>' run <run_id>" (engine/fixture/engine/mod.rs).
-      const m = /fixture '([^']+)' run /.exec(
+      // "fixture '<id>' run <run_id>" (engine/fixture/engine/mod.rs). The run
+      // id is kept too: it is the id of the one-agent wrapper team the fixture
+      // dispatcher executes, so teleGroup can fold that run's task-side
+      // duplicates back into this spend group.
+      const m = /fixture '([^']+)' run (\S+)$/.exec(
         String(ex.reason ?? ev.reason ?? ""),
       );
       return {
         ts: ev.ts,
         agent: m ? m[1] : "fixture",
+        runId: m ? m[2] : "",
         isRollup: false,
         isFixture: true,
         detail: null,
@@ -1819,6 +1823,7 @@
     return {
       ts: ev.ts,
       agent,
+      runId: "", // fixture runs only; see the fixture.run.end branch above
       isRollup,
       isFixture: false,
       detail,
@@ -1845,15 +1850,50 @@
    *  children are exactly those following standalone lines. Lines newer
    *  than every rollup are in-flight runs and render bare. Fixture rows
    *  (isFixture) are a separate spend group — the renderer draws them
-   *  outside this grouping, so they are skipped here and must never be
-   *  claimed as rollup children (#162 item 7). */
+   *  outside this grouping, so they are skipped here — and so are the two
+   *  task-side copies of the SAME run (its sole agent's line and the wrapper
+   *  team's rollup), which would otherwise spend it twice more. Then they
+   *  must never be claimed as rollup children (#162 item 7). */
   function teleGroup(evs) {
     const out = [];
+    // A fixture run is drawn ONCE, by its own spend group (fixture.run.end).
+    // The fixture dispatcher executes each run as a one-agent AgentTeam
+    // (`fixture-<id>`, whose sole agent id IS the run id), so the same spend
+    // also reaches the feed as that agent's `task.completed` line and as the
+    // wrapper team's rollup — three lines, one run. Fold both task-side copies
+    // out: the fixture group stays the single representation, and a wrapper
+    // team neither poses as a task team nor inflates the run chip.
+    const fxRunIds = new Set();
+    evs.forEach((r) => {
+      if (r.isFixture && r.runId) fxRunIds.add(String(r.runId));
+    });
     let i = 0;
     while (i < evs.length) {
       const r = evs[i];
       if (r.isFixture) {
         i++;
+        continue;
+      }
+      if (!r.isRollup && fxRunIds.has(String(r.agent))) {
+        i++; // the fixture group already reports this run's spend
+        continue;
+      }
+      if (
+        r.isRollup &&
+        r.detail &&
+        r.detail.length &&
+        r.detail.every((d) => fxRunIds.has(String(d.agent ?? d.id)))
+      ) {
+        // Fixture wrapper team: drop the rollup, then attribute whatever else
+        // sits in this stretch exactly as the no-detail branch below does (an
+        // unrelated OLDER in-flight line must still be drawn).
+        const childIds = new Set(r.detail.map((d) => String(d.agent ?? d.id)));
+        i++;
+        while (i < evs.length && !evs[i].isRollup && !evs[i].isFixture) {
+          if (!childIds.has(String(evs[i].agent)))
+            out.push({ kind: "agent", row: evs[i] });
+          i++;
+        }
         continue;
       }
       if (!r.isRollup) {
@@ -2198,7 +2238,10 @@
       fixtureGroup.rows.forEach((n) => list.appendChild(n));
       // Completed runs = rollups; per-agent lines are their children.
       // Fixture runs are counted in the fixture group's own header.
-      const runs = evs.filter((r) => r.isRollup).length;
+      // Count the grouped headers, not the raw rollup lines: a fixture
+      // wrapper team's rollup is folded into the fixture group, so it is not
+      // a task run.
+      const runs = groups.filter((g) => g.kind === "rollup").length;
       chip.textContent = runs + (runs === 1 ? " run" : " runs");
     }
 

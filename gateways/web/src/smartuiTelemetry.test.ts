@@ -22,6 +22,8 @@ import "../public/smartui.js";
 interface TeleRow {
   ts: unknown;
   agent: string;
+  /** fixture.run.end rows only: the wrapper team's sole agent id ("" else). */
+  runId: string;
   isRollup: boolean;
   /** #162 item 7: fixture.run.end rows — the separate spend group. */
   isFixture: boolean;
@@ -414,6 +416,63 @@ test("teleGroup keeps fixture rows out of the task groups", async () => {
   assert.deepEqual(
     ui.teleGroup(loose).map((g) => g.row.agent),
     ["b1", "a2"],
+  );
+});
+
+test("teleRow exposes the fixture run id the wrapper team is keyed on", async () => {
+  const ui = loadSmartUi();
+  assert.equal(ui.teleRow(fixtureRun())?.runId, "inbox-duty:1760000000:3");
+  // Unparseable/absent reason → empty, never the fixture label.
+  assert.equal(ui.teleRow(fixtureRun({ reason: null }))?.runId, "");
+  // Task rows carry no run id at all.
+  assert.equal(ui.teleRow(agentLine("a1", 1, 1))?.runId, "");
+});
+
+test("teleGroup folds a fixture wrapper team out of the task groups", async () => {
+  const ui = loadSmartUi();
+  // The fixture dispatcher executes each run as a ONE-agent AgentTeam whose
+  // agent id IS the run id, so one run reaches the feed three times: the
+  // fixture end, the wrapper team's rollup, and that agent's own line. Only
+  // the fixture group may report the spend — the other two must vanish
+  // instead of posing as a task team (and inflating the run chip).
+  const runId = "inbox-duty:1760000000:3";
+  const wrapper = [
+    { agent: runId, status: "completed", tokens: 420, cost_usd: 0.0073 },
+  ];
+  const evs = [
+    ui.teleRow(fixtureRun()),
+    ui.teleRow(rollup(wrapper, { team_id: "team-fixture", cost_usd: 0.0073 })),
+    ui.teleRow(agentLine(runId, 320, 100, { cost_usd: 0.0073 })),
+  ].filter((r): r is TeleRow => r !== null);
+  assert.deepEqual(ui.teleGroup(evs), []);
+});
+
+test("teleGroup drops a fixture run's agent line when no rollup exists", async () => {
+  const ui = loadSmartUi();
+  // teams.telemetry.emit off ⇒ no wrapper rollup, but the agent line still
+  // lands. The fixture group is still the single representation.
+  const runId = "inbox-duty:1760000000:3";
+  const evs = [
+    ui.teleRow(fixtureRun()),
+    ui.teleRow(agentLine(runId, 320, 100)),
+  ].filter((r): r is TeleRow => r !== null);
+  assert.deepEqual(ui.teleGroup(evs), []);
+});
+
+test("teleGroup keeps an unrelated older line beside a fixture wrapper rollup", async () => {
+  const ui = loadSmartUi();
+  const runId = "inbox-duty:1760000000:3";
+  const wrapper = [
+    { agent: runId, status: "completed", tokens: 420, cost_usd: 0.0073 },
+  ];
+  const evs = [
+    ui.teleRow(fixtureRun()),
+    ui.teleRow(rollup(wrapper, { team_id: "team-fixture" })),
+    ui.teleRow(agentLine("in-flight", 70, 30)),
+  ].filter((r): r is TeleRow => r !== null);
+  assert.deepEqual(
+    ui.teleGroup(evs).map((g) => [g.kind, g.row.agent]),
+    [["agent", "in-flight"]],
   );
 });
 

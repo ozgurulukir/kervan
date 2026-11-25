@@ -143,6 +143,17 @@ grouped model. A custom `metrics` / `table` / `chart` node has no grouping
 logic — it renders whatever the binding hands it, so the rule above is the
 spec author's job.
 
+`telemetry` also folds fixture runs down to their single representation. The
+fixture dispatcher executes each run as a one-agent team (`fixture-<id>`, whose
+sole agent id is the run id), so a fixture run reaches the feed three times:
+`fixture.run.end`, that agent's `task.completed` line, and the wrapper team's
+rollup. `teleRow` keeps the run id parsed out of the `fixture.run.end` reason,
+and `teleGroup` drops both task-side copies, so the fixture group is the only
+place that spend is drawn and the run chip counts grouped rollups (a wrapper
+team is not a task run). The feed itself still carries all three lines — this
+is a rendering fold, not a schema change, so external consumers apply the rule
+above.
+
 ## Live data binding
 
 A spec can declare data sources:
@@ -492,6 +503,11 @@ Pure helpers, storage-injected, also exported on `window.SmartUI`:
   row, and the render-level survival: a rebuild from the store, an in-place
   repaint after a click, and a persistence round-trip — plus a source guard
   that the bar is built from the store and never with `innerHTML`).
+- Fixture folding: `gateways/web/src/smartuiTelemetry.test.ts` (`teleRow`
+  exposing the fixture run id, a wrapper team's rollup plus its agent line
+  collapsing into the fixture group only, the same fold when
+  `teams.telemetry.emit` left no rollup, and an unrelated older in-flight line
+  surviving beside a fixture wrapper).
 - Browser pages: `/smartui-demo.html` (static component samples, including a
   `"searchable": true` / `"reactions": true` `activity-feed` over a static
   sample feed answered by a demo-side data transport, so the toolbar, the
