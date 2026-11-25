@@ -45,3 +45,16 @@ export function brandHomeOpt(): string | null {
   const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
   return home ? path.join(home, HOME_DIR_NAME) : null;
 }
+
+/**
+ * The operator's **real** user home — `brandHomeOpt()` without the
+ * `KERVAN_HOME` override (#669), the TS half of `brand_home::user_home_opt()`.
+ *
+ * Only two kinds of caller need this instead of the state root: guards that
+ * protect the operator's own tree (`$HOME/.ssh` stays theirs however kervan is
+ * relocated) and one-time adoption of state written by a pre-#669 release,
+ * which by definition lived in the real home.
+ */
+export function brandUserHomeOpt(): string | null {
+  return process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || null;
+}

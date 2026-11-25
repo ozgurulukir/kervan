@@ -4,10 +4,10 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import * as readline from "readline";
 import { createLogger } from "kervan-ipc/logger";
 import { retryDelayMs, type SessionLifecycleState } from "kervan-ipc/gateway";
+import { requireAuthDir } from "./stateRoot.js";
 // Single source of truth for reconnect backoff and lifecycle states (the SDK's
 // gateway/sessionManager.ts); the local copies used to drift.
 export { retryDelayMs };
@@ -32,7 +32,6 @@ async function loadDeps() {
   fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
 }
 
-const AUTH_DIR_NAME = "whatsapp-auth";
 const MAX_RETRIES = 5;
 const usePairingMode = process.argv.includes("--pairing");
 
@@ -48,7 +47,10 @@ const logger = {
 } as any;
 
 export function getAuthDir(): string {
-  return path.join(os.homedir(), ".kervan", AUTH_DIR_NAME);
+  // State root, not `os.homedir()` (#669): a relocated KERVAN_HOME keeps its
+  // credentials, and a rootless host refuses instead of inventing a path. A
+  // pre-#669 directory in the real home is adopted once, by move.
+  return requireAuthDir();
 }
 
 function secureAuthDirectory(authDir: string): void {

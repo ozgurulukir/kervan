@@ -5,7 +5,6 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import {
   defaultConfigPath,
   loadWhatsAppConfig,
@@ -38,6 +37,7 @@ import {
 } from "kervan-ipc/trust";
 import { createLogger } from "kervan-ipc/logger";
 import { SessionManager } from "./session.js";
+import { requireLogFile, requirePidFile } from "./stateRoot.js";
 // New modules
 import { SenderTracker } from "./senderTracker.js";
 import { LATE_PERMISSION_ACK, PermissionManager } from "./permission.js";
@@ -108,9 +108,8 @@ export class WhatsAppGateway {
 
   constructor(options?: GatewayOptions) {
     this.configPath = options?.configPath ?? defaultConfigPath();
-    this.pidFile =
-      options?.pidFile ??
-      path.join(os.homedir(), ".kervan", "whatsapp-gateway.pid");
+    // State root, not `os.homedir()` (#669); refuses when there is none.
+    this.pidFile = options?.pidFile ?? requirePidFile();
     this.session = new SessionManager(undefined, undefined); // phone set after config load
     this.daemonConnector = createDaemonConnector();
     this.rateLimiter = new RateLimiter();
@@ -213,12 +212,7 @@ export class WhatsAppGateway {
     setGatewayInfo({
       pid: process.pid,
       startTime: Date.now(),
-      logFile: path.join(
-        os.homedir(),
-        ".kervan",
-        "logs",
-        "kervan-whatsapp.log",
-      ),
+      logFile: requireLogFile(),
       name: "WhatsApp",
     });
 
@@ -996,7 +990,7 @@ export class WhatsAppGateway {
     });
   }
 
-  /** 4.5 — Write PID file ~/.kervan/whatsapp-gateway.pid */
+  /** 4.5 — Write the pid file into the state root (#669) */
   private writePidFile(): void {
     const pidData = {
       pid: process.pid,

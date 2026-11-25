@@ -22,6 +22,7 @@ import {
   RESET,
 } from "../colors.js";
 import { startVoiceRecorder } from "./voiceRecorder.js";
+import { resolveWhisperModel } from "../voiceModel.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "./oneShot.js";
@@ -58,9 +59,9 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   const { client } = deps;
   // Voice input: record audio via arecord, transcribe via whisper-cli
   const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
-  const whisperModel =
-    process.env.WHISPER_MODEL ||
-    path.join(os.homedir(), ".kervan", "models", "ggml-base.bin");
+  // State root, with a read-only fallback to the pre-#669 real-home model and
+  // WHISPER_MODEL still winning (#669).
+  const whisperModel = resolveWhisperModel();
 
   // Check if whisper-cli is available
   try {
@@ -85,8 +86,8 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
       `\n${FG_YELLOW}Whisper model not found at: ${whisperModel}${RESET}`,
     );
     console.log(`${DIM}Download a model:${RESET}`);
-    console.log(`${DIM}  mkdir -p ~/.kervan/models${RESET}`);
-    console.log(`${DIM}  curl -L -o ~/.kervan/models/ggml-base.bin \\${RESET}`);
+    console.log(`${DIM}  mkdir -p ${path.dirname(whisperModel)}${RESET}`);
+    console.log(`${DIM}  curl -L -o ${whisperModel} \\${RESET}`);
     console.log(
       `${DIM}    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin${RESET}`,
     );
