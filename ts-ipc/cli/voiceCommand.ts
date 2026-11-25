@@ -22,6 +22,7 @@ import {
   RESET,
 } from "../colors.js";
 import { startVoiceRecorder } from "./voiceRecorder.js";
+import { resolveWhisperModel } from "../voiceModel.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { applyPendingAttachments } from "./pendingAttachments.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "./oneShot.js";
@@ -58,9 +59,20 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
   const { client } = deps;
   // Voice input: record audio via arecord, transcribe via whisper-cli
   const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
-  const whisperModel =
-    process.env.WHISPER_MODEL ||
-    path.join(os.homedir(), ".kervan", "models", "ggml-base.bin");
+  // State root, with a read-only fallback to the pre-#705 real-home model and
+  // WHISPER_MODEL still winning (#705).
+  const whisperModel = resolveWhisperModel();
+
+  // No override and no resolvable state root or home: there is no location to
+  // name, and a cwd-relative one is the invention #669 deleted. Refuse instead.
+  if (whisperModel === null) {
+    console.log(`\n${FG_YELLOW}No whisper model location resolves.${RESET}`);
+    console.log(
+      `${DIM}Set WHISPER_MODEL to your model path, or set KERVAN_HOME/HOME so the state root resolves.${RESET}\n`,
+    );
+    deps.prompt();
+    return;
+  }
 
   // Check if whisper-cli is available
   try {
@@ -85,8 +97,8 @@ export async function runVoiceInput(deps: VoiceCommandDeps): Promise<void> {
       `\n${FG_YELLOW}Whisper model not found at: ${whisperModel}${RESET}`,
     );
     console.log(`${DIM}Download a model:${RESET}`);
-    console.log(`${DIM}  mkdir -p ~/.kervan/models${RESET}`);
-    console.log(`${DIM}  curl -L -o ~/.kervan/models/ggml-base.bin \\${RESET}`);
+    console.log(`${DIM}  mkdir -p ${path.dirname(whisperModel)}${RESET}`);
+    console.log(`${DIM}  curl -L -o ${whisperModel} \\${RESET}`);
     console.log(
       `${DIM}    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin${RESET}`,
     );

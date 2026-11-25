@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   brandEnv,
   brandHomeOpt,
+  brandUserHomeOpt,
+  expandTilde,
   BRAND_NAME,
   ENV_PREFIX,
   HOME_DIR_NAME,
@@ -96,4 +98,36 @@ test("brandHomeOpt falls back to USERPROFILE when HOME is unset", () => {
       path.join("C:\\Users\\operator", HOME_DIR_NAME),
     );
   });
+});
+
+test("brandUserHomeOpt ignores a relocated state root", () => {
+  // `user_home_opt()` semantics (#669): a relocated KERVAN_HOME must not move
+  // "the operator's real home". WhatsApp's one-time credential adoption depends
+  // on this — point it at the state root and a relocated host looks for its
+  // pre-#705 session in `<state root>/.kervan/whatsapp-auth`, finds nothing, and
+  // silently re-pairs.
+  withHomeEnv({ home: "/home/operator", kervan: "/srv/kervan-state" }, () => {
+    assert.equal(brandUserHomeOpt(), "/home/operator");
+  });
+});
+
+test("brandUserHomeOpt resolves null with no real home", () => {
+  withHomeEnv(
+    { home: null, userprofile: null, kervan: "/srv/kervan-state" },
+    () => {
+      assert.equal(brandUserHomeOpt(), null);
+    },
+  );
+});
+
+test("expandTilde uses the real home, and refuses `~` without one", () => {
+  assert.equal(
+    expandTilde("~/notes/a.md", "/home/operator"),
+    "/home/operator/notes/a.md",
+  );
+  assert.equal(expandTilde("rel/a.md", "/home/operator"), "rel/a.md");
+  // No home: refused rather than left as a cwd-relative literal (#669).
+  assert.equal(expandTilde("~/notes/a.md", null), null);
+  // `~someone` is not the operator's home: refused, never `<home>someone/...`.
+  assert.equal(expandTilde("~foo/x", "/home/operator"), null);
 });

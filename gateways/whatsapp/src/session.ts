@@ -4,7 +4,6 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import * as readline from "readline";
 import { createLogger } from "kervan-ipc/logger";
 import { retryDelayMs, type SessionLifecycleState } from "kervan-ipc/gateway";
@@ -32,7 +31,6 @@ async function loadDeps() {
   fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
 }
 
-const AUTH_DIR_NAME = "whatsapp-auth";
 const MAX_RETRIES = 5;
 const usePairingMode = process.argv.includes("--pairing");
 
@@ -46,10 +44,6 @@ const logger = {
   fatal: (...args: any[]) => log("error", ["[Baileys fatal]", ...args]),
   child: () => logger,
 } as any;
-
-export function getAuthDir(): string {
-  return path.join(os.homedir(), ".kervan", AUTH_DIR_NAME);
-}
 
 function secureAuthDirectory(authDir: string): void {
   rejectSymlinkedPathPrefix(authDir);
@@ -140,8 +134,14 @@ export class SessionManager {
   private stopping = false;
   private lifecycleState: SessionLifecycleState = "idle";
 
-  constructor(authDir?: string, pairingPhone?: string, proxyUrl?: string) {
-    this.authDir = authDir ?? getAuthDir();
+  /**
+   * `authDir` is required: the credential directory is resolved **once**, by the
+   * gateway's `requireAuthDir`, which is also what performs the one-time
+   * adoption. Re-resolving here would read ambient env behind the gateway's back
+   * and let a test silently point at the operator's real session.
+   */
+  constructor(authDir: string, pairingPhone?: string, proxyUrl?: string) {
+    this.authDir = authDir;
     this.pairingPhone = pairingPhone ?? null;
     this.proxyUrl = proxyUrl ?? null;
   }

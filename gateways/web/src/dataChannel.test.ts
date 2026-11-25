@@ -605,3 +605,32 @@ describe("handleDataAction with no state root", () => {
     assert.equal(reply.body, undefined);
   });
 });
+
+test("safeDataPath expands ~ through the injected home, and refuses without one", () => {
+  // The resolver is a parameter, so `~` cannot silently fall back to
+  // `os.homedir()` (a passwd lookup the Rust resolver never does): the two
+  // behaviours are distinguishable in a test, and the ambient env is untouched.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "data-home-"));
+  try {
+    assert.equal(
+      safeDataPath(root, "~/data.json", () => root),
+      path.join(root, "data.json"),
+    );
+    assert.equal(
+      safeDataPath(root, "~/data.json", () => "/elsewhere"),
+      null,
+    );
+    // No home to expand to: `~` is refused, not left as a cwd-relative literal.
+    assert.equal(
+      safeDataPath(root, "~/data.json", () => null),
+      null,
+    );
+    // Without a `~` the resolver is never consulted.
+    assert.equal(
+      safeDataPath(root, "data.json", () => null),
+      null,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
