@@ -83,7 +83,11 @@ A spec can declare data sources:
   stores and mesh state are never servable, even inside the root. Roots,
   traversal and symlink escapes are still rejected first. To expose another
   artifact, add its exact root-relative path to `DATA_ALLOWED_FILES` in
-  `gateways/web/src/dataChannel.ts` with a test. Specs binding other paths
+  `gateways/web/src/dataChannel.ts` with a test. With no state root at all
+  (`env -i`, a unit without `HOME`) the gateway has no containment root, so
+  the channel is disabled and every binding request answers
+  `No state root: …` — `path.resolve("")` is the gateway's own cwd, and
+  serving from there is exactly the fallback #669 deleted. Specs binding other paths
   get a `File is not on the data allowlist` error.
 - `.json` parses as JSON, `.jsonl` as a list of per-line JSON objects
   (unparseable lines become `{ "line": "…" }`), anything else as raw text.

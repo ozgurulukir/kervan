@@ -3,7 +3,7 @@
 //!
 //! The rule, in full: the `KERVAN_HOME` override wins when set (trimmed; a
 //! blank value falls through — issue #181 semantics, mirrored by the TS
-//! `brandHome()` helper), else `HOME_DIR_NAME` under the user home
+//! `brandHomeOpt()` helper), else `HOME_DIR_NAME` under the user home
 //! (`HOME`, else `USERPROFILE`). When neither resolves — `env -i`, a bare
 //! systemd unit, a cron entry without `HOME` — there is **no** state root, and
 //! callers must seed nothing. The pre-#669 fallbacks (`/tmp/.kervan`, and

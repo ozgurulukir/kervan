@@ -5,10 +5,9 @@
 // 2. Confines executions to designated ephemeral worktrees via ExtractionGuard.
 // 3. Cryptographically signs results using the node's sovereign Ed25519 identity (ToolAttestationEnvelope).
 // 4. Private keys remain secluded in NodeIdentity memory and are never serialized or leaked.
-// 5. Caller-requested deliverables (issue #160 item 5) are published into the
-//    local CAS store BEFORE scrub/attestation so the manifest ({path, urn,
-//    sha256}) is part of the signed payload; publication failures degrade
-//    loudly and never fail the run.
+// 5. Deliverables (#160 item 5) publish into the local CAS store BEFORE
+//    scrub/attestation, so the manifest is part of the signed payload;
+//    publication failures degrade loudly and never fail the run.
 
 use super::attestation::ToolAttestationEnvelope;
 use super::cas::CasStore;
@@ -117,10 +116,9 @@ impl MeshWorker {
         call_id: &str,
         message: &str,
     ) -> Result<MetaToolRpcResponse, ToolError> {
-        // Scrub BEFORE signing (adversarial review of #643): the error
-        // message may quote request input; the worker guard carries the
-        // exact-secret set, so the signed bytes are clean and the router's
-        // final wire pass stays a no-op for attested frames.
+        // Scrub BEFORE signing (#643): the message may quote request input and
+        // the guard carries the exact-secret set, so the signed bytes are clean
+        // and the router's wire pass stays a no-op for attested frames.
         let clean = self
             .extraction_guard
             .scrub_value(&serde_json::json!({ "error": message, "output": message }));
@@ -150,23 +148,25 @@ impl MeshWorker {
     ) -> Result<MetaToolRpcResponse, ToolError> {
         // 1. Worktree confinement check
         if let Some(ref base) = self.worktree_base {
+            // An empty base is the no-root sentinel (#669), not a worktree: nothing
+            // to confine to, so refuse instead of reporting an escape.
+            if base.as_os_str().is_empty() {
+                let msg = "Worktree sandbox unavailable: no state root, so inbound \
+                           remote execution is refused";
+                return Err(ToolError::ExecutionFailed(msg.to_string()));
+            }
             ExtractionGuard::assert_worktree_containment(base, &context.cwd).map_err(|e| {
                 ToolError::ExecutionFailed(format!("Worktree sandbox escape blocked: {e}"))
             })?;
         }
 
-        // 1b. Prompt-injection / exfiltration guard (issue #603). A remote
-        // `subagent_task` prompt is executed with the host's toolbelt, so the
-        // ExtractionGuard invariant that injections are blocked must be
-        // enforced here, at the inbound trust boundary. The sanitized text is
-        // also secret-scrubbed, so a peer that skips sender-side scrubbing
-        // cannot smuggle credentials into the agent context.
+        // 1b. Prompt-injection / exfiltration guard (#603): a remote
+        // `subagent_task` prompt runs with this host's toolbelt, so injections must
+        // be blocked and the text scrubbed at the inbound trust boundary.
         if request.tool_name == "subagent_task" {
-            // SubagentTaskTool resolves its instruction from `prompt`, falling
-            // back to `task`/`team_task`, and forwards both as the run's task
-            // context. Guard every field that can become instruction text —
-            // checking only `prompt` would let a peer bypass the guard by
-            // omitting it (#603).
+            // SubagentTaskTool falls back to `task`/`team_task`, so guard every
+            // field that can become instruction text — checking only `prompt`
+            // would let a peer bypass the guard by omitting it (#603).
             for field in ["prompt", "task", "team_task", "role"] {
                 let Some(raw) = request.input.get(field).and_then(|v| v.as_str()) else {
                     continue;

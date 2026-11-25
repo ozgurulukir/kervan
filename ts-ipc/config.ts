@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { brandHome } from "./brand.js";
+import { brandHomeOpt } from "./brand.js";
 import { securePrivateFile } from "./security.js";
 import { createLogger } from "./logger.js";
 
@@ -20,19 +20,15 @@ export interface TelegramConfig {
   token: string;
   allowedChatIds: number[];
   /**
-   * Sender (numeric Telegram user id) allowlist (#469). Non-empty: ONLY
-   * these users may drive the daemon in ANY chat (groups included) — chat
-   * membership alone is not authorization. Empty: legacy chat-id-only
-   * policy; the gateway warns when a group chat is allowlisted without a
-   * sender list.
+   * Sender (numeric Telegram user id) allowlist (#469): non-empty means ONLY
+   * these users may drive the daemon in ANY chat — membership is not
+   * authorization. Empty keeps the legacy chat-id-only policy, which warns when
+   * a group is allowlisted without a sender list.
    */
   allowedUserIds: number[];
   /** Explicit egress proxy URL; null = fall back to standard proxy env vars. */
   proxy: string | null;
-  /**
-   * Operator chat for mailbox-escalation pushes (fleet event feed tail);
-   * null = use the first allowedChatIds entry.
-   */
+  /** Operator chat for mailbox-escalation pushes; null = first allowed chat. */
   escalationChatId: number | null;
 }
 
@@ -313,26 +309,24 @@ export function createDefaultConfig(): KervanConfig {
   };
 }
 
-/**
- * KERVAN_HOME root: the same resolution rules configPath() applies to the env value (trimmed,
- * else ~/.kervan). Non-config readers share it so env handling never diverges; resolution is
- * single-sourced in the brand module (rebrand Phase A).
- */
-export function kervanHome(): string {
-  return brandHome();
+/** State root — `KERVAN_HOME` (trimmed; blank = unset), else `~/.kervan`, else
+ * `null` (#669): the TS half of `brand_home::home_opt()`. */
+export function kervanHomeOpt(): string | null {
+  return brandHomeOpt();
 }
+
+const NO_STATE_ROOT_SAVE =
+  "No state root: neither KERVAN_HOME nor HOME/USERPROFILE is set, so there is nowhere to save config.json";
 
 export function configPath(customPath?: string): string {
   if (customPath && customPath.trim() !== "") {
     return customPath;
   }
-  if (
-    process.env.KERVAN_CONFIG_PATH &&
-    process.env.KERVAN_CONFIG_PATH.trim() !== ""
-  ) {
-    return process.env.KERVAN_CONFIG_PATH;
-  }
-  return path.join(kervanHome(), "config.json");
+  const envPath = process.env.KERVAN_CONFIG_PATH?.trim();
+  if (envPath) return envPath;
+  // Empty sentinel (#669): nothing is read, saving refuses, no cwd authority.
+  const home = kervanHomeOpt();
+  return home ? path.join(home, "config.json") : "";
 }
 
 export function normalizeProfiles(cfg: KervanConfig): void {
@@ -418,10 +412,10 @@ export function loadConfig(
   options: { strict?: boolean } = {},
 ): KervanConfig {
   const filePath = configPath(customPath);
-  securePrivateFile(filePath);
 
   let raw: Record<string, any> = {};
-  if (fs.existsSync(filePath)) {
+  if (filePath !== "") securePrivateFile(filePath); // "" = no state root (#669)
+  if (filePath !== "" && fs.existsSync(filePath)) {
     // A truncated or hand-edited config must not brick every command (#554).
     // Warn with the offending path and fall back to defaults so recovery and
     // missing-key guidance can still run.
@@ -601,6 +595,8 @@ export function loadConfig(
 
 export function saveConfig(config: KervanConfig, customPath?: string): void {
   const filePath = configPath(customPath);
+  // Refuse rather than write `./<tmp>.json` into the process cwd (#669).
+  if (!filePath) throw new Error(NO_STATE_ROOT_SAVE);
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   if (process.platform !== "win32") {

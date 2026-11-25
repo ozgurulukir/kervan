@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import {
   BOLD,
@@ -12,7 +11,7 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
-import { kervanHome } from "../../config.js";
+import { kervanHomeOpt } from "../../config.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const telegramCommands: CliCommand[] = [
@@ -25,18 +24,21 @@ export const telegramCommands: CliCommand[] = [
       const subCmd = telegramArgs.split(/\s+/)[0] || "";
       // Shared helper (#181): the trimmed KERVAN_HOME resolution every
       // surface uses, so the CLI never forks a second root from a
-      // whitespace-padded env value.
-      const homeDir = kervanHome();
-      const tgPidFile = path.join(
-        os.homedir(),
-        ".kervan",
-        "telegram-gateway.pid",
-      );
-      const tgLogFile = path.join(
-        os.homedir(),
-        ".kervan",
-        "telegram-gateway.log",
-      );
+      // whitespace-padded env value. With no state root there is no home to
+      // run the gateway in — refuse instead of falling back to the cwd (#669).
+      const homeDir = kervanHomeOpt();
+      if (!homeDir) {
+        console.error(
+          `\n${FG_RED}No state root: neither KERVAN_HOME nor HOME/USERPROFILE is set, so the Telegram gateway has nowhere to keep its pid/log/feed files.${RESET}\n`,
+        );
+        ctx.printPrompt();
+        return;
+      }
+      // Pid/log live in the resolved state root (#669), the same place the
+      // gateway records them; a hardcoded `os.homedir()/.kervan` join would
+      // split `start`/`stop` from a relocated `KERVAN_HOME`.
+      const tgPidFile = path.join(homeDir, "telegram-gateway.pid");
+      const tgLogFile = path.join(homeDir, "telegram-gateway.log");
       // The module lives three levels below the repo root
       // (ts-ipc/cli/commands/), so the repo-relative candidate resolves to
       // the workspace root's gateways tree.

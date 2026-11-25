@@ -131,8 +131,8 @@ fn run_install(args: &[String]) -> i32 {
     // tests hermetic without process-global `KERVAN_HOME` mutation.
     let Some(target) = default_target() else {
         eprintln!(
-            "error: no state root (KERVAN_HOME / HOME) is set, so there is nowhere to install \
-             skills — set KERVAN_HOME or HOME and retry"
+            "error: no state root (neither KERVAN_HOME nor HOME/USERPROFILE is set), so there \
+             is nowhere to install skills — set KERVAN_HOME or HOME and retry"
         );
         return 1;
     };

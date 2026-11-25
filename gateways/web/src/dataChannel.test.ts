@@ -12,6 +12,7 @@ import {
   isDataPathAllowed,
   parseDataFile,
   parseTail,
+  resolveDataRoot,
   safeDataPath,
   type DataSocket,
 } from "./dataChannel.js";
@@ -205,7 +206,11 @@ describe("handleDataAction", () => {
     });
     const [reply] = ws.replies();
     assert.equal(reply.op, "error");
-    assert.match(String(reply.message), /outside allowed root/);
+    // Root-relative wording (#669): the old text hardcoded `~/.kervan` (wrong
+    // under a relocated root) and the next one echoed the absolute path — a
+    // token holder has no business learning it.
+    assert.match(String(reply.message), /outside the data root/);
+    assert.ok(!String(reply.message).includes(root));
   });
 
   test("refuses the config file (bearer token lives there)", async () => {
@@ -531,5 +536,72 @@ describe("tail reads for the rotating event feed", () => {
     assert.equal(reply.op, "snapshot");
     assert.equal((reply.body as unknown[]).length, 3);
     closeDataWatchers(ws);
+  });
+});
+
+/** Run `fn` with the home env vars replaced by the given values. */
+function withHomeEnv(
+  env: {
+    home?: string;
+    userprofile?: string;
+    kervan?: string;
+  },
+  fn: () => void,
+): void {
+  const saved = {
+    home: process.env.HOME,
+    userprofile: process.env.USERPROFILE,
+    kervan: process.env.KERVAN_HOME,
+  };
+  const set = (key: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  set("HOME", env.home);
+  set("USERPROFILE", env.userprofile);
+  set("KERVAN_HOME", env.kervan);
+  try {
+    fn();
+  } finally {
+    set("HOME", saved.home);
+    set("USERPROFILE", saved.userprofile);
+    set("KERVAN_HOME", saved.kervan);
+  }
+}
+
+describe("resolveDataRoot containment root", () => {
+  test("resolves the state root when one exists", () => {
+    withHomeEnv({ kervan: " /srv/state" }, () => {
+      assert.equal(resolveDataRoot(), path.resolve("/srv/state"));
+    });
+  });
+
+  // Regression (#669): the resolver used to end in `os.homedir() || "."`, so a
+  // daemon-less gateway with no state root served files out of its own cwd.
+  // `null` makes the live data channel refuse instead.
+  test("returns null with no state root, never a cwd-relative root", () => {
+    withHomeEnv({ home: "   ", userprofile: "", kervan: "" }, () => {
+      assert.equal(resolveDataRoot(), null);
+    });
+  });
+});
+
+describe("handleDataAction with no state root", () => {
+  // Regression (#669): a null root must be refused, not translated into
+  // `path.resolve("")` (the gateway's cwd) as the containment root.
+  test("replies with an error and serves nothing", async () => {
+    const ws = new FakeSocket();
+    await handleDataAction(null, ws, {
+      id: "req-1",
+      op: "snapshot",
+      path: "events/live.jsonl",
+    });
+    assert.equal(ws.sent.length, 1);
+    const reply = JSON.parse(ws.sent[0]!);
+    assert.equal(reply.type, "data");
+    assert.equal(reply.id, "req-1");
+    assert.equal(reply.op, "error");
+    assert.match(reply.message, /no state root/i);
+    assert.equal(reply.body, undefined);
   });
 });

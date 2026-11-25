@@ -45,7 +45,8 @@ import {
   parsePermissionReply,
   type PermissionDecision,
 } from "./permission.js";
-import { loadConfig, kervanHome } from "./config.js";
+import { loadConfig, kervanHomeOpt } from "./config.js";
+import { recordPidFile, requirePidFile, unlinkPidFile } from "./stateRoot.js";
 import {
   resolveEscalationChat,
   startEscalationPush,
@@ -78,7 +79,6 @@ process.on("unhandledRejection", (err) => {
   process.exit(1);
 });
 
-const PID_FILE = path.join(os.homedir(), ".kervan", "telegram-gateway.pid");
 const MAX_TG_MSG = 4096;
 /** Characters of thinking text / tool input shown as a preview. */
 const PREVIEW_CHARS = 200;
@@ -328,7 +328,7 @@ async function main() {
     );
   } else {
     escalationPush = startEscalationPush({
-      kervanHome: kervanHome(),
+      kervanHome: kervanHomeOpt(),
       chatId: escalationChatId,
       sendMessage,
       log: (line) => logger.warn(line),
@@ -344,9 +344,7 @@ async function main() {
     daemon_session_id: daemonInfo.session_id,
     started_at: new Date().toISOString(),
   };
-  fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
-  fs.writeFileSync(PID_FILE, JSON.stringify(pidData, null, 2));
-  logger.info(`PID file: ${PID_FILE}`);
+  recordPidFile(pidData);
 
   // ── Per-chat state ──
   const chatQueue = new ChatQueue();
@@ -814,9 +812,7 @@ async function main() {
   ipcClient.onDisconnect(() => {
     logger.warn("Daemon connection lost. Shutting down.");
     bot.stop();
-    try {
-      fs.unlinkSync(PID_FILE);
-    } catch {}
+    unlinkPidFile();
     process.exit(1);
   });
 
@@ -840,9 +836,7 @@ async function main() {
         );
       });
       ipcClient.disconnect().catch(() => {});
-      try {
-        fs.unlinkSync(PID_FILE);
-      } catch {}
+      unlinkPidFile();
       process.exit(0);
     },
   });
@@ -1257,9 +1251,7 @@ async function main() {
     // process and would skip this cleanup.
     control.close().catch(() => {});
     ipcClient.disconnect().catch(() => {});
-    try {
-      fs.unlinkSync(PID_FILE);
-    } catch {}
+    unlinkPidFile();
     process.exit(0);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -1286,6 +1278,7 @@ const invokedDirectly =
   import.meta.url === entryFileUrl(process.argv[1]) &&
   !process.env.NODE_TEST_CONTEXT;
 if (invokedDirectly) {
+  requirePidFile(); // no state root: nowhere for the pid/feed, so refuse (#669)
   main().catch((err) => {
     logger.error(`Gateway failed: ${err.message}`);
     process.exit(1);

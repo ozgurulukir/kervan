@@ -3,14 +3,14 @@
  * proxy from ~/.kervan/config.json with env-var fallback for the token.
  */
 import {
-  kervanHome,
+  kervanHomeOpt,
   configPath,
   loadConfig as loadSharedConfig,
   type TelegramConfig,
 } from "kervan-ipc/config";
 
 export const CONFIG_PATH = configPath();
-export { kervanHome };
+export { kervanHomeOpt };
 export type { TelegramConfig };
 
 export function loadConfig(customPath?: string): TelegramConfig {

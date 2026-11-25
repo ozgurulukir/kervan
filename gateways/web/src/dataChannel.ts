@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { kervanHome } from "kervan-ipc/config";
+import { kervanHomeOpt } from "kervan-ipc/config";
 import { ConnectionWatches } from "./dataWatch.js";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
@@ -68,11 +68,21 @@ export interface DataSocket {
 
 const watches = new WeakMap<object, ConnectionWatches>();
 
-export function resolveDataRoot(): string {
+/**
+ * Resolve the containment root for the live data channel, or `null` when no
+ * state root resolves (#669).
+ *
+ * `null` is load-bearing: `path.resolve("")` is the process cwd, so an empty
+ * root would make the channel's allowlist *relative to wherever the gateway was
+ * launched* — the exact fallback the daemon-side resolver deleted. The caller
+ * must refuse the request instead.
+ */
+export function resolveDataRoot(): string | null {
   // Shared helper (#181): the trimmed KERVAN_HOME resolution the CLI and
   // ts-ipc use, so a whitespace-padded env value cannot fork a second
   // data root away from where the daemon writes the feed.
-  return path.resolve(kervanHome());
+  const home = kervanHomeOpt();
+  return home ? path.resolve(home) : null;
 }
 
 /**
@@ -183,7 +193,7 @@ export async function parseDataFile(
 }
 
 export async function handleDataAction(
-  root: string,
+  root: string | null,
   ws: DataSocket,
   msg: DataMsg,
   opts: DataActionOpts = {},
@@ -197,9 +207,26 @@ export async function handleDataAction(
       /* socket closed */
     }
   };
+  // `null` is the no-state-root sentinel from `resolveDataRoot` (#669). An empty
+  // root would resolve every candidate path against the gateway's cwd, so the
+  // channel refuses instead of serving files it cannot contain.
+  if (!root) {
+    reply({
+      op: "error",
+      message:
+        "No state root: neither KERVAN_HOME nor HOME/USERPROFILE is set, so the live data channel is disabled",
+    });
+    return;
+  }
   const resolved = safeDataPath(root, msg.path);
   if (!resolved) {
-    reply({ op: "error", message: "Path outside allowed root (~/.kervan)" });
+    reply({
+      op: "error",
+      // Deliberately root-relative: a bearer-token holder has no business
+      // learning the operator's absolute state-root path (#669). The absolute
+      // form stays in the server log via `root`.
+      message: "Path outside the data root",
+    });
     return;
   }
   if (!isDataPathAllowed(root, resolved, opts.allowedFiles)) {

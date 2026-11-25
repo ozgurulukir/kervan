@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import {
   brandEnv,
-  brandHome,
+  brandHomeOpt,
   BRAND_NAME,
   ENV_PREFIX,
   HOME_DIR_NAME,
@@ -25,25 +24,76 @@ test("brandEnv resolves the old env prefix", () => {
   assert.equal(brandEnv("CONFIG_PATH"), "KERVAN_CONFIG_PATH");
 });
 
-test("brandHome default falls back to HOME_DIR_NAME under the user home", () => {
-  const savedHome = process.env.KERVAN_HOME;
-  delete process.env.KERVAN_HOME;
+/** Run `fn` with the three home env vars replaced by the given values. */
+function withHomeEnv(
+  env: {
+    home?: string | null;
+    userprofile?: string | null;
+    kervan?: string | null;
+  },
+  fn: () => void,
+): void {
+  const saved = {
+    home: process.env.HOME,
+    userprofile: process.env.USERPROFILE,
+    kervan: process.env.KERVAN_HOME,
+  };
+  const set = (key: string, value: string | null | undefined) => {
+    if (value === null || value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  set("HOME", env.home);
+  set("USERPROFILE", env.userprofile);
+  set("KERVAN_HOME", env.kervan);
   try {
-    const expectedFallback =
-      process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
-    assert.equal(brandHome(), path.join(expectedFallback, ".kervan"));
+    fn();
   } finally {
-    if (savedHome !== undefined) process.env.KERVAN_HOME = savedHome;
+    set("HOME", saved.home);
+    set("USERPROFILE", saved.userprofile);
+    set("KERVAN_HOME", saved.kervan);
   }
+}
+
+test("brandHomeOpt falls through to HOME_DIR_NAME under the user home", () => {
+  withHomeEnv({ home: "/home/operator" }, () => {
+    assert.equal(brandHomeOpt(), path.join("/home/operator", ".kervan"));
+  });
 });
 
-test("brandHome honors a trimmed KERVAN_HOME override", () => {
-  const savedHome = process.env.KERVAN_HOME;
-  process.env.KERVAN_HOME = "  /tmp/brand-home-test  ";
-  try {
-    assert.equal(brandHome(), "/tmp/brand-home-test");
-  } finally {
-    if (savedHome !== undefined) process.env.KERVAN_HOME = savedHome;
-    else delete process.env.KERVAN_HOME;
-  }
+test("brandHomeOpt honors a trimmed KERVAN_HOME override", () => {
+  withHomeEnv(
+    { home: "/home/operator", kervan: "  /tmp/brand-home-test  " },
+    () => {
+      assert.equal(brandHomeOpt(), "/tmp/brand-home-test");
+    },
+  );
+});
+
+test("brandHomeOpt treats blank values as unset", () => {
+  // `KERVAN_HOME=""` / `HOME="   "` (systemd `Environment=HOME=`, some CI
+  // images) used to resolve a relative `.kervan`; they mean "unset" (#669).
+  withHomeEnv({ home: "", kervan: "" }, () => {
+    assert.equal(brandHomeOpt(), null);
+  });
+  withHomeEnv({ home: "   ", kervan: "  " }, () => {
+    assert.equal(brandHomeOpt(), null);
+  });
+});
+
+test("brandHomeOpt resolves null with no state root (never a cwd-relative root)", () => {
+  // Regression (#669): the old resolver ended in `os.homedir() || "."`, which
+  // fabricated a home from the passwd entry or from the process cwd — exactly
+  // the fallback the Rust resolver deleted.
+  withHomeEnv({ home: null, userprofile: null, kervan: null }, () => {
+    assert.equal(brandHomeOpt(), null);
+  });
+});
+
+test("brandHomeOpt falls back to USERPROFILE when HOME is unset", () => {
+  withHomeEnv({ home: null, userprofile: "C:\\Users\\operator" }, () => {
+    assert.equal(
+      brandHomeOpt(),
+      path.join("C:\\Users\\operator", HOME_DIR_NAME),
+    );
+  });
 });
