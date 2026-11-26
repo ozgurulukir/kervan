@@ -893,15 +893,35 @@ body {
   height: 64px;
   flex-shrink: 0;
 }
-/* `app.js` renders document chips and reuses `.preview-thumb-del` for their
-   remove button, but no rule ever positioned the chip: the badge is
-   `position: absolute`, so it anchored to whichever ancestor happened to be
-   positioned — on a desktop layout (nothing on that chain is positioned) that is
+/* The document attachment chip and the strip it lives in. `app.js` builds
+   `.preview-doc-wrap` / `-icon` / `-info`, reuses `.preview-thumb-del` for the
+   remove button, and sets `display: flex` on `#docPreview` inline — but no rule
+   styled any of it, so the chip held whatever the default flow gave it: no gap
+   between chips, no wrapping (two long filenames shrank to min-content and
+   overflowed `#input-area`, which `body { overflow: hidden }` then clipped), and
+   no positioned ancestor for the absolutely positioned badge, which anchored to
    the initial containing block, i.e. the viewport's top-right corner. The
-   reserved right padding is where the badge sits. */
+   reserved right padding is the remove target's room. */
+.doc-preview {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 8px;
+}
 .preview-doc-wrap {
   position: relative;
-  padding-right: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  /* 33px = the narrow-screen delete target's width (the badge's 18px plus 13px
+     of inward growth plus 2px outward), so the whole target sits on reserved
+     space instead of on the end of the filename. */
+  padding-right: 33px;
+}
+.preview-doc-info {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .preview-thumb {
   width: 64px;
@@ -3080,10 +3100,9 @@ body,
   }
   /* A document chip is one line of text (~17px), so the badge's 44px-tall target
      would hang ~27px below it — over the composer, where a tap silently deletes
-     the attachment. Give the chip the height the target needs. */
+     the attachment. Give the chip the height the target needs: the target spans
+     the chip's full height exactly, so these two numbers are coupled. */
   .preview-doc-wrap {
-    display: flex;
-    align-items: center;
     min-height: 44px;
   }
   /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a

@@ -392,10 +392,23 @@ describe("mobile-first layout (#719)", () => {
     // the absolute badge anchored to an arbitrary ancestor. The rule belongs to
     // the base sheet: scoped to the media query it pinned the badge to the
     // viewport's top-right corner on every desktop width.
-    assert.match(style, /\.preview-doc-wrap \{\s*position: relative;/);
-    assert.doesNotMatch(narrow, /\.preview-doc-wrap \{\s*position: relative;/);
+    assert.match(style, /\.preview-doc-wrap \{[^}]*position: relative;/);
+    assert.match(style, /\.preview-doc-wrap \{[^}]*padding-right: 33px/);
+    // `app.js` sets only `display` on `#docPreview` inline, so without a rule
+    // two long filenames shrink and overflow the composer.
+    assert.match(style, /\.doc-preview \{[^}]*flex-wrap: wrap/);
+    assert.match(style, /\.doc-preview \{[^}]*gap: 6px/);
+    assert.doesNotMatch(
+      narrow,
+      /\.preview-doc-wrap \{[^}]*position: relative;/,
+    );
     // And on a phone the chip is tall enough to hold the 44px target.
     assert.match(narrow, /\.preview-doc-wrap \{[^}]*min-height: 44px/);
+    // The tone chips share the feed row, so they get the same floor.
+    assert.match(
+      narrow,
+      /\.sui-feed-search,\n  \.sui-feed-kind,\n  \.sui-feed-tone \{\n    min-height: 44px;/,
+    );
     assert.match(read("app.js"), /className = "preview-doc-wrap"/);
     assert.match(read("app.js"), /del\.className = "preview-thumb-del"/);
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
