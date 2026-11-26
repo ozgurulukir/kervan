@@ -102,7 +102,7 @@ describe("AssetCache", () => {
   test("a repeat request is answered from memory without re-reading", async () => {
     const body = Buffer.from("x".repeat(4096));
     const src = fakeSource({ "/p/app.js": { body, mtimeMs: 1000 } });
-    const cache = new AssetCache({ source: src, gzip: (b) => b });
+    const cache = new AssetCache({ source: src, gzip: async (b) => b });
 
     const first = await cache.resolve("/p/app.js", "application/javascript");
     const second = await cache.resolve("/p/app.js", "application/javascript");
@@ -116,7 +116,10 @@ describe("AssetCache", () => {
     const files = {
       "/p/app.js": { body: Buffer.from("a".repeat(2048)), mtimeMs: 1000 },
     };
-    const cache = new AssetCache({ source: fakeSource(files), gzip: (b) => b });
+    const cache = new AssetCache({
+      source: fakeSource(files),
+      gzip: async (b) => b,
+    });
     const first = await cache.resolve("/p/app.js", "application/javascript");
 
     // A rebuild rewrites the bytes and bumps the mtime; the cached validator
@@ -136,17 +139,22 @@ describe("AssetCache", () => {
     });
     const cache = new AssetCache({
       source: src,
-      gzip: (b) => {
+      gzip: async (b) => {
         calls += 1;
         return zlib.gzipSync(b);
       },
     });
     const resolved = await cache.resolve("/p/app.js", "application/javascript");
     assert.ok(resolved);
-    const a = cache.compress("/p/app.js", resolved.asset);
-    const b = cache.compress("/p/app.js", resolved.asset);
+    // Two clients racing the same file must share one compression.
+    const [a, b] = await Promise.all([
+      cache.compress("/p/app.js", resolved.asset),
+      cache.compress("/p/app.js", resolved.asset),
+    ]);
+    const c = await cache.compress("/p/app.js", resolved.asset);
     assert.equal(calls, 1);
-    assert.equal(a, b);
+    assert.deepEqual(a, b);
+    assert.deepEqual(a, c);
     assert.ok(a.length < resolved.asset.raw.length);
   });
 
@@ -154,7 +162,7 @@ describe("AssetCache", () => {
     const src = fakeSource({
       "/p/app.js": { body: Buffer.from("y".repeat(4096)), mtimeMs: 5 },
     });
-    const cache = new AssetCache({ source: src, gzip: (b) => b });
+    const cache = new AssetCache({ source: src, gzip: async (b) => b });
     assert.ok(await cache.resolve("/p/app.js", "application/javascript"));
     src.stat = async () => null;
     assert.equal(
@@ -176,7 +184,7 @@ describe("AssetCache", () => {
     const cache = new AssetCache({
       source: src,
       maxBytes: 4096,
-      gzip: (b) => b,
+      gzip: async (b) => b,
     });
     for (const name of ["a", "b", "c"]) {
       await cache.resolve(`/p/${name}.js`, "application/javascript");
@@ -196,7 +204,7 @@ describe("AssetCache", () => {
     const cache = new AssetCache({
       source: fakeSource({ "/p/big.js": { body: big, mtimeMs: 1 } }),
       maxBytes: 1024,
-      gzip: (b) => b,
+      gzip: async (b) => b,
     });
     const resolved = await cache.resolve("/p/big.js", "application/javascript");
     assert.ok(resolved);
@@ -212,7 +220,7 @@ describe("respondWithAsset", () => {
       source: fakeSource({
         "/p/app.js": { body: Buffer.from("A".repeat(4096)), mtimeMs: 7 },
       }),
-      gzip: (b) => zlib.gzipSync(b),
+      gzip: async (b) => zlib.gzipSync(b),
     });
     return cache;
   };
@@ -265,7 +273,7 @@ describe("respondWithAsset", () => {
     assert.equal(second?.headers.ETag, first!.headers.ETag);
     // A 304 describes the selected representation, never a body length.
     assert.equal(second?.headers["Content-Length"], undefined);
-    assert.equal(second?.headers["Content-Encoding"], undefined);
+    assert.equal(second?.headers["Content-Encoding"], "gzip");
   });
 
   test("a missing file is a null result, not a 200 with an empty body", async () => {

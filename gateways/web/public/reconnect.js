@@ -33,6 +33,27 @@
     return { attempts, delayMs: Math.round(base * (0.8 + r * 0.4)) };
   }
 
+  /**
+   * Decide what a dropped socket does next. Returns the plan to schedule, or
+   * `null` when the budget is spent and the operator has been asked instead.
+   * `onRetry` re-arms the tab; `setStatus` is the tab's own status line.
+   */
+  function handleDrop(tab, opts) {
+    tab.reconnectAttempts = (tab.reconnectAttempts || 0) + 1;
+    const plan = planReconnect(tab.reconnectAttempts);
+    if (!plan) {
+      if (opts.isActive) offerManualReconnect(opts.onRetry);
+      return null;
+    }
+    if (opts.isActive) {
+      opts.setStatus(
+        "Reconnecting in " + (plan.delayMs / 1000).toFixed(0) + "s…",
+        "warning",
+      );
+    }
+    return plan;
+  }
+
   /** Drop `?token=` from the address bar without reloading. Idempotent. */
   function stripTokenFromAddressBar(loc, hist) {
     try {
@@ -54,7 +75,9 @@
    * Turn the status bar into a one-shot retry control. Keyboard reachable:
    * a retry that only a mouse can trigger is a dead end for keyboard users.
    */
-  function offerManualReconnect(bar, text, onRetry) {
+  function offerManualReconnect(onRetry) {
+    const bar = document.getElementById("status-bar");
+    const text = document.getElementById("status-text");
     if (!bar || !text) return () => {};
     text.textContent = "Disconnected — click to retry";
     text.className = "error";
@@ -63,6 +86,7 @@
     const release = () => {
       if (released) return;
       released = true;
+      window.removeEventListener("kervan:connected", release);
       bar.removeEventListener("click", onClick);
       bar.removeEventListener("keydown", onKey);
       bar.classList.remove("status-retry");
@@ -84,12 +108,17 @@
     bar.setAttribute("role", "button");
     bar.addEventListener("click", onClick);
     bar.addEventListener("keydown", onKey);
+    // A socket that comes back by another route (a tab switch, another tab's
+    // retry click) must not leave a live retry control on a connected page:
+    // two later exhaustions would stack two click listeners on one element.
+    window.addEventListener("kervan:connected", release);
     return release;
   }
 
   window.KervanReconnect = {
     MAX_RECONNECT_ATTEMPTS,
     planReconnect,
+    handleDrop,
     stripTokenFromAddressBar,
     offerManualReconnect,
   };

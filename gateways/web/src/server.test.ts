@@ -731,17 +731,37 @@ describe("transport and payload wiring (#715)", () => {
     assert.match(server, /startHeartbeat\(wss/);
   });
 
+  test("every asset index.html references is served", () => {
+    // A helper script that is written but never included (or included under a
+    // name the server does not have) is invisible to every other assertion
+    // here: the page simply throws on load (#716 review).
+    const html = publicFile("index.html");
+    const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+      .map((m) => m[1])
+      .filter((r) => !/^(https?:|#|data:)/.test(r));
+    assert.ok(refs.length >= 9, "expected a real bundle set");
+    for (const ref of refs) {
+      const onDisk = new URL(
+        `../public/${ref.replace(/^\.\//, "")}`,
+        import.meta.url,
+      );
+      assert.ok(fs.existsSync(onDisk), `index.html references missing ${ref}`);
+    }
+  });
+
   test("the heavy vendor bundles are not on the critical path", () => {
     const html = publicFile("index.html");
     assert.doesNotMatch(html, /<script src="vendor\/mermaid\.min\.js"/);
     assert.doesNotMatch(html, /<script src="vendor\/html2pdf/);
-    // vendor-loader.js must be present, and before the script that uses it.
-    const loaderAt = html.indexOf('src="vendor-loader.js"');
-    assert.ok(loaderAt > 0, "index.html must load vendor-loader.js");
-    assert.ok(
-      loaderAt < html.indexOf('src="app.js"'),
-      "vendor-loader.js must load before app.js",
-    );
+    // Every helper script app.js calls into must be ORDERED before app.js. A
+    // helper that is never included is the failure this pins: the policy
+    // module was fully written and entirely unreachable (#716 review).
+    const appAt = html.indexOf('src="app.js"');
+    for (const helper of ["vendor-loader.js", "reconnect.js"]) {
+      const at = html.indexOf(`src="${helper}"`);
+      assert.ok(at > 0, `index.html must load ${helper}`);
+      assert.ok(at < appAt, `${helper} must load before app.js`);
+    }
   });
 
   test("mermaid is fetched on demand and keeps securityLevel strict", () => {
@@ -749,11 +769,32 @@ describe("transport and payload wiring (#715)", () => {
     assert.match(loader, /vendor\/mermaid\.min\.js/);
     assert.match(loader, /vendor\/html2pdf\.bundle\.min\.js/);
     // #468: strict re-enables mermaid's sanitizer; "loose" must never appear.
-    assert.match(loader, /securityLevel: "strict"/);
+    // Anchored on the call itself — the module's own doc comment mentions
+    // `securityLevel: "strict"`, so an unanchored match would pass with the
+    // initializer deleted.
+    assert.match(loader, /initialize\(\{[^}]*securityLevel: "strict"/);
     assert.doesNotMatch(loader, /securityLevel: "loose"/);
 
+    // Both render paths consume mermaid, and either can be first on a fresh
+    // page: the markdown block path and the graph panel. Asserting the call
+    // exists somewhere is not enough — count the functions that touch it.
     const app = publicFile("app.js");
-    assert.match(app, /await KV\.load\("mermaid"\)/);
+    const loadSites = app.match(/await KV\.load\("mermaid"\)/g) ?? [];
+    assert.equal(
+      loadSites.length,
+      2,
+      "both mermaid render paths must await the bundle",
+    );
+    for (const fn of ["renderMermaidBlocks", "renderGraphMermaid"]) {
+      const start = app.search(new RegExp(`async function ${fn}\\(`));
+      assert.ok(start > 0, `${fn} expected in app.js`);
+      const body = app.slice(start, start + 900);
+      assert.match(
+        body,
+        /await KV\.load\("mermaid"\)/,
+        `${fn} must load mermaid before render()`,
+      );
+    }
     assert.match(app, /await KV\.load\("html2pdf"\)/);
     // The eager initializer is gone; a stale copy would double-initialize.
     assert.doesNotMatch(app, /mermaid\.initialize\(/);
@@ -775,9 +816,12 @@ describe("transport and payload wiring (#715)", () => {
     assert.match(rc, /return null;/, "an exhausted budget must be reportable");
     // Jitter: identical tabs must not arrive in the same millisecond.
     assert.match(rc, /0\.8 \+ r \* 0\.4/);
+    assert.match(rc, /function handleDrop\(/);
     const app = publicFile("app.js");
-    assert.match(app, /RC\.planReconnect\(tab\.reconnectAttempts\)/);
-    assert.match(app, /RC\.offerManualReconnect\(/);
+    // The policy must be reached from the close handler, and a missing helper
+    // file must degrade visibly instead of throwing inside connectTab.
+    assert.match(app, /RC\?\.handleDrop\(tab,/);
+    assert.match(app, /if \(!RC\) console\.error/);
   });
 
   test("the session token does not survive in the address bar", () => {
@@ -787,7 +831,7 @@ describe("transport and payload wiring (#715)", () => {
     const app = publicFile("app.js");
     assert.match(
       app,
-      /RC\.stripTokenFromAddressBar\(\)/,
+      /RC\?\.stripTokenFromAddressBar\(\)/,
       "connectTab must strip the token it just read",
     );
   });

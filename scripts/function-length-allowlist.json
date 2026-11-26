@@ -12,8 +12,8 @@
     "reason": "transport guards installed once per upgraded socket (#715)"
   },
   "gateways/web/src/server.ts::main": {
-    "max": 922,
-    "reason": "heartbeat sweep started for the websocket server (#715)"
+    "max": 923,
+    "reason": "heartbeat start and its close-event stop are one line each (#715)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 815,

@@ -4,8 +4,9 @@
  *
  * Compression is cached by `(mtimeMs, size)` rather than performed per request:
  * vendor JS is 4.2 MB identity and the gateway would otherwise re-deflate it
- * for every client. The cache is byte-capped so a pathological `public/`
- * cannot grow the process without bound.
+ * for every client. It is produced asynchronously and shared with any client
+ * that asks while it is in flight. The cache is byte-capped so a pathological
+ * `public/` cannot grow the process without bound.
  */
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -60,6 +61,8 @@ interface Entry {
   size: number;
   asset: CachedAsset;
   gzip: Buffer | null;
+  /** In-flight compression, so two clients racing the same file pay once. */
+  gzipPending: Promise<Buffer> | null;
 }
 
 /**
@@ -75,7 +78,7 @@ export class AssetCache {
     private readonly opts: {
       maxBytes?: number;
       source?: AssetSource;
-      gzip?: (buf: Buffer) => Buffer;
+      gzip?: (buf: Buffer) => Promise<Buffer>;
     } = {},
   ) {}
 
@@ -91,7 +94,7 @@ export class AssetCache {
     return entry.asset.raw.length + (entry.gzip?.length ?? 0);
   }
 
-  /** Bytes currently held; exposed for tests and the startup log. */
+  /** Bytes currently held. Read by the eviction tests. */
   get size(): number {
     return this.totalBytes;
   }
@@ -128,6 +131,7 @@ export class AssetCache {
       size: stat.size,
       asset,
       gzip: null,
+      gzipPending: null,
     };
     this.entries.set(absPath, entry);
     this.totalBytes += this.account(entry);
@@ -135,18 +139,31 @@ export class AssetCache {
     return { asset, contentType };
   }
 
-  /** Produce (once) and return the gzip form of a cached asset. */
-  compress(absPath: string, asset: CachedAsset): Buffer {
-    const entry = this.entries.get(absPath);
-    const gzip =
+  /**
+   * Produce (once per file version) and return the gzip form of an asset.
+   * Asynchronous on purpose: mermaid.min.js is 3.3 MB, and deflating it on the
+   * request path would stall the same loop that streams every live session.
+   */
+  async compress(absPath: string, asset: CachedAsset): Promise<Buffer> {
+    const deflate =
       this.opts.gzip ??
-      ((buf: Buffer) => zlib.gzipSync(buf, { level: GZIP_LEVEL }));
-    if (!entry) return gzip(asset.raw);
+      ((buf: Buffer) =>
+        new Promise<Buffer>((resolve, reject) =>
+          zlib.gzip(buf, { level: GZIP_LEVEL }, (err, out) =>
+            err ? reject(err) : resolve(out),
+          ),
+        ));
+    const entry = this.entries.get(absPath);
+    if (!entry) return deflate(asset.raw);
     if (entry.gzip) return entry.gzip;
-    entry.gzip = gzip(asset.raw);
-    this.totalBytes += entry.gzip.length;
-    this.trim();
-    return entry.gzip;
+    entry.gzipPending ??= deflate(asset.raw).then((body) => {
+      entry.gzip = body;
+      entry.gzipPending = null;
+      this.totalBytes += body.length;
+      this.trim();
+      return body;
+    });
+    return entry.gzipPending;
   }
 
   drop(absPath: string): void {
@@ -200,10 +217,16 @@ export async function respondWithAsset(opts: {
     "Cache-Control": cacheControlFor(opts.absPath),
     Vary: "Accept-Encoding",
   };
-  if (etagMatches(opts.ifNoneMatch, asset.etag)) {
-    return { status: 304, headers: base, body: null };
-  }
   const useGzip = asset.compressible && acceptsGzip(opts.acceptEncoding);
+  if (etagMatches(opts.ifNoneMatch, asset.etag)) {
+    // RFC 9110 §15.4.5: a 304 repeats the headers a 200 would have carried,
+    // so an encoding-aware cache keeps its gzip copy keyed correctly.
+    return {
+      status: 304,
+      headers: useGzip ? { ...base, "Content-Encoding": "gzip" } : base,
+      body: null,
+    };
+  }
   if (!useGzip) {
     return {
       status: 200,
@@ -211,7 +234,7 @@ export async function respondWithAsset(opts: {
       body: asset.raw,
     };
   }
-  const body = opts.cache.compress(opts.absPath, asset);
+  const body = await opts.cache.compress(opts.absPath, asset);
   return {
     status: 200,
     headers: {

@@ -155,38 +155,37 @@ describe("heartbeat sweep", () => {
     };
   };
 
-  test("pings live sockets and terminates the ones that skipped a pong", () => {
+  test("pings live sockets and terminates one that misses two sweeps", () => {
     const live = fakeSocket();
     const dead = fakeSocket();
     hardenSocket(asWs(live));
     hardenSocket(asWs(dead));
 
     const plan = manualSchedule();
-    const terminations: number[] = [];
     const stop = startHeartbeat(
       { clients: new Set([asWs(live), asWs(dead)]) },
-      {
-        schedule: plan.schedule,
-        cancel: plan.cancel,
-        warn: () => {},
-        onTerminate: (n) => terminations.push(n),
-      },
+      { schedule: plan.schedule, cancel: plan.cancel, warn: () => {} },
     );
 
-    // Sweep 1: nobody owes a pong yet, so both are pinged.
+    // Sweep 1: both are pinged and take their first strike.
     plan.sweep();
     assert.equal(live.pinged, 1);
     assert.equal(dead.pinged, 1);
     assert.equal(dead.terminated, 0);
 
-    // The live socket answers; the dead one does not.
+    // The live socket answers; the dead one takes a second strike but is still
+    // granted the documented grace — one missed pong is not enough.
     live.emit("pong");
+    plan.sweep();
+    assert.equal(dead.terminated, 0);
+    assert.equal(dead.pinged, 2);
+
+    // Third sweep: the dead socket has now missed two pongs in a row.
     plan.sweep();
     assert.equal(dead.terminated, 1);
     assert.equal(live.terminated, 0);
-    assert.deepEqual(terminations, [1]);
-    // The live socket is pinged again on the next round, not terminated.
-    assert.equal(live.pinged, 2);
+    // The live socket keeps getting pinged, never terminated.
+    assert.equal(live.pinged, 3);
 
     stop();
     assert.equal(plan.cancelled, 1);
@@ -200,11 +199,12 @@ describe("heartbeat sweep", () => {
       { clients: new Set([asWs(sock)]) },
       { schedule: plan.schedule, cancel: plan.cancel, warn: () => {} },
     );
-    plan.sweep(); // ping, mark as awaiting
-    sock.emit("pong"); // the answer arrives
+    plan.sweep(); // ping, first strike
+    sock.emit("pong"); // the answer clears it
     plan.sweep(); // must ping again, not terminate
+    plan.sweep();
     assert.equal(sock.terminated, 0);
-    assert.equal(sock.pinged, 2);
+    assert.equal(sock.pinged, 3);
     stop();
   });
 });

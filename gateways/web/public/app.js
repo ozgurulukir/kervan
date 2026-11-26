@@ -125,7 +125,8 @@ async function renderMermaidBlocks(container) {
 // ── Stick-to-bottom scrolling + jump-to-latest pill (shortlist item 1) ──
 // Docs: docs/history/web-ui-polish-shortlist-2026-10-12.md
 const SU = window.StreamUX || null;
-const RC = window.KervanReconnect;
+const RC = window.KervanReconnect || null;
+if (!RC) console.error("[kervan] reconnect.js not loaded — retry policy off");
 const STREAM_STICK_THRESHOLD_PX = SU ? SU.STREAM_STICK_THRESHOLD_PX : 96;
 
 function isNearBottomEl(el) {
@@ -1224,7 +1225,7 @@ function connectTab(cwd) {
       sessionStorage.setItem("kervan_web_token", token);
     } catch {}
   }
-  RC.stripTokenFromAddressBar();
+  RC?.stripTokenFromAddressBar();
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1250,6 +1251,7 @@ function connectTab(cwd) {
     if (tab.ws !== w) return;
     tab.wsOpened = true;
     tab.reconnectAttempts = 0;
+    window.dispatchEvent(new Event("kervan:connected"));
     if (activeTab === cwd || isDefault || isHome)
       setStatus("Connected", "connected");
   };
@@ -1313,28 +1315,15 @@ function connectTab(cwd) {
         return;
       }
     }
-    tab.reconnectAttempts++;
-    const plan = RC.planReconnect(tab.reconnectAttempts);
-    if (!plan) {
-      // Retrying cannot fix a rotated token or a full connection ceiling;
-      // hand the decision to the operator instead of looping forever.
-      if (activeTab === tab.cwd)
-        RC.offerManualReconnect(
-          document.getElementById("status-bar"),
-          document.getElementById("status-text"),
-          () => {
-            tab.reconnectAttempts = 0;
-            connectTab(tab.cwd);
-          },
-        );
-      return;
-    }
-    if (activeTab === tab.cwd)
-      setStatus(
-        "Reconnecting in " + (plan.delayMs / 1000).toFixed(0) + "s…",
-        "warning",
-      );
-    tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
+    // Cap + jitter + the operator-facing retry control all live in
+    // reconnect.js; a spent budget returns null and the status line is armed.
+    const plan = RC?.handleDrop(tab, {
+      isActive: activeTab === tab.cwd,
+      setStatus,
+      onRetry: () => connectTab(tab.cwd),
+    });
+    if (plan)
+      tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
   };
   w.onerror = () => {
     if (tab.ws !== w) return;
@@ -3299,6 +3288,13 @@ handleTabMessage = function (tab, msg) {
   async function renderGraphMermaid(mermaidCode) {
     if (!mermaidCode || !mermaidOutput) return;
     graphState.mermaidCode = mermaidCode;
+    // Second consumer of the bundle: the transcript path loads it too, but the
+    // graph panel can be the first thing a fresh page renders.
+    try {
+      await KV.load("mermaid");
+    } catch {
+      return;
+    }
     try {
       const renderId = "mermaid-graph-" + Math.random().toString(36).slice(2);
       const { svg } = await mermaid.render(renderId, mermaidCode);
