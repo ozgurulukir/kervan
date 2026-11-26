@@ -484,9 +484,12 @@ pub struct TeamsConfig {
     #[serde(default = "default_true")]
     pub lean_subagent_context: bool,
     /// Telemetry emit (default true, 24C): gates the ONE team-rollup
-    /// `task.completed` line emitted per team execution onto the fleet
-    /// event feed. The per-agent 24A feed events stay unconditionally on —
-    /// this knob only silences the telemetry-enriched rollup emit.
+    /// `task.completed` line emitted per team execution onto the fleet event
+    /// feed. The per-agent 24A feed events stay unconditionally on — this knob
+    /// only silences the telemetry-enriched rollup emit. The operator-side
+    /// gate; the code-side one is `AgentTeam::without_rollup` (never
+    /// deserialized, used by the fixture dispatcher's wrapper teams).
+    /// Global-only: a repo-local config cannot silence its own audit line.
     #[serde(default = "default_true")]
     pub telemetry_emit: bool,
     /// Maximum characters of any single upstream agent result injected into a
@@ -2944,6 +2947,14 @@ pub(crate) mod tests {
     /// be able to enable it. Asserted at the SSOT allowlist, and defensively
     /// over every key so a future `trust_gate.*` addition cannot leak in
     /// through the `teams`/`catalog`-style section walk either.
+    /// The audit-line knobs are global-only for the same reason the trust gate
+    /// is: a repo-local config must not be able to silence its own telemetry.
+    #[test]
+    fn telemetry_and_upstream_caps_are_not_project_overridable() {
+        assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"teams.telemetry_emit"));
+        assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"teams.max_upstream_chars"));
+    }
+
     #[test]
     fn trust_gate_keys_are_not_project_overridable() {
         assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"trust_gate.allow_skill_scripts"));

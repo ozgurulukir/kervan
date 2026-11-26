@@ -127,10 +127,15 @@ pub fn build_team_spec(spec: &FixtureSpec, prompt: &str, run_id: &str) -> AgentT
             .insert("max_cost_usd".to_string(), cost.to_string());
     }
 
+    // The wrapper team is a dispatch vehicle, not orchestration: it holds the
+    // single fixture agent, so its rollup would repeat that agent's spend a
+    // third time (the agent line and `fixture.run.end` already carry it).
+    // Opt out of the 24C rollup — the agent's own `task.completed` line stays.
     let mut team = AgentTeam::new(
         format!("fixture-{}", spec.id),
         format!("fixture '{}' run {run_id}", spec.id),
-    );
+    )
+    .without_rollup();
     team.add_agent(agent).expect("unique agent id");
     if spec.budget.max_tokens.is_some() || spec.budget.max_cost_usd.is_some() {
         team.budget = Some(TeamBudget {
@@ -281,6 +286,9 @@ mod tests {
         let team = build_team_spec(&spec, "rendered prompt", "morning-brief:1700");
 
         assert_eq!(team.id, "fixture-morning-brief");
+        // The wrapper team is not orchestration: its rollup would repeat the
+        // run's spend a third time (agent line + fixture.run.end already do).
+        assert!(!team.emit_rollup);
         assert_eq!(team.agents.len(), 1);
         let agent = &team.agents[0];
         assert_eq!(agent.id, "morning-brief:1700"); // run_id is the agent id

@@ -801,9 +801,11 @@ pub(super) async fn build_engine_registry(
             .with_wake(kit.wake.clone()),
     );
 
-    // 24C: the telemetry emit knob (teams.telemetry.emit) flows into each
-    // TeamExecutor via TeamTool's with_teams_config + the IPC team path
-    // reading shared.kervan_config — no process-global seed needed here.
+    // 24C: the telemetry emit knob (teams.telemetry_emit) flows into each
+    // TeamExecutor at its construction site — TeamTool's with_teams_config,
+    // the IPC team path reading shared.kervan_config, and the fixture executor
+    // below — never as a process global (that would make lib tests
+    // order-dependent).
 
     registry.install_tail(vec![
         Arc::new(
@@ -1955,7 +1957,9 @@ fn start_fixture_engine(shared: &SharedState) {
         // Fixture teams reach the executor without a budget; the configured
         // default cost cap becomes their team-level backstop.
         .with_default_team_budget_usd(cfg.teams.max_total_budget_usd)
-        .with_max_upstream_chars(cfg.teams.max_upstream_chars),
+        .with_max_upstream_chars(cfg.teams.max_upstream_chars)
+        // Wrapper teams opt out anyway; this keeps the knob honest here too.
+        .with_telemetry_emit(cfg.teams.telemetry_emit),
     );
     let dispatcher = std::sync::Arc::new(
         crate::engine::fixture_dispatch::TeamDispatcher::new(executor)

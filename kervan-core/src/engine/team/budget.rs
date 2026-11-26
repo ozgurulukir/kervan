@@ -251,8 +251,8 @@ pub fn wall_duration_ms(started_at: &Option<String>, completed_at: &Option<Strin
 }
 
 /// Pure 24C team-rollup event builder: ONE `task.completed` line per team
-/// execution under `agent="team-rollup"`. No emit, no knob — callers decide
-/// whether the event reaches the feed, so tests stay hermetic.
+/// execution under `agent="team-rollup"`, for teams that did not opt out. No
+/// emit, no knob — `rollup_event_for` decides, so tests stay hermetic.
 pub fn team_rollup_event(team: &AgentTeam, success: bool) -> FeedEvent {
     let rows: Vec<AgentUsageRow> = team
         .agents

@@ -410,6 +410,15 @@ fn subagent_engine_config(
     }
 }
 
+/// Pure 24C rollup decision: the executor-level knob and the team-level
+/// opt-out must both allow the write. Returns the line to emit, or `None`.
+/// Split out so the decision — not just a predicate — is testable without a
+/// feed: `emit_global` writes to a process-global `static FEED`, so a test
+/// that opened it would pollute every other parallel lib test's directory.
+fn rollup_event_for(team: &AgentTeam, telemetry_emit: bool, success: bool) -> Option<FeedEvent> {
+    (telemetry_emit && team.emit_rollup).then(|| team_rollup_event(team, success))
+}
+
 impl TeamExecutor {
     /// Stamp the caller's workspace trust scope onto a kit clone for agent
     /// execution. See [`Self::trust_scope`].
@@ -699,7 +708,7 @@ impl TeamExecutor {
         Ok(())
     }
 
-    /// 24C telemetry knob override (`teams.telemetry.emit`). Default true;
+    /// 24C telemetry knob override (`teams.telemetry_emit`). Default true;
     /// wired from config at the executor construction sites that hold
     /// `TeamsConfig`.
     pub fn with_telemetry_emit(mut self, enabled: bool) -> Self {
@@ -709,13 +718,15 @@ impl TeamExecutor {
 
     /// 24C telemetry: ONE `task.completed` rollup line per team close under
     /// `agent="team-rollup"`, gated by `teams.telemetry_emit` (held on the
-    /// executor, not a process global). The per-agent 24A feed events stay
-    /// unconditionally on.
+    /// executor, not a process global) AND by the team's own `emit_rollup`
+    /// flag (cleared for wrapper teams that are not real orchestration — the
+    /// fixture dispatcher's one-agent teams, already reported by
+    /// `fixture.run.end`). The per-agent 24A feed events stay unconditionally
+    /// on in both cases.
     fn emit_team_rollup(&self, team: &AgentTeam, success: bool) {
-        if !self.telemetry_emit {
-            return;
+        if let Some(ev) = rollup_event_for(team, self.telemetry_emit, success) {
+            emit_global(ev);
         }
-        emit_global(team_rollup_event(team, success));
     }
 
     /// Terminal team close: stamps completion (`fail`/`complete`), persists
@@ -3013,6 +3024,18 @@ impl TeamExecutor {
 mod tests {
     use super::*;
     use crate::api::client::ApiClientConfig;
+
+    #[test]
+    fn rollup_gate_requires_both_flags() {
+        let normal = AgentTeam::new("t", "task");
+        let wrapper = AgentTeam::new("fixture-t", "task").without_rollup();
+        // (telemetry_emit, team.emit_rollup) -> a line to emit?
+        let ev = rollup_event_for(&normal, true, true).expect("real team must roll up");
+        assert_eq!(ev.agent.as_deref(), Some("team-rollup"));
+        assert!(rollup_event_for(&normal, false, true).is_none()); // knob off
+        assert!(rollup_event_for(&wrapper, true, true).is_none()); // team opted out
+        assert!(rollup_event_for(&wrapper, false, true).is_none());
+    }
 
     fn make_api_client() -> Arc<UnifiedClient> {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {

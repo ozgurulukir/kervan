@@ -366,12 +366,12 @@ impl EventsFeed {
     }
 }
 
-// 24C telemetry knob note: the team-rollup gate (`teams.telemetry.emit`)
-// lives on `TeamExecutor` (`with_telemetry_emit`), NOT here — a process
-// global would make library tests order-dependent. The feed itself stays
-// unconditional: session wake/end, mailbox, and the per-agent
-// `task.completed` usage lines always emit so the feed remains a complete
-// audit substrate.
+// 24C telemetry knob note: the team-rollup gate (`teams.telemetry_emit`) lives
+// on `TeamExecutor` (`with_telemetry_emit`) and is ANDed there with the
+// per-team `emit_rollup` flag — NOT here, where a process global would make
+// library tests order-dependent. The feed itself stays unconditional: session
+// wake/end, mailbox, and the per-agent `task.completed` usage lines always
+// emit, so the feed remains a complete audit substrate.
 #[cfg(test)]
 mod tests {
     use super::*;

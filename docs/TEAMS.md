@@ -471,13 +471,13 @@ Each agent within a team can independently declare execution boundaries and arti
 Per-agent limits are configurable in `~/.kervan/config.json` (read at
 daemon startup) and overridable per TeamTool call:
 
-| Knob                         | Default | Meaning                                                                                                                                                                               |
-| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `teams.max_tokens_per_agent` | unset   | Token cap per sub-agent. Unset by default: a tight cap (e.g. 50k) kills tool-heavy agents mid-recon before they produce any work. Turns, cost, and the timeout still bound execution. |
+| Knob                         | Default | Meaning                                                                                                                                                                                           |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teams.max_tokens_per_agent` | unset   | Token cap per sub-agent. Unset by default: a tight cap (e.g. 50k) kills tool-heavy agents mid-recon before they produce any work. Turns, cost, and the timeout still bound execution.             |
 | `teams.max_cost_per_agent`   | `5.0`   | Cost cap in USD per sub-agent. A runaway guard, not a spend target: $1 cut real work off mid-task (a sub-agent can pass $1 before it commits anything), so the team total is meant to bind first. |
-| `teams.agent_timeout_secs`   | `900`   | Wall-clock timeout per sub-agent — sized for test suites and builds, not just single tool calls.                                                                                      |
-| `teams.default_turn_limit`   | `50`    | Baseline per-agent turn cap (one turn = one model round-trip; recon alone costs ~5). Intentionally loose: the cost cap and timeout are the real safety bounds.                        |
-| `teams.max_total_budget_usd` | `50.0`  | Team-total cost ceiling. Kept above `max_subagents_per_team × max_cost_per_agent` so a fully-staffed team is limited per agent, not by the shared pot.                                |
+| `teams.agent_timeout_secs`   | `900`   | Wall-clock timeout per sub-agent — sized for test suites and builds, not just single tool calls.                                                                                                  |
+| `teams.default_turn_limit`   | `50`    | Baseline per-agent turn cap (one turn = one model round-trip; recon alone costs ~5). Intentionally loose: the cost cap and timeout are the real safety bounds.                                    |
+| `teams.max_total_budget_usd` | `50.0`  | Team-total cost ceiling. Kept above `max_subagents_per_team × max_cost_per_agent` so a fully-staffed team is limited per agent, not by the shared pot.                                            |
 
 A TeamTool call can override these per call with the top-level `policy`
 object (keys left out inherit the config; unknown keys fail validation).
@@ -523,7 +523,14 @@ explicit team budget always wins. At close, the executor emits ONE
 total, cost, wall duration, per-agent detail) so every terminal path —
 including timeouts and operator aborts — is accounted; the
 `teams.telemetry_emit` knob (default `true`) gates that rollup only,
-never the per-agent feed events.
+never the per-agent feed events; a team can also opt out of its own rollup
+(`AgentTeam::without_rollup`), which the fixture dispatcher does for its
+one-agent wrapper teams — their spend is already `fixture.run.end` plus the
+agent's line, so no wrapper rollup is written. Both lines carry the same
+cost, so summing every `task.completed` line double counts an orchestrated
+team run —
+[Cost rollups and double counting](SMARTUI.md#cost-rollups-and-double-counting)
+has the aggregation rule and the verification check.
 
 #### Sub-Agent System Prompt (`teams.lean_subagent_context`)
 
