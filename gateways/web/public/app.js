@@ -57,19 +57,9 @@ function renderCodeBlock(token) {
 }
 marked.use({ renderer: { code: renderCodeBlock } });
 
-// ── Mermaid 初始化 ──
-// Mermaid theme is managed by themes.js (re-initialized on theme change).
-// Guarded init here only if themes.js failed to load. securityLevel
-// "strict" is load-bearing (#468): it re-enables mermaid's internal
-// sanitizer and disables HTML labels / clickable constructs in
-// model-produced diagrams. Never set it back to "loose".
-if (typeof mermaid !== "undefined" && !window.KervanThemes) {
-  mermaid.initialize({
-    startOnLoad: false,
-    theme: "default",
-    securityLevel: "strict",
-  });
-}
+// Mermaid (3.3 MB) and html2pdf (0.9 MB) load on first use (vendor-loader.js,
+// which also re-runs the theme's initialize(); securityLevel "strict", #468).
+const KV = window.KervanVendor;
 
 // ── Diagram SVG sanitizer (#468) ──
 // Model- or agent-produced diagram source reaches the DOM as rendered SVG.
@@ -106,6 +96,12 @@ function sanitizeDiagramSvg(svg) {
 async function renderMermaidBlocks(container) {
   const blocks = container.querySelectorAll("pre code.language-mermaid");
   if (!blocks.length) return;
+  // No diagrams, no 3.3 MB download; a blocked bundle leaves the source text.
+  try {
+    await KV.load("mermaid");
+  } catch {
+    return;
+  }
   for (const code of blocks) {
     const pre = code.parentElement;
     const text = code.textContent || "";
@@ -129,6 +125,7 @@ async function renderMermaidBlocks(container) {
 // ── Stick-to-bottom scrolling + jump-to-latest pill (shortlist item 1) ──
 // Docs: docs/history/web-ui-polish-shortlist-2026-10-12.md
 const SU = window.StreamUX || null;
+const RC = window.KervanReconnect;
 const STREAM_STICK_THRESHOLD_PX = SU ? SU.STREAM_STICK_THRESHOLD_PX : 96;
 
 function isNearBottomEl(el) {
@@ -1227,6 +1224,7 @@ function connectTab(cwd) {
       sessionStorage.setItem("kervan_web_token", token);
     } catch {}
   }
+  RC.stripTokenFromAddressBar();
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1246,12 +1244,17 @@ function connectTab(cwd) {
   tab.ws = w;
   tab.wsOpened = false;
   w.onopen = () => {
+    // A socket replaced by a newer connectTab() still fires its own events;
+    // without this guard an old socket's close schedules a reconnect that
+    // fights the live one and inflates reconnectAttempts on every tab switch.
+    if (tab.ws !== w) return;
     tab.wsOpened = true;
     tab.reconnectAttempts = 0;
     if (activeTab === cwd || isDefault || isHome)
       setStatus("Connected", "connected");
   };
   w.onmessage = (evt) => {
+    if (tab.ws !== w) return;
     const msg = JSON.parse(evt.data);
     // SmartUI live-data yanıtları → renderer
     if (msg.type === "data") {
@@ -1293,6 +1296,7 @@ function connectTab(cwd) {
     handleTabMessage(tab, msg);
   };
   w.onclose = async () => {
+    if (tab.ws !== w) return;
     if (!tab.wsOpened && token) {
       // A refused handshake is unreadable to the page, so probe the
       // token-gated route: a dead token gives up, anything else retries.
@@ -1310,15 +1314,30 @@ function connectTab(cwd) {
       }
     }
     tab.reconnectAttempts++;
-    const delay = Math.min(15000, 1000 * Math.pow(1.5, tab.reconnectAttempts));
+    const plan = RC.planReconnect(tab.reconnectAttempts);
+    if (!plan) {
+      // Retrying cannot fix a rotated token or a full connection ceiling;
+      // hand the decision to the operator instead of looping forever.
+      if (activeTab === tab.cwd)
+        RC.offerManualReconnect(
+          document.getElementById("status-bar"),
+          document.getElementById("status-text"),
+          () => {
+            tab.reconnectAttempts = 0;
+            connectTab(tab.cwd);
+          },
+        );
+      return;
+    }
     if (activeTab === tab.cwd)
       setStatus(
-        "Reconnecting in " + (delay / 1000).toFixed(0) + "s…",
+        "Reconnecting in " + (plan.delayMs / 1000).toFixed(0) + "s…",
         "warning",
       );
-    tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), delay);
+    tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
   };
   w.onerror = () => {
+    if (tab.ws !== w) return;
     if (activeTab === tab.cwd) setStatus("Error", "error");
   };
 }
@@ -1776,10 +1795,14 @@ $("btn-download-md").onclick = () => {
   a.click();
 };
 
-$("btn-download-pdf").onclick = () => {
+$("btn-download-pdf").onclick = async () => {
   const c = getActiveMsgEl().cloneNode(true);
   c.style.cssText =
     "background:#1a1a2e;color:#e0e0e0;padding:20px;font-family:monospace";
+  await KV.load("html2pdf").catch(() =>
+    setStatus("PDF export unavailable — vendor bundle failed", "error"),
+  );
+  if (typeof html2pdf !== "function") return;
   html2pdf()
     .set({
       margin: 10,

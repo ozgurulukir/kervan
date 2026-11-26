@@ -478,6 +478,18 @@ body {
 .status .error {
   color: var(--red);
 }
+/* The reconnect budget is spent: the status line is now the retry control
+   (reconnect.js), so it must look and behave like one. */
+.status-retry {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.status-retry:hover,
+.status-retry:focus-visible {
+  background: var(--hover-overlay);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 #session-info {
   font-size: 11px;
   color: var(--text-dim);

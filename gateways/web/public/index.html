@@ -16,6 +16,10 @@
       DOMPurify 3.4.18, html2pdf.js 0.10.1. The CSP allows script only from
       'self', so an injected tag cannot load executable content from any
       third-party origin. To upgrade, replace the vendor file and re-verify.
+      mermaid and html2pdf are NOT loaded here: vendor-loader.js fetches them
+      on first use (4.2 MB that most sessions never needed). Anything added
+      below is on the critical path — marked, highlight.js and DOMPurify are,
+      because every message render needs them.
     -->
     <link rel="stylesheet" href="vendor/hljs-github.min.css" id="hljs-light" />
     <link
@@ -25,12 +29,11 @@
     />
     <script src="vendor/marked.min.js"></script>
     <script src="vendor/highlight.min.js"></script>
-    <script src="vendor/mermaid.min.js"></script>
     <script src="themes.js"></script>
     <script src="smartui.js"></script>
     <!-- Sanitizer for model-controlled markdown and diagram SVG (app.js). -->
     <script src="vendor/purify.min.js"></script>
-    <script src="vendor/html2pdf.bundle.min.js"></script>
+    <script src="vendor-loader.js"></script>
   </head>
   <body>
     <div id="app">
