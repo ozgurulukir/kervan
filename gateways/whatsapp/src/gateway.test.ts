@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { DEFAULT_WHATSAPP_CONFIG } from "kervan-ipc/config";
+import { dispatchCommand } from "./commands.js";
 import { WhatsAppGateway } from "./gateway.js";
 
 function createMockSock() {
@@ -999,6 +1000,191 @@ test("prepareRun honours its seams: no ambient home, state root decides all", ()
   );
   assert.equal(fs.existsSync(legacy), false, "the decoy home must be emptied");
   assert.equal(fs.existsSync(path.join(home, ".kervan", "logs")), false);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("start() orchestrates prepareRun -> connect -> publishRunState (#707)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-start-707-"));
+  const root = path.join(tmpDir, "state");
+  const configPath = path.join(tmpDir, "config.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      whatsapp: {
+        enabled: true,
+        allowFrom: ["+15550000001"],
+        sharedSessionId: "test-session-707",
+      },
+    }),
+  );
+
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  let disconnectRegistered = false;
+  mockIpc.onDisconnect = () => {
+    disconnectRegistered = true;
+  };
+  let errorHandlersInstalled = false;
+  let shutdownSock: unknown = null;
+
+  const gateway = new WhatsAppGateway({ configPath });
+  try {
+    await gateway.start({
+      resolve: () => root,
+      userHome: () => path.join(tmpDir, "home"),
+      warn: () => {},
+      logSink: () => {},
+      connect: async () => {
+        (gateway as any).ipcClient = mockIpc;
+        (gateway as any).sock = mockSock;
+        return { sock: mockSock, client: mockIpc as any };
+      },
+      installErrorHandlers: () => {
+        errorHandlersInstalled = true;
+      },
+      setupShutdown: (sock) => {
+        shutdownSock = sock;
+      },
+    });
+
+    const expectedLogFile = path.join(root, "logs", "kervan-whatsapp.log");
+    const status = await dispatchCommand({
+      ipcClient: mockIpc as any,
+      control: mockIpc as any,
+      args: "/gateway status",
+      sender: "+15550000001",
+      jid: "15550000001@s.whatsapp.net",
+      isPrivateChat: true,
+      sock: mockSock,
+    });
+    assert.ok(status, "/gateway status must return output");
+    assert.match(
+      status,
+      new RegExp(
+        `Log: ${expectedLogFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+      ),
+      "setGatewayInfo must receive the resolved logFile from prepareRun",
+    );
+
+    const pidFile = path.join(root, "whatsapp-gateway.pid");
+    assert.equal(
+      fs.existsSync(pidFile),
+      true,
+      "writePidFile() must be called during start()",
+    );
+    const pidData = JSON.parse(fs.readFileSync(pidFile, "utf-8"));
+    assert.equal(pidData.pid, process.pid);
+
+    assert.equal(disconnectRegistered, true, "onDisconnect must be wired");
+    assert.equal(
+      mockSock.listeners["messages.upsert"]?.length,
+      1,
+      "inbound handler must be wired",
+    );
+    assert.equal(
+      errorHandlersInstalled,
+      true,
+      "error handlers must be installed",
+    );
+    assert.equal(shutdownSock, mockSock, "shutdown handlers must be wired");
+  } finally {
+    (gateway as any).configWatcher?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("connect() initializes session, connects daemon, attaches control, and tracks client_id (#707)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  const mockControl = { request: async () => ({}), close: async () => {} };
+  const fakeInfo = {
+    pid: 4321,
+    session_id: "sess-707",
+    cwd: "/tmp/proj",
+    socket: "/tmp/kervan.sock",
+  };
+
+  (gateway as any).config = {
+    ...DEFAULT_WHATSAPP_CONFIG,
+    sharedSessionId: "shared-707",
+  };
+  (gateway as any).session = {
+    initialize: async () => mockSock,
+  };
+  (gateway as any).daemonConnector = {
+    reconnectCount: 2,
+    lastConnectAt: new Date(),
+    discoverAndConnect: async () => ({
+      client: mockIpc,
+      info: fakeInfo,
+      clientId: 11,
+    }),
+  };
+
+  let attachArgs: any = null;
+  const result = await (gateway as any).connect({
+    attachControl: async (opts: any) => {
+      attachArgs = opts;
+      return mockControl;
+    },
+  });
+
+  assert.equal(result.sock, mockSock);
+  assert.equal(result.client, mockIpc);
+  assert.equal((gateway as any).sock, mockSock);
+  assert.equal((gateway as any).ipcClient, mockIpc);
+  assert.equal((gateway as any).daemonInfo, fakeInfo);
+  assert.equal((gateway as any).ownClientId, 11);
+  assert.equal((gateway as any).control, mockControl);
+  assert.equal(attachArgs.socketPath, fakeInfo.socket);
+
+  mockIpc.emitNotification("client_id_changed", { client_id: 22 });
+  assert.equal((gateway as any).ownClientId, 22);
+});
+
+test("publishRunState() publishes logFile, writes PID file, and wires handlers (#707)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-pub-707-"));
+  const pidFile = path.join(tmpDir, "whatsapp-gateway.pid");
+  const logFile = path.join(tmpDir, "logs", "kervan-whatsapp.log");
+
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  let disconnectWired = false;
+  mockIpc.onDisconnect = () => {
+    disconnectWired = true;
+  };
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).pidFile = pidFile;
+
+  let errorHandlersCalled = false;
+  let shutdownCalled = false;
+  (gateway as any).publishRunState(mockSock, mockIpc, logFile, {
+    installErrorHandlers: () => {
+      errorHandlersCalled = true;
+    },
+    setupShutdown: () => {
+      shutdownCalled = true;
+    },
+  });
+
+  const status = await dispatchCommand({
+    ipcClient: mockIpc as any,
+    control: mockIpc as any,
+    args: "/gateway status",
+    sender: "+15550000001",
+    jid: "15550000001@s.whatsapp.net",
+    isPrivateChat: true,
+    sock: mockSock,
+  });
+  assert.ok(status && status.includes(`Log: ${logFile}`));
+  assert.equal(fs.existsSync(pidFile), true);
+  assert.equal(disconnectWired, true);
+  assert.equal(mockSock.listeners["messages.upsert"]?.length, 1);
+  assert.equal(errorHandlersCalled, true);
+  assert.equal(shutdownCalled, true);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

@@ -72,6 +72,13 @@ export interface GatewayOptions {
   configPath?: string;
 }
 
+export interface StartSeams extends StateRootSeams {
+  connect?: () => Promise<{ sock: any; client: IpcClient }>;
+  attachControl?: typeof attachControlChannel;
+  installErrorHandlers?: typeof installGatewayErrorHandlers;
+  setupShutdown?: (sock: any) => void;
+}
+
 export class WhatsAppGateway {
   private config!: WhatsAppConfig;
   private configWatcher: fs.FSWatcher | null = null;
@@ -142,11 +149,10 @@ export class WhatsAppGateway {
     return { logFile };
   }
 
-  /** 4.1 — Start: config → Baileys init → daemon discover → message loop. */
-  async start(seams: StateRootSeams = {}): Promise<void> {
+  /** 4.1 — Start: config → prepareRun → connect → publishRunState. */
+  async start(seams: StartSeams = {}): Promise<void> {
     logger.info("WhatsApp Gateway starting...");
 
-    // Load config
     this.config = loadWhatsAppConfig(this.configPath);
     this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
 
@@ -160,10 +166,8 @@ export class WhatsAppGateway {
       (seams.exit ?? process.exit)(0);
     }
 
-    // From here the gateway holds state; prepareRun() resolves all of it once.
     const { logFile } = this.prepareRun(seams, this.config);
 
-    // Validate allowlist entries
     const validAllow = validateAllowFrom(this.config);
     for (const entry of this.config.allowFrom) {
       if (!validateE164(entry)) {
@@ -178,7 +182,6 @@ export class WhatsAppGateway {
       );
     }
 
-    // Watch config for hot-reload
     this.configWatcher = watchConfig(this.configPath, (newConfig) => {
       const validAllow = validateAllowFrom(newConfig);
       if (validAllow.length === 0) {
@@ -192,12 +195,20 @@ export class WhatsAppGateway {
       this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
     });
 
-    // Initialize Baileys session with phone number from config
+    const { sock, client } = await (seams.connect
+      ? seams.connect()
+      : this.connect(seams));
+    this.publishRunState(sock, client, logFile, seams);
+    logger.info("WhatsApp Gateway is ready.");
+  }
+
+  /** Initialize Baileys session, connect to daemon, and attach control channel. */
+  private async connect(
+    seams: StartSeams = {},
+  ): Promise<{ sock: any; client: IpcClient }> {
     logger.info("Initializing WhatsApp connection...");
     const sock = await this.session.initialize();
     this.sock = sock;
-
-    // Discover and connect to daemon (with sharedSessionId)
     logger.info("Discovering Kervan daemon...");
     const { client, info, clientId } =
       await this.daemonConnector.discoverAndConnect(
@@ -214,10 +225,7 @@ export class WhatsAppGateway {
       session_id: info.session_id,
       cwd: info.cwd,
     });
-    // Abort/permission must not wait behind an in-flight turn on the serial
-    // main connection — deliver them via the dedicated control channel,
-    // joining the same session the main connection just initialized.
-    this.control = await attachControlChannel({
+    this.control = await (seams.attachControl ?? attachControlChannel)({
       socketPath: info.socket,
       initParams: buildDaemonInitParams(info, this.config.sharedSessionId),
       fallbackClient: client,
@@ -229,44 +237,36 @@ export class WhatsAppGateway {
     logger.info(
       `Connected to daemon pid=${info.pid} session=${info.session_id}`,
     );
+    return { sock, client };
+  }
 
-    // Set gateway info for /gateway management command
+  /** Publish gateway info, wire stream/inbound/disconnect/shutdown handlers, and write PID file. */
+  private publishRunState(
+    sock: any,
+    client: IpcClient,
+    logFile: string | null,
+    seams: StartSeams = {},
+  ): void {
     setGatewayInfo({
       pid: process.pid,
       startTime: Date.now(),
       logFile: logFile ?? "",
       name: "WhatsApp",
     });
-
-    // Print registered commands
     logger.info(
       `Registered ${COMMAND_REGISTRY ? Object.keys(COMMAND_REGISTRY).length : 0} commands.`,
     );
-
-    // Set up daemon stream event handler (4.3 — outbound)
     this.setupStreamHandler(sock);
-
-    // Set up daemon disconnect handler
     client.onDisconnect(() => {
       if (!this.shuttingDown) {
         logger.warn("Daemon connection lost. Attempting reconnect...");
         void this.reconnectDaemon(sock);
       }
     });
-
-    // Set up inbound message handler (4.2)
     this.setupInboundHandler(sock);
-
-    // Write PID file (4.5)
     this.writePidFile();
-
-    // Last-resort containment: log unexpected throws and stay up (deploy/systemd).
-    installGatewayErrorHandlers(logger);
-
-    // Set up graceful shutdown (4.4)
-    this.setupShutdownHandlers(sock);
-
-    logger.info("WhatsApp Gateway is ready.");
+    (seams.installErrorHandlers ?? installGatewayErrorHandlers)(logger);
+    (seams.setupShutdown ?? ((s) => this.setupShutdownHandlers(s)))(sock);
   }
 
   /**
