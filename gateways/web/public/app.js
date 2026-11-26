@@ -331,6 +331,54 @@ function showImageModal(src) {
 // Tab state management
 const tabs = new Map(); // cwd -> {ws, msgEl, state, label}
 let activeTab = null; // cwd of active tab
+/**
+ * Chips drawn after the session tabs on every render (the graph toggle is one).
+ * A list, not a monkey-patched `renderTabBar`: the old code re-assigned that
+ * function from two places — once per `activateTab` and once at module level —
+ * so each activation stacked another wrapper and one render persisted N times
+ * (#721).
+ */
+const tabBarExtras = [];
+
+/**
+ * The one place open tabs are persisted. `renderTabBar` is the only caller, so a
+ * render writes `localStorage` exactly once no matter how many tabs were
+ * activated before it — the old code re-assigned `renderTabBar` from inside
+ * `activateTab`, stacking one wrapper per activation (#721).
+ */
+function saveTabState() {
+  window.KervanTabs.saveTabState(
+    [...tabs.entries()].map(([cwd, t]) => ({ cwd: cwd, label: t.label })),
+    activeTab,
+    window.localStorage,
+  );
+}
+
+/**
+ * Append a message row to the active transcript and keep it bounded. Every
+ * `.msg` row goes through here, so a new renderer cannot bypass the window.
+ */
+function appendMessageRow(el) {
+  getActiveMsgEl().appendChild(el);
+  capTranscriptFor(tabs.get(activeTab));
+}
+
+/**
+ * Keep a tab's transcript inside its bounded window (#721). Rows that are still
+ * being written (`currentAssistantEl`) or that own a pending tool call are never
+ * dropped, and nothing is trimmed mid-stream.
+ */
+function capTranscriptFor(tab) {
+  if (!tab || tab.state.isStreaming) return 0;
+  const pending = [...tab.state.pendingTools.values()];
+  return window.KervanTabs.capTranscript({
+    container: tab.msgEl,
+    keep: (row) =>
+      row === tab.state.currentAssistantEl ||
+      pending.some((tool) => tool && tool.el && row.contains(tool.el)),
+    onOpenHistory: () => $("btn-history")?.click(),
+  });
+}
 
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
@@ -421,30 +469,7 @@ function activateTab(cwd) {
   // covers the transcript it just opened.
   setSidebarOpen(false);
   updateJumpPill();
-  // ── Persist open tabs to localStorage ──
-  function saveTabState() {
-    const openTabs = [...tabs.entries()].map(([cwd, t]) => ({
-      cwd,
-      label: t.label,
-    }));
-    try {
-      localStorage.setItem(
-        "kervan-tabs",
-        JSON.stringify({ tabs: openTabs, active: activeTab }),
-      );
-    } catch {}
-  }
-  // Save on tab changes
-  const origCreateTab = createTab,
-    origCloseTab = closeTab,
-    origActivateTab = activateTab;
-  // Wrap tab operations to auto-save
-  const _origRenderTabBar = renderTabBar;
-  renderTabBar = function () {
-    _origRenderTabBar();
-    saveTabState();
-  };
-
+  capTranscriptFor(tab);
   inputEl.focus();
 }
 
@@ -482,6 +507,9 @@ function renderTabBar() {
     };
     tabBarEl.appendChild(el);
   });
+  for (const extra of tabBarExtras) extra(tabBarEl);
+  // Every tab mutation ends in a render, so this is the single write point.
+  saveTabState();
 }
 
 // Get the active tab's message container
@@ -522,7 +550,7 @@ function addUserMessage(text, imageDataUrls, docNames) {
     }
     el.appendChild(docWrap);
   }
-  getActiveMsgEl().appendChild(el);
+  appendMessageRow(el);
   scrollToBottom();
 }
 function ensureAssistantMessage() {
@@ -532,7 +560,7 @@ function ensureAssistantMessage() {
     el.className = "msg assistant";
     el.innerHTML =
       '<div class="msg-header">Kervan</div><div class="msg-content"></div>';
-    getActiveMsgEl().appendChild(el);
+    appendMessageRow(el);
     s.currentAssistantEl = el;
     s._currentTextEl = null; // current text segment being streamed into
   }
@@ -1121,7 +1149,7 @@ function addSystemMessage(html) {
     '<div class="msg-header">System</div><div class="msg-body">' +
     html +
     "</div>";
-  getActiveMsgEl().appendChild(el);
+  appendMessageRow(el);
   endStick(stick);
 }
 // Projects & WebSocket per tab
@@ -2085,6 +2113,7 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       s.loopNum = 0;
       s.loopToolCount = 0;
       s.lastStreamType = "";
+      capTranscriptFor(tab);
       if (isActive()) setBusy(false);
       break;
     case "error":
@@ -2330,30 +2359,6 @@ function handleTabMessage(tab, msg) {
       break;
   }
 }
-
-// ── Persist open tabs to localStorage ──
-function saveTabState() {
-  const openTabs = [...tabs.entries()].map(([cwd, t]) => ({
-    cwd,
-    label: t.label,
-  }));
-  try {
-    localStorage.setItem(
-      "kervan-tabs",
-      JSON.stringify({ tabs: openTabs, active: activeTab }),
-    );
-  } catch {}
-}
-// Save on tab changes
-const origCreateTab = createTab,
-  origCloseTab = closeTab,
-  origActivateTab = activateTab;
-// Wrap tab operations to auto-save
-const _origRenderTabBar = renderTabBar;
-renderTabBar = function () {
-  _origRenderTabBar();
-  saveTabState();
-};
 
 // ═══════════════════════════════════════════════════════════════
 // Management Panels
@@ -3795,26 +3800,26 @@ handleTabMessage = function (tab, msg) {
     });
   }
 
-  // Tab bar hook
-  const _prevRenderTabBar = renderTabBar;
-  renderTabBar = function () {
-    _prevRenderTabBar();
-    if (tabBarEl && graphPanel) {
-      const existing = tabBarEl.querySelector(".tab-graph-toggle");
-      if (existing) existing.remove();
-      const graphTabBtn = document.createElement("div");
-      graphTabBtn.className =
-        "tab tab-graph-toggle" +
-        (!graphPanel.classList.contains("hidden") ? " active" : "");
-      graphTabBtn.innerHTML = "📊 Graph &amp; DAG";
-      graphTabBtn.title = "Toggle Graph & DAG Visualizer";
-      graphTabBtn.onclick = (e) => {
-        e.stopPropagation();
-        btnGraph?.click();
-      };
-      tabBarEl.appendChild(graphTabBtn);
-    }
-  };
+  // Tab bar hook: a chip renderer, not a `renderTabBar` wrapper. The bar is
+  // emptied before the extras run, so there is nothing to remove first — and a
+  // re-init cannot stack a second wrapper (or a second chip).
+  function renderGraphTabChip(bar) {
+    if (!bar || !graphPanel) return;
+    const graphTabBtn = document.createElement("div");
+    graphTabBtn.className =
+      "tab tab-graph-toggle" +
+      (!graphPanel.classList.contains("hidden") ? " active" : "");
+    graphTabBtn.innerHTML = "📊 Graph &amp; DAG";
+    graphTabBtn.title = "Toggle Graph & DAG Visualizer";
+    graphTabBtn.onclick = (e) => {
+      e.stopPropagation();
+      btnGraph?.click();
+    };
+    bar.appendChild(graphTabBtn);
+  }
+  if (!tabBarExtras.includes(renderGraphTabChip)) {
+    tabBarExtras.push(renderGraphTabChip);
+  }
   renderTabBar();
 
   // Hook into handleTabMessage for visualizer RPC results and streams

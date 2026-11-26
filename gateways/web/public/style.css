@@ -1137,6 +1137,30 @@ body {
   background: var(--hover-overlay);
 }
 
+/* The bounded transcript window (#721): rows above this marker were dropped to
+   keep the DOM finite, and the archive stays the History panel. */
+.transcript-trimmed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-control);
+  border-radius: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.transcript-trimmed-open {
+  padding: 4px 10px;
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  background: var(--bg-tool);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
 /* Tab message containers */
 .tab-messages {
   flex: 1;
@@ -3196,6 +3220,7 @@ body,
   #btn-close-inspector,
   #panel-close,
   .tab-close,
+  .transcript-trimmed-open,
   .sui-feed-search,
   .sui-feed-kind,
   .sui-feed-tone {
