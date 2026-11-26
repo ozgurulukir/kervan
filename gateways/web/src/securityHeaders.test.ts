@@ -70,15 +70,25 @@ describe("vendored static assets (#468)", () => {
       (m) => m[2],
     );
     assert.deepEqual(urls, [], "entry page must not reference CDN origins");
+    // Critical-path bundles stay eager: every message render needs the
+    // markdown parser, the highlighter and the sanitizer.
     for (const f of [
       "vendor/marked.min.js",
       "vendor/highlight.min.js",
-      "vendor/mermaid.min.js",
       "vendor/purify.min.js",
-      "vendor/html2pdf.bundle.min.js",
+      "vendor-loader.js",
     ]) {
       assert.ok(html.includes(`src="${f}"`), `index.html must load ${f}`);
     }
+    // mermaid and html2pdf are fetched on first use (#715) — still same-origin,
+    // still covered by the CSP; the loader is where their names must appear.
+    const loader = fs.readFileSync(
+      path.join(publicDir, "vendor-loader.js"),
+      "utf-8",
+    );
+    assert.match(loader, /vendor\/mermaid\.min\.js/);
+    assert.match(loader, /vendor\/html2pdf\.bundle\.min\.js/);
+    assert.doesNotMatch(html, /src="vendor\/mermaid\.min\.js"/);
   });
 
   test("app.js emits no inline event handlers (onclick=) in HTML templates (#535)", () => {

@@ -701,3 +701,183 @@ describe("auth probe route (#675 item 2)", () => {
     );
   });
 });
+
+// ── Transport and payload hardening (#715) ──
+// These are wiring assertions: the behaviour they protect lives in
+// `wsTransport.ts`, `staticAssets.ts` and `reconnect.js` and is unit-tested
+// there. What can regress silently is the *connection* — a call site that
+// reverts to a bare `ws.send`, an eager vendor script tag creeping back into
+// the critical path, or a guard dropped while editing an unrelated handler.
+describe("transport and payload wiring (#715)", () => {
+  const publicFile = (name: string) =>
+    fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
+
+  test("every upgraded socket gets the guard before it can send", () => {
+    const server = fs.readFileSync(
+      new URL("./server.ts", import.meta.url),
+      "utf8",
+    );
+    // The guard is installed on the socket itself and must be the FIRST thing
+    // the connection handler does — a single missed call site was the failure
+    // mode this design removes, so the install point is what is pinned.
+    const handler = server.slice(server.indexOf('wss.on("connection"'));
+    const guardAt = handler.indexOf("hardenSocket(ws");
+    const firstSend = handler.indexOf("ws.send(");
+    assert.ok(guardAt > 0, "the connection handler must harden the socket");
+    assert.ok(
+      firstSend === -1 || guardAt < firstSend,
+      "hardening must come before the first ws.send",
+    );
+    assert.match(server, /startHeartbeat\(wss/);
+  });
+
+  test("every asset index.html references is served", () => {
+    // A helper script that is written but never included (or included under a
+    // name the server does not have) is invisible to every other assertion
+    // here: the page simply throws on load (#716 review).
+    const html = publicFile("index.html");
+    const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+      .map((m) => m[1])
+      .filter((r) => !/^(https?:|#|data:)/.test(r));
+    assert.ok(refs.length >= 9, "expected a real bundle set");
+    for (const ref of refs) {
+      const onDisk = new URL(
+        `../public/${ref.replace(/^\.\//, "")}`,
+        import.meta.url,
+      );
+      assert.ok(fs.existsSync(onDisk), `index.html references missing ${ref}`);
+    }
+  });
+
+  test("the heavy vendor bundles are not on the critical path", () => {
+    const html = publicFile("index.html");
+    assert.doesNotMatch(html, /<script src="vendor\/mermaid\.min\.js"/);
+    assert.doesNotMatch(html, /<script src="vendor\/html2pdf/);
+    // Every helper script app.js calls into must be ORDERED before app.js. A
+    // helper that is never included is the failure this pins: the policy
+    // module was fully written and entirely unreachable (#716 review).
+    const appAt = html.indexOf('src="app.js"');
+    for (const helper of ["vendor-loader.js", "reconnect.js"]) {
+      const at = html.indexOf(`src="${helper}"`);
+      assert.ok(at > 0, `index.html must load ${helper}`);
+      assert.ok(at < appAt, `${helper} must load before app.js`);
+    }
+  });
+
+  test("mermaid is fetched on demand and keeps securityLevel strict", () => {
+    const loader = publicFile("vendor-loader.js");
+    assert.match(loader, /vendor\/mermaid\.min\.js/);
+    assert.match(loader, /vendor\/html2pdf\.bundle\.min\.js/);
+    // #468: strict re-enables mermaid's sanitizer; "loose" must never appear.
+    // Anchored on the call itself — the module's own doc comment mentions
+    // `securityLevel: "strict"`, so an unanchored match would pass with the
+    // initializer deleted.
+    assert.match(loader, /initialize\(\{[^}]*securityLevel: "strict"/);
+    assert.doesNotMatch(loader, /securityLevel: "loose"/);
+
+    // Both render paths consume mermaid, and either can be first on a fresh
+    // page: the markdown block path and the graph panel. Asserting the call
+    // exists somewhere is not enough — count the functions that touch it.
+    const app = publicFile("app.js");
+    const loadSites = app.match(/await KV\.load\("mermaid"\)/g) ?? [];
+    assert.equal(
+      loadSites.length,
+      2,
+      "both mermaid render paths must await the bundle",
+    );
+    for (const fn of ["renderMermaidBlocks", "renderGraphMermaid"]) {
+      const start = app.search(new RegExp(`async function ${fn}\\(`));
+      assert.ok(start > 0, `${fn} expected in app.js`);
+      const body = app.slice(start, start + 900);
+      assert.match(
+        body,
+        /await KV\.load\("mermaid"\)/,
+        `${fn} must load mermaid before render()`,
+      );
+    }
+    assert.match(app, /await KV\.load\("html2pdf"\)/);
+    // The eager initializer is gone; a stale copy would double-initialize.
+    assert.doesNotMatch(app, /mermaid\.initialize\(/);
+  });
+
+  test("a superseded socket cannot drive tab state", () => {
+    const app = publicFile("app.js");
+    const guards = app.match(/if \(tab\.ws !== w\) return;/g) ?? [];
+    // onopen, onmessage, onclose, onerror, plus the re-check after onclose's
+    // auth probe awaits.
+    assert.equal(
+      guards.length,
+      5,
+      "every socket handler must ignore a socket that has been replaced",
+    );
+  });
+
+  test("an exhausted tab is recoverable, and a refused token is not a dead end", () => {
+    const rc = publicFile("reconnect.js");
+    assert.match(rc, /function reviveIfDead\(/);
+    // A pending timer means a retry is already coming; a spent budget does not.
+    assert.match(rc, /tab\.reconnectTimer\) return false/);
+    const app = publicFile("app.js");
+    assert.match(
+      app,
+      /RC\?\.reviveIfDead\(tab, cwd, connectTab\)/,
+      "switching to a tab with no socket must re-arm it",
+    );
+    // A CONNECTING socket is not a dead one: testing `=== 1` restarted every
+    // handshake in flight on each tab switch, and every new tab connected twice.
+    assert.match(rc, /readyState <= 1/);
+    assert.doesNotMatch(rc, /readyState === 1\) return false/);
+    // `[^)]*` and not `\w+`: the three creation sites also pass `"__home__"`
+    // and `p.cwd`, and the narrower group silently covered only the boot IIFE.
+    const doubled = app.match(/activateTab\([^)]*\);\s*\n\s*connectTab\(/g);
+    assert.equal(doubled, null, "activation connects; no second call");
+    // Guard the guard: the pattern must still catch a reintroduced call.
+    assert.match(
+      "activateTab(p.cwd);\n  connectTab(p.cwd);",
+      /activateTab\([^)]*\);\s*\n\s*connectTab\(/,
+    );
+    // A 401 clears the stored token; without a click-to-retry the operator had
+    // no way back except a page reload.
+    assert.match(app, /RC\?\.offerManualReconnect\([\s\S]{0,80}Auth failed/);
+    // The identity guard must be re-checked after the probe awaits, or the
+    // resumed handler fights the newer socket.
+    const onclose = app.slice(
+      app.indexOf("w.onclose"),
+      app.indexOf("w.onerror"),
+    );
+    const guards = onclose.match(/if \(tab\.ws !== w\) return;/g) ?? [];
+    assert.equal(guards.length, 2, "one before the await, one after");
+  });
+
+  test("reconnect is capped, jittered, and hands the decision back", () => {
+    const rc = publicFile("reconnect.js");
+    assert.match(rc, /MAX_RECONNECT_ATTEMPTS = 8/);
+    assert.match(rc, /return null;/, "an exhausted budget must be reportable");
+    // Jitter: identical tabs must not arrive in the same millisecond.
+    assert.match(rc, /0\.8 \+ r \* 0\.4/);
+    assert.match(rc, /function handleDrop\(/);
+    const app = publicFile("app.js");
+    // The policy must be reached from the close handler, and a missing helper
+    // file must degrade visibly instead of throwing inside connectTab.
+    assert.match(app, /RC\?\.handleDrop\(tab,/);
+    assert.match(app, /if \(!RC\) console\.error/);
+  });
+
+  test("the session token does not survive in the address bar", () => {
+    const rc = publicFile("reconnect.js");
+    assert.match(rc, /searchParams\.delete\("token"\)/);
+    assert.match(rc, /replaceState\(/);
+    // `resolveToken` reads the URL and immediately scrubs it, so token
+    // resolution and token hygiene cannot drift apart; app.js must use it
+    // rather than reading location.search itself again.
+    assert.match(rc, /function resolveToken\(\)/);
+    assert.match(rc, /get\("token"\)/);
+    const app = publicFile("app.js");
+    assert.match(app, /RC\?\.resolveToken\(\)/);
+    assert.doesNotMatch(
+      app,
+      /URLSearchParams\(window\.location\.search\)/,
+      "token lookup belongs in reconnect.js",
+    );
+  });
+});

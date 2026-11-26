@@ -48,6 +48,8 @@ import {
   isPermissionDecision,
 } from "./permissionGate.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
+import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
+import { hardenSocket, startHeartbeat } from "./wsTransport.js";
 import { sanitizeAttachments } from "./attachments.js";
 import {
   ALLOWED_ROOTS_ENV,
@@ -165,49 +167,6 @@ export function isValidToken(
 // main() at import time). On win32 discovery degrades to the shared
 // meta-directory scan and IpcClient.connect maps meta.socket onto the pipe.
 
-// ═══════════════════════════════════════════════════════════════
-// Static file server
-// ═══════════════════════════════════════════════════════════════
-const MIME: Record<string, string> = {
-  ".html": "text/html",
-  ".css": "text/css",
-  ".js": "application/javascript",
-  ".json": "application/json",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-  ".txt": "text/plain",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-};
-
-function getPublicDir(): string {
-  // Try multiple strategies to find the public directory
-  // Strategy 1: relative to the script being executed (process.argv[1])
-  const scriptPath = process.argv[1];
-  if (scriptPath) {
-    const candidate = path.join(path.dirname(scriptPath), "..", "public");
-    if (fs.existsSync(path.join(candidate, "index.html")))
-      return path.resolve(candidate);
-  }
-  // Strategy 2: import.meta.url
-  try {
-    const thisFile = decodeURIComponent(new URL(import.meta.url).pathname);
-    const candidate = path.join(path.dirname(thisFile), "..", "public");
-    if (fs.existsSync(path.join(candidate, "index.html")))
-      return path.resolve(candidate);
-  } catch {}
-  // Strategy 3: __dirname equivalent via cwd
-  const candidate = path.join(process.cwd(), "public");
-  if (fs.existsSync(path.join(candidate, "index.html")))
-    return path.resolve(candidate);
-  // Fallback
-  logger.error("Cannot find public directory!");
-  return path.resolve("public");
-}
-
-const PUBLIC_DIR = getPublicDir();
-
 // "/index.html/" and "/index.html%2f" skip a raw pathname compare but
 // resolve onto index.html (see serveStatic), so the token gate compares
 // resolved paths instead of the raw string.
@@ -215,34 +174,6 @@ const resolvesToEntryDocument = (pathname: string): boolean =>
   path.resolve(
     path.join(PUBLIC_DIR, pathname === "/" ? "index.html" : pathname),
   ) === path.resolve(path.join(PUBLIC_DIR, "index.html"));
-
-async function serveStatic(res: http.ServerResponse, urlPath: string) {
-  const filePath = path.join(
-    PUBLIC_DIR,
-    urlPath === "/" ? "index.html" : urlPath,
-  );
-  const resolved = path.resolve(filePath);
-  // Boundary check with an explicit separator so sibling directories such as
-  // "public-evil" cannot pass a bare startsWith(PUBLIC_DIR) prefix test.
-  if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
-    res.writeHead(403, securityResponseHeaders());
-    res.end("Forbidden");
-    return;
-  }
-  try {
-    const data = await fs.promises.readFile(resolved);
-    const ext = path.extname(resolved);
-    res.writeHead(200, {
-      "Content-Type": MIME[ext] || "application/octet-stream",
-      ...securityResponseHeaders(),
-    });
-    res.end(data);
-  } catch {
-    logger.error(`404: ${resolved}`);
-    res.writeHead(404, securityResponseHeaders());
-    res.end("Not Found");
-  }
-}
 
 /**
  * Gates for the HTTP handler. `boundHost` enables the loopback Host-header
@@ -258,10 +189,7 @@ export interface HttpGateOptions {
 }
 
 export function createHttpHandler(
-  serve: (
-    res: http.ServerResponse,
-    urlPath: string,
-  ) => Promise<void> = serveStatic,
+  serve: StaticServe = serveStatic,
   opts: HttpGateOptions = {},
 ): http.RequestListener {
   return (req, res) => {
@@ -345,7 +273,7 @@ export function createHttpHandler(
         return;
       }
     }
-    void serve(res, pathname);
+    void serve(res, pathname, req);
   };
 }
 async function main() {
@@ -431,6 +359,7 @@ async function main() {
   wss.on("error", (err: Error) => {
     logger.error(`[web] websocket server error: ${err.message}`);
   });
+  startHeartbeat(wss, { warn: (m) => logger.warn(m) });
 
   server.on("upgrade", (req, socket, head) => {
     // The upgrade socket has no 'error' listener by default — an ECONNRESET
@@ -633,9 +562,10 @@ async function main() {
     // A receiver error on this socket (oversized frame per maxPayload,
     // invalid UTF-8, protocol violation) must not reach uncaughtException —
     // log and let the close handler clean up the IPC connection.
-    ws.on("error", (err: Error) => {
-      logger.warn(`[web] client websocket error: ${err.message}`);
-    });
+    hardenSocket(ws, { warn: (m) => logger.warn(m) });
+    ws.on("error", (err: Error) =>
+      logger.warn(`[web] client websocket error: ${err.message}`),
+    );
 
     // Extract cwd from query parameter: ws://host/?cwd=/path/to/project
     const reqUrl = parseRequestUrl(req.url, req.headers.host);

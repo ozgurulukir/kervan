@@ -106,10 +106,18 @@ describe("mermaid security level is strict at both init sites (#468)", () => {
     assert.match(code, /securityLevel:\s*"strict"/);
   });
 
-  test("app.js guarded fallback init uses securityLevel strict", () => {
-    const code = fs.readFileSync(appPath, "utf-8");
-    assert.doesNotMatch(code, /securityLevel:\s*"loose"/);
-    assert.match(code, /securityLevel:\s*"strict"/);
+  test("the lazy-load fallback init uses securityLevel strict (#715)", () => {
+    // app.js no longer initialises mermaid: the bundle is fetched on first
+    // diagram, so the guarded fallback lives with the loader. app.js must not
+    // re-introduce a second, unguarded init site.
+    const app = fs.readFileSync(appPath, "utf-8");
+    assert.doesNotMatch(app, /mermaid\.initialize\(/);
+    const loader = fs.readFileSync(
+      path.join(path.dirname(appPath), "vendor-loader.js"),
+      "utf-8",
+    );
+    assert.doesNotMatch(loader, /securityLevel:\s*"loose"/);
+    assert.match(loader, /securityLevel:\s*"strict"/);
   });
 
   test("every mermaid SVG innerHTML sink is sanitized", () => {

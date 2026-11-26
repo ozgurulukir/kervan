@@ -57,19 +57,9 @@ function renderCodeBlock(token) {
 }
 marked.use({ renderer: { code: renderCodeBlock } });
 
-// ── Mermaid 初始化 ──
-// Mermaid theme is managed by themes.js (re-initialized on theme change).
-// Guarded init here only if themes.js failed to load. securityLevel
-// "strict" is load-bearing (#468): it re-enables mermaid's internal
-// sanitizer and disables HTML labels / clickable constructs in
-// model-produced diagrams. Never set it back to "loose".
-if (typeof mermaid !== "undefined" && !window.KervanThemes) {
-  mermaid.initialize({
-    startOnLoad: false,
-    theme: "default",
-    securityLevel: "strict",
-  });
-}
+// Mermaid (3.3 MB) and html2pdf (0.9 MB) load on first use (vendor-loader.js,
+// which also re-runs the theme's initialize(); securityLevel "strict", #468).
+const KV = window.KervanVendor;
 
 // ── Diagram SVG sanitizer (#468) ──
 // Model- or agent-produced diagram source reaches the DOM as rendered SVG.
@@ -102,10 +92,16 @@ function sanitizeDiagramSvg(svg) {
   return out;
 }
 
-// ── 渲染 Mermaid 图表 ──
+// ── Mermaid diagrams ──
 async function renderMermaidBlocks(container) {
   const blocks = container.querySelectorAll("pre code.language-mermaid");
   if (!blocks.length) return;
+  // No diagrams, no 3.3 MB download; a blocked bundle leaves the source text.
+  try {
+    await KV.load("mermaid");
+  } catch {
+    return;
+  }
   for (const code of blocks) {
     const pre = code.parentElement;
     const text = code.textContent || "";
@@ -129,6 +125,8 @@ async function renderMermaidBlocks(container) {
 // ── Stick-to-bottom scrolling + jump-to-latest pill (shortlist item 1) ──
 // Docs: docs/history/web-ui-polish-shortlist-2026-10-12.md
 const SU = window.StreamUX || null;
+const RC = window.KervanReconnect || null;
+if (!RC) console.error("[kervan] reconnect.js not loaded — retry policy off");
 const STREAM_STICK_THRESHOLD_PX = SU ? SU.STREAM_STICK_THRESHOLD_PX : 96;
 
 function isNearBottomEl(el) {
@@ -307,6 +305,8 @@ let activeTab = null; // cwd of active tab
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
   msgEl.className = "tab-messages";
+  // The live region belongs on the container replies land in, not on #messages.
+  window.KervanA11y?.decorateTranscript(msgEl);
   msgEl.addEventListener("scroll", onMsgScroll);
   msgEl.style.display = "none";
   messagesEl.parentNode.insertBefore(msgEl, messagesEl);
@@ -375,6 +375,7 @@ function activateTab(cwd) {
     tab.ws?.readyState === 1 ? "Connected" : "Connecting…",
     tab.ws?.readyState === 1 ? "connected" : "",
   );
+  RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
   // Update project list active state
   projectListEl.querySelectorAll(".project-item").forEach((el) => {
@@ -557,7 +558,7 @@ function renderAssistantText() {
   body.innerHTML = renderMarkdown(s.currentText);
   attachCodeCopyButtons(body);
   attachMediaHandlers(body);
-  // 渲染 Mermaid 图表
+  // Render a Mermaid diagram
   renderMermaidBlocks(body);
   // SmartUI: ```smartui fence'lerini zengin bileşenlere çevir
   if (window.SmartUI) window.SmartUI.render(body);
@@ -925,6 +926,9 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
   const body = ensureAssistantMessage(),
     div = document.createElement("div");
   div.className = "permission-dialog";
+  // Assertive: this card blocks the turn until it is answered, and the
+  // transcript it lands in is muted while a turn streams (see setBusy).
+  div.setAttribute("role", "alert");
   const ps = Object.entries(input || {})
     .slice(0, 3)
     .map(([k, v]) => k + "=" + String(v).slice(0, 40))
@@ -944,24 +948,33 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
   div.querySelectorAll("button").forEach((b) => {
     b.onclick = () => {
       const w = getActiveWs();
-      if (w)
-        w.send(
-          JSON.stringify({
-            action: "permission",
-            tool_use_id: toolUseId,
-            decision: b.dataset.d,
-            // No rule from the browser (#468): the gateway derives any
-            // durable rule from the daemon's own pending request.
-          }),
-        );
+      // Same shape as the trust card: with no socket there is nothing to
+      // answer and nothing to re-arm, and the card must not claim it was sent.
+      if (!w) return;
+      w.send(
+        JSON.stringify({
+          action: "permission",
+          tool_use_id: toolUseId,
+          decision: b.dataset.d,
+          // No rule from the browser (#468): the gateway derives any
+          // durable rule from the daemon's own pending request.
+        }),
+      );
       div.innerHTML =
         '<div style="color:var(--text-dim)">\u26A0 ' +
         esc(toolName) +
         ": " +
         b.dataset.d +
         "</div>";
+      // Re-armed from the turn state, not by assumption: the trust card arrives
+      // on a fresh connection with no turn in flight, where an unconditional
+      // mute would leave the log busy with no terminal event to release it.
+      window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
     };
   });
+  // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
+  // nothing streams while this question is open.
+  window.KervanA11y?.setBusy(false);
   body.appendChild(div);
   endStick(stick);
 }
@@ -987,6 +1000,7 @@ function addTrustCard(data) {
   const body = ensureAssistantMessage(),
     div = document.createElement("div");
   div.className = "permission-dialog trust-dialog";
+  div.setAttribute("role", "alert"); // blocks everything until answered
   div.dataset.wsKey = trustCardKey(data);
   // One card per workspace: drop the previous ask for this same workspace.
   [...body.querySelectorAll(".trust-dialog")]
@@ -1024,8 +1038,13 @@ function addTrustCard(data) {
         '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
         esc(b.dataset.d) +
         " sent\u2026</div>";
+      // Derived, not assumed: see addPermissionRequest.
+      window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
     };
   });
+  // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
+  // nothing streams while this question is open.
+  window.KervanA11y?.setBusy(false);
   body.appendChild(div);
   endStick(stick);
 }
@@ -1123,8 +1142,7 @@ function openHome() {
     }
   }
   createTab("__home__", "🏠 Home HQ");
-  activateTab("__home__");
-  connectTab("__home__");
+  activateTab("__home__"); // activation connects: see reviveIfDead
 }
 
 function openProject(p) {
@@ -1133,10 +1151,9 @@ function openProject(p) {
     activateTab(p.cwd);
     return;
   }
-  // Create new tab and connect
-  const tab = createTab(p.cwd, p.description);
+  // Create new tab; activation connects it
+  createTab(p.cwd, p.description);
   activateTab(p.cwd);
-  connectTab(p.cwd);
 }
 
 let currentDiffText = "";
@@ -1203,30 +1220,15 @@ function connectTab(cwd) {
     tab.ws = null;
   }
   if (typeof tab.reconnectAttempts !== "number") tab.reconnectAttempts = 0;
+  // Null it, not just clear it: `activateTab` treats a pending timer as "a
+  // retry is already scheduled" and a stale handle would read as pending
+  // forever after the budget was spent.
   clearTimeout(tab.reconnectTimer);
+  tab.reconnectTimer = null;
 
   const isDefault = cwd === "__default__";
   const isHome = cwd === "__home__";
-  const urlParams = new URLSearchParams(window.location.search);
-  let token = urlParams.get("token") || "";
-  if (!token) {
-    try {
-      token = sessionStorage.getItem("kervan_web_token") || "";
-    } catch {}
-  }
-  if (!token) {
-    const prompted = window.prompt(
-      "Enter Kervan Web authentication token (from server startup terminal log):",
-    );
-    if (prompted && prompted.trim()) {
-      token = prompted.trim();
-    }
-  }
-  if (token) {
-    try {
-      sessionStorage.setItem("kervan_web_token", token);
-    } catch {}
-  }
+  const token = RC?.resolveToken() || "";
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1246,12 +1248,18 @@ function connectTab(cwd) {
   tab.ws = w;
   tab.wsOpened = false;
   w.onopen = () => {
+    // A socket replaced by a newer connectTab() still fires its own events;
+    // without this guard an old socket's close schedules a reconnect that
+    // fights the live one and inflates reconnectAttempts on every tab switch.
+    if (tab.ws !== w) return;
     tab.wsOpened = true;
     tab.reconnectAttempts = 0;
+    window.dispatchEvent(new Event("kervan:connected"));
     if (activeTab === cwd || isDefault || isHome)
       setStatus("Connected", "connected");
   };
   w.onmessage = (evt) => {
+    if (tab.ws !== w) return;
     const msg = JSON.parse(evt.data);
     // SmartUI live-data yanıtları → renderer
     if (msg.type === "data") {
@@ -1293,32 +1301,41 @@ function connectTab(cwd) {
     handleTabMessage(tab, msg);
   };
   w.onclose = async () => {
+    if (tab.ws !== w) return;
     if (!tab.wsOpened && token) {
       // A refused handshake is unreadable to the page, so probe the
       // token-gated route: a dead token gives up, anything else retries.
       const probe = await fetch("/api/auth", {
         headers: { Authorization: "Bearer " + token },
       }).catch(() => null);
+      // A newer connectTab may have replaced this socket while we probed; the
+      // resumed handler must not touch the live tab.
+      if (tab.ws !== w) return;
       const unauth = probe?.status === 401;
       if (unauth) {
         try {
           sessionStorage.removeItem("kervan_web_token");
         } catch {}
+        // The retry control re-enters connectTab, which prompts for a token
+        // when sessionStorage is empty — a real recovery path, not a dead end.
         if (activeTab === tab.cwd)
-          setStatus("Auth failed — check token", "error");
+          RC?.offerManualReconnect(() => connectTab(tab.cwd), "Auth failed");
         return;
       }
     }
-    tab.reconnectAttempts++;
-    const delay = Math.min(15000, 1000 * Math.pow(1.5, tab.reconnectAttempts));
-    if (activeTab === tab.cwd)
-      setStatus(
-        "Reconnecting in " + (delay / 1000).toFixed(0) + "s…",
-        "warning",
-      );
-    tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), delay);
+    // Cap + jitter + the operator-facing retry control all live in
+    // reconnect.js; a spent budget returns null and the status line is armed.
+    const plan = RC?.handleDrop(tab, {
+      isActive: activeTab === tab.cwd,
+      setStatus,
+      onRetry: () => connectTab(tab.cwd),
+    });
+    if (plan)
+      tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
+    else tab.reconnectTimer = null;
   };
   w.onerror = () => {
+    if (tab.ws !== w) return;
     if (activeTab === tab.cwd) setStatus("Error", "error");
   };
 }
@@ -1432,7 +1449,7 @@ function renderImagePreview() {
     const del = document.createElement("button");
     del.className = "preview-thumb-del";
     del.textContent = "✕";
-    del.title = "删除";
+    del.title = "Remove attachment";
     del.onclick = () => {
       pendingImages.splice(idx, 1);
       renderImagePreview();
@@ -1498,16 +1515,20 @@ docInput.addEventListener("change", () => {
   for (const file of files) {
     const mediaType = getDocMediaType(file);
     if (!mediaType) {
-      alert("不支持的文件格式: " + file.name + "\n仅支持 PDF 和 DOCX");
+      alert(
+        "Unsupported file type: " +
+          file.name +
+          "\nOnly PDF and DOCX are accepted.",
+      );
       continue;
     }
     if (file.size > MAX_DOC_SIZE) {
       alert(
-        "文件过大: " +
+        "File too large: " +
           file.name +
           " (" +
           formatFileSize(file.size) +
-          ")\n最大允许 10MB",
+          ")\nThe limit is 10 MB.",
       );
       continue;
     }
@@ -1547,7 +1568,7 @@ function renderDocPreview() {
     const del = document.createElement("button");
     del.className = "preview-thumb-del";
     del.textContent = "✕";
-    del.title = "删除";
+    del.title = "Remove attachment";
     del.onclick = () => {
       pendingDocuments.splice(idx, 1);
       renderDocPreview();
@@ -1568,6 +1589,8 @@ function clearPendingDocuments() {
 // UI controls
 // ═══════════════════════════════════════════════════════════════
 function setBusy(b) {
+  // Mute the transcript's live region while tokens stream (see a11y.js).
+  window.KervanA11y?.setBusy(b);
   btnSend.classList.toggle("hidden", b);
   btnAbort.classList.toggle("hidden", !b);
   // The daemon rejects mid-turn compaction ("session busy") — say so up
@@ -1776,10 +1799,14 @@ $("btn-download-md").onclick = () => {
   a.click();
 };
 
-$("btn-download-pdf").onclick = () => {
+$("btn-download-pdf").onclick = async () => {
   const c = getActiveMsgEl().cloneNode(true);
   c.style.cssText =
     "background:#1a1a2e;color:#e0e0e0;padding:20px;font-family:monospace";
+  await KV.load("html2pdf").catch(() =>
+    setStatus("PDF export unavailable — vendor bundle failed", "error"),
+  );
+  if (typeof html2pdf !== "function") return;
   html2pdf()
     .set({
       margin: 10,
@@ -1797,8 +1824,7 @@ $("btn-download-pdf").onclick = () => {
 (function init() {
   const initialCwd = "__default__";
   createTab(initialCwd, "Connecting...");
-  activateTab(initialCwd);
-  connectTab(initialCwd);
+  activateTab(initialCwd); // activation connects: see reviveIfDead
 })();
 
 // Helper sub-handlers for handleTabMessage
@@ -3276,6 +3302,13 @@ handleTabMessage = function (tab, msg) {
   async function renderGraphMermaid(mermaidCode) {
     if (!mermaidCode || !mermaidOutput) return;
     graphState.mermaidCode = mermaidCode;
+    // Second consumer of the bundle: the transcript path loads it too, but the
+    // graph panel can be the first thing a fresh page renders.
+    try {
+      await KV.load("mermaid");
+    } catch {
+      return;
+    }
     try {
       const renderId = "mermaid-graph-" + Math.random().toString(36).slice(2);
       const { svg } = await mermaid.render(renderId, mermaidCode);

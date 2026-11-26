@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -16,6 +16,10 @@
       DOMPurify 3.4.18, html2pdf.js 0.10.1. The CSP allows script only from
       'self', so an injected tag cannot load executable content from any
       third-party origin. To upgrade, replace the vendor file and re-verify.
+      mermaid and html2pdf are NOT loaded here: vendor-loader.js fetches them
+      on first use (4.2 MB that most sessions never needed). Anything added
+      below is on the critical path — marked, highlight.js and DOMPurify are,
+      because every message render needs them.
     -->
     <link rel="stylesheet" href="vendor/hljs-github.min.css" id="hljs-light" />
     <link
@@ -25,16 +29,15 @@
     />
     <script src="vendor/marked.min.js"></script>
     <script src="vendor/highlight.min.js"></script>
-    <script src="vendor/mermaid.min.js"></script>
     <script src="themes.js"></script>
     <script src="smartui.js"></script>
     <!-- Sanitizer for model-controlled markdown and diagram SVG (app.js). -->
     <script src="vendor/purify.min.js"></script>
-    <script src="vendor/html2pdf.bundle.min.js"></script>
+    <script src="vendor-loader.js"></script>
   </head>
   <body>
     <div id="app">
-      <aside id="sidebar">
+      <aside id="sidebar" aria-label="Sessions and tools">
         <div class="logo">⛵ Kervan</div>
         <div id="session-info" class="sidebar-section"></div>
         <div class="sidebar-section">
@@ -42,7 +45,12 @@
           <div id="project-list"></div>
         </div>
         <div class="sidebar-section">
-          <input id="search-input" type="text" placeholder="🔍 Search…" />
+          <input
+            id="search-input"
+            type="text"
+            placeholder="🔍 Search…"
+            aria-label="Search conversation"
+          />
         </div>
         <div class="sidebar-section">
           <button id="btn-compact" class="sidebar-btn">🗜️ Compact</button>
@@ -64,15 +72,25 @@
         </div>
         <div class="sidebar-section">
           <div class="section-title">Theme</div>
-          <select id="theme-picker" title="Color theme"></select>
+          <select
+            id="theme-picker"
+            title="Color theme"
+            aria-label="Color theme"
+          ></select>
         </div>
         <div id="status-bar" class="sidebar-section status">
-          <span id="status-text">Connecting…</span>
+          <span id="status-text" role="status" aria-live="polite"
+            >Connecting…</span
+          >
         </div>
       </aside>
       <main id="chat-area">
         <div id="tab-bar"></div>
         <div id="content-split">
+          <!-- Insertion anchor only, and deliberately inert: each tab gets its
+               own .tab-messages container (createTab), which a11y.js stamps with
+               role=log + aria-live and mutes with aria-busy while a turn
+               streams. This element is display:none and never written to. -->
           <div id="messages"></div>
           <button
             id="jump-latest"
@@ -131,6 +149,7 @@
                   id="graph-urn-input"
                   type="text"
                   placeholder="Artifact URN or path (e.g. urn:kervan:artifact:...)"
+                  aria-label="Artifact URN or path"
                 />
                 <button id="btn-graph-fetch" class="graph-primary-btn">
                   Fetch Graph
@@ -157,6 +176,8 @@
                 <input
                   id="graph-scrub-slider"
                   type="range"
+                  aria-label="Time-travel scrubber"
+                  aria-describedby="graph-seq-badge"
                   min="1"
                   max="1"
                   value="1"
@@ -195,7 +216,11 @@
             >
               <div class="inspector-header">
                 <span id="inspector-node-title">Node Details</span>
-                <button id="btn-close-inspector" class="inspector-close-btn">
+                <button
+                  id="btn-close-inspector"
+                  class="inspector-close-btn"
+                  aria-label="Close node details"
+                >
                   ✕
                 </button>
               </div>
@@ -263,7 +288,15 @@
             <div id="diff-content" class="diff-body"></div>
           </div>
         </div>
-        <div id="search-overlay" class="hidden">
+        <!-- Not a dialog: search is typed in the sidebar, so focus must be free
+             to stay there while these results update. Escape still dismisses it
+             through #search-close (a11y.js). -->
+        <div
+          id="search-overlay"
+          class="hidden"
+          role="region"
+          aria-label="Conversation search results"
+        >
           <div id="search-results"></div>
           <button id="search-close" class="sidebar-btn">Close</button>
         </div>
@@ -271,7 +304,13 @@
           <div id="imagePreview" class="image-preview"></div>
           <div id="docPreview" class="doc-preview"></div>
           <div id="input-wrapper">
-            <button id="uploadBtn" title="上传图片">📎</button>
+            <button
+              id="uploadBtn"
+              title="Attach image"
+              aria-label="Attach image"
+            >
+              📎
+            </button>
             <input
               type="file"
               id="imageInput"
@@ -279,7 +318,12 @@
               multiple
               hidden
             />
-            <button id="docUploadBtn" title="上传文档 (PDF/DOCX)">📄</button>
+            <button
+              id="docUploadBtn"
+              aria-label="Attach a document (PDF or DOCX)"
+            >
+              📄
+            </button>
             <input
               type="file"
               id="docInput"
@@ -290,26 +334,45 @@
             <textarea
               id="input"
               placeholder="Enter to send, Shift+Enter newline"
+              aria-label="Message"
               rows="1"
             ></textarea>
-            <button id="btn-send" title="Send">▶</button>
-            <button id="btn-abort" title="Abort" class="hidden">⏹</button>
+            <button id="btn-send" title="Send" aria-label="Send message">
+              ▶
+            </button>
+            <button
+              id="btn-abort"
+              title="Abort"
+              class="hidden"
+              aria-label="Abort turn"
+            >
+              ⏹
+            </button>
           </div>
         </div>
       </main>
     </div>
     <!-- Management Panel Modal -->
-    <div id="panel-overlay" class="hidden">
+    <div
+      id="panel-overlay"
+      class="hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="panel-title"
+    >
       <div id="panel-modal">
         <div id="panel-header">
           <span id="panel-title"></span>
-          <button id="panel-close">✕</button>
+          <button id="panel-close" aria-label="Close panel">✕</button>
         </div>
         <div id="panel-body"></div>
       </div>
     </div>
     <script src="stream-ux.js"></script>
     <script src="rpcErrorGuard.js"></script>
+    <!-- Reconnect policy + address-bar token strip; app.js calls into it. -->
+    <script src="reconnect.js"></script>
+    <script src="a11y.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
