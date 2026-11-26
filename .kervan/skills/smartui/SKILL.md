@@ -1,6 +1,6 @@
 ---
 name: smartui
-description: Kervan web gateway'de (127.0.0.1:8080) zengin UI üret — dashboard, rapor, özet, durum panosu, tablo/metrik/kart görünümü, canlı (live) panel, form, chart, telemetry, CSV/MD export. Kullanıcı "göster/dashboard/özetle/durum ne/canlı panel" derse düz markdown yerine ```smartui spec'i üret.
+description: Render rich UI — dashboard, report, status board, chart, form, live panel, CSV/MD export — in the Kervan web gateway instead of plain markdown. Kullanıcı "göster / dashboard / özetle / durum ne / canlı panel" derse ```smartui spec'i üret.
 ---
 
 # Kervan SmartUI — chat içinde zengin UI üretimi
@@ -37,13 +37,13 @@ Cevabın içinde ` ```smartui ` fence'i aç, içine **TEK geçerli JSON** yaz
 
 | type            | alanlar                                                                                                                                                                                                                                                      |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `heading`       | `{text, level? 2\|3}`                                                                                                                                                                                                                                        |
+| `heading`       | `{text, level?}` — `level` 1–6; aralık dışı seviye düz başlık olur                                                                                                                                                                                           |
 | `text`          | `{text}`                                                                                                                                                                                                                                                     |
-| `card`          | `{title?, tone? default\|ok\|warn\|error\|info\|accent, children[]}`                                                                                                                                                                                         |
+| `card`          | `{title?, tone?, children[]}` — `tone`: ok / warn / error / info / accent (yok ya da geçersiz → nötr)                                                                                                                                                        |
 | `metrics`       | `{items:[{label, value, delta?, tone?}]}` — `delta` "-x" ise kırmızı                                                                                                                                                                                         |
-| `table`         | `{columns:[{label, width?(%), align?}], rows:[[string\|{text,tone?}]], export?, exportFormats?}`                                                                                                                                                             |
+| `table`         | `{columns:[{label, width?, align?}], rows, export?, exportFormats?}` — hücre: skaler ya da `{text, tone?}`; `width` sayıysa %, string'se CSS değeri                                                                                                          |
 | `status`        | `{items:[{label, state: ok\|warn\|error\|info\|running, detail?}]}`                                                                                                                                                                                          |
-| `alert`         | `{tone, title?, text}`                                                                                                                                                                                                                                       |
+| `alert`         | `{tone?, title?, text}` — `tone` yoksa `info`                                                                                                                                                                                                                |
 | `progress`      | `{label, value, max?, tone?}`                                                                                                                                                                                                                                |
 | `list`          | `{items:[string\|{text, href?, detail?}], ordered?}`                                                                                                                                                                                                         |
 | `links`         | `{items:[{label, href}]}` — href SADECE http(s)                                                                                                                                                                                                              |
@@ -67,8 +67,7 @@ feed araması, güvenlik, maliyet rollup kuralları).
 - **`form`**: submit → WS `{action:"form", id, form:{form, action, values}}` →
   gateway `parseFormSubmission` (form ve action **boş olamaz**, values **obje**) →
   `[smartui:form] {"form":…,"action":…,"values":…}` prompt'u `submitMessage`'a
-  gider (`formChannel.ts`). Inline ack fazları: `submitted` → `agent turn
-completed` / hata / timeout.
+  gider (`formChannel.ts`). Inline ack fazları: `submitted` → `agent turn completed` / hata / timeout.
 - **Alan tipleri:** `select` (`options` string veya `{value,label}`; `value`
   seçili başlangıç), `checkbox` (**değer boolean** gider; `value: true`
   ön-işaretler), diğer her şey `text` (`value`, `placeholder`). Buton etiketi
@@ -91,16 +90,21 @@ kez), ya da yalnız rollup'ları (`agents_detail` yetkili kaynak) — ama ikisin
 birden asla. `telemetry` bileşeni bu kuralı kendisi uygular; ham satır toplayan
 bir panel yazıyorsan kuralı sen uygulamalısın.
 
+Doğrulama: rollup `cost_usd`'u zaten çocuklarının toplamıdır, yani iki doğru yol
+**eşit** toplam verir. Eşit değillerse pencere bir takımı ortadan kesmiştir
+(rollup bir dosyada, çocukları rotasyondaki `events/live.1.jsonl`'de) — iki
+dosyayı birlikte oku. Ham `task.completed` toplamı bunun ~2 katı çıkar; bu
+beklenen imzadır, feed'de bug olduğu anlamına gelmez.
+
 **Fixture üçüncü kopya:** fixture dispatch her koşuyu tek-agent'lı bir takım
 olarak çalıştırır (`fixture-<id>`, agent id = run id), yani aynı harcama
 `fixture.run.end` + o agent'ın satırı + sarmalayıcı takım rollup'ı olarak 3 kez
-düşer. Sarmalayıcı rollup **yeni koşularda artık yazılmıyor** (`AgentTeam::
-without_rollup`), ama geçmiş satırlar 3 kopyayı taşır → maliyet panelin
+düşer. Sarmalayıcı rollup **yeni koşularda artık yazılmıyor** (`AgentTeam::without_rollup`), ama geçmiş satırlar 3 kopyayı taşır → maliyet panelin
 `fixture.run.end` satırlarını ayrı grup yapıyorsa o run'ın diğer iki satırını
 gruptan çıkar (run id'yi `reason`'dan parse et: `fixture '<id>' run <run_id>`);
 `telemetry` bileşeni bunu kendisi yapar. Takım bazlı görünüm için `team_id` +
-rollup `cost_usd`; agent bazlı için tekil satırlar. Doğrula: iki yolun toplamı
-birbirini tutmalı, tutmuyorsa iki kaynağı karıştırmışsındır.
+rollup `cost_usd`; agent bazlı için tekil satırlar. Doğrulama kuralı için
+yukarıdaki "Doğrulama" paragrafına bak.
 
 ## LIVE BINDING (Level 3) — `spec.data`
 
@@ -115,9 +119,10 @@ değişimi WS'ten push'lar, panel kendini yeniden basar.
 ```
 
 **Yol biçimi:** data root = `KERVAN_HOME` ve yol **root-relative** yazılır
-(`events/live.jsonl`). `~` genişletmesi desteklenir ama yalnızca state root
-varsayılan `~/.kervan` iken doğru sonuç verir — taşınmış bir `KERVAN_HOME`'da
-şıklar; root-relative form her zaman doğrudur.
+(`events/live.jsonl`). `~` genişletmesi desteklenir ama daima operatörün gerçek
+home'una açılır, sonra `KERVAN_HOME` köküne containment kontrolünden geçer —
+state root taşınmışsa `~/.kervan/...` yolu reddedilir. Root-relative form her
+zaman doğrudur.
 
 **Şekil (kritik):** gateway `.jsonl` dosyasını **dizi** olarak verir (her satır
 bir eleman, dosya sırası = eskiden yeniye). Yani `live[0]` **en eski** satırdır;
@@ -169,8 +174,9 @@ yolu, symlink ve 2 MiB üstü dosya da fail-closed; state root çözülemezse
   symlink reddi, `MAX_DATA_FILE_BYTES` = 2 MiB), watcher'lar `dataWatch.ts`.
 - Köprüler (app.js): `smartui:send` (prompt), `smartui:rpc` (WS taşıma), gelen
   `data`/`formAck` → `smartui:data`.
-- Testler: `gateways/web/src/smartui*.test.ts` (5 dosya / 87 test); demolar
+- Testler: `gateways/web/src/smartui*.test.ts` (5 dosya); demolar
   `gateways/web/public/smartui-demo.html` ve
   `gateways/web/public/smartui-live-test.html`.
-- **Değişiklik sonrası gateway restart gerekir** (server + renderer statik servis
-  edilir).
+- **Değişiklik sonrası ne gerekiyor:** `gateways/web/public/*` (renderer) her
+  istekte diskten okunur → tarayıcı reload'u yeter. `gateways/web/src/*` (server,
+  data/form kanalları) değiştiyse gateway restart + rebuild gerekir.
