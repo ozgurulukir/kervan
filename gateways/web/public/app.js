@@ -1774,6 +1774,16 @@ function sendMessage() {
     }
     // Unknown command — send as regular message
   }
+  const s = getActiveState();
+  // One turn at a time from this tab. `setBusy` disables the composer for it, but
+  // a `smartui` action button calls this directly — and a second submit would
+  // append a user row the daemon then refuses (`session busy`, -32001), reset the
+  // live turn's stream state, and leave the answer streaming into a second bubble
+  // under a prompt that was never sent.
+  if (s.queryStartTime > 0) {
+    setStatus("A turn is already running \u2014 abort it first", "error");
+    return;
+  }
   addUserMessage(
     t,
     attachments ? pendingImages.map((i) => i.dataUrl) : undefined,
@@ -1787,7 +1797,6 @@ function sendMessage() {
   inputEl.style.height = "auto";
   clearPendingImages();
   clearPendingDocuments();
-  const s = getActiveState();
   s.currentText = "";
   s.isStreaming = false;
   s.toolCount = 0;
@@ -1795,9 +1804,8 @@ function sendMessage() {
   s._streamCache = null;
   // A new turn supersedes anything the last one *left* pending: their results
   // will never arrive here, and an unmarked card would read "Running…" forever.
-  // Only when the last turn is over — a live turn's results are still coming, and
-  // a `smartui` action button submits through `setBusy`'s disabled input.
-  if (s.queryStartTime === 0) retirePendingTools(s, "Superseded by a new turn");
+  // No live turn exists at this point (the guard above), so "left" is literal.
+  retirePendingTools(s, "Superseded by a new turn");
   s.queryStartTime = Date.now();
   setBusy(true);
   const msg = { action: "submit", prompt: t || "" };
@@ -1823,6 +1831,7 @@ btnSend.onclick = sendMessage;
  * `capTranscriptFor` treats a pending entry as a reason to keep its row.
  */
 function retirePendingTools(s, label) {
+  if (!s.pendingTools) return;
   for (const tool of s.pendingTools.values()) {
     const body = tool?.el?.querySelector(".tool-body");
     if (!body) continue;
@@ -1836,11 +1845,20 @@ function retirePendingTools(s, label) {
  * Empty the visible transcript, and everything that pointed into it. The tracked
  * calls go with their cards: an entry whose node is detached can never be marked
  * again (every mark writes into limbo) and `capTranscriptFor` keeps paying for a
- * pending lookup that protects nothing. The streaming pointers go too, or the
- * rest of a live turn renders into the tree that was just thrown away.
+ * pending lookup that protects nothing.
+ *
+ * Refused while a turn is live, and not out of politeness: the answer only exists
+ * in `currentText`, the daemon keeps streaming into it, and the next chunk
+ * re-renders the whole buffer into a fresh bubble — so a mid-turn Clear would
+ * delete the question and replay the answer. It would also destroy a permission
+ * card the daemon is still blocked on. Abort is the way out of a turn.
  */
 function clearTranscript() {
   const s = getActiveState();
+  if (s.queryStartTime > 0) {
+    setStatus("A turn is running \u2014 abort it before clearing", "error");
+    return;
+  }
   retirePendingTools(s, "Cleared");
   s.currentAssistantEl = null;
   s._currentTextEl = null;
@@ -2130,7 +2148,7 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
             "tool-body " + (e.is_error ? "tool-result-err" : "tool-result-ok");
           body.textContent =
             (e.is_error ? "\u2717" : "\u2713") +
-            " Result arrived while this tab was in the background";
+            " Result not shown \u2014 this tab was in the background";
         }
         s.pendingTools.delete(e.tool_use_id);
       }

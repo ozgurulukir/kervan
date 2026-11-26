@@ -706,6 +706,7 @@ describe("the app wiring behind the module (#721)", () => {
     // The fallback container is reachable by its own name too, and a captured
     // reference is the same bypass with a different left-hand side.
     assert.doesNotMatch(app, /messagesEl\.appendChild/);
+    assert.doesNotMatch(app, /messagesEl\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.insertBefore\(/);
     assert.match(app, /function appendMessageRow\(el\) \{/);
@@ -723,17 +724,19 @@ describe("the app wiring behind the module (#721)", () => {
     }
     // …and the choke point really trims. This is the only place the window is
     // enforced *during* a turn, which the issue names as the only time it matters.
-    const rowAt = app.indexOf("function appendMessageRow(el) {");
+    const rowAt = code.indexOf("function appendMessageRow(el) {");
     assert.ok(rowAt > 0);
-    const rowBody = app.slice(rowAt, app.indexOf("\n}", rowAt));
-    assert.match(rowBody, /capTranscriptFor\(tabs\.get\(activeTab\)\);/);
-    // Unguarded: `if (tabs.size > 1) capTranscriptFor(…)` matches the line above
-    // and re-arms the mid-turn exemption one level up from `capTranscriptFor`.
-    assert.doesNotMatch(
+    const rowBody = code.slice(rowAt, code.indexOf("\n}", rowAt));
+    // The whole statement, at the function's own indent: a bare `match` is
+    // satisfied by `tabs.size > 1 && capTranscriptFor(…)`, by `?:`, or by a
+    // wrapper — every one of which re-arms the mid-turn exemption one level up
+    // from `capTranscriptFor`, where the `return` count cannot see it.
+    assert.match(
       rowBody,
-      /\bif\s*\(/,
-      "the choke point has no condition",
+      /^ {2}capTranscriptFor\(tabs\.get\(activeTab\)\);$/m,
+      "the choke point trims unconditionally",
     );
+    assert.doesNotMatch(rowBody, /\bif\s*\(/, "and holds no condition");
     assert.equal(
       app.match(/^\s+appendMessageRow\(el\);$/gm)!.length,
       3,
@@ -743,16 +746,31 @@ describe("the app wiring behind the module (#721)", () => {
     // the window is enforced mid-turn too — `keep` protects the live rows.
     assert.match(
       code,
-      /retirePendingTools\(s, "No result reported"\);\s*\n\s*capTranscriptFor\(tab\);/,
+      /^ {6}retirePendingTools\(s, "No result reported"\);\n {6}capTranscriptFor\(tab\);$/m,
+      "unguarded, and next to the trim it precedes",
     );
     // Every path that ends or restarts a turn retires the calls it left pending:
     // `keep` treats a pending call as "this row is in use", so a leaked entry pins
-    // its row for the life of the tab and the window stops being one. Five: a new
-    // submit, abort, the reconnect reconcile, a `result` frame and an `error` frame.
-    // One implementation, so the clearing is counted once (in the helper) and the
-    // *sites* are counted separately — a comment that names the call cannot stand in
-    // for it, because comments are stripped first.
+    // its row for the life of the tab and the window stops being one. Six: a new
+    // submit, abort, the reconnect reconcile, a `result` frame, an `error` frame and
+    // a Clear. One implementation, so the clearing is counted once (in the helper)
+    // and the *sites* are counted separately — a comment that names the call cannot
+    // stand in for it, because comments are stripped first.
     assert.equal(code.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
+    // Every site by label, not by total: delete one and duplicate another and the
+    // count still reads six, with a leaked entry on the path nothing asserts.
+    for (const label of [
+      "Superseded by a new turn",
+      "Aborted",
+      "Errored",
+      "No result reported",
+      "Turn ended while reconnecting",
+      "Cleared",
+    ])
+      assert.ok(
+        code.includes('retirePendingTools(s, "' + label + '");'),
+        label + " retires",
+      );
     assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 6);
     // The helper marks before it clears: a card whose call died reads "Running…"
     // for the life of the tab otherwise.
@@ -761,6 +779,9 @@ describe("the app wiring behind the module (#721)", () => {
     const helper = code.slice(helperAt, code.indexOf("\n}", helperAt));
     assert.match(helper, /for \(const tool of s\.pendingTools\.values\(\)\)/);
     assert.match(helper, /if \(!body\) continue;/);
+    // `getActiveState()` returns `{}` when the active tab is gone, and this is the
+    // one caller that reaches its state through that fallback.
+    assert.match(helper, /if \(!s\.pendingTools\) return;/);
     assert.match(helper, /body\.textContent = "\\u2717 " \+ label;/);
     assert.ok(
       helper.indexOf("body.textContent") <
@@ -782,19 +803,39 @@ describe("the app wiring behind the module (#721)", () => {
       errorRetire < errorBody.indexOf("ensureAssistantMessage().innerHTML +="),
       "before the error row, whose append trims",
     );
+    // …and outside any `isActive()`: the frame lands on every tab of the session,
+    // and a background tab's leaked entry pins its row for the life of the tab, so
+    // `if (isActive()) { retire… }` is the same bug with the ordering intact.
+    assert.match(
+      code,
+      /^ {6}retirePendingTools\(s, "Errored"\);$/m,
+      "at the case's own indent",
+    );
+    assert.doesNotMatch(
+      code,
+      /if \(isActive\(\)\)[\s\S]{0,40}retirePendingTools/,
+    );
     // A `tool_result` that lands while its tab is in the background is skipped by
     // the renderer, so the map has to be retired there without it — and its card
     // must stop claiming the call is still running. Asserted statement by
     // statement: a gap-bounded regex swallows the marking block whole, so
     // deleting it (or guarding it with the `isActive()` this branch is the else
     // of) leaves the assertion green and the card lying.
-    const bgAt = code.indexOf(
-      "Result arrived while this tab was in the background",
-    );
+    const bgAt = code.indexOf("Result not shown");
     assert.ok(bgAt > 0);
-    const bgBranch = code.slice(
-      code.lastIndexOf("else {", bgAt),
-      code.indexOf("s.pendingTools.delete(e.tool_use_id);", bgAt) + 39,
+    const del = "s.pendingTools.delete(e.tool_use_id);";
+    const bgStart = code.lastIndexOf("else {", bgAt);
+    const bgBranch = code.slice(bgStart, code.indexOf(del, bgAt) + del.length);
+    // The slice is the branch, not a widening of the file: an unanchored start
+    // would silently swallow the helper's own `body.textContent`.
+    assert.ok(bgBranch.startsWith("else {"));
+    assert.ok(bgBranch.length < 700, "the slice stays inside the branch");
+    // Which card, not just what is written on it: `values().next().value` marks
+    // whatever happened to be pending, and every other assertion here passes.
+    assert.match(
+      bgBranch,
+      /const body = s\s*\n?\s*\.pendingTools\s*\n?\s*\.get\(e\.tool_use_id\)/,
+      "the card this result belongs to",
     );
     assert.match(bgBranch, /if \(body\) \{/, "no condition can skip the mark");
     assert.match(
@@ -828,11 +869,14 @@ describe("the app wiring behind the module (#721)", () => {
     assert.match(capBody, /container: tab\.msgEl,/);
     assert.match(capBody, /\[\.\.\.tab\.state\.pendingTools\.values\(\)\]/);
     // Adjacency, so `keep: (row) => true || …` cannot pass: the predicate's first
-    // clause has to be the very next thing after the arrow.
+    // clause has to be the very next thing after the arrow. Adjacency alone is not
+    // enough — `… || true ||` keeps it and makes every row untrimmable — so no
+    // short-circuit constant may appear in the predicate at all.
     assert.match(
       capBody,
       /keep: \(row\) =>\s*\n\s+row === tab\.state\.currentAssistantEl \|\|/,
     );
+    assert.doesNotMatch(capBody, /\|\|\s*true\b|=>\s*true\b|&&\s*false\b/);
     // `contains` is the whole test: a pending entry whose row is already gone is
     // false for every row, so an `isConnected` conjunct could not change an
     // outcome — the defence is clearing the map, asserted just below.
@@ -865,22 +909,27 @@ describe("the app wiring behind the module (#721)", () => {
     assert.match(rule, /scroll-behavior:\s*smooth;/);
   });
 
-  test("a submit supersedes a finished turn, not a live one", () => {
+  test("a submit is refused while a turn is live, not merged into it", () => {
     // A live turn's tool calls still have results coming, and a `smartui` action
-    // button submits through the input `setBusy` disables — so retiring on every
-    // submit marks a running card dead and then swallows its real output
-    // (`addToolResult` returns when the entry is gone).
+    // button submits through the input `setBusy` disables. A second submit would
+    // append a user row the daemon refuses (session busy, -32001) *after* wiping
+    // the live turn's `currentText`/`currentAssistantEl`/`_streamCache`, so the
+    // running answer would continue into a second bubble under a prompt that was
+    // never sent. The whole path is refused, early, before the row is appended.
     const at = code.indexOf("function sendMessage(");
     assert.ok(at > 0);
     const body = code.slice(at, code.indexOf("\n}\n", at));
-    const retired = body.indexOf(
-      'retirePendingTools(s, "Superseded by a new turn")',
-    );
-    assert.ok(retired > 0, "the submit path retires");
+    const guard = body.indexOf("if (s.queryStartTime > 0) {");
+    const row = body.indexOf("addUserMessage(");
+    const reset = body.indexOf('s.currentText = "";');
+    assert.ok(guard > 0, "the turn-in-progress guard exists");
+    assert.ok(guard < row, "before the user row is appended");
+    assert.ok(guard < reset, "and before the live turn's state is reset");
+    assert.match(body.slice(guard, row), /\breturn;/);
+    // Retiring is then unconditional: the guard above guarantees no live turn.
     assert.match(
       body,
-      /if \(s\.queryStartTime === 0\)\s*retirePendingTools\(s, "Superseded by a new turn"\);/,
-      "and only when no turn is running",
+      /^ {2}retirePendingTools\(s, "Superseded by a new turn"\);$/m,
     );
   });
 
@@ -893,6 +942,14 @@ describe("the app wiring behind the module (#721)", () => {
     const at = code.indexOf("function clearTranscript() {");
     assert.ok(at > 0, "both clear surfaces share one implementation");
     const body = code.slice(at, code.indexOf("\n}\n", at));
+    // Refused while a turn is live: the answer exists only in `currentText`, the
+    // daemon keeps streaming into it, and the next chunk re-renders the buffer
+    // into a fresh bubble — a mid-turn Clear would delete the question and replay
+    // the answer. It would also destroy a permission card the turn waits on.
+    const guard = body.indexOf("if (s.queryStartTime > 0) {");
+    assert.ok(guard > 0, "the turn-in-progress guard exists");
+    assert.ok(guard < body.indexOf('retirePendingTools(s, "Cleared")'));
+    assert.match(body.slice(guard), /\breturn;/);
     assert.match(body, /retirePendingTools\(s, "Cleared"\);/);
     for (const pointer of [
       "s.currentAssistantEl = null;",
@@ -902,6 +959,11 @@ describe("the app wiring behind the module (#721)", () => {
     ])
       assert.ok(body.includes(pointer), pointer);
     assert.match(body, /getActiveMsgEl\(\)\.innerHTML = "";/);
+    assert.ok(
+      body.indexOf('retirePendingTools(s, "Cleared")') <
+        body.indexOf('getActiveMsgEl().innerHTML = ""'),
+      "retired while the nodes still exist, then wiped",
+    );
     // Wired at both surfaces, and the wipe itself appears nowhere else: a second
     // unguarded wipe is the same bug without the retirement.
     assert.equal(app.match(/getActiveMsgEl\(\)\.innerHTML = "";/g)!.length, 1);
@@ -942,17 +1004,25 @@ describe("the app wiring behind the module (#721)", () => {
     // The button styling was already guarded; the container it sits in was not, so
     // `display: none` on the marker rule hides the affordance whole.
     const css = read("style.css");
+    // The class exactly, not a prefix: `[^{]*` would let `.transcript-trimmed-open`
+    // satisfy this check while the marker's own rule was deleted, and a qualified
+    // selector is where hiding rules actually turn up.
     const containers = [
-      ...css.matchAll(/(?:^|\n)\.transcript-trimmed[^{]*\{([^}]*)\}/g),
-    ].map((m) => m[1]);
-    assert.ok(containers.length >= 1);
+      ...css.matchAll(/\.transcript-trimmed(?![-\w])[^{]*\{([^}]*)\}/g),
+    ]
+      .map((m) => m[1])
+      .filter((decl) => !/cursor:\s*pointer/.test(decl));
+    assert.equal(containers.length, 1, "one marker rule, and it is the box");
+    assert.match(containers[0], /flex-wrap:\s*wrap/);
     for (const decl of containers) {
       assert.doesNotMatch(decl, /display:\s*none|visibility:\s*hidden/);
       assert.doesNotMatch(decl, /(?:opacity:\s*0\b|height:\s*0\b)/);
     }
     // The marker's only route back is `$("btn-history")?.click()`: rename that id
-    // and the handler is a silent no-op on a control nobody can see.
-    assert.match(html, /id="btn-history"/);
+    // and the handler is a silent no-op on a control nobody can see. A button, and
+    // a bound handler, or the marker offers a control that does nothing.
+    assert.match(html, /<button id="btn-history"/);
+    assert.match(code, /\$\("btn-history"\)\.onclick = /);
   });
 
   test("the module is loaded, before the app that uses it", () => {
