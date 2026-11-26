@@ -701,3 +701,94 @@ describe("auth probe route (#675 item 2)", () => {
     );
   });
 });
+
+// ── Transport and payload hardening (#715) ──
+// These are wiring assertions: the behaviour they protect lives in
+// `wsTransport.ts`, `staticAssets.ts` and `reconnect.js` and is unit-tested
+// there. What can regress silently is the *connection* — a call site that
+// reverts to a bare `ws.send`, an eager vendor script tag creeping back into
+// the critical path, or a guard dropped while editing an unrelated handler.
+describe("transport and payload wiring (#715)", () => {
+  const publicFile = (name: string) =>
+    fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
+
+  test("every upgraded socket gets the guard before it can send", () => {
+    const server = fs.readFileSync(
+      new URL("./server.ts", import.meta.url),
+      "utf8",
+    );
+    // The guard is installed on the socket itself and must be the FIRST thing
+    // the connection handler does — a single missed call site was the failure
+    // mode this design removes, so the install point is what is pinned.
+    const handler = server.slice(server.indexOf('wss.on("connection"'));
+    const guardAt = handler.indexOf("hardenSocket(ws");
+    const firstSend = handler.indexOf("ws.send(");
+    assert.ok(guardAt > 0, "the connection handler must harden the socket");
+    assert.ok(
+      firstSend === -1 || guardAt < firstSend,
+      "hardening must come before the first ws.send",
+    );
+    assert.match(server, /startHeartbeat\(wss/);
+  });
+
+  test("the heavy vendor bundles are not on the critical path", () => {
+    const html = publicFile("index.html");
+    assert.doesNotMatch(html, /<script src="vendor\/mermaid\.min\.js"/);
+    assert.doesNotMatch(html, /<script src="vendor\/html2pdf/);
+    // vendor-loader.js must be present, and before the script that uses it.
+    const loaderAt = html.indexOf('src="vendor-loader.js"');
+    assert.ok(loaderAt > 0, "index.html must load vendor-loader.js");
+    assert.ok(
+      loaderAt < html.indexOf('src="app.js"'),
+      "vendor-loader.js must load before app.js",
+    );
+  });
+
+  test("mermaid is fetched on demand and keeps securityLevel strict", () => {
+    const loader = publicFile("vendor-loader.js");
+    assert.match(loader, /vendor\/mermaid\.min\.js/);
+    assert.match(loader, /vendor\/html2pdf\.bundle\.min\.js/);
+    // #468: strict re-enables mermaid's sanitizer; "loose" must never appear.
+    assert.match(loader, /securityLevel: "strict"/);
+    assert.doesNotMatch(loader, /securityLevel: "loose"/);
+
+    const app = publicFile("app.js");
+    assert.match(app, /await KV\.load\("mermaid"\)/);
+    assert.match(app, /await KV\.load\("html2pdf"\)/);
+    // The eager initializer is gone; a stale copy would double-initialize.
+    assert.doesNotMatch(app, /mermaid\.initialize\(/);
+  });
+
+  test("a superseded socket cannot drive tab state", () => {
+    const app = publicFile("app.js");
+    const guards = app.match(/if \(tab\.ws !== w\) return;/g) ?? [];
+    assert.equal(
+      guards.length,
+      4,
+      "onopen, onmessage, onclose and onerror must all ignore a replaced socket",
+    );
+  });
+
+  test("reconnect is capped, jittered, and hands the decision back", () => {
+    const rc = publicFile("reconnect.js");
+    assert.match(rc, /MAX_RECONNECT_ATTEMPTS = 8/);
+    assert.match(rc, /return null;/, "an exhausted budget must be reportable");
+    // Jitter: identical tabs must not arrive in the same millisecond.
+    assert.match(rc, /0\.8 \+ r \* 0\.4/);
+    const app = publicFile("app.js");
+    assert.match(app, /RC\.planReconnect\(tab\.reconnectAttempts\)/);
+    assert.match(app, /RC\.offerManualReconnect\(/);
+  });
+
+  test("the session token does not survive in the address bar", () => {
+    const rc = publicFile("reconnect.js");
+    assert.match(rc, /searchParams\.delete\("token"\)/);
+    assert.match(rc, /replaceState\(/);
+    const app = publicFile("app.js");
+    assert.match(
+      app,
+      /RC\.stripTokenFromAddressBar\(\)/,
+      "connectTab must strip the token it just read",
+    );
+  });
+});

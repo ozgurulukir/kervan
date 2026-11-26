@@ -8,12 +8,12 @@
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#12": {
-    "max": 625,
-    "reason": "reconnect turn-state subscription (#651)"
+    "max": 626,
+    "reason": "transport guards installed once per upgraded socket (#715)"
   },
   "gateways/web/src/server.ts::main": {
-    "max": 920,
-    "reason": "reconnect turn-state reconciliation (#651)"
+    "max": 922,
+    "reason": "heartbeat sweep started for the websocket server (#715)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 815,
