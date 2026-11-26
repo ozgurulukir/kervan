@@ -1781,7 +1781,10 @@ function sendMessage() {
   // live turn's stream state, and leave the answer streaming into a second bubble
   // under a prompt that was never sent.
   if (s.queryStartTime > 0) {
-    setStatus("A turn is already running \u2014 abort it first", "error");
+    // A row, not the status line: the status lives in the sidebar, which is a
+    // closed drawer on a phone — and it is closed by this very click on wide
+    // layouts. A refusal nobody can see is a click that does nothing.
+    addSystemMessage("\u26A0 A turn is running \u2014 abort it before sending");
     return;
   }
   addUserMessage(
@@ -1831,6 +1834,9 @@ btnSend.onclick = sendMessage;
  * `capTranscriptFor` treats a pending entry as a reason to keep its row.
  */
 function retirePendingTools(s, label) {
+  // Every caller passes a real tab's state, but this is the one helper reached
+  // from `getActiveState()`'s `{}` fallback: throwing here would take the rest of
+  // the handler (the "Aborted" row, the wipe) with it.
   if (!s.pendingTools) return;
   for (const tool of s.pendingTools.values()) {
     const body = tool?.el?.querySelector(".tool-body");
@@ -1856,7 +1862,10 @@ function retirePendingTools(s, label) {
 function clearTranscript() {
   const s = getActiveState();
   if (s.queryStartTime > 0) {
-    setStatus("A turn is running \u2014 abort it before clearing", "error");
+    // Same surface as the submit refusal, for the same reason.
+    addSystemMessage(
+      "\u26A0 A turn is running \u2014 abort it before clearing",
+    );
     return;
   }
   retirePendingTools(s, "Cleared");
@@ -2219,7 +2228,11 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
           "</div>";
       }
       s.currentText = "";
+      s.thinkingText = "";
+      s._thinkingEl = null;
+      s._currentTextEl = null;
       s.isStreaming = false;
+      s.toolCount = 0;
       s.currentAssistantEl = null;
       s.queryStartTime = 0;
       if (isActive()) setBusy(false);
@@ -2448,10 +2461,39 @@ function handleTabMessage(tab, msg) {
     case "trustError":
       if (isActive()) showTrustError(msg.data);
       break;
-    case "error":
-      if (isActive()) setStatus(msg.message, "error");
+    case "error": {
+      // A submit the daemon refused (`session busy`, -32001, from another tab or a
+      // `smartui` button) arrives here and nowhere else. Nothing of that turn
+      // exists locally, so no terminal event will ever settle it and the composer
+      // the submit disabled is the only way back — so release exactly that state
+      // and say so in the transcript, not in the sidebar the operator may not see.
+      const released = releaseUnstartedTurn();
+      if (!isActive()) break;
+      if (released) addSystemMessage("\u26A0 " + esc(msg.message || "Error"));
+      else setStatus(msg.message, "error");
       break;
+    }
   }
+}
+
+/**
+ * Give back the composer after a submit the daemon never accepted. Only a tab
+ * whose turn produced nothing qualifies: a turn that has streamed anything is a
+ * real turn, and its own `result`/`error` frame settles the state.
+ */
+function releaseUnstartedTurn() {
+  let released = false;
+  for (const tab of tabs.values()) {
+    const s = tab.state;
+    if (s.queryStartTime === 0 || s.isStreaming || s.currentAssistantEl)
+      continue;
+    s.queryStartTime = 0;
+    s.currentText = "";
+    s._streamCache = null;
+    if (tab === tabs.get(activeTab)) setBusy(false);
+    released = true;
+  }
+  return released;
 }
 
 // ═══════════════════════════════════════════════════════════════

@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4557,
-    "reason": "retirePendingTools/clearTranscript choke points and the two live-turn refusals (clear, second submit) that keep a running turn's stream state and its dead cards honest (#721)"
+    "max": 4599,
+    "reason": "live-turn refusals for Clear and submit, their transcript-row surface, and releaseUnstartedTurn for a submit the daemon refused; this file is at its ceiling and needs a split (#726) (#721)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

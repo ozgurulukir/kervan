@@ -678,11 +678,14 @@ describe("the app wiring behind the module (#721)", () => {
     // assertion is on the write, not on the string.
     // Any write, not `setItem`: the deleted code wrote the key by subscript
     // (`localStorage["kervan-tabs"] = ...`), which this must also refuse.
-    assert.doesNotMatch(app, /localStorage\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)/);
+    assert.doesNotMatch(
+      code,
+      /localStorage\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)/,
+    );
     // …and the method forms, which are not assignments: the deleted write is
     // re-armable as `localStorage.setItem("kervan-tabs", …)` in one line.
     assert.doesNotMatch(
-      app,
+      code,
       /localStorage\s*\.\s*(?:setItem|removeItem|clear)\b/,
     );
     assert.doesNotMatch(read("tabStore.js"), /localStorage|kervan-tabs/);
@@ -701,7 +704,8 @@ describe("the app wiring behind the module (#721)", () => {
     // One `getActiveMsgEl().appendChild` — inside `appendMessageRow` — and no
     // append through a captured container reference either.
     assert.equal(app.match(/getActiveMsgEl\(\)\.appendChild/g)!.length, 1);
-    // Any other way of adding a row to a transcript bypasses the cap entirely.
+    // Every route to the transcript we know how to spell, banned; the list is
+    // enumerative, so the comment claims what it covers and no more.
     assert.doesNotMatch(app, /msgEl\.appendChild/);
     // The fallback container is reachable by its own name too, and a captured
     // reference is the same bypass with a different left-hand side.
@@ -709,6 +713,9 @@ describe("the app wiring behind the module (#721)", () => {
     assert.doesNotMatch(app, /messagesEl\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.insertBefore\(/);
+    assert.doesNotMatch(app, /getActiveMsgEl\(\)\.prepend\(/);
+    assert.doesNotMatch(app, /getActiveMsgEl\(\)\.replaceChildren\(/);
+    assert.doesNotMatch(app, /getActiveMsgEl\(\)\.insertAdjacentHTML\(/);
     assert.match(app, /function appendMessageRow\(el\) \{/);
     // …and the three row renderers all end there, by name: a count of three call
     // sites is satisfied by any three, so each renderer is checked for its own.
@@ -731,10 +738,25 @@ describe("the app wiring behind the module (#721)", () => {
     // satisfied by `tabs.size > 1 && capTranscriptFor(…)`, by `?:`, or by a
     // wrapper — every one of which re-arms the mid-turn exemption one level up
     // from `capTranscriptFor`, where the `return` count cannot see it.
-    assert.match(
-      rowBody,
-      /^ {2}capTranscriptFor\(tabs\.get\(activeTab\)\);$/m,
-      "the choke point trims unconditionally",
+    // The statement as the whole line, at the indent the append above it uses —
+    // relative, so moving the function cannot redden this, while a guard (which
+    // Prettier must then reindent; `npx prettier --check .` is the gate) cannot
+    // hide behind the anchor.
+    const indentOf = (line: string) => line.match(/^ */)![0];
+    const capLine = rowBody.match(
+      /^ *capTranscriptFor\(tabs\.get\(activeTab\)\);$/m,
+    );
+    const appendLine = rowBody.match(
+      /^ *getActiveMsgEl\(\)\.appendChild\(el\);$/m,
+    );
+    assert.ok(
+      capLine && appendLine,
+      "both statements stand alone on their line",
+    );
+    assert.equal(
+      indentOf(capLine![0]),
+      indentOf(appendLine![0]),
+      "the choke point trims at the renderer's own indent",
     );
     assert.doesNotMatch(rowBody, /\bif\s*\(/, "and holds no condition");
     assert.equal(
@@ -744,8 +766,16 @@ describe("the app wiring behind the module (#721)", () => {
     );
     // A finished query trims the tab it belongs to, not just the active one, and
     // the window is enforced mid-turn too — `keep` protects the live rows.
+    // Inside `case "result"` and not merely somewhere at that indent: the pair
+    // pasted intact into any other case satisfies an indent-and-adjacency match.
+    const resultAt = code.indexOf('case "result":');
+    assert.ok(resultAt > 0);
+    const resultBody = code.slice(
+      resultAt,
+      code.indexOf('case "error":', resultAt),
+    );
     assert.match(
-      code,
+      resultBody,
       /^ {6}retirePendingTools\(s, "No result reported"\);\n {6}capTranscriptFor\(tab\);$/m,
       "unguarded, and next to the trim it precedes",
     );
@@ -759,6 +789,8 @@ describe("the app wiring behind the module (#721)", () => {
     assert.equal(code.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
     // Every site by label, not by total: delete one and duplicate another and the
     // count still reads six, with a leaked entry on the path nothing asserts.
+    // A whole line, so a trailing `// retirePendingTools(…)` cannot stand in for
+    // the call — the comment stripper is line-anchored and sees neither.
     for (const label of [
       "Superseded by a new turn",
       "Aborted",
@@ -767,9 +799,10 @@ describe("the app wiring behind the module (#721)", () => {
       "Turn ended while reconnecting",
       "Cleared",
     ])
-      assert.ok(
-        code.includes('retirePendingTools(s, "' + label + '");'),
-        label + " retires",
+      assert.match(
+        code,
+        new RegExp('^ *retirePendingTools\\(s, "' + label + '"\\);$', "m"),
+        label + " retires, on its own line",
       );
     assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 6);
     // The helper marks before it clears: a card whose call died reads "Running…"
@@ -812,7 +845,7 @@ describe("the app wiring behind the module (#721)", () => {
       "at the case's own indent",
     );
     assert.doesNotMatch(
-      code,
+      errorBody,
       /if \(isActive\(\)\)[\s\S]{0,40}retirePendingTools/,
     );
     // A `tool_result` that lands while its tab is in the background is skipped by
@@ -834,8 +867,13 @@ describe("the app wiring behind the module (#721)", () => {
     // whatever happened to be pending, and every other assertion here passes.
     assert.match(
       bgBranch,
-      /const body = s\s*\n?\s*\.pendingTools\s*\n?\s*\.get\(e\.tool_use_id\)/,
-      "the card this result belongs to",
+      /get\(e\.tool_use_id\)/,
+      "the card this result names",
+    );
+    assert.doesNotMatch(
+      bgBranch,
+      /values\(\)/,
+      "not whatever happened to be pending",
     );
     assert.match(bgBranch, /if \(body\) \{/, "no condition can skip the mark");
     assert.match(
@@ -856,9 +894,9 @@ describe("the app wiring behind the module (#721)", () => {
     // an early return IS an exemption, so the function may only have the two it
     // needs (the null guard and the module call). `if (tab.state.currentAssistantEl)
     // return 0;` — the exemption in other clothes — fails here.
-    const capAt = app.indexOf("function capTranscriptFor(tab) {");
+    const capAt = code.indexOf("function capTranscriptFor(tab) {");
     assert.ok(capAt > 0);
-    const capBody = app.slice(capAt, app.indexOf("\n}", capAt));
+    const capBody = code.slice(capAt, code.indexOf("\n}", capAt));
     assert.equal(capBody.match(/\breturn\b/g)!.length, 2);
     assert.match(capBody, /if \(!tab\) return 0;/);
     assert.match(capBody, /return \(\s*window\.KervanTabs\?\.capTranscript\(/);
@@ -872,11 +910,14 @@ describe("the app wiring behind the module (#721)", () => {
     // clause has to be the very next thing after the arrow. Adjacency alone is not
     // enough — `… || true ||` keeps it and makes every row untrimmable — so no
     // short-circuit constant may appear in the predicate at all.
+    // The predicate's whole shape, closed: `|| pending.length > 0` (or `|| 1`,
+    // `|| row.isConnected`) is a mid-turn exemption inside the predicate, which is
+    // exactly where this PR moved the exemption out of — and it satisfies any
+    // assertion that only pins the first clause.
     assert.match(
       capBody,
-      /keep: \(row\) =>\s*\n\s+row === tab\.state\.currentAssistantEl \|\|/,
+      /keep: \(row\) =>\n *row === tab\.state\.currentAssistantEl \|\|\n *pending\.some\(\(tool\) => tool && tool\.el && row\.contains\(tool\.el\)\),\n/,
     );
-    assert.doesNotMatch(capBody, /\|\|\s*true\b|=>\s*true\b|&&\s*false\b/);
     // `contains` is the whole test: a pending entry whose row is already gone is
     // false for every row, so an `isConnected` conjunct could not change an
     // outcome — the defence is clearing the map, asserted just below.
@@ -925,11 +966,92 @@ describe("the app wiring behind the module (#721)", () => {
     assert.ok(guard > 0, "the turn-in-progress guard exists");
     assert.ok(guard < row, "before the user row is appended");
     assert.ok(guard < reset, "and before the live turn's state is reset");
-    assert.match(body.slice(guard, row), /\breturn;/);
+    assert.match(
+      body.slice(guard, row),
+      /^if \(s\.queryStartTime > 0\) \{\n[^}]*\breturn;\n *\}/m,
+    );
+    // Visible where the operator is looking: a `smartui` send has no composer
+    // nearby, and the status line lives in a sidebar that can be closed.
+    assert.match(body.slice(guard, row), /addSystemMessage\(/);
     // Retiring is then unconditional: the guard above guarantees no live turn.
     assert.match(
       body,
       /^ {2}retirePendingTools\(s, "Superseded by a new turn"\);$/m,
+    );
+  });
+
+  test("a submit the daemon never accepted gives the composer back", () => {
+    // Two tabs share one session and the daemon allows one submitter, so a message
+    // from the other tab is refused (`session busy`, -32001) — arriving as a
+    // top-level `{type:"error"}` and nowhere else. Without this, the tab that sent
+    // it stays "busy" forever: the composer is disabled, `queryStartTime > 0`
+    // blocks every further submit and Clear, and no terminal event is coming.
+    const at = code.indexOf("function releaseUnstartedTurn() {");
+    assert.ok(at > 0, "the release exists");
+    const body = code.slice(at, code.indexOf("\n}\n", at));
+    // Only a turn that produced nothing: anything that streamed is a real turn
+    // whose own terminal settles it.
+    assert.match(
+      body,
+      /if \(s\.queryStartTime === 0 \|\| s\.isStreaming \|\| s\.currentAssistantEl\)/,
+    );
+    assert.match(body, /s\.queryStartTime = 0;/);
+    assert.match(body, /setBusy\(false\)/);
+    // …and it is wired into the top-level error frame, which is the only frame a
+    // refused submit produces.
+    const handler = code.slice(code.indexOf('case "trustError":'));
+    const errAt = handler.indexOf('case "error":');
+    assert.ok(errAt > 0);
+    const errCase = handler.slice(errAt, handler.indexOf("\n  }", errAt));
+    assert.match(errCase, /releaseUnstartedTurn\(\)/);
+    // Reported where it can be read: a row, not the sidebar status line.
+    assert.match(errCase, /addSystemMessage\(/);
+  });
+
+  test("the stream error terminal resets what the result terminal resets", () => {
+    // Clear is allowed again the moment `queryStartTime` is 0, and it only nulls
+    // `_thinkingEl`. A terminal that leaves `thinkingText` and `_currentTextEl`
+    // behind hands the next turn a stale buffer to append to and a detached node to
+    // render into — so both terminals reset the same set.
+    const resultAt = code.indexOf('case "result":');
+    const errorAt = code.indexOf('case "error":', resultAt);
+    const resultBody = code.slice(resultAt, errorAt);
+    const errorBody = code.slice(
+      errorAt,
+      code.indexOf('case "state_update"', errorAt),
+    );
+    for (const line of [
+      's.currentText = "";',
+      's.thinkingText = "";',
+      "s._thinkingEl = null;",
+      "s._currentTextEl = null;",
+      "s.toolCount = 0;",
+      "s.currentAssistantEl = null;",
+      "s.queryStartTime = 0;",
+    ]) {
+      assert.ok(resultBody.includes(line), "result resets " + line);
+      assert.ok(errorBody.includes(line), "error resets " + line);
+    }
+  });
+
+  test("the reconnect reconcile retires only the turn it just reset", () => {
+    // The sixth site retires the calls of a turn that the gateway says ended while
+    // this tab was detached. Moved anywhere else in `handleTabInitMessage` — the
+    // top of the handler, say — it would retire a turn the reconcile just decided
+    // is still live, and its rows would lose the protection that keeps them.
+    const at = code.indexOf("function handleTabInitMessage(");
+    assert.ok(at > 0);
+    const body = code.slice(at, code.indexOf("\n}\n", at));
+    const resetAt = body.indexOf("if (reconcile.reset) {");
+    assert.ok(resetAt > 0, "the branch exists");
+    const retired = body.indexOf(
+      'retirePendingTools(s, "Turn ended while reconnecting")',
+    );
+    assert.ok(retired > resetAt, "inside it");
+    assert.match(
+      body,
+      /^ {2}if \(reconcile\.reset\) \{[\s\S]*?^ {4}retirePendingTools\(s, "Turn ended while reconnecting"\);\n[\s\S]*?^ {2}\}/m,
+      "and nested in it, not after its close",
     );
   });
 
@@ -949,7 +1071,16 @@ describe("the app wiring behind the module (#721)", () => {
     const guard = body.indexOf("if (s.queryStartTime > 0) {");
     assert.ok(guard > 0, "the turn-in-progress guard exists");
     assert.ok(guard < body.indexOf('retirePendingTools(s, "Cleared")'));
-    assert.match(body.slice(guard), /\breturn;/);
+    // The guard's own `return`, not any later one: the refusal block is the shape.
+    assert.match(
+      body.slice(guard),
+      /^if \(s\.queryStartTime > 0\) \{\n[^}]*\breturn;\n *\}/m,
+    );
+    // The refusal is a transcript row, not the sidebar status line: the sidebar is
+    // a closed drawer on a phone, and the click that triggers this is a sidebar
+    // button, which closes it — a refusal nobody can read is a dead control.
+    assert.match(body, /addSystemMessage\(\s*"\\u26A0 A turn is running/);
+    assert.doesNotMatch(body, /setStatus\(/);
     assert.match(body, /retirePendingTools\(s, "Cleared"\);/);
     for (const pointer of [
       "s.currentAssistantEl = null;",
@@ -1007,16 +1138,28 @@ describe("the app wiring behind the module (#721)", () => {
     // The class exactly, not a prefix: `[^{]*` would let `.transcript-trimmed-open`
     // satisfy this check while the marker's own rule was deleted, and a qualified
     // selector is where hiding rules actually turn up.
-    const containers = [
-      ...css.matchAll(/\.transcript-trimmed(?![-\w])[^{]*\{([^}]*)\}/g),
+    // Comments stripped first: they would otherwise ride along inside `[^{}]+`
+    // and the marker's own selector would read "/* … */ .transcript-trimmed".
+    const markerRules = [
+      ...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g),
     ]
-      .map((m) => m[1])
-      .filter((decl) => !/cursor:\s*pointer/.test(decl));
-    assert.equal(containers.length, 1, "one marker rule, and it is the box");
-    assert.match(containers[0], /flex-wrap:\s*wrap/);
-    for (const decl of containers) {
-      assert.doesNotMatch(decl, /display:\s*none|visibility:\s*hidden/);
-      assert.doesNotMatch(decl, /(?:opacity:\s*0\b|height:\s*0\b)/);
+      .map((m) => ({ selector: m[1].trim(), decl: m[2] }))
+      .filter((r) =>
+        /(?:^|[\s,>+~])\.transcript-trimmed(?![-\w])/.test(r.selector),
+      );
+    assert.ok(markerRules.length >= 1, "the marker has a rule");
+    // The box itself: the bare class, matched by SELECTOR. Filtering by content
+    // (as this did) hid the `.transcript-trimmed-open` button by its
+    // `cursor: pointer` — and would equally hide a qualified rule that carries
+    // `cursor: pointer` and `display: none`.
+    const box = markerRules.filter((r) => r.selector === ".transcript-trimmed");
+    assert.equal(box.length, 1, "one marker box rule");
+    assert.match(box[0].decl, /flex-wrap:\s*wrap/);
+    // Hiding is refused on EVERY rule that selects the marker, however qualified:
+    // `#content-split .transcript-trimmed { display: none }` beats the box rule.
+    for (const r of markerRules) {
+      assert.doesNotMatch(r.decl, /display:\s*none|visibility:\s*hidden/);
+      assert.doesNotMatch(r.decl, /(?:opacity:\s*0\b|height:\s*0\b)/);
     }
     // The marker's only route back is `$("btn-history")?.click()`: rename that id
     // and the handler is a silent no-op on a control nobody can see. A button, and
