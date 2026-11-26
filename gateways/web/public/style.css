@@ -478,6 +478,14 @@ body {
 .status .error {
   color: var(--red);
 }
+/* Keyboard focus must be visible. Nine rules below suppress the default
+   outline; this one restores a ring for keyboard users only, so mouse users see
+   no change while Tab navigation stops being invisible. Declared with
+   `!important` because the `outline: none` rules are more specific. */
+:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px;
+}
 /* The reconnect budget is spent: the status line is now the retry control
    (reconnect.js), so it must look and behave like one. */
 .status-retry {

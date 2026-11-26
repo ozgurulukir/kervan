@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4390,
-    "reason": "five socket-identity guards (incl. the re-check after the auth probe awaits), the token-resolution and revival hooks are one call each, and two lazy-load calls — the policy behind all of them lives in reconnect.js (#715)"
+    "max": 4392,
+    "reason": "five socket-identity guards, one resolveToken call and two lazy-load calls (#715); the transcript live region is muted from the single turn-state choke point (#717)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

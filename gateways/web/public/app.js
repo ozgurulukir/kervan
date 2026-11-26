@@ -1565,6 +1565,8 @@ function clearPendingDocuments() {
 // UI controls
 // ═══════════════════════════════════════════════════════════════
 function setBusy(b) {
+  // Mute the transcript's live region while tokens stream (see a11y.js).
+  window.KervanA11y?.setBusy(b);
   btnSend.classList.toggle("hidden", b);
   btnAbort.classList.toggle("hidden", !b);
   // The daemon rejects mid-turn compaction ("session busy") — say so up
