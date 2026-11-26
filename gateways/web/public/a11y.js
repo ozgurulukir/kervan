@@ -5,11 +5,14 @@
 //  1. **Nothing could be dismissed from the keyboard.** Every overlay (panel,
 //     search, diff, graph, mailbox) was mouse-only: close buttons existed but no
 //     Escape path did, so a keyboard user who opened one was stuck in it.
-//  2. **The transcript was silent.** `#messages` had no `role="log"`, so a
-//     screen reader never announced a reply. Adding a live region naively is
-//     worse than not having one — it would read every streamed token — so the
-//     region is `aria-busy` while a turn streams and is announced once when the
-//     turn settles.
+//  2. **The transcript was silent.** The container a reply is written into had
+//     no `role="log"`, so a screen reader never announced anything. That
+//     container is created per tab (`createTab`), not the static `#messages`
+//     element — which is `display: none` and never written to — so the region is
+//     stamped on by `decorateTranscript` from the one place tabs are born.
+//     Adding a live region naively is worse than not having one: it would read
+//     every streamed token, so the active region is `aria-busy` while a turn
+//     streams and is announced once when the turn settles.
 //  3. **Focus was lost.** Closing a surface left focus on an element inside it,
 //     which strands keyboard users at the top of the document.
 //
@@ -23,6 +26,9 @@
 
   const FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+  /** One transcript container per tab (`createTab`); inactive ones are hidden. */
+  const TRANSCRIPT_CLASS = "tab-messages";
 
   /**
    * Surfaces Escape may dismiss, outermost first: the full-screen modal wins
@@ -39,6 +45,54 @@
 
   const $ = (id) => document.getElementById(id);
   const isOpen = (el) => Boolean(el) && !el.classList.contains("hidden");
+
+  /**
+   * Visible without asking for layout. The app hides things two ways — the
+   * `.hidden` class and inline `style.display` (the model-picker row inside the
+   * panel, the transcript of an inactive tab) — and `offsetParent` /
+   * `getClientRects()` cannot be used at all here: the former is null for every
+   * descendant of a `position: fixed` ancestor, which is what `#panel-overlay`
+   * is, and the latter is empty until layout has run. Either would report
+   * "nothing focusable" and disable the Tab trap without a sound.
+   */
+  function isVisible(el) {
+    for (
+      let node = el;
+      node && node.nodeType === 1;
+      node = node.parentElement
+    ) {
+      if (node.classList.contains("hidden") || node.hasAttribute("inert"))
+        return false;
+      if (node.hasAttribute("hidden") || node.style.display === "none")
+        return false;
+    }
+    return true;
+  }
+
+  /** The transcript of the tab the operator is looking at, if any. */
+  function activeTranscript() {
+    return (
+      [...document.querySelectorAll(`.${TRANSCRIPT_CLASS}`)].find(isVisible) ??
+      null
+    );
+  }
+
+  /**
+   * Stamp live-region semantics onto a freshly created transcript. Called from
+   * `createTab`, the only place one is born, so no future container can be added
+   * without them.
+   */
+  function decorateTranscript(el) {
+    if (!el) return;
+    el.setAttribute("role", "log");
+    el.setAttribute("aria-live", "polite");
+    // `role="log"` already implies additions; widening to `text` would announce
+    // every in-place rewrite of a streaming node.
+    el.setAttribute("aria-relevant", "additions");
+    el.setAttribute("aria-label", "Conversation");
+    // A scroll container has to be reachable by keyboard to be scrollable at all.
+    el.setAttribute("tabindex", "0");
+  }
 
   function openSurface() {
     for (const entry of DISMISSABLE) {
@@ -60,7 +114,7 @@
       return;
     }
     // No composer (read-only surface): the transcript is focusable for scrolling.
-    $("messages")?.focus();
+    activeTranscript()?.focus();
   }
 
   function dismissTopmost() {
@@ -86,19 +140,14 @@
    * Keep Tab inside an open modal. Without this, Tab walks into the page behind
    * the dialog: visually covered, still focusable, and invisible to the user.
    *
-   * Stops are filtered by the app's own hiding convention instead of by layout.
-   * `offsetParent` is null for every descendant of a `position: fixed` ancestor,
-   * which is exactly what `#panel-overlay` is, and `getClientRects()` is empty
-   * until layout has run — both would report "nothing focusable" and silently
-   * disable the trap. `.hidden` is the only way this app hides anything.
+   * Stops come from `isVisible`, which is layout-free — see its comment for why
+   * a layout-derived predicate would silently disable this trap.
    */
   function trapTab(event) {
     if (event.key !== "Tab") return;
     const modal = openModal();
     if (!modal) return;
-    const stops = [...modal.querySelectorAll(FOCUSABLE)].filter(
-      (el) => !el.closest(".hidden"),
-    );
+    const stops = [...modal.querySelectorAll(FOCUSABLE)].filter(isVisible);
     if (!stops.length) return;
     const first = stops[0];
     const last = stops[stops.length - 1];
@@ -117,6 +166,8 @@
   }
 
   function onKeydown(event) {
+    // Escape also cancels an IME candidate window; that is not a dismissal.
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape" || event.key === "Esc") {
       // A dialog is the topmost thing; dismiss one surface, never two at once.
       if (dismissTopmost()) {
@@ -135,22 +186,19 @@
    * accumulated reply is announced once.
    */
   function setBusy(busy) {
-    const transcript = $("messages");
+    const transcript = activeTranscript();
     if (!transcript) return;
     if (busy) transcript.setAttribute("aria-busy", "true");
     else transcript.removeAttribute("aria-busy");
   }
 
-  function install() {
-    // Capture phase so a surface that stops propagation cannot swallow Escape.
-    document.addEventListener("keydown", onKeydown, true);
-  }
+  // Installed immediately rather than on DOMContentLoaded: the listener only
+  // needs `document`, which exists the moment this script runs, and every DOM
+  // lookup happens per event. Deferring would leave a window in which a
+  // keypress — and `decorateTranscript`, which app.js calls from `createTab`
+  // before that event — has nowhere to land.
+  // Capture phase so a surface that stops propagation cannot swallow Escape.
+  document.addEventListener("keydown", onKeydown, true);
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", install);
-  } else {
-    install();
-  }
-
-  window.KervanA11y = { setBusy, dismissTopmost };
+  window.KervanA11y = { setBusy, decorateTranscript };
 })();

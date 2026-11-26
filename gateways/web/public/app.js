@@ -92,7 +92,7 @@ function sanitizeDiagramSvg(svg) {
   return out;
 }
 
-// ── 渲染 Mermaid 图表 ──
+// ── Mermaid diagrams ──
 async function renderMermaidBlocks(container) {
   const blocks = container.querySelectorAll("pre code.language-mermaid");
   if (!blocks.length) return;
@@ -305,6 +305,9 @@ let activeTab = null; // cwd of active tab
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
   msgEl.className = "tab-messages";
+  // Live region semantics belong here, not on the #messages anchor: this is the
+  // container replies are written into (see a11y.js).
+  window.KervanA11y?.decorateTranscript(msgEl);
   msgEl.addEventListener("scroll", onMsgScroll);
   msgEl.style.display = "none";
   messagesEl.parentNode.insertBefore(msgEl, messagesEl);
@@ -556,7 +559,7 @@ function renderAssistantText() {
   body.innerHTML = renderMarkdown(s.currentText);
   attachCodeCopyButtons(body);
   attachMediaHandlers(body);
-  // 渲染 Mermaid 图表
+  // Render a Mermaid diagram
   renderMermaidBlocks(body);
   // SmartUI: ```smartui fence'lerini zengin bileşenlere çevir
   if (window.SmartUI) window.SmartUI.render(body);
@@ -1429,7 +1432,7 @@ function renderImagePreview() {
     const del = document.createElement("button");
     del.className = "preview-thumb-del";
     del.textContent = "✕";
-    del.title = "删除";
+    del.title = "Remove attachment";
     del.onclick = () => {
       pendingImages.splice(idx, 1);
       renderImagePreview();
@@ -1495,16 +1498,20 @@ docInput.addEventListener("change", () => {
   for (const file of files) {
     const mediaType = getDocMediaType(file);
     if (!mediaType) {
-      alert("不支持的文件格式: " + file.name + "\n仅支持 PDF 和 DOCX");
+      alert(
+        "Unsupported file type: " +
+          file.name +
+          "\nOnly PDF and DOCX are accepted.",
+      );
       continue;
     }
     if (file.size > MAX_DOC_SIZE) {
       alert(
-        "文件过大: " +
+        "File too large: " +
           file.name +
           " (" +
           formatFileSize(file.size) +
-          ")\n最大允许 10MB",
+          ")\nThe limit is 10 MB.",
       );
       continue;
     }
@@ -1544,7 +1551,7 @@ function renderDocPreview() {
     const del = document.createElement("button");
     del.className = "preview-thumb-del";
     del.textContent = "✕";
-    del.title = "删除";
+    del.title = "Remove attachment";
     del.onclick = () => {
       pendingDocuments.splice(idx, 1);
       renderDocPreview();

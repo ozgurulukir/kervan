@@ -1,11 +1,11 @@
 /**
- * Accessibility invariants for the browser surface (#717).
+ * Shape assertions for the browser surface's accessibility (#717).
  *
- * These are audits, not decorations: each one fails on the specific regression
- * that motivated it. The expensive ones (accessible-name coverage, CJK
- * leftovers, invisible focus) are cheap heuristics over the markup, which is
- * enough because the markup is hand-written and small — but each carries a
- * comment saying what it cannot see, so nobody mistakes it for a full audit.
+ * These pin the *form* of the wiring — which element owns which role, that the
+ * live region is stamped on the container replies are actually written into,
+ * that every surface Escape dismisses has a close handler to click. Behaviour
+ * lives in `a11y.behaviour.test.ts`; that split is deliberate: shape-only tests
+ * passed happily while the live region sat on an element nothing writes to.
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +16,8 @@ const publicFile = (name: string) =>
 
 /**
  * Source with comments removed. Assertions about which API a file *uses* must
- * not match the comment that explains which API it avoids.
+ * not match the comment that explains which API it avoids, and must not pass on
+ * a commented-out call.
  */
 const code = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -44,14 +45,15 @@ describe("document language and landmarks (#717)", () => {
     assert.match(html, /<html lang="en">/);
   });
 
-  test("no CJK leftovers in the entry document", () => {
-    const html = publicFile("index.html");
-    const cjk = html.match(/[\u4e00-\u9fff\u3040-\u30ff]+/g) ?? [];
-    assert.deepEqual(
-      cjk,
-      [],
-      `untranslated CJK text reaches the operator: ${cjk.join(", ")}`,
-    );
+  test("no CJK left in anything that reaches the operator", () => {
+    // index.html was not the only place: the attachment button shipped
+    // `title="删除"` from app.js, which `lang="en"` now reads in an English
+    // voice instead of a Chinese one.
+    for (const name of ["index.html", "app.js", "reconnect.js"]) {
+      const cjk =
+        publicFile(name).match(/[\u4e00-\u9fff\u3040-\u30ff]+/g) ?? [];
+      assert.deepEqual(cjk, [], `${name} still ships CJK: ${cjk.join(", ")}`);
+    }
   });
 
   test("the sidebar is a labelled landmark", () => {
@@ -62,35 +64,67 @@ describe("document language and landmarks (#717)", () => {
 });
 
 describe("transcript live region (#717)", () => {
-  const html = publicFile("index.html");
+  test("the live region is stamped on the container replies are written into", () => {
+    // `#messages` is `display: none` (style.css) and never receives a message:
+    // `createTab` inserts a sibling `.tab-messages` per tab and every render
+    // path writes into the active one. Pinning the roles to #messages made the
+    // whole feature a no-op that every assertion here still passed.
+    const app = publicFile("app.js");
+    assert.match(app, /msgEl\.className = "tab-messages";/);
+    assert.match(
+      app,
+      /KervanA11y\?\.decorateTranscript\(msgEl\)/,
+      "createTab must stamp the live region on the new container",
+    );
+    // #messages is the insertion anchor, and must not pretend to be a transcript.
+    const anchor = elements(publicFile("index.html"), "div").find((a) =>
+      /id="messages"/.test(a),
+    );
+    assert.ok(anchor, "the anchor must exist (createTab inserts against it)");
+    assert.doesNotMatch(anchor, /role=|aria-live|tabindex/);
+  });
 
-  test("the transcript is a polite log", () => {
-    const tag = elements(html, "div").find((a) => /id="messages"/.test(a));
-    assert.ok(tag, "the transcript container must exist");
-    assert.match(tag, /role="log"/);
-    assert.match(tag, /aria-live="polite"/);
-    assert.match(tag, /aria-label="[^"]+"/);
-    // Keyboard users must be able to scroll the transcript they are reading.
-    assert.match(tag, /tabindex="0"/);
+  test("decorateTranscript sets the semantics a log region needs", () => {
+    const a11y = publicFile("a11y.js");
+    const decorate = a11y.slice(a11y.indexOf("function decorateTranscript"));
+    const body = decorate.slice(0, decorate.indexOf("\n  }"));
+    for (const attr of [
+      /setAttribute\("role", "log"\)/,
+      /setAttribute\("aria-live", "polite"\)/,
+      // `additions` only: `text` would announce every in-place rewrite of a
+      // streaming node.
+      /setAttribute\("aria-relevant", "additions"\)/,
+      /setAttribute\("aria-label"/,
+      // A scroll container has to be keyboard-reachable to be scrollable.
+      /setAttribute\("tabindex", "0"\)/,
+    ]) {
+      assert.match(body, attr);
+    }
+    assert.doesNotMatch(body, /aria-relevant", "additions text"/);
   });
 
   test("the live region is muted while a turn streams", () => {
     // A live region without aria-busy reads every streamed token aloud. The
-    // mute must be wired to the one turn-state choke point, not to a timer.
+    // mute hangs off the one turn-state choke point, not a timer, and resolves
+    // the *active* tab's container rather than the static anchor.
     const a11y = publicFile("a11y.js");
-    assert.match(a11y, /setAttribute\("aria-busy", "true"\)/);
-    assert.match(a11y, /removeAttribute\("aria-busy"\)/);
-    const app = publicFile("app.js");
-    const setBusy = app.slice(app.indexOf("function setBusy("));
-    const body = setBusy.slice(0, setBusy.indexOf("\n}"));
+    const setBusy = a11y.slice(a11y.indexOf("function setBusy("));
+    const body = setBusy.slice(0, setBusy.indexOf("\n  }"));
+    assert.match(body, /activeTranscript\(\)/);
+    assert.match(body, /setAttribute\("aria-busy", "true"\)/);
+    assert.match(body, /removeAttribute\("aria-busy"\)/);
+
+    const app = code(publicFile("app.js"));
+    const choke = app.slice(app.indexOf("function setBusy("));
     assert.match(
-      body,
+      choke.slice(0, choke.indexOf("\n}")),
       /KervanA11y\?\.setBusy\(b\)/,
       "setBusy is where the turn starts and ends",
     );
   });
 
   test("the reconnect status line announces itself", () => {
+    const html = publicFile("index.html");
     assert.match(html, /id="status-text"[^>]*role="status"/);
     assert.match(html, /id="status-text"[^>]*aria-live="polite"/);
   });
@@ -107,8 +141,7 @@ describe("control names (#717)", () => {
     const unnamed = fields.filter((attrs) => {
       // Hidden inputs carry no user-facing control.
       if (/type="hidden"/.test(attrs)) return false;
-      // A file input is activated by its visible button; label it too, but do
-      // not fail the file input itself (it is `hidden`).
+      // A file input is activated by its visible button.
       if (/\bhidden\b/.test(attrs)) return false;
       return !hasAccessibleName(attrs, "");
     });
@@ -181,34 +214,66 @@ describe("keyboard access (#717)", () => {
     }
   });
 
-  test("an open modal traps Tab, and Tab can reach its controls", () => {
+  test("every close control Escape clicks is bound by the app", () => {
+    // Existing in the document is not the same as doing something. Escape
+    // preventDefaults and stops propagation, so clicking an unbound button
+    // swallows the key and closes nothing.
     const a11y = publicFile("a11y.js");
+    const app = code(publicFile("app.js"));
+    const table = a11y.slice(
+      a11y.indexOf("const DISMISSABLE"),
+      a11y.indexOf("];"),
+    );
+    const rows = [...table.matchAll(/close: "([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(rows.length >= 5);
+    // Either the control is bound directly off `$("id")`, or its lookup is
+    // assigned to a local and bound through that alias — the graph panel does
+    // the latter (`btnCloseGraph = $("btn-close-graph")`).
+    const boundBy = (owner: string): boolean => {
+      const target = owner.replace(/[$()]/g, "\\$&");
+      return [
+        new RegExp(`${target}\\s*\\??\\.\\s*onclick\\s*=`),
+        new RegExp(`${target}\\s*\\??\\.addEventListener\\("click"`),
+      ].some((re) => re.test(app));
+    };
+    const isBound = (id: string): boolean => {
+      if (boundBy(`$("${id}")`)) return true;
+      const alias = new RegExp(`(\\w+)\\s*=\\s*\\$\\("${id}"\\)`).exec(app);
+      return Boolean(alias && boundBy(alias[1]));
+    };
+    for (const close of rows) {
+      assert.ok(
+        isBound(close),
+        `${close} is clicked by Escape but never bound`,
+      );
+    }
+  });
+
+  test("an IME composition cancel is not a dismissal", () => {
+    // Escape also cancels a candidate window. The search overlay is open while
+    // the operator types in the sidebar, so an unguarded Escape would close the
+    // results and wipe the query mid-composition.
+    const a11y = code(publicFile("a11y.js"));
+    const handler = a11y.slice(a11y.indexOf("function onKeydown"));
+    assert.match(handler.slice(0, handler.indexOf("Escape")), /isComposing/);
+  });
+
+  test("an open modal traps Tab, and Tab can reach its controls", () => {
+    const a11y = code(publicFile("a11y.js"));
     assert.match(a11y, /function trapTab\(/);
     assert.match(a11y, /event\.key !== "Tab"/);
     assert.match(a11y, /event\.shiftKey && document\.activeElement === first/);
-    // `offsetParent` is null under a position:fixed ancestor, so a trap keyed on
-    // it silently matches nothing inside `#panel-overlay`.
-    assert.match(a11y, /!el\.closest\("\.hidden"\)/);
+    assert.match(a11y, /\.filter\(isVisible\)/);
     // Layout-derived predicates report "nothing focusable" under a fixed
     // ancestor or before layout, which disables the trap without a sound.
-    assert.doesNotMatch(code(a11y), /offsetParent|getClientRects/);
-  });
-
-  test("the surfaces claiming aria-modal are the ones Tab is trapped in", () => {
-    // aria-modal="true" is a promise that the rest of the page is inert.
-    const a11y = publicFile("a11y.js");
-    const html = publicFile("index.html");
-    const modals = [
-      ...html.matchAll(/id="([^"]+)"[^>]*aria-modal="true"/g),
-    ].map((m) => m[1]);
-    assert.ok(modals.length > 0, "the modal surfaces should still be modals");
-    for (const id of modals) {
-      assert.match(
-        a11y,
-        new RegExp(`surface: "${id}", close: "[^"]+", modal: true`),
-        `${id} promises aria-modal but nothing traps Tab in it`,
-      );
-    }
+    assert.doesNotMatch(a11y, /offsetParent|getClientRects/);
+    // The app hides with `.hidden` AND with inline style.display (the model
+    // picker row inside this very dialog), so the predicate must know both.
+    const predicate = a11y.slice(a11y.indexOf("function isVisible"));
+    const body = predicate.slice(0, predicate.indexOf("\n  }"));
+    assert.match(body, /classList\.contains\("hidden"\)/);
+    assert.match(body, /style\.display === "none"/);
+    assert.match(body, /hasAttribute\("hidden"\)/);
   });
 
   test("the modals declare themselves as such", () => {
@@ -233,6 +298,24 @@ describe("keyboard access (#717)", () => {
     assert.match(tag, /role="region"/);
     assert.doesNotMatch(tag, /aria-modal/);
     assert.match(tag, /aria-label="[^"]+"/);
+  });
+
+  test("only surfaces that promise aria-modal are the ones Tab is trapped in", () => {
+    // aria-modal="true" says Tab does not leave the dialog. Anything promising
+    // it without the trap is lying to a screen reader.
+    const a11y = publicFile("a11y.js");
+    const html = publicFile("index.html");
+    const modals = [
+      ...html.matchAll(/id="([^"]+)"[^>]*aria-modal="true"/g),
+    ].map((m) => m[1]);
+    assert.ok(modals.length > 0, "the modal surfaces should still be modals");
+    for (const id of modals) {
+      assert.match(
+        a11y,
+        new RegExp(`surface: "${id}", close: "[^"]+", modal: true`),
+        `${id} promises aria-modal but nothing traps Tab in it`,
+      );
+    }
   });
 
   test("keyboard focus is visible", () => {

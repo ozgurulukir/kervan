@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4392,
-    "reason": "five socket-identity guards, one resolveToken call and two lazy-load calls (#715); the transcript live region is muted from the single turn-state choke point (#717)"
+    "max": 4399,
+    "reason": "the live region is stamped on each tab container and muted from the single turn-state choke point, and four untranslated CJK strings were replaced (#717)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

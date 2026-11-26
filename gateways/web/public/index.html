@@ -87,17 +87,11 @@
       <main id="chat-area">
         <div id="tab-bar"></div>
         <div id="content-split">
-          <!-- role=log + aria-live: a settled reply is announced once.
-               a11y.js sets aria-busy while a turn streams so streamed tokens
-               are not read one by one. -->
-          <div
-            id="messages"
-            role="log"
-            aria-live="polite"
-            aria-relevant="additions text"
-            aria-label="Conversation"
-            tabindex="0"
-          ></div>
+          <!-- Insertion anchor only, and deliberately inert: each tab gets its
+               own .tab-messages container (createTab), which a11y.js stamps with
+               role=log + aria-live and mutes with aria-busy while a turn
+               streams. This element is display:none and never written to. -->
+          <div id="messages"></div>
           <button
             id="jump-latest"
             class="jump-latest hidden"
