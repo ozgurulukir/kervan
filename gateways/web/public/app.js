@@ -3755,6 +3755,11 @@ handleTabMessage = function (tab, msg) {
     const isHidden = graphPanel.classList.toggle("hidden");
     const tabToggle = document.querySelector(".tab-graph-toggle");
     if (tabToggle) tabToggle.classList.toggle("active", !isHidden);
+    // The node inspector is nested inside the panel (z-20 inside a z-10
+    // surface): hiding the parent while the child is still open leaves an
+    // invisible surface in `DISMISSABLE`, so Escape would spend itself on a
+    // close control nobody can see.
+    if (isHidden) inspectorDrawer.classList.add("hidden");
     if (!isHidden) {
       $("diff-panel")?.classList.add("hidden");
       if (!graphState.whyData && !graphState.teamDef) {
@@ -3765,6 +3770,8 @@ handleTabMessage = function (tab, msg) {
 
   btnCloseGraph.onclick = () => {
     graphPanel.classList.add("hidden");
+    // Same reason as `btnGraph`: the nested inspector must not outlive its panel.
+    inspectorDrawer.classList.add("hidden");
     const tabToggle = document.querySelector(".tab-graph-toggle");
     if (tabToggle) tabToggle.classList.remove("active");
     if (graphState.isFullWidth) {

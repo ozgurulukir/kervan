@@ -3051,20 +3051,28 @@ body,
     z-index: 55;
     background: rgba(0, 0, 0, 0.5);
   }
-  /* The delete badge stays 18px visually; its hit area grows to 44px so a thumb
-     can hit it without also hitting the message behind it. It is already
-     `position: absolute` inside `.preview-thumb-wrap`, so the pseudo-element
-     anchors to it without help — and stretching the badge itself would turn the
-     circle into an 18x44 ellipse over a 64px thumbnail. */
+  /* The delete badge stays 18px visually; its hit area grows so a thumb can hit it
+     without hitting whatever is behind. Stretching the badge itself would turn the
+     circle into an 18x44 ellipse over a 64px thumbnail, so the target is a
+     pseudo-element — and it is 33x44 rather than 44x44 because 44 is not
+     available in either axis here: the badge sits 4px past the thumbnail's
+     top-right corner, the next thumbnail in the row starts 6px later, and the
+     rows are 6px apart, so a symmetric box would own an invisible destructive
+     strip over a neighbour's thumbnail, where a tap deletes the wrong
+     attachment. It therefore starts at the wrap's top edge (no upward growth —
+     wrapped rows sit above) and grows left and down, ending inside the 64px
+     thumbnail and exactly at the next wrap's left edge. */
   .preview-thumb-del::after {
     content: "";
     position: absolute;
-    /* 33x44, not 44x44: the badge sits 4px past the thumbnail's corner and the
-       next thumbnail starts 6px later, so a symmetric box would own an invisible
-       11px destructive strip over its neighbour's top-left corner — a tap there
-       deletes the wrong attachment. Growth goes left and down, over this
-       thumbnail, where nothing else is clickable. */
-    inset: -13px -2px -13px -13px;
+    inset: 4px -2px -30px -13px;
+  }
+  /* `app.js` also renders document chips (`.preview-doc-wrap`) and reuses
+     `.preview-thumb-del` for their remove button, but no rule ever positioned the
+     chip: the badge is `position: absolute`, so it anchored to whichever ancestor
+     happened to be positioned and its hit area had no box of its own. */
+  .preview-doc-wrap {
+    position: relative;
   }
   /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a
      non-visible overflow-x forces overflow-y to auto as well, which would clip
@@ -3138,7 +3146,9 @@ body,
   #btn-mailbox-close,
   #btn-close-inspector,
   #panel-close,
-  .tab-close {
+  .tab-close,
+  .sui-feed-search,
+  .sui-feed-kind {
     min-height: 44px;
   }
   .sidebar-btn,
@@ -3155,8 +3165,9 @@ body,
   #tab-bar {
     padding-left: 52px;
     min-height: 52px;
-    /* Not `align-items: center`: `.tab-graph-toggle` has no close control, so it
-       stays at its own 44px while a session tab is 58px, and centring would float
+    /* Written out because it is what must not change: `center` is the tempting
+       rule for a 52px band, but `.tab-graph-toggle` has no close control and so
+       stays at its own 44px next to 58px session tabs, and centring would float
        its active underline 7px above the strip's bottom border. */
     align-items: stretch;
   }

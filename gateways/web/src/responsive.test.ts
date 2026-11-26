@@ -380,10 +380,19 @@ describe("mobile-first layout (#719)", () => {
   test("the thumbnail delete badge grows its target, not its shape", () => {
     // Stretching an 18px circle to `min-height: 44px` paints an ellipse over a
     // 64px thumbnail; the pseudo-element grows the hit area instead.
+    // 33x44, and it starts at the wrap's top edge: a symmetric box would reach
+    // past the neighbouring thumbnail's left edge (6px row gap), and upward
+    // growth lands on the thumbnail of the row above.
     assert.match(
       narrow,
-      /\.preview-thumb-del::after \{[\s\S]*?inset: -13px -2px -13px -13px/,
+      /\.preview-thumb-del::after \{[\s\S]*?inset: 4px -2px -30px -13px/,
     );
+    assert.doesNotMatch(narrow, /inset: -13px;\n  \}/);
+    // `app.js` reuses the badge for document chips, which had no rule at all —
+    // so the absolute badge anchored to an arbitrary ancestor.
+    assert.match(narrow, /\.preview-doc-wrap \{\s*position: relative;/);
+    assert.match(read("app.js"), /className = "preview-doc-wrap"/);
+    assert.match(read("app.js"), /del\.className = "preview-thumb-del"/);
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
     assert.match(style, /\.preview-thumb-del \{[^}]*position: absolute/);
     assert.match(style, /\.preview-thumb-wrap \{[^}]*position: relative/);
@@ -458,6 +467,29 @@ describe("drawer wiring (#719)", () => {
       "inspector above z-10 panels",
     );
     assert.equal(at("panel-overlay"), 0);
+  });
+
+  test("hiding the graph panel also hides the inspector nested inside it", () => {
+    // A z-20 child inside a z-10 surface: if the panel goes but the drawer stays
+    // un-hidden, `DISMISSABLE` holds an invisible surface and Escape spends
+    // itself clicking a control nobody can see.
+    const app = read("app.js");
+    for (const handler of ["btnGraph.onclick", "btnCloseGraph.onclick"]) {
+      const at = app.indexOf(handler);
+      assert.ok(at > 0, `${handler} must exist`);
+      const body = app.slice(at, app.indexOf("\n  };", at));
+      assert.match(
+        body,
+        /inspectorDrawer\.classList\.add\("hidden"\)/,
+        `${handler} must hide the nested inspector`,
+      );
+    }
+    // And the two surfaces it names are the ones the table dismisses.
+    assert.match(
+      a11y,
+      /surface: "graph-inspector-drawer",\s*close: "btn-close-inspector"/,
+    );
+    assert.match(a11y, /surface: "graph-panel",\s*close: "btn-close-graph"/);
   });
 
   test("Escape closes the drawer through the same toggle", () => {
