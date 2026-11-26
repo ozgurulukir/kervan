@@ -471,6 +471,12 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  // A refusal parked while this tab was in the background is written here: the row
+  // belongs to the tab, not to whatever was on screen when the frame arrived.
+  if (tab.state.submitNotice) {
+    addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
+    tab.state.submitNotice = null;
+  }
   // A tab chosen from the narrow-screen drawer must dismiss it, or the drawer
   // covers the transcript it just opened.
   setSidebarOpen(false);
@@ -1836,6 +1842,29 @@ inputEl.addEventListener("input", () => {
 btnSend.onclick = sendMessage;
 
 /**
+ * The state a turn ends in, in one place: a `result`, an `error`, and a `submitDone`
+ * whose terminal frame never arrived all pass through here. Clear is allowed again
+ * the moment `queryStartTime` is 0, so a field left behind is a field the NEXT turn
+ * inherits — a stale buffer to append to, a detached node to render into, or
+ * `.is-streaming`/`.is-thinking` classes nothing can reach to remove afterwards.
+ */
+function resetTurnState(s, label) {
+  clearStreamAffordances(s);
+  s.currentText = "";
+  s.thinkingText = "";
+  s._thinkingEl = null;
+  s._currentTextEl = null;
+  s.isStreaming = false;
+  s.toolCount = 0;
+  s.loopNum = 0;
+  s.loopToolCount = 0;
+  s.lastStreamType = "";
+  s.currentAssistantEl = null;
+  s.queryStartTime = 0;
+  if (label) retirePendingTools(s, label);
+}
+
+/**
  * Retire the tool cards a dead turn leaves behind. Nothing will ever report back,
  * so an unmarked card reads "Running…" for the life of the tab — and, worse,
  * `capTranscriptFor` treats a pending entry as a reason to keep its row.
@@ -2021,19 +2050,10 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     msg.data.turn_outcome,
   );
   if (reconcile.reset) {
-    // Same stream fields the terminal handlers reset, so a half-drawn
-    // stream cannot wedge the next render.
-    s.currentText = "";
-    s.thinkingText = "";
-    s._thinkingEl = null;
-    s.isStreaming = false;
-    s.toolCount = 0;
-    s.currentAssistantEl = null;
-    s._currentTextEl = null;
-    s.loopNum = 0;
-    s.loopToolCount = 0;
-    s.lastStreamType = "";
-    retirePendingTools(s, "Turn ended while reconnecting");
+    // The same reset every terminal uses, with this path's own label; the turn's own
+    // start time is kept so the restore below does not restamp a live turn.
+    const wasRunning = s.queryStartTime;
+    resetTurnState(s, "Turn ended while reconnecting");
     if (isActive() && msg.data.turn_outcome)
       addSystemMessage(
         "\u2139\uFE0F Previous turn " +
@@ -2044,8 +2064,8 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
       );
   }
   s.queryStartTime = reconcile.busy
-    ? s.queryStartTime > 0
-      ? s.queryStartTime
+    ? wasRunning > 0
+      ? wasRunning
       : Date.now()
     : 0;
   if (isActive()) setBusy(reconcile.busy);
@@ -2205,20 +2225,9 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
             JSON.stringify({ action: "rpc", method: "session.tokens" }),
           );
       }
-      s.currentText = "";
-      s.thinkingText = "";
-      s._thinkingEl = null;
-      s.isStreaming = false;
-      s.toolCount = 0;
-      s.currentAssistantEl = null;
-      s._currentTextEl = null;
-      s.queryStartTime = 0;
-      s.loopNum = 0;
-      s.loopToolCount = 0;
-      s.lastStreamType = "";
       // A turn that finished should have no pending call left; if it does, the
       // result never arrived and its card must not keep saying "Running…".
-      retirePendingTools(s, "No result reported");
+      resetTurnState(s, "No result reported");
       capTranscriptFor(tab);
       if (isActive()) setBusy(false);
       break;
@@ -2235,23 +2244,9 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
           esc(e.message || "") +
           "</div>";
       }
-      // Before the pointers go: a background tab's terminal error skips
-      // `flushStreamSegment` (it is `isActive()`-gated), and `endStreamAffordance`
-      // is what stops the blinking caret and the thinking pulse — nulling the
-      // references first leaves both animating for the life of the tab.
+      // The scheduler is global: only the active tab's frame may cancel its rAF.
       if (isActive()) cancelStreamRender();
-      clearStreamAffordances(s);
-      s.currentText = "";
-      s.thinkingText = "";
-      s._thinkingEl = null;
-      s._currentTextEl = null;
-      s.isStreaming = false;
-      s.toolCount = 0;
-      s.loopNum = 0;
-      s.loopToolCount = 0;
-      s.lastStreamType = "";
-      s.currentAssistantEl = null;
-      s.queryStartTime = 0;
+      resetTurnState(s);
       if (isActive()) setBusy(false);
       break;
     case "state_update": {
@@ -2514,15 +2509,20 @@ function handleTabMessage(tab, msg) {
       // A resolved submit can still be a failed turn: the daemon answers
       // `{status:"error"}` when the turn's stream closed without a terminal event,
       // and no `result`/`error` frame follows. Nothing else would ever settle it.
-      if (msg.data?.status === "error" && s.queryStartTime > 0) {
-        s.queryStartTime = 0;
-        s.currentText = "";
-        s._streamCache = null;
-        s.submitNotice = "The turn ended without a result";
+      // Any resolved submit while this tab still believes a turn is running means
+      // the terminal frame is not coming (a tab has one submit in flight), so the
+      // turn is over either way; the status only chooses the wording.
+      if (s.queryStartTime > 0) {
+        const failed = msg.data?.status === "error";
+        const notice = failed
+          ? "The turn ended without a result"
+          : "The turn finished without a result frame";
+        resetTurnState(s, notice);
+        s.submitNotice = notice;
         if (isActive()) {
           setBusy(false);
-          addSystemMessage("\u26A0 The turn ended without a result");
-          setStatus("The turn ended without a result", "error");
+          addSystemMessage("\u26A0 " + notice);
+          setStatus(notice, "error");
         }
       }
       break;

@@ -807,21 +807,24 @@ describe("the app wiring behind the module (#721)", () => {
     );
     assert.match(
       resultBody,
-      /^ {6}retirePendingTools\(s, "No result reported"\);\n {6}capTranscriptFor\(tab\);$/m,
+      /^ {6}resetTurnState\(s, "No result reported"\);\n {6}capTranscriptFor\(tab\);$/m,
       "unguarded, and next to the trim it precedes",
     );
     // Every path that ends or restarts a turn retires the calls it left pending:
     // `keep` treats a pending call as "this row is in use", so a leaked entry pins
-    // its row for the life of the tab and the window stops being one. Six: a new
-    // submit, abort, the reconnect reconcile, a `result` frame, an `error` frame and
-    // a Clear. One implementation, so the clearing is counted once (in the helper)
-    // and the *sites* are counted separately — a comment that names the call cannot
-    // stand in for it, because comments are stripped first.
+    // its row for the life of the tab and the window stops being one. Seven: a new
+    // submit, abort, the reconnect reconcile, a `result` frame, an `error` frame, a
+    // Clear, and a `submitDone` that settles a turn whose terminal never came (its
+    // label is the notice it writes, so it is counted as a call, not as a literal).
+    // One implementation, so the clearing is counted once (in the helper) and the
+    // *sites* are counted separately — a comment that names the call cannot stand in
+    // for it, because comments are stripped first.
     assert.equal(code.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
     // Every site by label, not by total: delete one and duplicate another and the
-    // count still reads six, with a leaked entry on the path nothing asserts.
+    // count still reads the same, with a leaked entry on the path nothing asserts.
     // A whole line, so a trailing `// retirePendingTools(…)` cannot stand in for
-    // the call — the comment stripper is line-anchored and sees neither.
+    // the call — the comment stripper is line-anchored and sees neither. The `result`
+    // frame reaches the helper through `resetTurnState`, which forwards the label.
     for (const label of [
       "Superseded by a new turn",
       "Aborted",
@@ -832,10 +835,18 @@ describe("the app wiring behind the module (#721)", () => {
     ])
       assert.match(
         code,
-        new RegExp('^ *retirePendingTools\\(s, "' + label + '"\\);$', "m"),
+        new RegExp(
+          '^ *(?:retirePendingTools|resetTurnState)\\(s, "' + label + '"\\);$',
+          "m",
+        ),
         label + " retires, on its own line",
       );
-    assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 6);
+    // …and the ones that reach the helper: four literal labels at their own sites,
+    // two more handed to `resetTurnState`, the helper's own forwarding call, and the
+    // settle that passes its notice as the label.
+    assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 4);
+    // The definition, the helper's forwarding call, and the four literal sites.
+    assert.equal(code.match(/retirePendingTools\(s, /g)!.length, 6);
     // The helper marks before it clears: a card whose call died reads "Running…"
     // for the life of the tab otherwise.
     const helperAt = code.indexOf("function retirePendingTools(s, label) {");
@@ -1017,6 +1028,34 @@ describe("the app wiring behind the module (#721)", () => {
     );
   });
 
+  test("a refusal is written when its tab comes forward, not into another tab", () => {
+    // `submitNotice` is stamped on the tab the socket belongs to. Writing the row
+    // from the frame would put one tab's failure into whichever transcript is on
+    // screen — and the transcript of the tab that submitted would stay silent about
+    // a message that never left. So the frame PARKS it and `activateTab` writes it
+    // through `addSystemMessage`, the same choke point as every other row. Written
+    // and never read is dead state (wire-or-remove); read and never cleared repeats
+    // the row on every activation.
+    const at = code.indexOf("function activateTab(cwd) {");
+    assert.ok(at > 0);
+    const body = code.slice(at, code.indexOf("\n}\n", at));
+    const parked = body.indexOf("tab.state.submitNotice");
+    assert.ok(parked > 0, "activation reads what the refusal parked");
+    assert.match(body, /^ {2}if \(tab\.state\.submitNotice\) \{$/m);
+    assert.match(body, /^ {4}addSystemMessage\(/m);
+    assert.match(body, /^ {4}tab\.state\.submitNotice = null;$/m);
+    assert.ok(
+      body.indexOf("addSystemMessage(", parked) > parked,
+      "the row is appended, not just read",
+    );
+    // The WRITERS: the refusal, and the settle that never got a terminal frame.
+    // Each is a per-tab state write, never a DOM write.
+    assert.equal(code.match(/s\.submitNotice = (?!null)/g)!.length, 2);
+    // The cap is not bypassed on the way in: activation itself caps, and the row
+    // goes through the renderer that trims.
+    assert.match(body, /^ {2}capTranscriptFor\(tab\);$/m);
+  });
+
   test("a refused submit gives this tab its composer back", () => {
     // Two tabs share one session and the daemon permits one submitter, so the
     // other tab's message is refused (`session busy`, -32001). The gateway names
@@ -1050,7 +1089,11 @@ describe("the app wiring behind the module (#721)", () => {
     assert.match(caseBody, /^ {6}s\.queryStartTime = 0;$/m);
     assert.match(caseBody, /^ {6}s\.submitNotice = /m);
     assert.match(caseBody, /^ {6}if \(isActive\(\)\) \{$/m);
+    // …and every DOM write sits INSIDE it: a bare `assert.match` for the call is
+    // satisfied by a call one indent out, which is the un-gated bug.
     assert.match(caseBody, /^ {8}setBusy\(false\);$/m);
+    assert.match(caseBody, /^ {8}addSystemMessage\($/m);
+    assert.match(caseBody, /^ {8}setStatus\(/m);
     assert.match(caseBody, /^ {8}setStatus\(/m);
     assert.ok(
       caseBody.indexOf("if (isActive()) {") <
@@ -1059,69 +1102,131 @@ describe("the app wiring behind the module (#721)", () => {
     );
   });
 
-  test("a resolved-but-failed submit settles the tab too", () => {
+  test("a resolved submit with no terminal frame settles the tab", () => {
     // `submitMessage` also resolves with `{status:"error"}` when the turn's stream
     // closed without a terminal event (`STREAM_CLOSED`). No `result`/`error` frame
     // follows, and `submitDone` was dropped on the floor — the same stuck composer
-    // this PR exists to remove, on a different path.
+    // this PR exists to remove, on a different path. It settles on ANY resolved
+    // submit while the tab still believes a turn is running: a tab can only have one
+    // submit in flight, so a resolution without a terminal frame means the frame is
+    // not coming, whatever the status says. Gating on the status would leave the
+    // project-switched tab — whose terminal was dropped as stamp-mismatched —
+    // spinning forever.
     const at = code.indexOf('case "submitDone":');
     assert.ok(at > 0, "the frame is handled");
     const body = code.slice(at, code.indexOf("\n    }\n", at));
-    assert.match(body, /msg\.data\?\.status === "error"/);
-    assert.match(body, /^ {8}s\.queryStartTime = 0;$/m);
+    assert.match(body, /^ {6}if \(s\.queryStartTime > 0\) \{$/m);
+    assert.match(body, /^ {8}resetTurnState\(s, notice\);$/m);
+    assert.match(body, /^ {8}s\.submitNotice = notice;$/m);
     assert.match(body, /^ {8}if \(isActive\(\)\) \{$/m);
     assert.match(body, /^ {10}setBusy\(false\);$/m);
+    // The status still chooses the wording — the two cases are told apart in the
+    // row the user reads, even though both settle.
+    assert.match(body, /msg\.data\?\.status === "error"/);
+    assert.match(body, /"The turn finished without a result frame"/);
+    // …and the dead cards are marked, not silently forgotten: `resetTurnState`'s
+    // label is what the retire site uses.
+    assert.match(
+      body,
+      /retirePendingTools\(s, label\);|resetTurnState\(s, notice\);/,
+    );
   });
 
-  test("both terminals reset the same set", () => {
+  test("one reset serves every way a turn ends", () => {
     // Clear is allowed again the moment `queryStartTime` is 0, and it only nulls
     // `_thinkingEl`. A terminal that leaves `thinkingText` and `_currentTextEl`
     // behind hands the next turn a stale buffer to append to and a detached node to
-    // render into — so the SAME list is asserted against both, at the case's own
-    // indent (an `includes` check is satisfied by an `isActive()`-wrapped block,
-    // which would leave a background tab's turn running forever).
-    const resultAt = code.indexOf('case "result":');
-    const errorAt = code.indexOf('case "error":', resultAt);
-    const stateAt = code.indexOf('case "state_update"', errorAt);
-    assert.ok(resultAt > 0 && errorAt > resultAt && stateAt > errorAt);
-    const bodies = {
-      result: code.slice(resultAt, errorAt),
-      error: code.slice(errorAt, stateAt),
-    };
-    for (const [name, body] of Object.entries(bodies))
-      for (const line of [
-        's.currentText = "";',
-        's.thinkingText = "";',
-        "s._thinkingEl = null;",
-        "s._currentTextEl = null;",
-        "s.isStreaming = false;",
-        "s.toolCount = 0;",
-        "s.loopNum = 0;",
-        "s.loopToolCount = 0;",
-        's.lastStreamType = "";',
-        "s.currentAssistantEl = null;",
-        "s.queryStartTime = 0;",
-      ])
-        assert.match(
-          body,
-          new RegExp(
-            "^ {6}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
-            "m",
-          ),
-          name + " terminal resets " + line,
-        );
+    // render into. Three paths end a turn — a `result` frame, an `error` frame, and
+    // a `submitDone` whose terminal never arrived — and they share ONE
+    // implementation, so a field added to the list is added once and a terminal that
+    // forgets it cannot exist. The reset is asserted on the helper (every field) and
+    // on each terminal (the call), because a copy pasted into a second terminal is
+    // exactly the drift this shape removes.
+    const helperAt = code.indexOf("function resetTurnState(s, label) {");
+    assert.ok(helperAt > 0, "the shared reset exists");
+    const helper = code.slice(helperAt, code.indexOf("\n}\n", helperAt));
+    for (const line of [
+      's.currentText = "";',
+      's.thinkingText = "";',
+      "s._thinkingEl = null;",
+      "s._currentTextEl = null;",
+      "s.isStreaming = false;",
+      "s.toolCount = 0;",
+      "s.loopNum = 0;",
+      "s.loopToolCount = 0;",
+      's.lastStreamType = "";',
+      "s.currentAssistantEl = null;",
+      "s.queryStartTime = 0;",
+    ])
+      assert.match(
+        helper,
+        new RegExp(
+          "^ {2}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
+          "m",
+        ),
+        "the shared reset resets " + line,
+      );
     // The live affordances go while their nodes are still in hand: a background
     // tab's terminal skips `flushStreamSegment` (it is `isActive()`-gated), so
     // nulling the pointers first leaves a caret and a thinking pulse animating for
-    // the life of the tab. The render scheduler is global, so only the active tab
-    // cancels it.
-    const errBody = bodies.error;
-    assert.match(errBody, /^ {6}clearStreamAffordances\(s\);$/m);
-    assert.match(errBody, /if \(isActive\(\)\) cancelStreamRender\(\);/);
+    // the life of the tab.
+    assert.match(helper, /^ {2}clearStreamAffordances\(s\);$/m);
     assert.ok(
-      errBody.indexOf("clearStreamAffordances(s);") <
-        errBody.indexOf("s._thinkingEl = null;"),
+      helper.indexOf("clearStreamAffordances(s);") <
+        helper.indexOf("s._thinkingEl = null;"),
       "before the pointers are dropped",
+    );
+    // The retire is the helper's last act and only when it is told which dead turn
+    // this is: the reconnect reconcile resets a turn the gateway says ended and
+    // retires with its own label, so a hardcoded label here would speak for it.
+    assert.match(helper, /^ {2}if \(label\) retirePendingTools\(s, label\);$/m);
+    assert.ok(
+      helper.indexOf("s.queryStartTime = 0;") <
+        helper.indexOf("retirePendingTools(s, label)"),
+      "retires after the turn is marked over",
+    );
+
+    // One implementation, four callers — the definition plus exactly four calls:
+    // the three terminals and the reconnect reconcile. A fifth is a hand-rolled
+    // copy of the field list, which is what the helper exists to prevent.
+    assert.equal(
+      code.match(/resetTurnState\(/g)!.length,
+      5,
+      "the shared reset is called from every path that ends a turn",
+    );
+    const resultAt = code.indexOf('case "result":');
+    const errorAt = code.indexOf('case "error":', resultAt);
+    const stateAt = code.indexOf('case "state_update"', errorAt);
+    const doneAt = code.indexOf('case "submitDone":');
+    assert.ok(resultAt > 0 && errorAt > resultAt && stateAt > errorAt);
+    assert.ok(doneAt > 0, "the submit settle is handled");
+    const bodies: Record<string, string> = {
+      result: code.slice(resultAt, errorAt),
+      error: code.slice(errorAt, stateAt),
+      submitDone: code.slice(doneAt, code.indexOf("\n    }\n", doneAt)),
+    };
+    // `result` retires the calls that never got an answer; the other two pass no
+    // label because their retire already happened, ahead of the row they append.
+    assert.match(
+      bodies.result,
+      /^ {6}resetTurnState\(s, "No result reported"\);$/m,
+    );
+    assert.match(bodies.error, /^ {6}resetTurnState\(s\);$/m);
+    assert.match(bodies.submitDone, /^ {8}resetTurnState\(s, notice\);$/m);
+    // The composer is un-busied by the ACTIVE tab only — the scheduler and the
+    // busy flag are global, so a background terminal touching them would clear the
+    // indicator of the tab the user is actually looking at.
+    for (const [name, body] of Object.entries(bodies))
+      assert.match(
+        body,
+        /^ {6,8}if \(isActive\(\)\) setBusy\(false\);$|^ {10}setBusy\(false\);$/m,
+        name + " un-busies the active tab",
+      );
+    // The render scheduler is global too, so only the active tab's error frame
+    // cancels the queued rAF — and it does so before the pointers go.
+    assert.match(
+      bodies.error,
+      /^ {6}if \(isActive\(\)\) cancelStreamRender\(\);$/m,
     );
   });
 
@@ -1135,8 +1240,11 @@ describe("the app wiring behind the module (#721)", () => {
     const body = code.slice(at, code.indexOf("\n}\n", at));
     const resetAt = body.indexOf("if (reconcile.reset) {");
     assert.ok(resetAt > 0, "the branch exists");
+    // The reset is the SHARED one, with this path's own label — a second copy of the
+    // field list here is a copy that drifts, and the affordance classes inside the
+    // helper go while the nodes they sit on are still in hand.
     const retired = body.indexOf(
-      'retirePendingTools(s, "Turn ended while reconnecting")',
+      'resetTurnState(s, "Turn ended while reconnecting")',
     );
     assert.ok(retired > resetAt, "inside it");
     // Bounded to the block itself: a lazy `[\s\S]*?` crosses the branch's closing
@@ -1144,10 +1252,11 @@ describe("the app wiring behind the module (#721)", () => {
     const branch = body.slice(resetAt, body.indexOf("\n  }", resetAt));
     assert.match(
       branch,
-      /^ {4}retirePendingTools\(s, "Turn ended while reconnecting"\);$/m,
+      /^ {4}resetTurnState\(s, "Turn ended while reconnecting"\);$/m,
       "inside the branch",
     );
-    assert.equal(branch.match(/retirePendingTools\(s, "/g)!.length, 1);
+    // …and it is the only reset in it, so the label cannot be handed over twice.
+    assert.equal(branch.match(/resetTurnState\(/g)!.length, 1);
   });
 
   test("clearing the transcript clears what pointed into it", () => {
@@ -1290,13 +1399,16 @@ describe("the app wiring behind the module (#721)", () => {
     // nested: `#content-split .transcript-trimmed` and a `@media`-nested
     // `.transcript-trimmed` both beat the box rule.
     for (const r of markers) {
-      assert.doesNotMatch(r.decl, /display:\s*none|visibility:\s*hidden/);
-      // `0` and `0px`, `max-height`, `scale(0)`, a clip — the idioms, not one of
-      // them: `height:\s*0\b` never matches the natural `height: 0px`.
-      assert.doesNotMatch(
-        r.decl,
-        /opacity:\s*0(?:\.\d+)?\b|(?:max-)?height:\s*0(?:px|em|rem)?\b|transform:\s*scale\(0|clip-path:\s*inset\(100%/,
-      );
+      // The idioms we can spell — a collapse to zero in any of its dimensions, a
+      // filter that erases, a `content-visibility` skip, a clip, an off-screen
+      // indent, a transparent foreground. The list is enumerative by construction
+      // (CSS can hide in ways nobody has written yet); what it must not be is three
+      // spellings of the same idea, which is what it was: `height:\s*0\b` never
+      // matches the natural `height: 0px`, and `scaleY(0)`, `font-size: 0`,
+      // `filter: opacity(0)` and `color: transparent` all passed it.
+      const HIDES =
+        /display:\s*none|visibility:\s*hidden|opacity:\s*0(?:\.\d+)?\b|filter:\s*(?:opacity|blur)\(\s*0|(?:max-)?(?:height|width):\s*0(?:px|em|rem|%)?\b|font-size:\s*0(?:px|em)?\b|content-visibility:\s*hidden|transform:\s*scale(?:Y|X|3d)?\(\s*0|clip-path:\s*(?:inset\(100%|circle\(0)|text-indent:\s*-\d{3,}|color:\s*transparent/;
+      assert.doesNotMatch(r.decl, HIDES);
     }
     // The marker's only route back is `$("btn-history")?.click()`: rename that id
     // and the handler is a silent no-op on a control nobody can see. A button, and

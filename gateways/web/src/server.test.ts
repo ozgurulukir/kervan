@@ -163,12 +163,31 @@ describe("startup log redaction (#555)", () => {
       helper,
       /message: err instanceof Error|\bdetail\b\s*\|\|/,
     );
-    // Exactly one of two literals: appending the daemon's text would ride into the
-    // transcript and the markdown export.
-    assert.match(helper, /^ {6}message: \/session busy\/i\.test\(detail\)$/m);
+    // Fixed literals, chosen off the daemon's CODE: appending its text would ride
+    // into the transcript and the markdown export, and matching on prose alone
+    // breaks the day upstream rewords the refusal.
+    assert.match(
+      helper,
+      /^ {4}code === -32001 \|\| \/session busy\/i\.test\(detail\)$/m,
+    );
     assert.match(helper, /"Another turn is already running in this session"/);
+    // …and a submit that never reached the daemon is not called a refusal.
+    assert.match(helper, /"The gateway could not reach the daemon/);
+    assert.match(helper, /"The submit was refused by the daemon"/);
+    // Nothing from the daemon's own text rides out: every branch is a literal, and
+    // `detail` is only ever tested, never rendered.
+    assert.doesNotMatch(helper, /\$\{detail\}/);
+    assert.doesNotMatch(helper, /" \+ detail|detail \+ "/);
     // …on the socket that submitted, so exactly one tab hears it.
     assert.match(helper, /if \(ws\.readyState !== WebSocket\.OPEN\) return;/);
+    // The frame that CLEARED refusal has a producer on this same socket, inside the
+    // submit block: `submitDone` is what un-busies the tab when the daemon's answer
+    // is "closed stream, no terminal event", and a client handler with no sender is
+    // dead code wearing a test.
+    assert.match(
+      block,
+      /ws\.send\(JSON\.stringify\(\{ type: "submitDone", data: result \}\)\);/,
+    );
   });
 
   test("the message handler sends a fixed error instead of daemon detail", () => {
