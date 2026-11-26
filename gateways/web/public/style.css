@@ -17,7 +17,9 @@
   --bg-tool: #12122a;
   --accent: #e07a2f;
   --text: #e0e0e0;
-  --text-dim: #888;
+  /* #888 measured 3.53:1 on --bg-msg-user; retuned for the worst surface it is
+     painted on (#719). */
+  --text-dim: #9aa0a8;
   --text-bright: #fff;
   --border: #2a2a4a;
   --green: #4ade80;
@@ -380,10 +382,10 @@
     --bg-tool: #ffffff;
     --accent: #0066cc;
     --text: #1d1d1f;
-    --text-dim: #6e6e73;
+    --text-dim: #626267; /* 4.28:1 at #6e6e73 on --bg-msg-user (#719) */
     --text-bright: #000;
     --border: #d2d2d7;
-    --green: #1d8a4b;
+    --green: #177f44; /* 4.03:1 at #1d8a4b on --bg (#719) */
     --red: #d0342c;
     --cyan: #007a8a;
     --yellow: #b25000;
@@ -2931,4 +2933,137 @@ input#graph-scrub-slider {
   font-size: 11px;
   color: var(--text-dim);
   text-align: center;
+}
+
+/* ═══════════ Mobile-first layout (#719) ═══════════
+   The phone is a target, not a degraded desktop: below the breakpoint the
+   sidebar becomes an off-canvas drawer (reachable only through #btn-sidebar),
+   the side panels stop claiming half the viewport, and every control grows to a
+   thumb-sized target. Everything here is additive — the desktop layout above is
+   unchanged, so the breakpoint cannot drift from a rule it has to restate. */
+
+/* Dynamic viewport: 100vh is the *largest* viewport on a phone, so the last
+   line of the transcript hides behind the browser chrome. dvh tracks the real
+   height; the vh line above it stays as the fallback for old browsers. */
+body,
+#app {
+  height: 100dvh;
+}
+
+/* Hidden above the breakpoint, where the sidebar is always visible. */
+.narrow-only {
+  display: none;
+}
+
+@media (max-width: 52rem) {
+  /* The drawer button: a fixed affordance over the transcript, because
+     #chat-area is the scroll region that has to keep its full height. */
+  #chat-area > .narrow-only {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 40;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    color: var(--text);
+    font-size: 18px;
+    cursor: pointer;
+  }
+
+  /* Off-canvas, not display:none — `visibility` also takes the closed drawer out
+     of the tab order and out of a screen reader, which `transform` alone does
+     not. The drawer stops being a flex child by leaving the flow. */
+  #sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    width: min(86vw, 320px);
+    height: 100dvh;
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 0.18s ease;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-top: 12px;
+  }
+  #sidebar.drawer-open {
+    transform: none;
+    visibility: visible;
+  }
+  #sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(0, 0, 0, 0.5);
+  }
+
+  /* Panels: full width instead of `45%` + `min-width: 320px`, which is wider
+     than the viewport and forces the whole page to scroll sideways. */
+  #diff-panel,
+  #graph-panel,
+  #mailbox-panel {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    flex: 1;
+  }
+  #panel-modal {
+    width: 100%;
+    max-width: 100%;
+  }
+  /* A bubble at 85% of a 390px screen is a two-word column. */
+  .msg {
+    max-width: 100%;
+  }
+
+  /* 16px: iOS zooms the page whenever a focused input is smaller than this. */
+  #input,
+  #search-input,
+  #graph-urn-input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  #input-area {
+    padding: 10px 12px 14px;
+  }
+
+  /* 44px minimum touch target (WCAG 2.5.5 / platform guidance). */
+  .sidebar-btn,
+  .jump-latest,
+  .tab,
+  #btn-send,
+  #btn-abort,
+  #uploadBtn,
+  #docUploadBtn,
+  #btn-close-diff,
+  #btn-close-graph,
+  #btn-mailbox-close,
+  .panel-close {
+    min-height: 44px;
+  }
+  .sidebar-btn,
+  .tab,
+  #btn-send,
+  #btn-abort {
+    min-width: 44px;
+  }
+  /* The tab strip is a horizontal scroller on a phone; contain the overscroll so
+     flicking it does not trigger browser back-navigation. */
+  #tab-bar,
+  .tab-messages {
+    overscroll-behavior-x: contain;
+  }
+  body {
+    -webkit-text-size-adjust: 100%;
+  }
 }

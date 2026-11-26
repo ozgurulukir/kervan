@@ -1,5 +1,22 @@
 /** Kervan Web Frontend — with tab support */
 const $ = (id) => document.getElementById(id);
+
+// ── Narrow-screen sidebar drawer (#719) ──
+// Below the layout breakpoint the sidebar is off-canvas (style.css); the toggle
+// is hidden above it, so this is inert on a desktop. `aria-expanded` is the only
+// thing that tells a screen reader the drawer state, so it is set here and
+// nowhere else — a11y.js closes the drawer by clicking the same toggle.
+function setSidebarOpen(open) {
+  const sidebar = $("sidebar");
+  if (!sidebar) return;
+  sidebar.classList.toggle("drawer-open", open);
+  $("btn-sidebar")?.setAttribute("aria-expanded", String(open));
+  $("sidebar-backdrop")?.classList.toggle("hidden", !open);
+}
+$("btn-sidebar")?.addEventListener("click", () => {
+  setSidebarOpen(!$("sidebar").classList.contains("drawer-open"));
+});
+$("sidebar-backdrop")?.addEventListener("click", () => setSidebarOpen(false));
 const messagesEl = $("messages"),
   inputEl = $("input"),
   btnSend = $("btn-send"),
@@ -387,6 +404,9 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  // A tab chosen from the narrow-screen drawer must dismiss it, or the drawer
+  // covers the transcript it just opened.
+  setSidebarOpen(false);
   updateJumpPill();
   // ── Persist open tabs to localStorage ──
   function saveTabState() {

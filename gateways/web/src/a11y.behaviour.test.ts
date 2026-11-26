@@ -101,6 +101,55 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     );
   });
 
+  test("the narrow-screen drawer closes on Escape like any other surface", () => {
+    // The drawer is toggled with a class, not `.hidden`, so it is the entry that
+    // proves `openClass` works. app.js owns the toggle; this reproduces it, and
+    // a shape assertion pins that app.js still binds it.
+    const { $, hidden, press } = page();
+    const sidebar = $("sidebar")!;
+    const toggle = $("btn-sidebar")!;
+    toggle.addEventListener("click", () => {
+      const open = sidebar.classList.toggle("drawer-open");
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    toggle.click();
+    assert.ok(sidebar.classList.contains("drawer-open"));
+    assert.equal(
+      hidden("sidebar"),
+      false,
+      "the drawer is not a .hidden surface",
+    );
+
+    press("Escape");
+
+    assert.equal(sidebar.classList.contains("drawer-open"), false);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  });
+
+  test("closing the drawer moves focus out of it, and leaves it alone otherwise", () => {
+    const { window, $, press } = page();
+    const sidebar = $("sidebar")!;
+    const toggle = $("btn-sidebar")!;
+    toggle.addEventListener("click", () => {
+      sidebar.classList.toggle("drawer-open");
+    });
+
+    // A tap on the toggle: focus is on the button, which is outside the drawer,
+    // so closing it must not steal focus.
+    sidebar.classList.add("drawer-open");
+    toggle.focus();
+    press("Escape");
+    assert.equal(window.document.activeElement, toggle);
+
+    // A tap on a session inside the drawer: that row is about to be off-canvas,
+    // so focus has to come back to something reachable.
+    sidebar.classList.add("drawer-open");
+    $("search-input")!.focus();
+    press("Escape");
+    assert.equal(sidebar.classList.contains("drawer-open"), false);
+    assert.equal(window.document.activeElement, $("input"));
+  });
+
   test("with nothing open Escape is left alone", () => {
     const { press } = page();
     const event = press("Escape");

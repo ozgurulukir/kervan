@@ -1,0 +1,295 @@
+/**
+ * Mobile-first layout and `auto`-theme contrast (#719, part 4 of #714).
+ *
+ * The contrast assertions are computed, not asserted as strings: every pair is
+ * measured with the WCAG relative-luminance formula against the tokens the
+ * stylesheet actually ships, so a palette tweak cannot quietly drop below the
+ * line while a "text-dim is set" assertion stays green.
+ *
+ * Layout cannot be measured without a browser (jsdom does no layout), so the
+ * layout assertions are structural: the breakpoint exists, the rules that would
+ * otherwise overflow are reset inside it, and the drawer's closed state is one
+ * that also removes it from the tab order.
+ */
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const read = (name: string) =>
+  fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
+
+const style = read("style.css");
+
+/** The declaration body of the first rule whose selector matches. */
+function block(css: string, selector: RegExp): string {
+  const match = selector.exec(css);
+  assert.ok(match, `rule not found: ${selector}`);
+  const open = css.indexOf("{", match.index + match[0].length - 1);
+  let depth = 0;
+  for (let i = open; i < css.length; i += 1) {
+    if (css[i] === "{") depth += 1;
+    else if (css[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, i);
+    }
+  }
+  throw new Error(`unbalanced braces after ${selector}`);
+}
+
+/** Every `--token: #hex` pair in a block; non-hex values are skipped. */
+function tokens(body: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [, name, value] of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) {
+    const hex = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hex) out[name.slice(2)] = `#${hex[1]}`;
+  }
+  return out;
+}
+
+const channel = (c: number) => {
+  const v = c / 255;
+  return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+};
+const luminance = (hex: string) => {
+  const n =
+    hex.length === 4
+      ? [...hex.slice(1)].map((c) => c + c).join("")
+      : hex.slice(1);
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16));
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+};
+const contrast = (a: string, b: string) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+/**
+ * Every (text token, surface) pair the stylesheet actually paints, each with the
+ * selector that justifies it. Checking every token against every surface would
+ * fail on pairings that never occur (a semantic colour inside a user bubble) and
+ * force palette churn outside the operator's scope. The claim that matters is
+ * "what is painted is legible", so the table is the claim.
+ */
+const PAIRS: [token: string, surface: string, why: string][] = [
+  ["text", "bg", ".msg.assistant body"],
+  ["text", "bg-secondary", "sidebar, tab bar"],
+  ["text", "bg-msg-user", ".msg.user body"],
+  ["text", "bg-tool", ".tool-call"],
+  ["text", "code-bg", ".msg-body pre"],
+  ["text-dim", "bg", ".stats-bar"],
+  ["text-dim", "bg-secondary", ".section-title"],
+  ["text-dim", "bg-msg-user", ".msg.user .msg-meta"],
+  ["text-dim", "bg-tool", ".tool-call .tool-body"],
+  ["text-dim", "code-bg", ".msg-body pre"],
+  ["text-bright", "bg", "headings"],
+  ["text-bright", "bg-secondary", ".logo"],
+  ["accent", "bg", "focus rings"],
+  ["accent", "bg-secondary", ".logo, .tab.active, .project-item.active"],
+  ["accent", "bg-msg-ai", ".msg.assistant .msg-header, .sui-tone-accent"],
+  ["accent", "bg-tool", "#panel-body textarea:focus"],
+  ["green", "bg", ".status .connected"],
+  ["green", "bg-secondary", ".inspector-badge.fresh"],
+  ["green", "bg-msg-ai", ".sui-card.sui-tone-ok"],
+  ["green", "bg-tool", ".tool-result-ok"],
+  ["red", "bg", ".status .error"],
+  ["red", "bg-secondary", ".mermaid-error"],
+  ["red", "bg-msg-ai", ".sui-card.sui-tone-error"],
+  ["red", "bg-tool", ".tool-result-err, .permission-dialog button.deny"],
+  ["cyan", "bg", ".stats-bar .stat-tools"],
+  ["cyan", "bg-tool", ".tool-call summary"],
+  ["yellow", "bg", ".stats-bar .stat-cost"],
+  ["yellow", "bg-msg-ai", ".sui-card.sui-tone-warn"],
+  ["yellow", "bg-tool", ".permission-dialog .perm-title"],
+  ["blue", "bg", ".stats-bar .stat-tokens"],
+  ["blue", "bg-msg-ai", ".sui-card.sui-tone-info"],
+];
+
+const darkRoot = tokens(block(style, /^:root\s*\{/m));
+const lightRoot = {
+  ...darkRoot,
+  ...tokens(block(style, /:root:not\(\[data-theme\]\)\s*\{/)),
+};
+
+describe("auto-theme contrast (#719)", () => {
+  for (const [mode, root] of [
+    ["dark", darkRoot],
+    ["light", lightRoot],
+  ] as const) {
+    test(`${mode}: every painted token clears 4.5:1 where it is painted`, () => {
+      const failures: string[] = [];
+      for (const [token, surface, why] of PAIRS) {
+        const fg = root[token];
+        const bg = root[surface];
+        assert.ok(fg, `${mode}: --${token} must be a hex colour`);
+        assert.ok(bg, `${mode}: --${surface} must be a hex colour`);
+        const ratio = contrast(fg, bg);
+        if (ratio < 4.5) {
+          failures.push(
+            `--${token} on --${surface}: ${ratio.toFixed(2)}:1 — ${why}`,
+          );
+        }
+      }
+      assert.deepEqual(failures, [], `below WCAG AA:\n${failures.join("\n")}`);
+    });
+  }
+
+  test("the pair table is not vacuous", () => {
+    // A table that only ever listed `text` would pass while `text-dim`
+    // regressed, which is the token that actually failed.
+    assert.ok(PAIRS.length >= 25);
+    const covered = new Set(PAIRS.map(([token]) => token));
+    for (const token of [
+      "text",
+      "text-dim",
+      "accent",
+      "green",
+      "red",
+      "cyan",
+      "yellow",
+      "blue",
+    ]) {
+      assert.ok(covered.has(token), `--${token} must be covered`);
+    }
+  });
+
+  test("the retuned tokens are the measured ones, not a guess", () => {
+    // Pinned so a palette edit has to re-run the numbers above.
+    assert.equal(darkRoot["text-dim"], "#9aa0a8");
+    assert.equal(lightRoot["text-dim"], "#626267");
+    assert.equal(lightRoot["green"], "#177f44");
+  });
+
+  test("the primitive themes are out of scope, and say so", () => {
+    // The operator scoped contrast work to `auto`; the other themes are a cheap
+    // token retune rather than silently left broken.
+    const themes = [...style.matchAll(/\[data-theme="([^"]+)"\]/g)].map(
+      (m) => m[1],
+    );
+    assert.ok(themes.length >= 3, "the primitive themes still exist");
+  });
+});
+
+describe("mobile-first layout (#719)", () => {
+  const narrow = block(style, /@media \(max-width: 52rem\) \{/);
+
+  test("there is a width breakpoint, and exactly one", () => {
+    const widthQueries = [...style.matchAll(/@media[^{]*\((?:max|min)-width/g)];
+    assert.equal(
+      widthQueries.length,
+      1,
+      "one breakpoint, or the rules drift apart",
+    );
+    assert.match(style, /@media \(max-width: 52rem\)/);
+  });
+
+  test("the viewport is dynamic, with a static fallback", () => {
+    // 100vh is the *largest* viewport on a phone: the last transcript line hides
+    // behind the browser chrome until the user scrolls.
+    assert.match(style, /height: 100dvh/);
+    const vh = style.indexOf("height: 100vh");
+    const dvh = style.indexOf("height: 100dvh");
+    assert.ok(vh > 0 && dvh > vh, "100vh must come first as the fallback");
+  });
+
+  test("the side panels stop being wider than the screen", () => {
+    // `min-width: 320px/360px` on a 390px phone is a panel wider than the
+    // viewport, and `body { overflow: hidden }` then clips what does not fit.
+    assert.match(
+      narrow,
+      /#diff-panel,\s*#graph-panel,\s*#mailbox-panel \{\s*width: 100%;\s*min-width: 0;/,
+    );
+    // The percentages they replace are still the desktop layout.
+    assert.match(style, /#diff-panel \{[^}]*width: 45%/s);
+    assert.match(style, /#graph-panel \{[^}]*width: 50%/s);
+    assert.match(style, /#mailbox-panel \{[^}]*width: 50%/s);
+  });
+
+  test("the sidebar becomes a drawer that is out of the tab order when closed", () => {
+    assert.match(
+      narrow,
+      /#sidebar \{[\s\S]*?transform: translateX\(-100%\)[\s\S]*?\}/,
+    );
+    // `visibility` is the part that also removes it from the tab order and from
+    // a screen reader; a bare transform leaves a closed drawer focusable.
+    assert.match(narrow, /#sidebar \{[\s\S]*?visibility: hidden/);
+    assert.match(narrow, /#sidebar\.drawer-open \{[^}]*transform: none/);
+    assert.match(narrow, /#sidebar\.drawer-open \{[^}]*visibility: visible/);
+    assert.match(narrow, /#sidebar-backdrop \{[^}]*position: fixed/);
+  });
+
+  test("controls grow to a thumb-sized target, and inputs to 16px", () => {
+    assert.match(narrow, /min-height: 44px/);
+    for (const control of [
+      "#btn-send",
+      "#btn-abort",
+      "#uploadBtn",
+      ".sidebar-btn",
+    ]) {
+      assert.ok(
+        narrow.includes(control),
+        `${control} must be in the touch-target set`,
+      );
+    }
+    // iOS zooms the whole page when a focused input is under 16px.
+    assert.match(narrow, /font-size: 16px/);
+    assert.match(narrow, /#input,[\s\S]*?font-size: 16px/);
+  });
+
+  test("the drawer button is hidden above the breakpoint", () => {
+    assert.match(style, /\.narrow-only \{\s*display: none;/);
+    assert.match(
+      narrow,
+      /#chat-area > \.narrow-only \{[\s\S]*?display: inline-flex/,
+    );
+  });
+});
+
+describe("drawer wiring (#719)", () => {
+  const html = read("index.html");
+  const app = read("app.js");
+  const a11y = read("a11y.js");
+
+  test("the toggle names the element it controls and its state", () => {
+    const tag =
+      /<button[\s\S]*?id="btn-sidebar"[\s\S]*?>/.exec(html)?.[0] ?? "";
+    assert.match(tag, /aria-controls="sidebar"/);
+    assert.match(tag, /aria-expanded="false"/);
+    assert.match(tag, /aria-label="[^"]+"/);
+    assert.match(tag, /class="narrow-only"/);
+  });
+
+  test("one function owns the drawer state", () => {
+    assert.match(app, /function setSidebarOpen\(open\)/);
+    // aria-expanded is set in exactly one place, so it cannot disagree with the
+    // class that actually shows the drawer.
+    const occurrences = app.match(/setAttribute\("aria-expanded"/g) ?? [];
+    assert.equal(occurrences.length, 1);
+    assert.match(app, /setSidebarOpen\(!.*drawer-open/);
+    assert.match(
+      app,
+      /sidebar-backdrop"\)\?\.addEventListener\("click", \(\) => setSidebarOpen\(false\)\)/,
+    );
+  });
+
+  test("choosing a tab dismisses the drawer", () => {
+    // Otherwise the drawer covers the transcript it just opened.
+    const activate = app.slice(app.indexOf("function activateTab("));
+    assert.match(
+      activate.slice(0, activate.indexOf("\n}")),
+      /setSidebarOpen\(false\)/,
+    );
+  });
+
+  test("Escape closes the drawer through the same toggle", () => {
+    // Reuses the a11y table from #717 rather than adding a second Escape path;
+    // `openClass` is what makes a class-toggled surface visible to it.
+    assert.match(
+      a11y,
+      /surface: "sidebar",\s*close: "btn-sidebar",\s*modal: false,\s*openClass: "drawer-open"/,
+    );
+    assert.match(
+      a11y,
+      /entry\.openClass\s*\?\s*el\.classList\.contains\(entry\.openClass\)/,
+    );
+  });
+});

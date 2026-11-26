@@ -33,9 +33,16 @@
   /**
    * Surfaces Escape may dismiss, outermost first: the full-screen modal wins
    * over the panels it covers. `modal: true` means Tab is trapped inside while
-   * it is open.
+   * it is open. `openClass` names the class that means "open" for a surface that
+   * is not toggled with `.hidden` — the narrow-screen sidebar drawer is one.
    */
   const DISMISSABLE = [
+    {
+      surface: "sidebar",
+      close: "btn-sidebar",
+      modal: false,
+      openClass: "drawer-open",
+    },
     { surface: "panel-overlay", close: "panel-close", modal: true },
     { surface: "search-overlay", close: "search-close", modal: false },
     { surface: "diff-panel", close: "btn-close-diff", modal: false },
@@ -44,7 +51,11 @@
   ];
 
   const $ = (id) => document.getElementById(id);
-  const isOpen = (el) => Boolean(el) && !el.classList.contains("hidden");
+  const isOpen = (el, entry) =>
+    Boolean(el) &&
+    (entry.openClass
+      ? el.classList.contains(entry.openClass)
+      : !el.classList.contains("hidden"));
 
   /**
    * Visible without asking for layout. The app hides things two ways — the
@@ -96,7 +107,7 @@
 
   function openSurface() {
     for (const entry of DISMISSABLE) {
-      if (isOpen($(entry.surface))) return entry;
+      if (isOpen($(entry.surface), entry)) return entry;
     }
     return null;
   }

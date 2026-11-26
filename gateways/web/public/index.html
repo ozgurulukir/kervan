@@ -85,6 +85,19 @@
         </div>
       </aside>
       <main id="chat-area">
+        <!-- Narrow screens only (see the breakpoint in style.css): the sidebar is
+             off-canvas there, so this is the only way to reach it. -->
+        <button
+          id="btn-sidebar"
+          type="button"
+          class="narrow-only"
+          aria-label="Sessions and tools"
+          aria-controls="sidebar"
+          aria-expanded="false"
+        >
+          ☰
+        </button>
+        <div id="sidebar-backdrop" class="hidden"></div>
         <div id="tab-bar"></div>
         <div id="content-split">
           <!-- Insertion anchor only, and deliberately inert: each tab gets its
