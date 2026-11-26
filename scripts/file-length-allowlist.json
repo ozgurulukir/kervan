@@ -176,12 +176,12 @@
     "reason": "guard empty user content array in is_tool_result_turn + regression test (#637)"
   },
   "kervan-core/src/engine/fixture/engine/mod.rs": {
-    "max": 397,
-    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
+    "max": 449,
+    "reason": "catch_unwind boundary and test feed sink for panic-safe fixture.run.end (#710)"
   },
   "kervan-core/src/engine/fixture/engine/tests.rs": {
-    "max": 678,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 734,
+    "reason": "regression test for panicking fixture dispatcher (#710)"
   },
   "kervan-core/src/engine/fixture/registry.rs": {
     "max": 374,
@@ -308,8 +308,8 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4755,
-    "reason": "rollup_event_for seam so the emit decision is assertable without the global feed (#708)"
+    "max": 4880,
+    "reason": "idempotent team rollup emission on RPC abort + regression test (#709)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 728,

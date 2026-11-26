@@ -676,3 +676,59 @@ fn persisted_state_still_suppresses_refire_after_atomic_write() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct PanickingDispatcher;
+
+impl FixtureDispatcher for PanickingDispatcher {
+    fn dispatch(
+        &self,
+        _spec: &FixtureSpec,
+        _rendered_prompt: String,
+        _run_id: &str,
+        _chain: &str,
+    ) -> super::super::render::FixtureRunOutcome {
+        panic!("simulated dispatch boom");
+    }
+}
+
+/// Regression for #710: a panicking dispatcher must not drop `fixture.run.end`.
+/// `fire()` catches the unwind and emits a terminal `fixture.run.end` with
+/// `ok: false` and the panic summary.
+#[test]
+fn panicking_dispatcher_still_emits_fixture_run_end_with_ok_false() {
+    let dir = temp_state_dir("panic-dispatch");
+    let state = dir.join(".state.json");
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = engine_with(
+        &[scheduled_spec("panic-fixture", ScheduleSpec::EveryHours(1))],
+        std::sync::Arc::new(PanickingDispatcher),
+        state,
+    )
+    .with_feed_sink(sink.clone());
+    engine.set_enabled(true);
+
+    let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+    assert_eq!(report.fired, vec!["panic-fixture".to_string()]);
+
+    let events = sink.lock().expect("feed sink").clone();
+    assert_eq!(events.len(), 2, "expected start + terminal end events");
+    assert_eq!(events[0].kind, EventKind::FixtureRunStart);
+    assert_eq!(events[1].kind, EventKind::FixtureRunEnd);
+    let ok = events[1]
+        .extra
+        .iter()
+        .find(|(k, _)| k == "ok")
+        .map(|(_, v)| v);
+    assert_eq!(ok, Some(&serde_json::Value::Bool(false)));
+    let summary = events[1]
+        .extra
+        .iter()
+        .find(|(k, _)| k == "summary")
+        .and_then(|(_, v)| v.as_str())
+        .expect("summary extra");
+    assert!(
+        summary.contains("dispatcher panicked: simulated dispatch boom"),
+        "unexpected summary: {summary}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
