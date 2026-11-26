@@ -31,13 +31,14 @@
   const TRANSCRIPT_CLASS = "tab-messages";
 
   /**
-   * Surfaces Escape may dismiss, in paint order — z-index 100 modal, then the
-   * z-60 drawer, then the z-10 panels — not in order of importance: dismissing
-   * the drawer first would close the surface hidden behind the open dialog, and
-   * `openModal` would read the drawer's `modal: false` and stop trapping Tab
-   * inside `role="dialog" aria-modal="true"`. `modal: true` means Tab is trapped
-   * while the surface is open. `openClass` names the class that means "open" for
-   * a surface that is not toggled with `.hidden`; the drawer is one.
+   * Surfaces Escape may dismiss, in paint order — z-index 100 dialog, then the
+   * z-60 sidebar, the z-20 inspector drawer, and the z-10 search overlay and
+   * panels — not in order of importance: dismissing the sidebar first would close
+   * the surface hidden behind the open dialog, and `openModal` would read its
+   * `modal: false` and stop trapping Tab inside `role="dialog" aria-modal="true"`.
+   * `modal: true` means Tab is trapped while the surface is open. `openClass`
+   * names the class that means "open" for a surface that is not toggled with
+   * `.hidden`; the narrow-screen drawer is one.
    */
   const DISMISSABLE = [
     { surface: "panel-overlay", close: "panel-close", modal: true },
@@ -47,6 +48,12 @@
       close: "btn-sidebar",
       modal: false,
       openClass: "drawer-open",
+    },
+    // z-index 20: the graph node inspector, above the panels it covers.
+    {
+      surface: "graph-inspector-drawer",
+      close: "btn-close-inspector",
+      modal: false,
     },
     { surface: "search-overlay", close: "search-close", modal: false },
     { surface: "diff-panel", close: "btn-close-diff", modal: false },

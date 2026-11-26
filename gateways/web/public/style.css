@@ -1579,8 +1579,7 @@ body {
   align-items: center;
 }
 
-input#graph-urn-input,
-input#graph-team-id-input {
+input#graph-urn-input {
   flex: 1;
   background: var(--bg-secondary);
   border: 1px solid var(--border-control);
@@ -1591,8 +1590,7 @@ input#graph-team-id-input {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-input#graph-urn-input:focus,
-input#graph-team-id-input:focus {
+input#graph-urn-input:focus {
   outline: none;
   border-color: var(--accent);
 }
@@ -3061,7 +3059,12 @@ body,
   .preview-thumb-del::after {
     content: "";
     position: absolute;
-    inset: -13px;
+    /* 33x44, not 44x44: the badge sits 4px past the thumbnail's corner and the
+       next thumbnail starts 6px later, so a symmetric box would own an invisible
+       11px destructive strip over its neighbour's top-left corner — a tap there
+       deletes the wrong attachment. Growth goes left and down, over this
+       thumbnail, where nothing else is clickable. */
+    inset: -13px -2px -13px -13px;
   }
   /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a
      non-visible overflow-x forces overflow-y to auto as well, which would clip
@@ -3106,11 +3109,13 @@ body,
   #panel-body input,
   #panel-body textarea,
   input#graph-urn-input,
-  input#graph-team-id-input,
-  /* These are class rules (0,1,0), so they neither won nor lost the cascade
-     above — they simply were not in the list, which left the SmartUI form fields
-     (0.95em = 15.2px) and the feed controls (0.72em = 11.5px) below the
-     threshold. `smartui.js` renders every one of them as an input/select. */
+  /* A bare element selector cannot beat an id rule, and a class rule it never
+     competes with is not in the cascade at all, so the fields that name their own
+     size are listed explicitly: `#theme-picker` is 12px and lives in the drawer,
+     and the SmartUI fields (0.95em) and feed controls (0.72em) are relative —
+     about 11-15px depending on the parent. `smartui.js` renders each of those as
+     an input or select. */
+  #theme-picker,
   .sui-input,
   .sui-feed-search,
   .sui-feed-kind {
@@ -3150,7 +3155,10 @@ body,
   #tab-bar {
     padding-left: 52px;
     min-height: 52px;
-    align-items: center;
+    /* Not `align-items: center`: `.tab-graph-toggle` has no close control, so it
+       stays at its own 44px while a session tab is 58px, and centring would float
+       its active underline 7px above the strip's bottom border. */
+    align-items: stretch;
   }
   #tab-bar:empty {
     display: flex;

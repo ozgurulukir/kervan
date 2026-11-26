@@ -275,6 +275,20 @@ describe("mobile-first layout (#719)", () => {
 
   test("controls grow to a thumb-sized target, and every selector resolves", () => {
     assert.match(narrow, /min-height: 44px/);
+    // Structural, not textual: the list is a multi-selector group, so a
+    // `doesNotMatch(/\.preview-thumb-del \{/)` would still pass with the badge
+    // re-added to it. The badge grows a `::after` target instead, because
+    // stretching an 18px disc to `min-height: 44px` paints an 18x44 ellipse.
+    const targetGroup = narrow.slice(
+      narrow.indexOf(".sidebar-btn,\n  .jump-latest,"),
+      narrow.indexOf("min-height: 44px", narrow.indexOf(".sidebar-btn,")),
+    );
+    assert.ok(targetGroup.length > 0, "the 44px selector group must exist");
+    assert.doesNotMatch(
+      targetGroup,
+      /\.preview-thumb-del/,
+      "the badge must not be stretched to 44px",
+    );
     // A selector in this list that matches nothing is dead CSS protecting
     // nothing: `.panel-close` did not exist, and `#panel-close` did.
     const html = read("index.html");
@@ -289,7 +303,6 @@ describe("mobile-first layout (#719)", () => {
       "#btn-close-inspector",
       ".sidebar-btn",
       ".tab-close",
-      ".preview-thumb-del",
     ]) {
       assert.ok(
         narrow.includes(control),
@@ -307,20 +320,46 @@ describe("mobile-first layout (#719)", () => {
     // `#panel-body textarea` and `input#graph-urn-input` are 12px and are more
     // specific than a bare `textarea`, so a naive list loses the cascade and iOS
     // zooms the page anyway.
-    assert.match(narrow, /#panel-body input,[\s\S]*?#panel-body textarea,/);
-    assert.match(narrow, /input#graph-urn-input/);
-    assert.match(narrow, /input#graph-team-id-input[\s\S]*?font-size: 16px/);
-    // `.sui-input` is 0.95em (15.2px) and a class rule, so it neither won nor
-    // lost the cascade above — it simply was not in the list, which left SmartUI
-    // form fields under the iOS zoom threshold.
-    assert.match(narrow, /\.sui-input[\s\S]*?font-size: 16px/);
+    const sizeGroup = narrow.slice(
+      narrow.indexOf("#input,"),
+      narrow.indexOf("font-size: 16px", narrow.indexOf("#input,")),
+    );
+    assert.ok(sizeGroup.includes("16px") === false, "slice ends at the rule");
+    // Membership, not "the string appears somewhere in the block": these come
+    // from comments that name the selectors, so a loose match passes with the
+    // selector deleted. Anchored to a line that holds only the selector.
+    const declared = (selector: string) =>
+      new RegExp(
+        `^\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[,\\s]*(\\{)?\\s*$`,
+        "m",
+      );
+    for (const selector of [
+      "#input",
+      "#search-input",
+      "select",
+      "textarea",
+      "#panel-body input",
+      "#panel-body textarea",
+      "input#graph-urn-input",
+      "#theme-picker",
+      ".sui-input",
+      ".sui-feed-search",
+      ".sui-feed-kind",
+    ]) {
+      assert.match(sizeGroup, declared(selector), `${selector} is not 16px`);
+    }
+    // `input#graph-team-id-input` was a third restatement: the element is in no
+    // HTML and no JS, so it styled nothing (wire-or-remove, arm 1).
+    assert.doesNotMatch(style, /graph-team-id-input/);
+    // The sizes the group has to beat, each from its own theme-independent rule.
     assert.match(style, /\.sui-input \{[^}]*font-size: 0\.95em/);
-    // The feed controls are 0.72em (11.5px) and are rendered as input/select.
     assert.match(style, /\.sui-feed-search \{[^}]*font-size: 0\.72em/);
-    assert.match(narrow, /\.sui-feed-search[\s\S]*?font-size: 16px/);
-    assert.match(narrow, /\.sui-feed-kind[\s\S]*?font-size: 16px/);
-    assert.match(read("smartui.js"), /el\("input", "sui-feed-search"\)/);
-    assert.match(read("smartui.js"), /el\("select", "sui-feed-kind"\)/);
+    assert.match(style, /#theme-picker \{[^}]*font-size: 12px/);
+    // `smartui.js` renders each of those as an input or select.
+    const smartui = read("smartui.js");
+    assert.match(smartui, /el\("input", "sui-feed-search"\)/);
+    assert.match(smartui, /el\("select", "sui-feed-kind"\)/);
+    assert.match(smartui, /el\("input", "sui-input"\)/);
   });
 
   test("the tab strip owns the band its floating button paints in", () => {
@@ -341,7 +380,10 @@ describe("mobile-first layout (#719)", () => {
   test("the thumbnail delete badge grows its target, not its shape", () => {
     // Stretching an 18px circle to `min-height: 44px` paints an ellipse over a
     // 64px thumbnail; the pseudo-element grows the hit area instead.
-    assert.match(narrow, /\.preview-thumb-del::after \{[\s\S]*?inset: -13px/);
+    assert.match(
+      narrow,
+      /\.preview-thumb-del::after \{[\s\S]*?inset: -13px -2px -13px -13px/,
+    );
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
     assert.match(style, /\.preview-thumb-del \{[^}]*position: absolute/);
     assert.match(style, /\.preview-thumb-wrap \{[^}]*position: relative/);
@@ -406,6 +448,15 @@ describe("drawer wiring (#719)", () => {
     const at = (id: string) => order.indexOf(id);
     assert.ok(at("panel-overlay") < at("sidebar"), "dialog above drawer");
     assert.ok(at("sidebar") < at("search-overlay"), "drawer above z-10 search");
+    // z-index 20: the graph node inspector covers the z-10 panels, not vice versa.
+    assert.ok(
+      at("sidebar") < at("graph-inspector-drawer"),
+      "drawer above z-20 inspector",
+    );
+    assert.ok(
+      at("graph-inspector-drawer") < at("search-overlay"),
+      "inspector above z-10 panels",
+    );
     assert.equal(at("panel-overlay"), 0);
   });
 
