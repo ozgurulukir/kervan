@@ -394,13 +394,16 @@ describe("mobile-first layout (#719)", () => {
     // Everything below is a base-sheet property, so it is asserted against the
     // sheet *above* the breakpoint: `style` alone would go green if the rule were
     // moved into the media query, which is exactly the round-5 bug.
-    const base = style.slice(0, style.indexOf("@media (max-width: 52rem)"));
+    const breakpoint = style.indexOf("@media (max-width: 52rem)");
+    // Without the sentinel a renamed marker makes `slice(0, -1)` the whole sheet
+    // and every `base` assertion passes trivially — the round-5 bug class.
+    assert.ok(breakpoint > 0, "the width-breakpoint marker must be findable");
+    const base = style.slice(0, breakpoint);
     assert.match(base, /\.preview-doc-wrap \{[^}]*position: relative;/);
     assert.match(base, /\.preview-doc-wrap \{[^}]*padding-right: 22px/);
     // `display` here is a style rule, not a layout claim: a flex item blockifies,
     // so `inline-flex` would compute the same. `align-items` is the load-bearing
     // half; `center` keeps the filename on the ✕'s line inside a 44px narrow chip.
-    // filename on the ✕'s line inside a 44px-tall narrow chip.
     assert.match(base, /\.preview-doc-wrap \{[^}]*align-items: center/);
     assert.match(narrow, /\.preview-doc-wrap \{[^}]*padding-right: 33px/);
     // The chip is a flex row in the base sheet; the breakpoint only sizes it.
@@ -421,7 +424,7 @@ describe("mobile-first layout (#719)", () => {
     // `#docInput` is `multiple` and the queue is uncapped: fourteen chips at 44px
     // would push the composer out of a `body { overflow: hidden }` column with no
     // way to scroll to it, so on a phone the strip scrolls itself.
-    assert.match(narrow, /\.doc-preview \{[^}]*max-height:/);
+    assert.match(narrow, /\.doc-preview \{[^}]*max-height: 30dvh/);
     assert.match(narrow, /\.doc-preview \{[^}]*overflow-y: auto/);
     assert.doesNotMatch(
       narrow,
@@ -432,6 +435,11 @@ describe("mobile-first layout (#719)", () => {
     // The tone chips share the feed row, so they get the same floor.
     assert.match(narrow, /\.sui-feed-tone \{[^}]*min-height: 44px/);
     assert.match(read("app.js"), /className = "preview-doc-wrap"/);
+    // The strip becomes a scroll region on a phone, so it needs a name.
+    assert.match(
+      read("index.html"),
+      /id="docPreview"[\s\S]*?role="group"[\s\S]*?aria-label="Attached documents"/,
+    );
     assert.match(read("app.js"), /del\.className = "preview-thumb-del"/);
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
     assert.match(style, /\.preview-thumb-del \{[^}]*position: absolute/);

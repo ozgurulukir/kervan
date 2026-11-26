@@ -3106,6 +3106,12 @@ body,
      the strip scrolls itself instead. */
   .doc-preview {
     max-height: 30dvh;
+    /* `auto` here clips at the padding box and promotes `overflow-x` from
+       `visible` to `auto` on the way (CSS Overflow 3), so the 4px of disc that
+       overhangs a chip's top edge is inside the clip only because of this
+       padding. The remaining 6px of right overhang is a cosmetic scroll, not a
+       target: clipping the x axis would cut the disc itself. */
+    padding: 4px 0 8px;
     overflow-y: auto;
   }
   /* A document chip is one line of text (~17px), so the badge's 44px-tall target
