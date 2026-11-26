@@ -94,6 +94,73 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
     });
     assert.equal(second.status, 304);
     assert.equal(second.body.length, 0);
+    assert.ok(
+      Array.isArray(second.headers["set-cookie"]) &&
+        second.headers["set-cookie"].length === 1,
+      "a revalidating entry document must still set the session cookie",
+    );
+  });
+
+  test("a plain navigation after the address-bar scrub is authenticated by the session cookie (#731)", async () => {
+    const first = await httpGet(port, `/?token=${TOKEN}`);
+    assert.equal(first.status, 200);
+    const setCookie = first.headers["set-cookie"];
+    assert.ok(
+      Array.isArray(setCookie) && setCookie.length === 1,
+      "the entry document must set exactly one session cookie",
+    );
+    const header = setCookie[0];
+    assert.match(header, /^kervan_web_token=/);
+    assert.match(header, /HttpOnly/);
+    assert.match(header, /SameSite=Strict/);
+    assert.match(header, /Path=\//);
+    assert.doesNotMatch(
+      header,
+      /Secure|Max-Age|Expires/,
+      "plain HTTP session cookie",
+    );
+    const cookie = header.split(";")[0];
+
+    // F5, pull-to-refresh and tab restore are plain navigations: no query
+    // token, no JS, only whatever the browser sends automatically.
+    const reload = await httpGet(port, "/", { Cookie: cookie });
+    assert.equal(reload.status, 200);
+    assert.match(reload.body.toString("utf-8"), /<!doctype html>/i);
+
+    const wrong = await httpGet(port, "/", {
+      Cookie: "kervan_web_token=wrong-token",
+    });
+    assert.equal(wrong.status, 401);
+    const absent = await httpGet(port, "/");
+    assert.equal(absent.status, 401);
+  });
+
+  test("the session cookie does not widen /api/auth or the WebSocket upgrade", async () => {
+    const first = await httpGet(port, `/?token=${TOKEN}`);
+    const setCookie = first.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie) && setCookie.length === 1);
+    const cookie = setCookie[0].split(";")[0];
+
+    const probe = await httpGet(port, "/api/auth", { Cookie: cookie });
+    assert.equal(probe.status, 401, "the probe keeps its own credential set");
+
+    const status = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/`, {
+        headers: { Cookie: cookie },
+      });
+      ws.on("unexpected-response", (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.on("open", () => {
+        ws.close();
+        reject(new Error("WebSocket must not open on a cookie alone"));
+      });
+      ws.on("error", () => {
+        // Expected after unexpected-response
+      });
+    });
+    assert.equal(status, 401, "the upgrade keeps its own credential set");
   });
 
   test("serves gzipped static assets when Accept-Encoding: gzip is sent", async () => {

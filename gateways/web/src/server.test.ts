@@ -424,6 +424,150 @@ describe("entry-page token gate (#468 finding 2)", () => {
   });
 });
 
+describe("reload-safe entry credential (#731)", () => {
+  const EXPECTED = "reload-token-0123456789";
+  const OPTS = { expectedToken: EXPECTED, boundHost: "127.0.0.1" };
+
+  const makeRes = () => {
+    const state = { status: 0, headers: {} as Record<string, unknown> };
+    const res = {
+      writeHead(status: number, headers: Record<string, unknown>) {
+        state.status = status;
+        state.headers = headers;
+      },
+      end() {},
+    } as unknown as import("http").ServerResponse;
+    return { res, state };
+  };
+
+  function makeHandler() {
+    const calls: {
+      path: string;
+      headers: import("http").OutgoingHttpHeaders | undefined;
+    }[] = [];
+    const handler = createHttpHandler(async (_res, urlPath, _req, headers) => {
+      calls.push({ path: urlPath, headers });
+    }, OPTS);
+    return { handler, calls };
+  }
+
+  const req = (url: string, cookie?: string, encrypted = false) =>
+    ({
+      method: "GET",
+      url,
+      headers: {
+        host: "localhost:8080",
+        ...(cookie ? { cookie } : {}),
+      },
+      socket: { remoteAddress: "127.0.0.1", encrypted },
+    }) as any;
+
+  test("a valid query token sets the session cookie on the entry document", () => {
+    const { handler, calls } = makeHandler();
+    const res = makeRes();
+    handler(req(`/?token=${EXPECTED}`), res.res);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].path, "/");
+    const cookie = calls[0].headers?.["Set-Cookie"];
+    assert.equal(
+      cookie,
+      `kervan_web_token=${EXPECTED}; HttpOnly; SameSite=Strict; Path=/`,
+    );
+    assert.doesNotMatch(String(cookie), /Max-Age|Expires|Secure/);
+  });
+
+  test("Secure is set when the entry request arrives over TLS", () => {
+    const { handler, calls } = makeHandler();
+    handler(req(`/?token=${EXPECTED}`, undefined, true), makeRes().res);
+    assert.match(String(calls[0].headers?.["Set-Cookie"]), /; Secure$/);
+  });
+
+  test("the entry document is served with only the cookie a navigation sends", () => {
+    // The invariant from the issue: after the address-bar scrub, F5 sends
+    // `/` + Cookie and no query token. That must be enough.
+    const { handler, calls } = makeHandler();
+    const good = makeRes();
+    handler(req("/", `kervan_web_token=${EXPECTED}`), good.res);
+    assert.equal(calls.length, 1);
+    assert.equal(good.state.status, 0);
+
+    for (const cookie of [
+      undefined,
+      "theme=dark",
+      `kervan_web_token=${EXPECTED}x`,
+      "kervan_web_token=",
+      `KERVAN_WEB_TOKEN=${EXPECTED}`,
+    ]) {
+      const res = makeRes();
+      handler(req("/", cookie), res.res);
+      assert.equal(res.state.status, 401, String(cookie));
+    }
+    assert.equal(calls.length, 1, "no refused request may reach serve()");
+  });
+
+  test("the cookie is accepted on every path that resolves to index.html", () => {
+    for (const p of [
+      "/",
+      "/index.html",
+      "/index.html/",
+      "/index.html%2f",
+      "/index.html/.",
+    ]) {
+      const { handler, calls } = makeHandler();
+      const res = makeRes();
+      handler(req(p, `theme=dark; kervan_web_token=${EXPECTED}`), res.res);
+      assert.equal(res.state.status, 0, p);
+      const normalized = decodeURIComponent(
+        new URL(p, "http://localhost").pathname,
+      );
+      assert.deepEqual(
+        calls.map((c) => c.path),
+        [normalized],
+      );
+    }
+  });
+
+  test("an explicit stale query token is refused even with a valid cookie", () => {
+    // The page's resolveToken() would store the URL token over the working
+    // credential and open a socket that cannot authenticate. Fail closed
+    // rather than serve a document the client can only use in a broken state.
+    const { handler, calls } = makeHandler();
+    const res = makeRes();
+    handler(
+      req(`/?token=${EXPECTED}x`, `kervan_web_token=${EXPECTED}`),
+      res.res,
+    );
+    assert.equal(res.state.status, 401);
+    assert.equal(calls.length, 0);
+  });
+
+  test("the cookie is entry-only: /api/auth and subresources ignore it", () => {
+    const { handler, calls } = makeHandler();
+    const probe = makeRes();
+    handler(req("/api/auth", `kervan_web_token=${EXPECTED}`), probe.res);
+    assert.equal(
+      probe.state.status,
+      401,
+      "the probe must not accept the cookie",
+    );
+    assert.equal(probe.state.headers["Set-Cookie"], undefined);
+    assert.equal(calls.length, 0);
+
+    const asset = makeRes();
+    handler(req("/app.js", `kervan_web_token=${EXPECTED}`), asset.res);
+    assert.equal(asset.state.status, 0);
+    assert.equal(calls[0].headers, undefined, "no cookie on subresources");
+  });
+
+  test("a valid probe token never sets the entry cookie", () => {
+    const { handler, calls } = makeHandler();
+    const res = makeRes();
+    handler(req(`/api/auth?token=${EXPECTED}`), res.res);
+    assert.equal(res.state.status, 204);
+    assert.deepEqual(calls, []);
+  });
+});
+
 describe("loopback Host-header gate (#468 finding 1)", () => {
   function makeHandler(boundHost: string | undefined, served: string[]) {
     return createHttpHandler(
