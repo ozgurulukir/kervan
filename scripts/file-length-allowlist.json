@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4495,
-    "reason": "bounded-window bookkeeping (#721): abort now marks and retires the tool cards it kills before the trim its own row triggers, an error row clears the pending map before the append that trims, and a tool_result for a backgrounded tab retires its entry instead of pinning its row"
+    "max": 4518,
+    "reason": "retirePendingTools marks pending tool cards on every dead-turn path so no card claims Running forever and capTranscriptFor cannot pin a dead row (#721)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

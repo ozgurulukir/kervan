@@ -42,6 +42,23 @@
     return rows;
   }
 
+  /**
+   * Move the transcript to `top` without animating and without failing a render.
+   * `scrollTo` with an explicit `instant`, not `scrollTop =`: the container sets
+   * `scroll-behavior: smooth`, so an assignment animates the correction and the
+   * text still travels for the length of the animation — the one thing a
+   * correction exists to prevent. The `catch` is not defensive noise: the DOM is
+   * already trimmed here, and a rejected option must not abandon a caller that is
+   * mid-render (and, on a send, mid-submit).
+   */
+  function scrollTranscript(container, top) {
+    try {
+      container.scrollTo({ top, behavior: "instant" });
+    } catch {
+      // see above: cosmetic, and too late to matter
+    }
+  }
+
   /** The marker's "Open History" control. */
   function historyButton(container, onOpenHistory) {
     const button = container.ownerDocument.createElement("button");
@@ -143,26 +160,21 @@
     // position by the marker's own height on the first trim.
     ensureTrimMarker(container, opts.onOpenHistory);
 
-    if (!atBottom) {
-      const shrunk = beforeHeight - container.scrollHeight;
+    // A live view follows the newest row. The browser's clamp usually lands it
+    // there by itself, but only when the eviction is bigger than the distance the
+    // reader was from the bottom — inside the band with a small eviction it does
+    // not, and the view silently drifts. One explicit pin covers both.
+    const afterHeight = container.scrollHeight;
+    if (atBottom) {
+      if (afterHeight !== beforeHeight)
+        scrollTranscript(container, afterHeight);
+    } else {
+      const shrunk = beforeHeight - afterHeight;
       // `!== 0`, not `> 0`: on a tab's first trim the marker can be taller than a
       // short evicted row, so the content below moved *down* and needs the same
       // correction with the opposite sign.
       if (shrunk !== 0)
-        // `scrollTo` with an explicit `instant`, not `scrollTop =`: the
-        // transcript sets `scroll-behavior: smooth`, and an animated correction
-        // still moves the text under the reader's eyes for the length of the
-        // animation. `overflow-anchor: none` on `.tab-messages` keeps the
-        // browser from applying its own anchoring correction on top of this one.
-        try {
-          container.scrollTo({
-            top: Math.max(0, beforeTop - shrunk),
-            behavior: "instant",
-          });
-        } catch {
-          // Cosmetic, and the DOM is already trimmed: a rejected option must not
-          // abandon the caller, which is mid-render (and, on a send, mid-submit).
-        }
+        scrollTranscript(container, Math.max(0, beforeTop - shrunk));
     }
     return removed;
   }

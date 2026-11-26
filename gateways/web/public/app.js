@@ -1793,7 +1793,9 @@ function sendMessage() {
   s.toolCount = 0;
   s.currentAssistantEl = null;
   s._streamCache = null;
-  s.pendingTools.clear();
+  // A new turn supersedes anything the last one left pending: their results will
+  // never arrive here, and an unmarked card would read "Running…" forever.
+  retirePendingTools(s, "Superseded by a new turn");
   s.queryStartTime = Date.now();
   setBusy(true);
   const msg = { action: "submit", prompt: t || "" };
@@ -1813,20 +1815,28 @@ inputEl.addEventListener("input", () => {
 });
 btnSend.onclick = sendMessage;
 
-function doAbort() {
-  const w = getActiveWs();
-  if (w?.readyState === 1) w.send(JSON.stringify({ action: "abort" }));
-  const s = getActiveState();
-  // Retire the calls this turn started, while the entries are still in hand:
-  // nothing will ever report back, so their cards would read "Running…" forever
-  // and `capTranscriptFor` would keep their rows for the life of the tab.
+/**
+ * Retire the tool cards a dead turn leaves behind. Nothing will ever report back,
+ * so an unmarked card reads "Running…" for the life of the tab — and, worse,
+ * `capTranscriptFor` treats a pending entry as a reason to keep its row.
+ */
+function retirePendingTools(s, label) {
   for (const tool of s.pendingTools.values()) {
     const body = tool?.el?.querySelector(".tool-body");
     if (!body) continue;
     body.className = "tool-body tool-result-err";
-    body.textContent = "\u2717 Aborted";
+    body.textContent = "\u2717 " + label;
   }
   s.pendingTools.clear();
+}
+
+function doAbort() {
+  const w = getActiveWs();
+  if (w?.readyState === 1) w.send(JSON.stringify({ action: "abort" }));
+  const s = getActiveState();
+  // Marked before the "Aborted" row, whose append trims: these rows are dead and
+  // must not be protected by a pending entry.
+  retirePendingTools(s, "Aborted");
   addSystemMessage("\u26A0 Aborted");
   endStreamAffordance(s);
   s._streamCache = null;
@@ -1971,7 +1981,7 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     s.loopNum = 0;
     s.loopToolCount = 0;
     s.lastStreamType = "";
-    s.pendingTools.clear();
+    retirePendingTools(s, "Turn ended while reconnecting");
     if (isActive() && msg.data.turn_outcome)
       addSystemMessage(
         "\u2139\uFE0F Previous turn " +
@@ -2089,10 +2099,20 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     case "tool_result": {
       s.lastStreamType = "tool_result";
       if (isActive()) addToolResult(e.tool_use_id, e.output, e.is_error);
-      // The map is bookkeeping, not rendering: a result that arrives while this
-      // tab is in the background still retires its entry, or the row it pins
-      // outlives the cap for the rest of the session.
-      else s.pendingTools.delete(e.tool_use_id);
+      // A result that arrives while this tab is in the background cannot be
+      // rendered by `addToolResult` (it is active-tab-only), but the entry has to
+      // go either way — and the card must stop claiming the call is still running.
+      else {
+        const body = s.pendingTools
+          .get(e.tool_use_id)
+          ?.el?.querySelector(".tool-body");
+        if (body) {
+          body.className = "tool-body tool-result-err";
+          body.textContent =
+            "\u2717 Result arrived while this tab was in the background";
+        }
+        s.pendingTools.delete(e.tool_use_id);
+      }
       const outStr =
         typeof e.output === "string"
           ? e.output
@@ -2103,7 +2123,8 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
         outStr.includes("--- a/") ||
         outStr.includes("+++ b/")
       ) {
-        showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
+        if (isActive())
+          showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
       }
       break;
     }
@@ -2139,14 +2160,16 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       s.loopNum = 0;
       s.loopToolCount = 0;
       s.lastStreamType = "";
-      s.pendingTools.clear();
+      // A turn that finished should have no pending call left; if it does, the
+      // result never arrived and its card must not keep saying "Running…".
+      retirePendingTools(s, "No result reported");
       capTranscriptFor(tab);
       if (isActive()) setBusy(false);
       break;
     case "error":
-      // Cleared before the error row is appended: that append trims, and these
-      // calls are dead either way.
-      s.pendingTools.clear();
+      // Retired before the error row is appended: that append trims, and a card
+      // whose call errored out must not keep reading "Running…".
+      retirePendingTools(s, "Errored");
       if (isActive()) flushStreamSegment();
       if (isActive()) {
         ensureAssistantMessage().innerHTML +=

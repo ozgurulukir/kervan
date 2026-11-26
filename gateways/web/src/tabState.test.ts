@@ -291,7 +291,7 @@ describe("bounded transcript window (#721)", () => {
     assert.equal(calls[0].top, 0);
   });
 
-  test("a live view is not touched at all", () => {
+  test("a live view is pinned to the new bottom", () => {
     // At the bottom the removed height comes off the scroll range, so the view is
     // already at the new bottom; correcting there would push the newest row out of
     // sight. The heights must actually shrink for this to reach the guard it
@@ -307,7 +307,16 @@ describe("bounded transcript window (#721)", () => {
     } finally {
       restore();
     }
-    assert.equal(calls.length, 0, "no correction while the view is live");
+    // The browser's clamp lands a live view at the bottom when the eviction is
+    // larger than the distance left, but not when it is smaller — so the module
+    // pins explicitly instead of relying on it.
+    assert.equal(calls.length, 1, "one pin while the view is live");
+    assert.equal(
+      calls[0].top,
+      frame.scrollHeight,
+      "pinned to the new content end",
+    );
+    assert.equal(el.scrollTop, 0, "which is the bottom, once clamped");
     assert.equal(window.document.querySelectorAll(".msg").length, 4);
   });
 
@@ -341,7 +350,8 @@ describe("bounded transcript window (#721)", () => {
     } finally {
       restoreA();
     }
-    assert.equal(callsA.length, 0, "equal to the band is still live");
+    assert.equal(callsA.length, 1, "equal to the band is live: pinned");
+    assert.equal(callsA[0].top, frameA.scrollHeight);
 
     const pastBand = page();
     const b = pastBand.transcript(6);
@@ -357,7 +367,8 @@ describe("bounded transcript window (#721)", () => {
     } finally {
       restoreB();
     }
-    assert.equal(callsB.length, 1, "past the band is compensated");
+    assert.equal(callsB.length, 1, "past the band is compensated, not pinned");
+    assert.equal(callsB[0].top, 499 - 200);
   });
 
   test("the default window is the module's own 300 rows", () => {
@@ -437,13 +448,26 @@ describe("bounded transcript window (#721)", () => {
   test("a rejected scroll never fails the trim", () => {
     // The DOM is already trimmed when the correction runs, so a browser that
     // refuses the scroll must not take the caller's render (or its send) down.
-    const { tabs, transcript } = page();
+    // The geometry has to make `shrunk` non-zero, or the correction is never
+    // attempted and this asserts nothing.
+    const { tabs, transcript, window } = page();
     const el = transcript(8);
-    withScroll(el, { scrollHeight: 4000, clientHeight: 400 }, 1000);
+    const frame = { scrollHeight: 4000, clientHeight: 400 };
+    withScroll(el, frame, 1000);
+    let attempted = 0;
     (el as unknown as { scrollTo: () => void }).scrollTo = () => {
+      attempted++;
       throw new TypeError("bad option");
     };
-    assert.equal(tabs.capTranscript({ container: el, limit: 4 }), 4);
+    const restore = shrinkOnRemove(window, frame, 100);
+    let removed = 0;
+    try {
+      removed = tabs.capTranscript({ container: el, limit: 4 });
+    } finally {
+      restore();
+    }
+    assert.equal(attempted, 1, "the correction really was attempted");
+    assert.equal(removed, 4, "and the trim still reports what it removed");
   });
 
   test("the module's own near-bottom default is 48px", () => {
@@ -459,7 +483,8 @@ describe("bounded transcript window (#721)", () => {
     } finally {
       restoreA();
     }
-    assert.equal(callsA.length, 0, "48 is still live");
+    assert.equal(callsA.length, 1, "48 is still live: pinned");
+    assert.equal(callsA[0].top, frameA.scrollHeight);
 
     const past = page();
     const b = past.transcript(6);
@@ -471,7 +496,8 @@ describe("bounded transcript window (#721)", () => {
     } finally {
       restoreB();
     }
-    assert.equal(callsB.length, 1, "49 is not");
+    assert.equal(callsB.length, 1, "49 is not: compensated");
+    assert.equal(callsB[0].top, 551 - 200);
   });
 
   test("the marker keeps exactly one Open History button", () => {
@@ -578,6 +604,11 @@ describe("bounded transcript window (#721)", () => {
 describe("the app wiring behind the module (#721)", () => {
   const app = read("app.js");
   const html = read("index.html");
+  // This file's own prose quotes the code it guards, so a "is it still there"
+  // check has to read the code and not the comments about it.
+  const code = app
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
 
   test("`renderTabBar` is never re-assigned", () => {
     // The bug in one assertion: `renderTabBar` is a hoisted declaration, so a
@@ -669,19 +700,44 @@ describe("the app wiring behind the module (#721)", () => {
     // A finished query trims the tab it belongs to, not just the active one, and
     // the window is enforced mid-turn too — `keep` protects the live rows.
     assert.match(
-      app,
-      /s\.pendingTools\.clear\(\);\s*\n\s*capTranscriptFor\(tab\);/,
+      code,
+      /retirePendingTools\(s, "No result reported"\);\s*\n\s*capTranscriptFor\(tab\);/,
     );
-    // Every path that ends or restarts a turn clears the calls it left pending:
+    // Every path that ends or restarts a turn retires the calls it left pending:
     // `keep` treats a pending call as "this row is in use", so a leaked entry pins
-    // its row for the life of the tab and the window stops being one. Five: abort,
-    // a `result` frame, an `error` frame, a new submit, and the reconnect reconcile
-    // — the last two reset the same stream fields and abandon the same calls.
-    assert.equal(app.match(/s\.pendingTools\.clear\(\);/g)!.length, 5);
+    // its row for the life of the tab and the window stops being one. Five: a new
+    // submit, abort, the reconnect reconcile, a `result` frame and an `error` frame.
+    // One implementation, so the clearing is counted once (in the helper) and the
+    // *sites* are counted separately — a comment that names the call cannot stand in
+    // for it, because comments are stripped first.
+    assert.equal(code.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
+    assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 5);
+    // The helper marks before it clears: a card whose call died reads "Running…"
+    // for the life of the tab otherwise.
+    const helperAt = code.indexOf("function retirePendingTools(s, label) {");
+    assert.ok(helperAt > 0);
+    const helper = code.slice(helperAt, code.indexOf("\n}", helperAt));
+    assert.match(helper, /for \(const tool of s\.pendingTools\.values\(\)\)/);
+    assert.match(helper, /if \(!body\) continue;/);
+    assert.match(helper, /body\.textContent = "\\u2717 " \+ label;/);
+    assert.ok(
+      helper.indexOf("body.textContent") <
+        helper.indexOf("s.pendingTools.clear()"),
+      "marked while the entries are still in hand",
+    );
+    // The error frame is the one that used to clear ten lines after the row whose
+    // append trims, so its ordering is pinned by name.
+    assert.match(
+      code,
+      /case "error":[\s\S]{0,400}?retirePendingTools\(s, "Errored"\)/,
+    );
     // A `tool_result` that lands while its tab is in the background is skipped by
-    // the renderer, so the map has to be retired without it — otherwise the entry
-    // (and the row it pins) outlives the turn.
-    assert.match(app, /else s\.pendingTools\.delete\(e\.tool_use_id\);/);
+    // the renderer, so the map has to be retired there without it — and its card
+    // must stop claiming the call is still running.
+    assert.match(
+      code,
+      /else \{\s*const body = s\.pendingTools[\s\S]{0,400}?s\.pendingTools\.delete\(e\.tool_use_id\);/,
+    );
     // No mid-turn exemption in the caller either, and not by banning one word:
     // an early return IS an exemption, so the function may only have the two it
     // needs (the null guard and the module call). `if (tab.state.currentAssistantEl)
@@ -741,27 +797,28 @@ describe("the app wiring behind the module (#721)", () => {
     // can see is the ordering that matters — the cards are marked, the map is
     // cleared, and only then is the "Aborted" row appended (that append trims,
     // and a clear after it would leave the dead turn's rows protected).
-    const at = app.indexOf("function doAbort() {");
+    const at = code.indexOf("function doAbort() {");
     assert.ok(at > 0);
-    const body = app.slice(at, app.indexOf("\n}", at));
-    const mark = body.indexOf("for (const tool of s.pendingTools.values())");
-    const cleared = body.indexOf("s.pendingTools.clear();");
+    const body = code.slice(at, code.indexOf("\n}", at));
+    const retired = body.indexOf('retirePendingTools(s, "Aborted");');
     const announced = body.indexOf('addSystemMessage("\\u26A0 Aborted");');
-    assert.ok(mark > 0, "each abandoned card is marked");
-    assert.match(body, /body\.textContent = "\\u2717 Aborted";/);
-    assert.ok(cleared > mark, "marked while the entries are still in hand");
-    assert.ok(announced > cleared, "and only then is the row appended");
+    assert.ok(retired > 0, "the dead calls are retired");
+    assert.ok(announced > retired, "and only then is the row appended");
   });
 
   test("the marker's Open History control is styled to be reachable", () => {
     // The button is the only route from a trimmed window to the earlier messages,
     // so a rule that hides it would take the whole affordance away.
     const css = read("style.css");
-    const start = css.indexOf(".transcript-trimmed-open {");
-    assert.ok(start > 0);
-    const rule = css.slice(start, css.indexOf("}", start));
-    assert.doesNotMatch(rule, /display:\s*none|visibility:\s*hidden/);
-    assert.match(rule, /cursor:\s*pointer/);
+    // Every declaration of the class, not just the first: it is already restated
+    // in the 44px touch-target block, and a later rule of equal specificity wins.
+    const declarations = [
+      ...css.matchAll(/\.transcript-trimmed-open[^{]*\{([^}]*)\}/g),
+    ].map((m) => m[1]);
+    assert.ok(declarations.length >= 1);
+    for (const decl of declarations)
+      assert.doesNotMatch(decl, /display:\s*none|visibility:\s*hidden/);
+    assert.match(declarations[0], /cursor:\s*pointer/);
   });
 
   test("the module is loaded, before the app that uses it", () => {
