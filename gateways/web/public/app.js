@@ -964,13 +964,16 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
         ": " +
         b.dataset.d +
         "</div>";
-      window.KervanA11y?.setBusy(true); // tokens resume: muted again
+      // Re-armed only while a turn is in flight: answering a card outside one
+      // (the trust card arrives on a fresh connection) would otherwise mute the
+      // log with no terminal event left to release it.
+      if (w) window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
     };
   });
-  body.appendChild(div);
-  // The turn cannot settle before this is answered, so a muted live region
-  // would swallow the one announcement the operator has to act on.
+  // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
+  // nothing streams while this question is open.
   window.KervanA11y?.setBusy(false);
+  body.appendChild(div);
   endStick(stick);
 }
 
@@ -1033,13 +1036,13 @@ function addTrustCard(data) {
         '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
         esc(b.dataset.d) +
         " sent\u2026</div>";
-      window.KervanA11y?.setBusy(true);
+      if (w) window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
     };
   });
-  body.appendChild(div);
-  // The turn cannot settle before this is answered, so a muted live region
-  // would swallow the one announcement the operator has to act on.
+  // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
+  // nothing streams while this question is open.
   window.KervanA11y?.setBusy(false);
+  body.appendChild(div);
   endStick(stick);
 }
 

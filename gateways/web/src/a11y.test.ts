@@ -123,18 +123,45 @@ describe("transcript live region (#717)", () => {
     );
   });
 
-  test("a blocked turn is announced: consent cards are assertive and unmute", () => {
+  test("a consent card is announced: assertive, and unmuted before it lands", () => {
     // The mute exists to stop token-by-token narration, but a permission or
-    // trust card blocks the turn until it is answered — a muted live region
-    // would swallow the one announcement the operator has to act on.
+    // trust card blocks the turn until it is answered, and `aria-busy` on an
+    // ancestor defers a nested alert — so a muted live region swallows the one
+    // announcement the operator has to act on.
+    //
+    // Per-builder rather than whole-file counting: counts are order-blind and
+    // association-blind (a third consent surface would break them, a call in the
+    // wrong place would not).
     const app = code(publicFile("app.js"));
-    const cards = app.match(/div\.setAttribute\("role", "alert"\)/g) ?? [];
-    assert.equal(cards.length, 2, "permission + trust card");
-    // Both cards unmute when they appear and re-mute once a decision is sent.
-    const unmute = app.match(/KervanA11y\?\.setBusy\(false\)/g) ?? [];
-    const remute = app.match(/KervanA11y\?\.setBusy\(true\)/g) ?? [];
-    assert.equal(unmute.length, 2, "both cards unmute themselves");
-    assert.equal(remute.length, 2, "both restore the mute after the answer");
+    const builders = [
+      ["addPermissionRequest", "permission"],
+      ["function addTrustCard", "trust"],
+    ] as const;
+    for (const [marker, name] of builders) {
+      const start = app.indexOf(marker);
+      assert.ok(start > 0, `${name} card builder must exist`);
+      const body = app.slice(start, start + 4000);
+      const end = body.indexOf("\n}\n");
+      const scope = end > 0 ? body.slice(0, end) : body;
+      assert.match(
+        scope,
+        /div\.setAttribute\("role", "alert"\)/,
+        `${name} is a live alert`,
+      );
+      // Unmuted before the card lands, or the alert is deferred by aria-busy.
+      const unmute = scope.indexOf("KervanA11y?.setBusy(false)");
+      const attach = scope.indexOf("body.appendChild(div)");
+      assert.ok(unmute > 0, `${name} must unmute the transcript`);
+      assert.ok(attach > 0, `${name} must attach to the transcript`);
+      assert.ok(unmute < attach, `${name} must unmute before the card lands`);
+      // Re-armed from the turn state: the trust card arrives with no turn
+      // running, so an unconditional re-mute would leave the log busy forever.
+      assert.match(
+        scope,
+        /if \(w\) window\.KervanA11y\?\.setBusy\(getActiveState\(\)\.queryStartTime > 0\)/,
+        `${name} must re-arm only while a turn is in flight`,
+      );
+    }
   });
 
   test("the reconnect status line announces itself", () => {
