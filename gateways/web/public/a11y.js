@@ -31,12 +31,30 @@
   const TRANSCRIPT_CLASS = "tab-messages";
 
   /**
-   * Surfaces Escape may dismiss, outermost first: the full-screen modal wins
-   * over the panels it covers. `modal: true` means Tab is trapped inside while
-   * it is open.
+   * Surfaces Escape may dismiss, in paint order — z-index 100 dialog, then the
+   * z-60 sidebar, the z-20 inspector drawer, and the z-10 search overlay and
+   * panels — not in order of importance: dismissing the sidebar first would close
+   * the surface hidden behind the open dialog, and `openModal` would read its
+   * `modal: false` and stop trapping Tab inside `role="dialog" aria-modal="true"`.
+   * `modal: true` means Tab is trapped while the surface is open. `openClass`
+   * names the class that means "open" for a surface that is not toggled with
+   * `.hidden`; the narrow-screen drawer is one.
    */
   const DISMISSABLE = [
     { surface: "panel-overlay", close: "panel-close", modal: true },
+    // z-index 60: above the panels and the search overlay, below the dialog.
+    {
+      surface: "sidebar",
+      close: "btn-sidebar",
+      modal: false,
+      openClass: "drawer-open",
+    },
+    // z-index 20: the graph node inspector, above the panels it covers.
+    {
+      surface: "graph-inspector-drawer",
+      close: "btn-close-inspector",
+      modal: false,
+    },
     { surface: "search-overlay", close: "search-close", modal: false },
     { surface: "diff-panel", close: "btn-close-diff", modal: false },
     { surface: "graph-panel", close: "btn-close-graph", modal: false },
@@ -44,7 +62,11 @@
   ];
 
   const $ = (id) => document.getElementById(id);
-  const isOpen = (el) => Boolean(el) && !el.classList.contains("hidden");
+  const isOpen = (el, entry) =>
+    Boolean(el) &&
+    (entry.openClass
+      ? el.classList.contains(entry.openClass)
+      : !el.classList.contains("hidden"));
 
   /**
    * Visible without asking for layout. The app hides things two ways — the
@@ -96,7 +118,7 @@
 
   function openSurface() {
     for (const entry of DISMISSABLE) {
-      if (isOpen($(entry.surface))) return entry;
+      if (isOpen($(entry.surface), entry)) return entry;
     }
     return null;
   }

@@ -120,11 +120,13 @@ test("theme-token coverage: every theme block defines every referenced token", a
     "expected 11 [data-theme] overrides",
   );
 
-  // 26 distinct referenced tokens (style.css + app.js combined).
+  // 28 distinct referenced tokens (style.css + app.js combined): the two
+  // contrast tokens from #719 (--border-control, --on-accent) are referenced by
+  // every control the primary palette draws, so every theme has to define them.
   assert.equal(
     refs.size,
-    26,
-    `expected 26 distinct referenced tokens, got ${refs.size}: ${[...refs].sort().join(", ")}`,
+    28,
+    `expected 28 distinct referenced tokens, got ${refs.size}: ${[...refs].sort().join(", ")}`,
   );
 
   // THE core invariant: every referenced token is defined in every theme

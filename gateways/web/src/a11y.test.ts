@@ -230,6 +230,7 @@ describe("keyboard access (#717)", () => {
       "diff-panel",
       "graph-panel",
       "mailbox-panel",
+      "sidebar",
     ]) {
       assert.ok(
         a11y.includes(`"${surface}"`),
@@ -247,7 +248,9 @@ describe("keyboard access (#717)", () => {
       a11y.indexOf("const DISMISSABLE"),
       a11y.indexOf("];"),
     );
-    const rows = [...table.matchAll(/surface: "([^"]+)", close: "([^"]+)"/g)];
+    // Whitespace-tolerant: prettier wraps a long entry across lines, and a
+    // strict single-line pattern would silently skip that surface.
+    const rows = [...table.matchAll(/surface: "([^"]+)",\s*close: "([^"]+)"/g)];
     assert.ok(
       rows.length >= 5,
       `expected the dismissable table, got ${rows.length}`,

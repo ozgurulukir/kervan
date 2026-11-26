@@ -1,5 +1,35 @@
 /** Kervan Web Frontend — with tab support */
 const $ = (id) => document.getElementById(id);
+
+// ── Narrow-screen sidebar drawer (#719) ──
+// Below the layout breakpoint the sidebar is off-canvas (style.css); the toggle
+// is hidden above it, so this is inert on a desktop. `aria-expanded` is the only
+// thing that tells a screen reader the drawer state, so it is set here and
+// nowhere else — a11y.js closes the drawer by clicking the same toggle.
+function setSidebarOpen(open) {
+  const sidebar = $("sidebar");
+  if (!sidebar) return;
+  const wasOpen = sidebar.classList.contains("drawer-open");
+  sidebar.classList.toggle("drawer-open", open);
+  $("btn-sidebar")?.setAttribute("aria-expanded", String(open));
+  $("sidebar-backdrop")?.classList.toggle("hidden", !open);
+  if (open === wasOpen) return;
+  // The drawer precedes #chat-area in the DOM, so focus left on the toggle would
+  // never reach its contents with Tab. Move focus in on open, and back out on
+  // close so the operator is not stranded on an off-canvas element.
+  if (open) $("sidebar").querySelector("button, input, select")?.focus();
+  else if (sidebar.contains(document.activeElement)) $("btn-sidebar")?.focus();
+}
+$("btn-sidebar")?.addEventListener("click", () => {
+  setSidebarOpen(!$("sidebar")?.classList.contains("drawer-open"));
+});
+$("sidebar-backdrop")?.addEventListener("click", () => setSidebarOpen(false));
+// One place closes the drawer for every control inside it: any button that opens
+// a panel (or a tab) would otherwise leave the drawer over its own result, and a
+// modal at z 100 with a drawer at z 60 behind it confuses Escape and the Tab trap.
+$("sidebar")?.addEventListener("click", (event) => {
+  if (event.target.closest("button")) setSidebarOpen(false);
+});
 const messagesEl = $("messages"),
   inputEl = $("input"),
   btnSend = $("btn-send"),
@@ -387,6 +417,9 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  // A tab chosen from the narrow-screen drawer must dismiss it, or the drawer
+  // covers the transcript it just opened.
+  setSidebarOpen(false);
   updateJumpPill();
   // ── Persist open tabs to localStorage ──
   function saveTabState() {
@@ -3722,6 +3755,11 @@ handleTabMessage = function (tab, msg) {
     const isHidden = graphPanel.classList.toggle("hidden");
     const tabToggle = document.querySelector(".tab-graph-toggle");
     if (tabToggle) tabToggle.classList.toggle("active", !isHidden);
+    // The node inspector is nested inside the panel (z-20 inside a z-10
+    // surface): hiding the parent while the child is still open leaves an
+    // invisible surface in `DISMISSABLE`, so Escape would spend itself on a
+    // close control nobody can see.
+    if (isHidden) inspectorDrawer.classList.add("hidden");
     if (!isHidden) {
       $("diff-panel")?.classList.add("hidden");
       if (!graphState.whyData && !graphState.teamDef) {
@@ -3732,6 +3770,8 @@ handleTabMessage = function (tab, msg) {
 
   btnCloseGraph.onclick = () => {
     graphPanel.classList.add("hidden");
+    // Same reason as `btnGraph`: the nested inspector must not outlive its panel.
+    inspectorDrawer.classList.add("hidden");
     const tabToggle = document.querySelector(".tab-graph-toggle");
     if (tabToggle) tabToggle.classList.remove("active");
     if (graphState.isFullWidth) {

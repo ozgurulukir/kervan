@@ -17,9 +17,17 @@
   --bg-tool: #12122a;
   --accent: #e07a2f;
   --text: #e0e0e0;
-  --text-dim: #888;
+  /* 4.74:1 on --bg-msg-user, the worst surface it is painted on (#719); the
+     previous #888 was 3.53:1 there. */
+  --text-dim: #9aa0a8;
   --text-bright: #fff;
   --border: #2a2a4a;
+  /* Border of a control that has no other visual boundary: WCAG 1.4.11 wants
+     3:1 against the surface behind it, and #2a2a4a is 1.24:1 (#719). */
+  --border-control: #70709e;
+  /* Label on a saturated accent/danger surface: white is 3.00:1 on --accent and
+     2.77:1 on --red here, and 4.5:1 needs dark ink instead (#719). */
+  --on-accent: #12122a;
   --green: #4ade80;
   --red: #f87171;
   --cyan: #67e8f9;
@@ -68,6 +76,9 @@
   --mark-contrast: #eff1f5;
   --hover-overlay: rgba(0, 0, 0, 0.06);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #7f8396;
+  --on-accent: #ffffff;
 }
 [data-theme="catppuccin-frappe"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
@@ -97,6 +108,9 @@
   --mark-contrast: #303446;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #767d97;
+  --on-accent: #000000;
 }
 [data-theme="catppuccin-macchiato"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
@@ -126,6 +140,9 @@
   --mark-contrast: #24273a;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #6a7089;
+  --on-accent: #000000;
 }
 [data-theme="catppuccin-mocha"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
@@ -155,6 +172,9 @@
   --mark-contrast: #1e1e2e;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #686b82;
+  --on-accent: #000000;
 }
 
 /* ── Tokyo Night — tokyonight.nvim (github.com/folke/tokyonight.nvim) ── */
@@ -186,6 +206,9 @@
   --mark-contrast: #1a1b26;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #656c8a;
+  --on-accent: #000000;
 }
 [data-theme="tokyo-night-storm"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
@@ -215,6 +238,9 @@
   --mark-contrast: #24283b;
   --hover-overlay: rgba(0, 0, 0, 0.06);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #707799;
+  --on-accent: #000000;
 }
 [data-theme="tokyo-night-day"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
@@ -244,6 +270,9 @@
   --mark-contrast: #e1e2e7;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #5375c4;
+  --on-accent: #000000;
 }
 
 /* ── Dracula (github.com/dracula/dracula-theme) ── */
@@ -275,6 +304,9 @@
   --mark-contrast: #282a36;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #717380;
+  --on-accent: #000000;
 }
 
 /* ── Nord (nordtheme.com) ── */
@@ -306,6 +338,9 @@
   --mark-contrast: #2e3440;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #767d8b;
+  --on-accent: #000000;
 }
 
 /* ── Gruvbox (github.com/morhetz/gruvbox-contrib) ── */
@@ -337,6 +372,9 @@
   --mark-contrast: #282828;
   --hover-overlay: rgba(0, 0, 0, 0.06);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #7e7566;
+  --on-accent: #000000;
 }
 [data-theme="gruvbox-light"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
@@ -366,6 +404,9 @@
   --mark-contrast: #fbf1c7;
   --hover-overlay: rgba(0, 0, 0, 0.06);
   --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #887e6c;
+  --on-accent: #ffffff;
 }
 
 /* ── System light — clean minimal counterpart for "auto" on light OS ── */
@@ -380,11 +421,13 @@
     --bg-tool: #ffffff;
     --accent: #0066cc;
     --text: #1d1d1f;
-    --text-dim: #6e6e73;
+    --text-dim: #626267; /* 5.12:1 on --bg-msg-user, worst surface (#719) */
     --text-bright: #000;
     --border: #d2d2d7;
-    --green: #1d8a4b;
-    --red: #d0342c;
+    --border-control: #82828a;
+    --on-accent: #ffffff;
+    --green: #177f44; /* 4.64:1 on --bg, worst surface (#719) */
+    --red: #c22d27; /* 4.99:1 on --code-bg, worst surface (#719) */
     --cyan: #007a8a;
     --yellow: #b25000;
     --blue: #0066cc;
@@ -446,7 +489,7 @@ body {
 }
 .sidebar-btn {
   background: transparent;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   color: var(--text);
   padding: 7px 10px;
   border-radius: 6px;
@@ -457,7 +500,7 @@ body {
   transition: background 0.15s;
 }
 .sidebar-btn:hover {
-  background: var(--border);
+  background: var(--border-control);
 }
 .btn-group {
   display: flex;
@@ -540,7 +583,7 @@ body {
 /* ── Search ── */
 #search-input {
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   color: var(--text);
   padding: 7px 10px;
@@ -850,6 +893,38 @@ body {
   height: 64px;
   flex-shrink: 0;
 }
+/* The document attachment chip and the strip it lives in. `app.js` builds
+   `.preview-doc-wrap` / `-icon` / `-info` and reuses `.preview-thumb-del` for the
+   remove button, and it sets `#docPreview`'s `display` inline — so until these
+   rules existed the chip got nothing but default flow: no gap between chips, no
+   wrapping (two long filenames shrank to min-content, overflowed `#input-area`
+   and were clipped by `body { overflow: hidden }`, delete badge and all), and no
+   positioned ancestor for the absolutely positioned badge, which anchored to the
+   initial containing block — the viewport's top-right corner. `display: none` is
+   the empty state, matching `.image-preview`; `app.js` overwrites it in both
+   directions. */
+.doc-preview {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 8px;
+}
+.preview-doc-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  /* 22px = the badge's 18px plus the 4px it overhangs to the right, which leaves
+     8px of clearance to the filename. The narrow block widens it to 33px for the
+     enlarged touch target, leaving 6px. */
+  padding-right: 22px;
+}
+.preview-doc-info {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .preview-thumb {
   width: 64px;
   height: 64px;
@@ -865,7 +940,7 @@ body {
   height: 18px;
   border-radius: 50%;
   background: var(--red);
-  color: #fff;
+  color: var(--on-accent);
   border: none;
   font-size: 10px;
   line-height: 18px;
@@ -883,7 +958,7 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   background: transparent;
   color: var(--text);
   font-size: 18px;
@@ -893,7 +968,7 @@ body {
   line-height: 1;
 }
 #uploadBtn:hover {
-  background: var(--border);
+  background: var(--border-control);
 }
 
 /* User-uploaded images in chat */
@@ -917,7 +992,7 @@ body {
 /* ── Input area ── */
 #input-area {
   padding: 12px 24px 16px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-control);
   background: var(--bg-secondary);
 }
 #input-wrapper {
@@ -928,7 +1003,7 @@ body {
 #input {
   flex: 1;
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   color: var(--text);
   padding: 10px 14px;
@@ -955,14 +1030,14 @@ body {
 }
 #btn-send {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 #btn-send:hover {
   background: color-mix(in srgb, var(--accent) 85%, black);
 }
 #btn-abort {
   background: var(--red);
-  color: #fff;
+  color: var(--on-accent);
   z-index: 10;
   position: relative;
 }
@@ -1184,7 +1259,7 @@ body {
 #panel-body input,
 #panel-body textarea {
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   color: var(--text);
   padding: 7px 10px;
@@ -1201,7 +1276,7 @@ body {
 #panel-body button {
   background: var(--accent);
   border: none;
-  color: #fff;
+  color: var(--on-accent);
   padding: 6px 14px;
   border-radius: 6px;
   cursor: pointer;
@@ -1270,7 +1345,7 @@ body {
   padding: 6px 8px;
   background: var(--bg-tool);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   font-family: inherit;
   font-size: 12px;
@@ -1367,7 +1442,7 @@ body {
 
 .diff-btn {
   background: var(--bg-tool);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   color: var(--text);
   padding: 4px 8px;
   border-radius: 4px;
@@ -1378,7 +1453,7 @@ body {
 
 .diff-btn:hover {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -1493,7 +1568,7 @@ body {
 
 .graph-mode-btn.active {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 500;
 }
 
@@ -1505,7 +1580,7 @@ body {
 
 .graph-btn {
   background: var(--bg-tool);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   color: var(--text);
   padding: 4px 8px;
   border-radius: 4px;
@@ -1516,7 +1591,7 @@ body {
 
 .graph-btn:hover {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -1536,11 +1611,10 @@ body {
   align-items: center;
 }
 
-input#graph-urn-input,
-input#graph-team-id-input {
+input#graph-urn-input {
   flex: 1;
   background: var(--bg-secondary);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   padding: 6px 10px;
   font-size: 12px;
@@ -1548,15 +1622,14 @@ input#graph-team-id-input {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-input#graph-urn-input:focus,
-input#graph-team-id-input:focus {
+input#graph-urn-input:focus {
   outline: none;
   border-color: var(--accent);
 }
 
 .graph-primary-btn {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border: none;
   border-radius: 4px;
   padding: 6px 12px;
@@ -1597,7 +1670,7 @@ input#graph-team-id-input:focus {
 
 .scrub-btn {
   background: var(--bg-tool);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   padding: 3px 8px;
   font-size: 11px;
@@ -1608,7 +1681,7 @@ input#graph-team-id-input:focus {
 
 .scrub-btn:hover:not(:disabled) {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -1619,7 +1692,7 @@ input#graph-team-id-input:focus {
 
 .scrub-btn.active {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -1701,7 +1774,7 @@ input#graph-scrub-slider {
 
 .graph-zoom-controls button:hover {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -2512,7 +2585,7 @@ input#graph-scrub-slider {
   z-index: 30;
   padding: 6px 14px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   background: var(--bg-secondary);
   color: var(--text);
   font-size: 12px;
@@ -2931,4 +3004,233 @@ input#graph-scrub-slider {
   font-size: 11px;
   color: var(--text-dim);
   text-align: center;
+}
+
+/* ═══════════ Mobile-first layout (#719) ═══════════
+   The phone is a target, not a degraded desktop: below the breakpoint the
+   sidebar becomes an off-canvas drawer (reachable only through #btn-sidebar),
+   the side panels stop claiming half the viewport, and every control grows to a
+   thumb-sized target. Everything here is additive — the desktop layout above is
+   unchanged, so the breakpoint cannot drift from a rule it has to restate. */
+
+/* Dynamic viewport: 100vh is the *largest* viewport on a phone, so the last
+   line of the transcript hides behind the browser chrome. dvh tracks the real
+   height; the vh line above it stays as the fallback for old browsers. */
+body,
+#app {
+  height: 100dvh;
+}
+
+/* Hidden above the breakpoint, where the sidebar is always visible. */
+.narrow-only {
+  display: none;
+}
+
+@media (max-width: 52rem) {
+  /* The drawer button: a fixed affordance over the transcript, because
+     #chat-area is the scroll region that has to keep its full height. */
+  #chat-area > .narrow-only {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 40;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid var(--border-control);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    color: var(--text);
+    font-size: 18px;
+    cursor: pointer;
+  }
+
+  /* Off-canvas, not display:none — `visibility` also takes the closed drawer out
+     of the tab order and out of a screen reader, which `transform` alone does
+     not. The drawer stops being a flex child by leaving the flow. */
+  #sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    width: min(86vw, 320px);
+    height: 100dvh;
+    transform: translateX(-100%);
+    visibility: hidden;
+    /* `visibility` flips discretely: delay it on the way out so the slide-out
+       renders, and keep it instant on the way in. */
+    transition:
+      transform 0.18s ease,
+      visibility 0s linear 0.18s;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-top: 12px;
+  }
+  #sidebar.drawer-open {
+    transform: none;
+    visibility: visible;
+    transition:
+      transform 0.18s ease,
+      visibility 0s;
+  }
+  #sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(0, 0, 0, 0.5);
+  }
+  /* The delete badge stays 18px visually; its hit area grows so a thumb can hit it
+     without hitting whatever is behind. Stretching the badge itself would turn the
+     circle into an 18x44 ellipse over a 64px thumbnail, so the target is a
+     pseudo-element — and it is 33x44 rather than 44x44 because 44 is not
+     available in either axis here: the badge sits 4px past the thumbnail's
+     top-right corner, the next thumbnail in the row starts 6px later, and the
+     rows are 6px apart, so a symmetric box would own an invisible destructive
+     strip over a neighbour's thumbnail, where a tap deletes the wrong
+     attachment. It therefore starts at the wrap's top edge (no upward growth —
+     wrapped rows sit above) and grows left and down: inside the 64px thumbnail on
+     the left and bottom, spilling 6px into the inter-thumbnail gutter on the
+     right to stop exactly at the next wrap's edge. The gutter holds no target. */
+  .preview-thumb-del::after {
+    content: "";
+    position: absolute;
+    inset: 4px -2px -30px -13px;
+  }
+  /* `#docInput` is `multiple` and nothing caps the queue: at 44px a chip plus the
+     6px gap, a dozen attachments push the composer — the only place they can be
+     removed — out of a column that cannot scroll (`body { overflow: hidden }`), so
+     the strip scrolls itself instead. */
+  .doc-preview {
+    max-height: 30dvh;
+    /* `auto` here clips at the padding box and promotes `overflow-x` from
+       `visible` to `auto` on the way (CSS Overflow 3), so the 4px of disc that
+       overhangs a chip's top edge is inside the clip only because of this
+       padding. The remaining 6px of right overhang is a cosmetic scroll, not a
+       target: clipping the x axis would cut the disc itself. */
+    padding: 4px 0 8px;
+    overflow-y: auto;
+  }
+  /* A document chip is one line of text (~17px), so the badge's 44px-tall target
+     would hang ~27px below it — over the composer, where a tap silently deletes
+     the attachment. Give the chip the height the target needs: the target spans
+     the chip's full height exactly, and 33px is its full width, so these three
+     numbers move together. */
+  .preview-doc-wrap {
+    min-height: 44px;
+    padding-right: 33px;
+  }
+  /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a
+     non-visible overflow-x forces overflow-y to auto as well, which would clip
+     the vertical half of the hit area away. A real 44px box instead. */
+  .tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+  }
+
+  /* Panels: full width instead of `45%` + `min-width: 320px`, which is wider
+     than the viewport and forces the whole page to scroll sideways. */
+  #diff-panel,
+  #graph-panel,
+  #mailbox-panel {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    /* `flex: 1` is `1 1 0%`: the basis discards the width and the panel splits
+       the row 50/50 with the transcript. The panel owns the row on a phone; its
+       own close control is the way back. */
+    flex: 0 0 100%;
+  }
+  #panel-modal {
+    width: 100%;
+    max-width: 100%;
+  }
+  /* A bubble at 85% of a 390px screen is a two-word column. */
+  .msg {
+    max-width: 100%;
+  }
+
+  /* 16px: iOS zooms the page whenever a focused input is smaller than this. */
+  /* Restated with the specificity of the rules they have to beat:
+     `#panel-body textarea` and `input#graph-urn-input` are 12px and would win
+     otherwise, and iOS zooms the page for any focused field under 16px. */
+  #input,
+  #search-input,
+  select,
+  textarea,
+  #panel-body input,
+  #panel-body textarea,
+  input#graph-urn-input,
+  /* A bare element selector cannot beat an id rule, and a class rule it never
+     competes with is not in the cascade at all, so the fields that name their own
+     size are listed explicitly: `#theme-picker` is 12px and lives in the drawer,
+     and the SmartUI fields (0.95em) and feed controls (0.72em) are relative —
+     about 11-15px depending on the parent. `smartui.js` renders each of those as
+     an input or select. */
+  #theme-picker,
+  .sui-input,
+  .sui-feed-search,
+  .sui-feed-kind {
+    font-size: 16px;
+  }
+  #input-area {
+    padding: 10px 12px 14px;
+  }
+
+  /* 44px minimum touch target (WCAG 2.5.5 / platform guidance). */
+  .sidebar-btn,
+  .jump-latest,
+  .tab,
+  #btn-send,
+  #btn-abort,
+  #uploadBtn,
+  #docUploadBtn,
+  #btn-close-diff,
+  #btn-close-graph,
+  #btn-mailbox-close,
+  #btn-close-inspector,
+  #panel-close,
+  .tab-close,
+  .sui-feed-search,
+  .sui-feed-kind,
+  .sui-feed-tone {
+    min-height: 44px;
+  }
+  .sidebar-btn,
+  .tab,
+  #btn-send,
+  #btn-abort {
+    min-width: 44px;
+  }
+  /* The toggle is 44px at top:6px left:6px, so the strip owns that band: the
+     inset keeps the first tab clear of the hamburger, and the min-height keeps
+     the button inside the strip rather than over the first line of the
+     transcript. `:empty` normally means `display: none`, which would hand the
+     button the whole transcript, so the band survives having no tabs. */
+  #tab-bar {
+    padding-left: 52px;
+    min-height: 52px;
+    /* Written out because it is what must not change: `center` is the tempting
+       rule for a 52px band, but `.tab-graph-toggle` has no close control and so
+       stays at its own 44px next to 58px session tabs, and centring would float
+       its active underline 7px above the strip's bottom border. */
+    align-items: stretch;
+  }
+  #tab-bar:empty {
+    display: flex;
+  }
+  /* The tab strip is a horizontal scroller on a phone; contain the overscroll so
+     flicking it does not trigger browser back-navigation. */
+  #tab-bar,
+  .tab-messages {
+    overscroll-behavior-x: contain;
+  }
+  body {
+    -webkit-text-size-adjust: 100%;
+  }
 }
