@@ -58,7 +58,10 @@ export interface SafeSendOptions {
  */
 function admit(ws: WebSocket, opts: SafeSendOptions = {}): boolean {
   // A closing socket is not a backpressure event: the close is already in
-  // flight and escalating would only mask the real reason it went away.
+  // flight and escalating would only mask the real reason it went away. Frames
+  // sent after close are dropped SILENTLY on purpose — `ws` used to raise
+  // ERR_SOCKET_CLOSED here, but the close handler already logs the cause and a
+  // per-frame error for a socket the caller can see is closed is noise.
   if (ws.readyState !== OPEN) return false;
 
   const limit = opts.maxBufferedBytes ?? MAX_BUFFERED_BYTES;

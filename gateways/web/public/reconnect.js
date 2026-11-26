@@ -54,6 +54,48 @@
     return plan;
   }
 
+  /**
+   * Resolve the session token: entry URL, then sessionStorage, then a prompt.
+   * Whatever it finds is persisted and scrubbed from the address bar, so the
+   * two halves of token hygiene live in one place.
+   */
+  function resolveToken() {
+    let token = "";
+    try {
+      token = new URLSearchParams(window.location.search).get("token") || "";
+    } catch {}
+    if (!token) {
+      try {
+        token = sessionStorage.getItem("kervan_web_token") || "";
+      } catch {}
+    }
+    if (!token) {
+      const prompted = window.prompt(
+        "Enter Kervan Web authentication token (from server startup terminal log):",
+      );
+      if (prompted && prompted.trim()) token = prompted.trim();
+    }
+    if (token) {
+      try {
+        sessionStorage.setItem("kervan_web_token", token);
+      } catch {}
+      stripTokenFromAddressBar();
+    }
+    return token;
+  }
+
+  /**
+   * Re-arm a tab whose budget ran out while it was in the background: it has
+   * no socket and no timer, so activating it is the request to try again.
+   * Returns whether a reconnect was started.
+   */
+  function reviveIfDead(tab, cwd, connectTab) {
+    if (tab.ws?.readyState === 1 || tab.reconnectTimer) return false;
+    tab.reconnectAttempts = 0;
+    connectTab(cwd);
+    return true;
+  }
+
   /** Drop `?token=` from the address bar without reloading. Idempotent. */
   function stripTokenFromAddressBar(loc, hist) {
     try {
@@ -75,11 +117,11 @@
    * Turn the status bar into a one-shot retry control. Keyboard reachable:
    * a retry that only a mouse can trigger is a dead end for keyboard users.
    */
-  function offerManualReconnect(onRetry) {
+  function offerManualReconnect(onRetry, statusText) {
     const bar = document.getElementById("status-bar");
     const text = document.getElementById("status-text");
     if (!bar || !text) return () => {};
-    text.textContent = "Disconnected — click to retry";
+    text.textContent = (statusText || "Disconnected") + " — click to retry";
     text.className = "error";
     bar.classList.add("status-retry");
     let released = false;
@@ -119,6 +161,8 @@
     MAX_RECONNECT_ATTEMPTS,
     planReconnect,
     handleDrop,
+    resolveToken,
+    reviveIfDead,
     stripTokenFromAddressBar,
     offerManualReconnect,
   };

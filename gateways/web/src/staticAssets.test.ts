@@ -158,6 +158,52 @@ describe("AssetCache", () => {
     assert.ok(a.length < resolved.asset.raw.length);
   });
 
+  test("a failed compression is not cached: the next ask retries", async () => {
+    // Round 2 review: a rejected `gzipPending` used to stay pinned, so one
+    // transient zlib failure failed that asset for the life of the process.
+    let attempt = 0;
+    const src = fakeSource({
+      "/p/app.js": { body: Buffer.from("g".repeat(4096)), mtimeMs: 1 },
+    });
+    const cache = new AssetCache({
+      source: src,
+      gzip: async (b) => {
+        attempt += 1;
+        if (attempt === 1) throw new Error("zlib exploded");
+        return zlib.gzipSync(b);
+      },
+    });
+    const resolved = await cache.resolve("/p/app.js", "application/javascript");
+    assert.ok(resolved);
+    await assert.rejects(() => cache.compress("/p/app.js", resolved.asset));
+    const second = await cache.compress("/p/app.js", resolved.asset);
+    assert.ok(second.length > 0);
+    assert.equal(attempt, 2);
+  });
+
+  test("bytes compressed for a dropped entry are not counted", async () => {
+    // The counter is credited after an await; the entry can be gone by then,
+    // and a phantom credit makes trim() evict a healthy cache on every insert.
+    const src = fakeSource({
+      "/p/app.js": { body: Buffer.from("h".repeat(4096)), mtimeMs: 1 },
+    });
+    const cache = new AssetCache({
+      source: src,
+      gzip: async (b) => zlib.gzipSync(b),
+    });
+    const resolved = await cache.resolve("/p/app.js", "application/javascript");
+    assert.ok(resolved);
+    const pending = cache.compress("/p/app.js", resolved.asset);
+    cache.drop("/p/app.js");
+    const body = await pending;
+    assert.ok(body.length > 0);
+    assert.equal(
+      cache.size,
+      0,
+      "a dropped entry must not leave bytes on the books",
+    );
+  });
+
   test("a missing file resolves to null and drops any stale entry", async () => {
     const src = fakeSource({
       "/p/app.js": { body: Buffer.from("y".repeat(4096)), mtimeMs: 5 },

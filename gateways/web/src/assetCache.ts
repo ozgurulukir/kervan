@@ -156,13 +156,26 @@ export class AssetCache {
     const entry = this.entries.get(absPath);
     if (!entry) return deflate(asset.raw);
     if (entry.gzip) return entry.gzip;
-    entry.gzipPending ??= deflate(asset.raw).then((body) => {
-      entry.gzip = body;
-      entry.gzipPending = null;
-      this.totalBytes += body.length;
-      this.trim();
-      return body;
-    });
+    entry.gzipPending ??= deflate(asset.raw).then(
+      (body) => {
+        entry.gzipPending = null;
+        // The entry may have been dropped or evicted while deflating; crediting
+        // bytes to a dead entry would inflate `totalBytes` permanently and make
+        // `trim()` evict a healthy cache on every insert.
+        if (this.entries.get(absPath) !== entry) return body;
+        entry.gzip = body;
+        this.totalBytes += body.length;
+        this.trim();
+        return body;
+      },
+      (err) => {
+        // A rejected promise must not be cached: without this, one transient
+        // zlib failure would make every later request for this asset reject
+        // until the file changed or the gateway restarted.
+        entry.gzipPending = null;
+        throw err;
+      },
+    );
     return entry.gzipPending;
   }
 

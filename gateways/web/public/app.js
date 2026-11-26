@@ -373,6 +373,7 @@ function activateTab(cwd) {
     tab.ws?.readyState === 1 ? "Connected" : "Connecting…",
     tab.ws?.readyState === 1 ? "connected" : "",
   );
+  RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
   // Update project list active state
   projectListEl.querySelectorAll(".project-item").forEach((el) => {
@@ -1201,31 +1202,15 @@ function connectTab(cwd) {
     tab.ws = null;
   }
   if (typeof tab.reconnectAttempts !== "number") tab.reconnectAttempts = 0;
+  // Null it, not just clear it: `activateTab` treats a pending timer as "a
+  // retry is already scheduled" and a stale handle would read as pending
+  // forever after the budget was spent.
   clearTimeout(tab.reconnectTimer);
+  tab.reconnectTimer = null;
 
   const isDefault = cwd === "__default__";
   const isHome = cwd === "__home__";
-  const urlParams = new URLSearchParams(window.location.search);
-  let token = urlParams.get("token") || "";
-  if (!token) {
-    try {
-      token = sessionStorage.getItem("kervan_web_token") || "";
-    } catch {}
-  }
-  if (!token) {
-    const prompted = window.prompt(
-      "Enter Kervan Web authentication token (from server startup terminal log):",
-    );
-    if (prompted && prompted.trim()) {
-      token = prompted.trim();
-    }
-  }
-  if (token) {
-    try {
-      sessionStorage.setItem("kervan_web_token", token);
-    } catch {}
-  }
-  RC?.stripTokenFromAddressBar();
+  const token = RC?.resolveToken() || "";
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1305,13 +1290,18 @@ function connectTab(cwd) {
       const probe = await fetch("/api/auth", {
         headers: { Authorization: "Bearer " + token },
       }).catch(() => null);
+      // A newer connectTab may have replaced this socket while we probed; the
+      // resumed handler must not touch the live tab.
+      if (tab.ws !== w) return;
       const unauth = probe?.status === 401;
       if (unauth) {
         try {
           sessionStorage.removeItem("kervan_web_token");
         } catch {}
+        // The retry control re-enters connectTab, which prompts for a token
+        // when sessionStorage is empty — a real recovery path, not a dead end.
         if (activeTab === tab.cwd)
-          setStatus("Auth failed — check token", "error");
+          RC?.offerManualReconnect(() => connectTab(tab.cwd), "Auth failed");
         return;
       }
     }
@@ -1324,6 +1314,7 @@ function connectTab(cwd) {
     });
     if (plan)
       tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
+    else tab.reconnectTimer = null;
   };
   w.onerror = () => {
     if (tab.ws !== w) return;

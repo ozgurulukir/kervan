@@ -803,11 +803,37 @@ describe("transport and payload wiring (#715)", () => {
   test("a superseded socket cannot drive tab state", () => {
     const app = publicFile("app.js");
     const guards = app.match(/if \(tab\.ws !== w\) return;/g) ?? [];
+    // onopen, onmessage, onclose, onerror, plus the re-check after onclose's
+    // auth probe awaits.
     assert.equal(
       guards.length,
-      4,
-      "onopen, onmessage, onclose and onerror must all ignore a replaced socket",
+      5,
+      "every socket handler must ignore a socket that has been replaced",
     );
+  });
+
+  test("an exhausted tab is recoverable, and a refused token is not a dead end", () => {
+    const rc = publicFile("reconnect.js");
+    assert.match(rc, /function reviveIfDead\(/);
+    // A pending timer means a retry is already coming; a spent budget does not.
+    assert.match(rc, /tab\.reconnectTimer\) return false/);
+    const app = publicFile("app.js");
+    assert.match(
+      app,
+      /RC\?\.reviveIfDead\(tab, cwd, connectTab\)/,
+      "switching to a tab with no socket must re-arm it",
+    );
+    // A 401 clears the stored token; without a click-to-retry the operator had
+    // no way back except a page reload.
+    assert.match(app, /RC\?\.offerManualReconnect\([\s\S]{0,80}Auth failed/);
+    // The identity guard must be re-checked after the probe awaits, or the
+    // resumed handler fights the newer socket.
+    const onclose = app.slice(
+      app.indexOf("w.onclose"),
+      app.indexOf("w.onerror"),
+    );
+    const guards = onclose.match(/if \(tab\.ws !== w\) return;/g) ?? [];
+    assert.equal(guards.length, 2, "one before the await, one after");
   });
 
   test("reconnect is capped, jittered, and hands the decision back", () => {
@@ -828,11 +854,17 @@ describe("transport and payload wiring (#715)", () => {
     const rc = publicFile("reconnect.js");
     assert.match(rc, /searchParams\.delete\("token"\)/);
     assert.match(rc, /replaceState\(/);
+    // `resolveToken` reads the URL and immediately scrubs it, so token
+    // resolution and token hygiene cannot drift apart; app.js must use it
+    // rather than reading location.search itself again.
+    assert.match(rc, /function resolveToken\(\)/);
+    assert.match(rc, /get\("token"\)/);
     const app = publicFile("app.js");
-    assert.match(
+    assert.match(app, /RC\?\.resolveToken\(\)/);
+    assert.doesNotMatch(
       app,
-      /RC\?\.stripTokenFromAddressBar\(\)/,
-      "connectTab must strip the token it just read",
+      /URLSearchParams\(window\.location\.search\)/,
+      "token lookup belongs in reconnect.js",
     );
   });
 });

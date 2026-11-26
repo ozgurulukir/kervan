@@ -333,7 +333,6 @@ async function main() {
     logger.error(`Failed to start Kervan Web gateway: ${err.message}`);
     process.exit(1);
   });
-  server.on("close", () => stopHeartbeat());
 
   // Malformed client requests (parse errors, aborted connections) must not
   // crash the process — respond 400 and move on.
@@ -360,7 +359,7 @@ async function main() {
   wss.on("error", (err: Error) => {
     logger.error(`[web] websocket server error: ${err.message}`);
   });
-  const stopHeartbeat = startHeartbeat(wss, { warn: (m) => logger.warn(m) });
+  startHeartbeat(wss, { warn: (m) => logger.warn(m) });
 
   server.on("upgrade", (req, socket, head) => {
     // The upgrade socket has no 'error' listener by default — an ECONNRESET
