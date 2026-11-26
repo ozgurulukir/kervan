@@ -126,7 +126,7 @@ test("theme-token coverage: every theme block defines every referenced token", a
   assert.equal(
     refs.size,
     28,
-    `expected 26 distinct referenced tokens, got ${refs.size}: ${[...refs].sort().join(", ")}`,
+    `expected 28 distinct referenced tokens, got ${refs.size}: ${[...refs].sort().join(", ")}`,
   );
 
   // THE core invariant: every referenced token is defined in every theme

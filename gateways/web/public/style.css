@@ -3054,16 +3054,23 @@ body,
     background: rgba(0, 0, 0, 0.5);
   }
   /* The delete badge stays 18px visually; its hit area grows to 44px so a thumb
-     can hit it without also hitting the message behind it. */
-  .preview-thumb-del,
-  .tab-close {
-    position: relative;
-  }
-  .preview-thumb-del::after,
-  .tab-close::after {
+     can hit it without also hitting the message behind it. It is already
+     `position: absolute` inside `.preview-thumb-wrap`, so the pseudo-element
+     anchors to it without help — and stretching the badge itself would turn the
+     circle into an 18x44 ellipse over a 64px thumbnail. */
+  .preview-thumb-del::after {
     content: "";
     position: absolute;
     inset: -13px;
+  }
+  /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a
+     non-visible overflow-x forces overflow-y to auto as well, which would clip
+     the vertical half of the hit area away. A real 44px box instead. */
+  .tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
   }
 
   /* Panels: full width instead of `45%` + `min-width: 320px`, which is wider
@@ -3099,7 +3106,14 @@ body,
   #panel-body input,
   #panel-body textarea,
   input#graph-urn-input,
-  input#graph-team-id-input {
+  input#graph-team-id-input,
+  /* These are class rules (0,1,0), so they neither won nor lost the cascade
+     above — they simply were not in the list, which left the SmartUI form fields
+     (0.95em = 15.2px) and the feed controls (0.72em = 11.5px) below the
+     threshold. `smartui.js` renders every one of them as an input/select. */
+  .sui-input,
+  .sui-feed-search,
+  .sui-feed-kind {
     font-size: 16px;
   }
   #input-area {
@@ -3119,8 +3133,7 @@ body,
   #btn-mailbox-close,
   #btn-close-inspector,
   #panel-close,
-  .tab-close,
-  .preview-thumb-del {
+  .tab-close {
     min-height: 44px;
   }
   .sidebar-btn,
@@ -3129,10 +3142,18 @@ body,
   #btn-abort {
     min-width: 44px;
   }
-  /* The toggle floats over the tab strip, which starts at x=0: without this
-     inset the left 44px of the first tab is the hamburger. */
+  /* The toggle is 44px at top:6px left:6px, so the strip owns that band: the
+     inset keeps the first tab clear of the hamburger, and the min-height keeps
+     the button inside the strip rather than over the first line of the
+     transcript. `:empty` normally means `display: none`, which would hand the
+     button the whole transcript, so the band survives having no tabs. */
   #tab-bar {
     padding-left: 52px;
+    min-height: 52px;
+    align-items: center;
+  }
+  #tab-bar:empty {
+    display: flex;
   }
   /* The tab strip is a horizontal scroller on a phone; contain the overscroll so
      flicking it does not trigger browser back-navigation. */

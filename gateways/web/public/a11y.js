@@ -31,15 +31,14 @@
   const TRANSCRIPT_CLASS = "tab-messages";
 
   /**
-   * Surfaces Escape may dismiss, outermost first: the full-screen modal wins
-   * over the panels it covers. `modal: true` means Tab is trapped inside while
-   * it is open. `openClass` names the class that means "open" for a surface that
-   * is not toggled with `.hidden` — the narrow-screen sidebar drawer is one.
+   * Surfaces Escape may dismiss, in paint order — z-index 100 modal, then the
+   * z-60 drawer, then the z-10 panels — not in order of importance: dismissing
+   * the drawer first would close the surface hidden behind the open dialog, and
+   * `openModal` would read the drawer's `modal: false` and stop trapping Tab
+   * inside `role="dialog" aria-modal="true"`. `modal: true` means Tab is trapped
+   * while the surface is open. `openClass` names the class that means "open" for
+   * a surface that is not toggled with `.hidden`; the drawer is one.
    */
-  // Ordered by paint order, not by importance: #panel-overlay is z-index 100 and
-  // sits above the z-60 drawer, so it has to be dismissed first or Escape would
-  // close the drawer hidden behind an open dialog — and `openModal` would read
-  // the drawer's `modal: false` and stop trapping Tab.
   const DISMISSABLE = [
     { surface: "panel-overlay", close: "panel-close", modal: true },
     // z-index 60: above the panels and the search overlay, below the dialog.

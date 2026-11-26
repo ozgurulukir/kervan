@@ -310,6 +310,41 @@ describe("mobile-first layout (#719)", () => {
     assert.match(narrow, /#panel-body input,[\s\S]*?#panel-body textarea,/);
     assert.match(narrow, /input#graph-urn-input/);
     assert.match(narrow, /input#graph-team-id-input[\s\S]*?font-size: 16px/);
+    // `.sui-input` is 0.95em (15.2px) and a class rule, so it neither won nor
+    // lost the cascade above — it simply was not in the list, which left SmartUI
+    // form fields under the iOS zoom threshold.
+    assert.match(narrow, /\.sui-input[\s\S]*?font-size: 16px/);
+    assert.match(style, /\.sui-input \{[^}]*font-size: 0\.95em/);
+    // The feed controls are 0.72em (11.5px) and are rendered as input/select.
+    assert.match(style, /\.sui-feed-search \{[^}]*font-size: 0\.72em/);
+    assert.match(narrow, /\.sui-feed-search[\s\S]*?font-size: 16px/);
+    assert.match(narrow, /\.sui-feed-kind[\s\S]*?font-size: 16px/);
+    assert.match(read("smartui.js"), /el\("input", "sui-feed-search"\)/);
+    assert.match(read("smartui.js"), /el\("select", "sui-feed-kind"\)/);
+  });
+
+  test("the tab strip owns the band its floating button paints in", () => {
+    // The toggle is 44px at top:6px left:6px, so a strip that is only as tall as
+    // its tabs lets the button hang over the transcript; and `:empty` would
+    // remove the strip entirely.
+    assert.match(narrow, /#tab-bar \{[\s\S]*?padding-left: 52px/);
+    assert.match(narrow, /#tab-bar \{[\s\S]*?min-height: 52px/);
+    assert.match(narrow, /#tab-bar:empty \{\s*display: flex;/);
+    assert.match(style, /#tab-bar:empty \{\s*display: none;/);
+    // The ✕ hit area cannot be a pseudo-element: `overflow-x: auto` on the strip
+    // also makes overflow-y auto, clipping the vertical half of it.
+    assert.match(style, /#tab-bar \{[^}]*overflow-x: auto/);
+    assert.match(narrow, /\.tab-close \{[^}]*min-width: 44px/);
+    assert.doesNotMatch(narrow, /\.tab-close::after/);
+  });
+
+  test("the thumbnail delete badge grows its target, not its shape", () => {
+    // Stretching an 18px circle to `min-height: 44px` paints an ellipse over a
+    // 64px thumbnail; the pseudo-element grows the hit area instead.
+    assert.match(narrow, /\.preview-thumb-del::after \{[\s\S]*?inset: -13px/);
+    assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
+    assert.match(style, /\.preview-thumb-del \{[^}]*position: absolute/);
+    assert.match(style, /\.preview-thumb-wrap \{[^}]*position: relative/);
   });
 
   test("the drawer button is hidden above the breakpoint", () => {
