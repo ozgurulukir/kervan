@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4413,
-    "reason": "per-tab live region stamped in createTab; consent cards are role=alert and unmute it outside the choke point, re-arming from the turn state; four untranslated CJK strings replaced (#717)"
+    "max": 4416,
+    "reason": "per-tab live region stamped in createTab; consent cards are role=alert, unmute before they land and re-arm from the turn state; four untranslated CJK strings replaced (#717)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

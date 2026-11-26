@@ -134,7 +134,7 @@ describe("transcript live region (#717)", () => {
     // wrong place would not).
     const app = code(publicFile("app.js"));
     const builders = [
-      ["addPermissionRequest", "permission"],
+      ["function addPermissionRequest", "permission"],
       ["function addTrustCard", "trust"],
     ] as const;
     for (const [marker, name] of builders) {
@@ -148,17 +148,26 @@ describe("transcript live region (#717)", () => {
         /div\.setAttribute\("role", "alert"\)/,
         `${name} is a live alert`,
       );
-      // Unmuted before the card lands, or the alert is deferred by aria-busy.
-      const unmute = scope.indexOf("KervanA11y?.setBusy(false)");
-      const attach = scope.indexOf("body.appendChild(div)");
-      assert.ok(unmute > 0, `${name} must unmute the transcript`);
-      assert.ok(attach > 0, `${name} must attach to the transcript`);
-      assert.ok(unmute < attach, `${name} must unmute before the card lands`);
-      // Re-armed from the turn state: the trust card arrives with no turn
-      // running, so an unconditional re-mute would leave the log busy forever.
+      // Unmuted *immediately* before the card lands, or `aria-busy` on the
+      // ancestor defers the alert. Adjacency, not index order: a call moved
+      // inside the button handler is still earlier in the text but unmutes
+      // nothing when the card is inserted.
       assert.match(
         scope,
-        /if \(w\) window\.KervanA11y\?\.setBusy\(getActiveState\(\)\.queryStartTime > 0\)/,
+        /\n  window\.KervanA11y\?\.setBusy\(false\);\n  body\.appendChild\(div\);/,
+        `${name} must unmute immediately before the card lands`,
+      );
+      // No socket means nothing to answer: the card must not claim it was sent.
+      assert.match(
+        scope,
+        /if \(!w\) return;/,
+        `${name} must bail without a socket`,
+      );
+      // Re-armed from the turn state, not unconditionally: the trust card
+      // arrives with no turn running, so a blanket mute would never be released.
+      assert.match(
+        scope,
+        /\n      window\.KervanA11y\?\.setBusy\(getActiveState\(\)\.queryStartTime > 0\);/,
         `${name} must re-arm only while a turn is in flight`,
       );
     }

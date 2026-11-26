@@ -948,26 +948,28 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
   div.querySelectorAll("button").forEach((b) => {
     b.onclick = () => {
       const w = getActiveWs();
-      if (w)
-        w.send(
-          JSON.stringify({
-            action: "permission",
-            tool_use_id: toolUseId,
-            decision: b.dataset.d,
-            // No rule from the browser (#468): the gateway derives any
-            // durable rule from the daemon's own pending request.
-          }),
-        );
+      // Same shape as the trust card: with no socket there is nothing to
+      // answer and nothing to re-arm, and the card must not claim it was sent.
+      if (!w) return;
+      w.send(
+        JSON.stringify({
+          action: "permission",
+          tool_use_id: toolUseId,
+          decision: b.dataset.d,
+          // No rule from the browser (#468): the gateway derives any
+          // durable rule from the daemon's own pending request.
+        }),
+      );
       div.innerHTML =
         '<div style="color:var(--text-dim)">\u26A0 ' +
         esc(toolName) +
         ": " +
         b.dataset.d +
         "</div>";
-      // Re-armed only while a turn is in flight: answering a card outside one
-      // (the trust card arrives on a fresh connection) would otherwise mute the
-      // log with no terminal event left to release it.
-      if (w) window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
+      // Re-armed from the turn state, not by assumption: the trust card arrives
+      // on a fresh connection with no turn in flight, where an unconditional
+      // mute would leave the log busy with no terminal event to release it.
+      window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
     };
   });
   // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
@@ -1036,7 +1038,8 @@ function addTrustCard(data) {
         '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
         esc(b.dataset.d) +
         " sent\u2026</div>";
-      if (w) window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
+      // Derived, not assumed: see addPermissionRequest.
+      window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
     };
   });
   // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
