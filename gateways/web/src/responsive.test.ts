@@ -393,7 +393,19 @@ describe("mobile-first layout (#719)", () => {
     // the base sheet: scoped to the media query it pinned the badge to the
     // viewport's top-right corner on every desktop width.
     assert.match(style, /\.preview-doc-wrap \{[^}]*position: relative;/);
-    assert.match(style, /\.preview-doc-wrap \{[^}]*padding-right: 33px/);
+    assert.match(style, /\.preview-doc-wrap \{[^}]*padding-right: 22px/);
+    assert.match(narrow, /\.preview-doc-wrap \{[^}]*padding-right: 33px/);
+    // The chip is a flex row in the base sheet; the breakpoint only sizes it.
+    assert.match(style, /\.preview-doc-wrap \{[^}]*display: flex/);
+    assert.doesNotMatch(
+      narrow,
+      /\.preview-doc-wrap \{[^}]*(display|align-items):/,
+    );
+    // And this is what makes a long filename truncate instead of overflow.
+    assert.match(style, /\.preview-doc-info \{[^}]*overflow: hidden/);
+    assert.match(style, /\.preview-doc-info \{[^}]*white-space: nowrap/);
+    assert.match(style, /\.preview-doc-info \{[^}]*text-overflow: ellipsis/);
+    assert.match(style, /\.doc-preview \{[^}]*display: none/);
     // `app.js` sets only `display` on `#docPreview` inline, so without a rule
     // two long filenames shrink and overflow the composer.
     assert.match(style, /\.doc-preview \{[^}]*flex-wrap: wrap/);
@@ -405,10 +417,7 @@ describe("mobile-first layout (#719)", () => {
     // And on a phone the chip is tall enough to hold the 44px target.
     assert.match(narrow, /\.preview-doc-wrap \{[^}]*min-height: 44px/);
     // The tone chips share the feed row, so they get the same floor.
-    assert.match(
-      narrow,
-      /\.sui-feed-search,\n  \.sui-feed-kind,\n  \.sui-feed-tone \{\n    min-height: 44px;/,
-    );
+    assert.match(narrow, /\.sui-feed-tone \{[^}]*min-height: 44px/);
     assert.match(read("app.js"), /className = "preview-doc-wrap"/);
     assert.match(read("app.js"), /del\.className = "preview-thumb-del"/);
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);

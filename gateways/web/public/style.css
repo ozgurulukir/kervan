@@ -894,29 +894,30 @@ body {
   flex-shrink: 0;
 }
 /* The document attachment chip and the strip it lives in. `app.js` builds
-   `.preview-doc-wrap` / `-icon` / `-info`, reuses `.preview-thumb-del` for the
-   remove button, and sets `display: flex` on `#docPreview` inline — but no rule
-   styled any of it, so the chip held whatever the default flow gave it: no gap
-   between chips, no wrapping (two long filenames shrank to min-content and
-   overflowed `#input-area`, which `body { overflow: hidden }` then clipped), and
-   no positioned ancestor for the absolutely positioned badge, which anchored to
-   the initial containing block, i.e. the viewport's top-right corner. The
-   reserved right padding is the remove target's room. */
+   `.preview-doc-wrap` / `-icon` / `-info` and reuses `.preview-thumb-del` for the
+   remove button, and it sets `#docPreview`'s `display` inline — so until these
+   rules existed the chip got nothing but default flow: no gap between chips, no
+   wrapping (two long filenames shrank to min-content, overflowed `#input-area`
+   and were clipped by `body { overflow: hidden }`, delete badge and all), and no
+   positioned ancestor for the absolutely positioned badge, which anchored to the
+   initial containing block — the viewport's top-right corner. `display: none` is
+   the empty state, matching `.image-preview`; `app.js` overwrites it in both
+   directions. */
 .doc-preview {
+  display: none;
   flex-wrap: wrap;
   gap: 6px;
   padding: 0 0 8px;
 }
 .preview-doc-wrap {
   position: relative;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  /* 33px = the narrow-screen delete target's width (the badge's 18px plus 13px
-     of inward growth plus 2px outward), so the whole target sits on reserved
-     space instead of on the end of the filename. */
-  padding-right: 33px;
+  /* 22px = the badge's 18px plus the 4px it overhangs to the right. The narrow
+     block widens this to 33px for the enlarged touch target. */
+  padding-right: 22px;
 }
 .preview-doc-info {
   overflow: hidden;
@@ -3101,9 +3102,11 @@ body,
   /* A document chip is one line of text (~17px), so the badge's 44px-tall target
      would hang ~27px below it — over the composer, where a tap silently deletes
      the attachment. Give the chip the height the target needs: the target spans
-     the chip's full height exactly, so these two numbers are coupled. */
+     the chip's full height exactly, and 33px is its full width, so these three
+     numbers move together. */
   .preview-doc-wrap {
     min-height: 44px;
+    padding-right: 33px;
   }
   /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a
      non-visible overflow-x forces overflow-y to auto as well, which would clip
