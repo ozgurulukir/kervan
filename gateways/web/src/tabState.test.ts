@@ -18,19 +18,13 @@ const read = (name: string) =>
   fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
 
 type TabsApi = {
-  STORAGE_KEY: string;
   MAX_TRANSCRIPT_MESSAGES: number;
   TRIMMED_CLASS: string;
-  serializeTabs: (tabs: unknown[], active: string | null) => unknown;
-  saveTabState: (
-    tabs: unknown[],
-    active: string | null,
-    storage: Storage | null,
-  ) => boolean;
   capTranscript: (options: {
     container: Element | null;
     limit?: number;
     keep?: (el: Element) => boolean;
+    nearBottomPx?: number;
     onOpenHistory?: () => void;
   }) => number;
 };
@@ -59,29 +53,11 @@ function page() {
     host.appendChild(el);
     return el;
   };
-  const rows = (el: Element) =>
-    [...el.children].filter((c) => c.id !== undefined);
   const messages = (el: Element) =>
     [...el.children].filter((c) => c.classList.contains("msg"));
   const marker = (el: Element) =>
     el.querySelector(`.${tabs.TRIMMED_CLASS}`) as HTMLElement | null;
-  return { window, tabs, transcript, rows, messages, marker };
-}
-
-/** A `Storage` double that records writes, and one that fails like a full disk. */
-function memoryStorage(fail = false) {
-  const written: string[] = [];
-  return {
-    written,
-    storage: {
-      setItem(_key: string, value: string) {
-        if (fail) throw new Error("QuotaExceededError");
-        written.push(value);
-      },
-      getItem: () => null,
-      removeItem: () => {},
-    } as unknown as Storage,
-  };
+  return { window, tabs, transcript, messages, marker };
 }
 
 describe("bounded transcript window (#721)", () => {
@@ -166,65 +142,126 @@ describe("bounded transcript window (#721)", () => {
     assert.equal(messages(el).length, 5, "the marker is not a `.msg`");
   });
 
-  test("keeps the reading position when the operator is scrolled up", () => {
-    // jsdom reports 0 for every layout value, so the heights are stubbed to the
-    // one relationship that matters: the container shrinks by what was removed.
+  /**
+   * jsdom reports 0 for every layout value, so the heights are stubbed to the one
+   * relationship that matters: the container shrinks by exactly what was removed.
+   */
+  function withLayout(
+    el: Element,
+    frame: { scrollHeight: number; clientHeight: number },
+  ) {
+    Object.defineProperty(el, "scrollHeight", {
+      get: () => frame.scrollHeight,
+    });
+    Object.defineProperty(el, "clientHeight", {
+      get: () => frame.clientHeight,
+    });
+  }
+
+  test("compensates the reading position by exactly what was removed", () => {
     const { tabs, transcript, window } = page();
     const el = transcript(10);
-    let height = 1000;
-    Object.defineProperty(el, "scrollHeight", { get: () => height });
-    Object.defineProperty(el, "clientHeight", { get: () => 400 });
-    el.scrollTop = 100; // 500 from the bottom: reading, not live
+    const frame = { scrollHeight: 4000, clientHeight: 400 };
+    withLayout(el, frame);
+    el.scrollTop = 1000; // 2600 from the bottom: reading, not live
     const originalRemove = window.Element.prototype.remove;
-    window.Element.prototype.remove = function (this: Element) {
-      height -= 100;
+    let writes = 0;
+    const proto = window.Element.prototype as unknown as {
+      remove: () => void;
+    };
+    proto.remove = function (this: Element) {
+      frame.scrollHeight -= 100; // one removed row is 100px tall
       return originalRemove.call(this);
     };
-    const trimmed = tabs.capTranscript({ container: el, limit: 4 });
-    window.Element.prototype.remove = originalRemove;
-    assert.equal(trimmed, 6);
-    assert.equal(el.scrollTop, 0, "scrollTop drops by the removed height");
+    Object.defineProperty(el, "scrollTop", {
+      get: () =>
+        el.dataset.scrollTop === undefined ? 0 : Number(el.dataset.scrollTop),
+      set: (v: number) => {
+        writes++;
+        el.dataset.scrollTop = String(v);
+      },
+    });
+    el.scrollTop = 1000;
+    writes = 0;
+    try {
+      assert.equal(tabs.capTranscript({ container: el, limit: 4 }), 6);
+    } finally {
+      proto.remove = originalRemove;
+    }
+    // Six rows × 100px removed above the viewport: the same text stays under it
+    // only if scrollTop drops by exactly 600 — not more (the clamp would hide
+    // it), not less (the view would jump forward).
+    assert.equal(writes, 1, "exactly one scrollTop write");
+    assert.equal(el.scrollTop, 400);
   });
 
-  test("a live view is left to the browser", () => {
-    const { tabs, transcript } = page();
-    const el = transcript(6);
-    Object.defineProperty(el, "scrollHeight", { get: () => 400 });
-    Object.defineProperty(el, "clientHeight", { get: () => 400 });
-    el.scrollTop = 0; // at the bottom: the browser pins it itself
-    tabs.capTranscript({ container: el, limit: 4 });
+  test("never writes a negative position", () => {
+    // A trim can remove more content than the operator had scrolled past, so the
+    // subtraction has to clamp rather than hand a negative to the setter.
+    const { tabs, transcript, window } = page();
+    const el = transcript(10);
+    const frame = { scrollHeight: 4000, clientHeight: 400 };
+    withLayout(el, frame);
+    const originalRemove = window.Element.prototype.remove;
+    const proto = window.Element.prototype as unknown as { remove: () => void };
+    proto.remove = function (this: Element) {
+      frame.scrollHeight -= 100;
+      return originalRemove.call(this);
+    };
+    Object.defineProperty(el, "scrollTop", {
+      get: () => Number(el.dataset.scrollTop || "0"),
+      set: (v: number) => {
+        el.dataset.scrollTop = String(v);
+      },
+    });
+    el.scrollTop = 100; // 3500 from the bottom: reading, and 600px are about to go
+    try {
+      tabs.capTranscript({ container: el, limit: 4 });
+    } finally {
+      proto.remove = originalRemove;
+    }
     assert.equal(el.scrollTop, 0);
   });
-});
 
-describe("tab persistence (#721)", () => {
-  test("writes the shape the next load reads", () => {
-    const { tabs } = page();
-    const { storage, written } = memoryStorage();
-    const ok = tabs.saveTabState(
-      [
-        { cwd: "/a", label: "a" },
-        { cwd: "/b", label: "b" },
-      ],
-      "/b",
-      storage,
-    );
-    assert.equal(ok, true);
-    assert.equal(written.length, 1);
-    assert.deepEqual(JSON.parse(written[0]), {
-      tabs: [
-        { cwd: "/a", label: "a" },
-        { cwd: "/b", label: "b" },
-      ],
-      active: "/b",
+  test("a live view is not touched at all", () => {
+    // At the bottom the browser pins the view itself when content above is
+    // removed; writing scrollTop there would push the newest row out of sight.
+    const { tabs, transcript, window } = page();
+    const el = transcript(6);
+    withLayout(el, { scrollHeight: 400, clientHeight: 400 });
+    let writes = 0;
+    Object.defineProperty(el, "scrollTop", {
+      get: () => 0,
+      set: () => {
+        writes++;
+      },
     });
+    tabs.capTranscript({ container: el, limit: 4 });
+    assert.equal(writes, 0, "no compensation while the view is live");
+    assert.equal(window.document.querySelectorAll(".msg").length, 4);
   });
 
-  test("a storage that refuses loses the tab list, not the page", () => {
-    const { tabs } = page();
-    const { storage } = memoryStorage(true);
-    assert.equal(tabs.saveTabState([], null, storage), false);
-    assert.equal(tabs.saveTabState([], null, null), false);
+  test("appends a marker once even when the trim repeats", () => {
+    const { tabs, transcript, marker } = page();
+    const el = transcript(8);
+    tabs.capTranscript({ container: el, limit: 3 });
+    const afterFirst = marker(el);
+    tabs.capTranscript({ container: el, limit: 3 });
+    tabs.capTranscript({ container: el, limit: 3 });
+    assert.equal(el.querySelectorAll(`.${tabs.TRIMMED_CLASS}`).length, 1);
+    assert.equal(marker(el), afterFirst, "the same marker node is reused");
+  });
+
+  test("the marker is inert for assistive tech and keeps its button focusable", () => {
+    const { tabs, transcript, marker } = page();
+    const el = transcript(4);
+    tabs.capTranscript({ container: el, limit: 2, onOpenHistory: () => {} });
+    const m = marker(el)!;
+    // The transcript container is the live region (`a11y.js` stamps `role="log"`
+    // on it), so an announced note would read as a message from the assistant.
+    assert.equal(m.getAttribute("aria-live"), "off");
+    assert.equal(m.getAttribute("role"), "note");
+    assert.equal(m.querySelector("button")!.tagName, "BUTTON");
   });
 });
 
@@ -233,24 +270,40 @@ describe("the app wiring behind the module (#721)", () => {
   const html = read("index.html");
 
   test("`renderTabBar` is never re-assigned", () => {
-    // The whole bug in one assertion: a wrapper installed from inside
-    // `activateTab` stacks one layer per activation.
+    // The bug in one assertion: `renderTabBar` is a hoisted declaration, so a
+    // wrapper installed from inside `activateTab` stacks one layer per
+    // activation. Three such assignments existed; now there are none.
     assert.doesNotMatch(app, /renderTabBar\s*=\s*function/);
     assert.doesNotMatch(app, /_prevRenderTabBar|_origRenderTabBar/);
     assert.doesNotMatch(app, /origCreateTab|origCloseTab|origActivateTab/);
     assert.match(app, /function renderTabBar\(\) \{/);
+    assert.match(app, /const tabBarExtras = \[\];/);
   });
 
-  test("one render persists once, and renders the bar's extras", () => {
+  test("the bar's extras run once per render, after the session tabs", () => {
     const start = app.indexOf("function renderTabBar() {");
     const body = app.slice(start, app.indexOf("\n}", start));
-    assert.match(body, /for \(const extra of tabBarExtras\) extra\(tabBarEl\)/);
-    assert.match(body, /saveTabState\(\)/);
     assert.equal(
-      body.match(/saveTabState\(\)/g)!.length,
+      body.match(/for \(const extra of tabBarExtras\)/g)!.length,
       1,
-      "exactly one write per render",
+      "one extras loop per render",
     );
+    assert.ok(
+      body.indexOf("tabBarEl.appendChild(el)") <
+        body.indexOf("for (const extra of tabBarExtras)"),
+      "session tabs first, then the extras",
+    );
+  });
+
+  test("the dead tab persistence is gone, not re-armed", () => {
+    // `localStorage["kervan-tabs"]` was written on every mutation and read by
+    // nothing (restoring tabs is #723). The write and the `renderTabBar` wrapper
+    // that existed to call it are deleted rather than left as a claim.
+    // The key survives only in the comment that explains the deletion, so the
+    // assertion is on the write, not on the string.
+    assert.doesNotMatch(app, /localStorage\.setItem/);
+    assert.doesNotMatch(read("tabStore.js"), /localStorage|kervan-tabs/);
+    assert.doesNotMatch(read("tabStore.js"), /saveTabState|serializeTabs/);
   });
 
   test("the graph chip is a renderer, not a wrapper", () => {
@@ -259,17 +312,26 @@ describe("the app wiring behind the module (#721)", () => {
   });
 
   test("every message row goes through the bounded choke point", () => {
-    // One `getActiveMsgEl().appendChild` — inside `appendMessageRow`.
+    // One `getActiveMsgEl().appendChild` — inside `appendMessageRow` — and no
+    // append through a captured container reference either.
     assert.equal(app.match(/getActiveMsgEl\(\)\.appendChild/g)!.length, 1);
+    assert.doesNotMatch(app, /msgEl\.appendChild/);
     assert.match(app, /function appendMessageRow\(el\) \{/);
-    assert.ok(
-      app.match(/^\s+appendMessageRow\(el\);/gm)!.length >= 3,
-      "each renderer appends through the helper",
+    assert.equal(
+      app.match(/^\s+appendMessageRow\(el\);$/gm)!.length,
+      3,
+      "the three `.msg` renderers, and no others",
     );
-    // And a finished query trims the tab it belongs to, not just the active one.
+    // A finished query trims the tab it belongs to, not just the active one, and
+    // the window is enforced mid-turn too — `keep` protects the live rows.
     assert.match(
       app,
       /s\.lastStreamType = "";\s*\n\s*capTranscriptFor\(tab\);/,
+    );
+    assert.doesNotMatch(
+      app,
+      /state\.isStreaming\) return 0;/,
+      "no mid-turn exemption: it deferred the bound to the end of the turn",
     );
   });
 
@@ -278,7 +340,8 @@ describe("the app wiring behind the module (#721)", () => {
     const consumer = html.indexOf('src="app.js"');
     assert.ok(loader > 0, "index.html must load tabStore.js");
     assert.ok(loader < consumer, "app.js uses window.KervanTabs at load");
-    assert.match(read("app.js"), /window\.KervanTabs\.saveTabState\(/);
-    assert.match(read("app.js"), /window\.KervanTabs\.capTranscript\(/);
+    assert.match(app, /window\.KervanTabs\.capTranscript\(/);
+    // The module's exports are the surface the app uses, nothing decorative.
+    assert.match(read("tabStore.js"), /window\.KervanTabs = \{/);
   });
 });

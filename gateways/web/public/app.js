@@ -335,24 +335,13 @@ let activeTab = null; // cwd of active tab
  * Chips drawn after the session tabs on every render (the graph toggle is one).
  * A list, not a monkey-patched `renderTabBar`: the old code re-assigned that
  * function from two places — once per `activateTab` and once at module level —
- * so each activation stacked another wrapper and one render persisted N times
- * (#721).
+ * so each activation stacked another wrapper around the last one (#721).
+ *
+ * That wrapper existed only to write `localStorage["kervan-tabs"]`, which no code
+ * has ever read back (the open tab list was never restored on reload). The write
+ * went with it; restoring tabs is #723.
  */
 const tabBarExtras = [];
-
-/**
- * The one place open tabs are persisted. `renderTabBar` is the only caller, so a
- * render writes `localStorage` exactly once no matter how many tabs were
- * activated before it — the old code re-assigned `renderTabBar` from inside
- * `activateTab`, stacking one wrapper per activation (#721).
- */
-function saveTabState() {
-  window.KervanTabs.saveTabState(
-    [...tabs.entries()].map(([cwd, t]) => ({ cwd: cwd, label: t.label })),
-    activeTab,
-    window.localStorage,
-  );
-}
 
 /**
  * Append a message row to the active transcript and keep it bounded. Every
@@ -369,13 +358,19 @@ function appendMessageRow(el) {
  * dropped, and nothing is trimmed mid-stream.
  */
 function capTranscriptFor(tab) {
-  if (!tab || tab.state.isStreaming) return 0;
+  if (!tab) return 0;
   const pending = [...tab.state.pendingTools.values()];
   return window.KervanTabs.capTranscript({
     container: tab.msgEl,
+    // The rows a turn is still writing: the streaming assistant row (which also
+    // owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool call
+    // that has not returned yet. Those are the whole reason no separate
+    // "is streaming, do not trim" guard is needed — and with one, a long turn
+    // overran the window until it finished, which is the only time it matters.
     keep: (row) =>
       row === tab.state.currentAssistantEl ||
       pending.some((tool) => tool && tool.el && row.contains(tool.el)),
+    nearBottomPx: STREAM_STICK_THRESHOLD_PX,
     onOpenHistory: () => $("btn-history")?.click(),
   });
 }
@@ -508,8 +503,6 @@ function renderTabBar() {
     tabBarEl.appendChild(el);
   });
   for (const extra of tabBarExtras) extra(tabBarEl);
-  // Every tab mutation ends in a render, so this is the single write point.
-  saveTabState();
 }
 
 // Get the active tab's message container
@@ -3817,6 +3810,8 @@ handleTabMessage = function (tab, msg) {
     };
     bar.appendChild(graphTabBtn);
   }
+  // `initGraphVisualizer` is an IIFE, so this runs once; the guard is what keeps
+  // a future second call from drawing the chip twice.
   if (!tabBarExtras.includes(renderGraphTabChip)) {
     tabBarExtras.push(renderGraphTabChip);
   }
