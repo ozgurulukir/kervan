@@ -158,6 +158,32 @@ describe("bounded transcript window (#721)", () => {
     });
   }
 
+  test("a protected row cannot defer the bound forever", () => {
+    // The old `if (isStreaming) return 0` exempted a whole turn. `keep` protects
+    // specific rows instead, so the excess is trimmed as soon as the protected
+    // rows are no longer the only candidates — and it never loops or stalls.
+    const { tabs, transcript, messages } = page();
+    const el = transcript(10);
+    const live = messages(el)[0];
+    // Ten rows, two allowed: eight go, and the protected row is not one of them —
+    // it is skipped, so the rows that survive are the protected one and the tail.
+    assert.equal(
+      tabs.capTranscript({ container: el, limit: 2, keep: (r) => r === live }),
+      8,
+    );
+    assert.deepEqual(
+      messages(el).map((m) => m.textContent),
+      ["0", "9"],
+      "the protected row plus the newest row",
+    );
+    // A second call is not fooled into removing the protected row either.
+    assert.equal(
+      tabs.capTranscript({ container: el, limit: 2, keep: (r) => r === live }),
+      0,
+    );
+    assert.equal(messages(el).length, 2);
+  });
+
   test("compensates the reading position by exactly what was removed", () => {
     const { tabs, transcript, window } = page();
     const el = transcript(10);
@@ -226,30 +252,52 @@ describe("bounded transcript window (#721)", () => {
   test("a live view is not touched at all", () => {
     // At the bottom the browser pins the view itself when content above is
     // removed; writing scrollTop there would push the newest row out of sight.
+    // The heights must actually shrink for this to reach the guard it names —
+    // with a static `scrollHeight` the `shrunk > 0` test short-circuits and the
+    // assertion holds even with the `atBottom` branch deleted.
     const { tabs, transcript, window } = page();
     const el = transcript(6);
-    withLayout(el, { scrollHeight: 400, clientHeight: 400 });
+    const frame = { scrollHeight: 400, clientHeight: 400 };
+    withLayout(el, frame);
+    const originalRemove = window.Element.prototype.remove;
+    const proto = window.Element.prototype as unknown as { remove: () => void };
+    proto.remove = function (this: Element) {
+      frame.scrollHeight -= 100;
+      return originalRemove.call(this);
+    };
     let writes = 0;
     Object.defineProperty(el, "scrollTop", {
-      get: () => 0,
+      get: () => 0, // scrollHeight === clientHeight: pinned at the live edge
       set: () => {
         writes++;
       },
     });
-    tabs.capTranscript({ container: el, limit: 4 });
+    try {
+      tabs.capTranscript({ container: el, limit: 4 });
+    } finally {
+      proto.remove = originalRemove;
+    }
     assert.equal(writes, 0, "no compensation while the view is live");
     assert.equal(window.document.querySelectorAll(".msg").length, 4);
   });
 
   test("appends a marker once even when the trim repeats", () => {
-    const { tabs, transcript, marker } = page();
+    const { tabs, transcript, marker, window } = page();
     const el = transcript(8);
     tabs.capTranscript({ container: el, limit: 3 });
     const afterFirst = marker(el);
-    tabs.capTranscript({ container: el, limit: 3 });
-    tabs.capTranscript({ container: el, limit: 3 });
+    // A trim at the limit early-returns, so the reuse branch needs a *second*
+    // real trim: append a row, then trim again.
+    for (let i = 0; i < 3; i++) {
+      const row = window.document.createElement("div");
+      row.className = "msg assistant";
+      row.textContent = "new " + i;
+      el.appendChild(row);
+      assert.equal(tabs.capTranscript({ container: el, limit: 3 }), 1);
+    }
     assert.equal(el.querySelectorAll(`.${tabs.TRIMMED_CLASS}`).length, 1);
     assert.equal(marker(el), afterFirst, "the same marker node is reused");
+    assert.equal(el.firstElementChild, afterFirst, "and it stays at the top");
   });
 
   test("the marker is inert for assistive tech and keeps its button focusable", () => {
@@ -328,11 +376,13 @@ describe("the app wiring behind the module (#721)", () => {
       app,
       /s\.lastStreamType = "";\s*\n\s*capTranscriptFor\(tab\);/,
     );
-    assert.doesNotMatch(
-      app,
-      /state\.isStreaming\) return 0;/,
-      "no mid-turn exemption: it deferred the bound to the end of the turn",
-    );
+    // No mid-turn exemption in the caller either: `keep` names the rows a turn is
+    // writing, so "streaming, do not trim" is not a thing that can come back.
+    const capAt = app.indexOf("function capTranscriptFor(tab) {");
+    assert.ok(capAt > 0);
+    const capBody = app.slice(capAt, app.indexOf("\n}", capAt));
+    assert.doesNotMatch(capBody, /isStreaming/);
+    assert.match(capBody, /nearBottomPx: STREAM_STICK_THRESHOLD_PX/);
   });
 
   test("the module is loaded, before the app that uses it", () => {
@@ -340,7 +390,7 @@ describe("the app wiring behind the module (#721)", () => {
     const consumer = html.indexOf('src="app.js"');
     assert.ok(loader > 0, "index.html must load tabStore.js");
     assert.ok(loader < consumer, "app.js uses window.KervanTabs at load");
-    assert.match(app, /window\.KervanTabs\.capTranscript\(/);
+    assert.match(app, /window\.KervanTabs\?\.capTranscript\(/);
     // The module's exports are the surface the app uses, nothing decorative.
     assert.match(read("tabStore.js"), /window\.KervanTabs = \{/);
   });

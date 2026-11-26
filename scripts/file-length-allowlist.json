@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4461,
-    "reason": "tab-state seam (#721): one stable renderTabBar with a bar-extras list replaces three monkey-patched wrappers, plus the single appendMessageRow choke point and its bounded-window call"
+    "max": 4480,
+    "reason": "bounded-window honesty (#721): the markdown export and the in-transcript search both name the dropped-history gap instead of silently starting mid-conversation, and the module call degrades on a partial deploy"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

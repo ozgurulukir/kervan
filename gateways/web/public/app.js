@@ -157,7 +157,10 @@ async function renderMermaidBlocks(container) {
 const SU = window.StreamUX || null;
 const RC = window.KervanReconnect || null;
 if (!RC) console.error("[kervan] reconnect.js not loaded — retry policy off");
-const STREAM_STICK_THRESHOLD_PX = SU ? SU.STREAM_STICK_THRESHOLD_PX : 96;
+// `?? 96` as well as the module check: a half-updated deploy (new app.js, older
+// stream-ux.js) has `SU` without the field, and `undefined` here would let the
+// module fall back to its own default — two "near the bottom" numbers on one page.
+const STREAM_STICK_THRESHOLD_PX = SU?.STREAM_STICK_THRESHOLD_PX ?? 96;
 
 function isNearBottomEl(el) {
   if (!el) return true;
@@ -360,19 +363,24 @@ function appendMessageRow(el) {
 function capTranscriptFor(tab) {
   if (!tab) return 0;
   const pending = [...tab.state.pendingTools.values()];
-  return window.KervanTabs.capTranscript({
-    container: tab.msgEl,
-    // The rows a turn is still writing: the streaming assistant row (which also
-    // owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool call
-    // that has not returned yet. Those are the whole reason no separate
-    // "is streaming, do not trim" guard is needed — and with one, a long turn
-    // overran the window until it finished, which is the only time it matters.
-    keep: (row) =>
-      row === tab.state.currentAssistantEl ||
-      pending.some((tool) => tool && tool.el && row.contains(tool.el)),
-    nearBottomPx: STREAM_STICK_THRESHOLD_PX,
-    onOpenHistory: () => $("btn-history")?.click(),
-  });
+  // Optional call: `tabStore.js` is a separate file, and a partial deploy (new
+  // app.js, missing module) must degrade to "unbounded transcript", not to
+  // "nothing renders" — every message row comes through here.
+  return (
+    window.KervanTabs?.capTranscript({
+      container: tab.msgEl,
+      // The rows a turn is still writing: the streaming assistant row (which
+      // also owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool
+      // call that has not returned yet. Those are the whole reason no separate
+      // "is streaming, do not trim" guard is needed — and with one, a long turn
+      // overran the window until it finished, which is the only time it matters.
+      keep: (row) =>
+        row === tab.state.currentAssistantEl ||
+        pending.some((tool) => tool && tool.el && row.contains(tool.el)),
+      nearBottomPx: STREAM_STICK_THRESHOLD_PX,
+      onOpenHistory: () => $("btn-history")?.click(),
+    }) ?? 0
+  );
 }
 
 function createTab(cwd, label) {
@@ -1427,23 +1435,32 @@ searchInput.addEventListener("input", () => {
           params: { query: q, max_results: 20 },
         }),
       );
-    searchResults.innerHTML = hits.length
-      ? hits
-          .map(
-            (h, i) =>
-              '<div class="search-hit" data-idx="' +
-              i +
-              '"><div class="hit-role">' +
-              esc(h.role) +
-              '</div><div class="hit-text">' +
-              esc(h.snippet).replace(
-                new RegExp(escapeRegExp(esc(h.query)), "gi"),
-                (m) => "<mark>" + m + "</mark>",
-              ) +
-              "</div></div>",
-          )
-          .join("")
-      : '<div style="padding:20px;color:var(--text-dim)">No results</div>';
+    // The transcript is a bounded window (#721): a hit list that silently starts
+    // mid-conversation is worse than one that names the gap.
+    const trimNote = container.querySelector(".transcript-trimmed")
+      ? '<div style="padding:8px 10px;color:var(--text-dim)">Earlier messages ' +
+        "are not in this window — use the History panel to search the " +
+        "archive.</div>"
+      : "";
+    searchResults.innerHTML =
+      trimNote +
+      (hits.length
+        ? hits
+            .map(
+              (h, i) =>
+                '<div class="search-hit" data-idx="' +
+                i +
+                '"><div class="hit-role">' +
+                esc(h.role) +
+                '</div><div class="hit-text">' +
+                esc(h.snippet).replace(
+                  new RegExp(escapeRegExp(esc(h.query)), "gi"),
+                  (m) => "<mark>" + m + "</mark>",
+                ) +
+                "</div></div>",
+            )
+            .join("")
+        : '<div style="padding:20px;color:var(--text-dim)">No results</div>');
     searchResults.querySelectorAll(".search-hit").forEach((el, i) => {
       el.onclick = () => {
         hits[i].el.scrollIntoView({
@@ -1837,6 +1854,13 @@ $("btn-clear").onclick = () => {
 
 $("btn-download-md").onclick = () => {
   let md = "# Kervan Conversation\n\n";
+  // The transcript is a bounded window (#721); say so rather than hand over a
+  // file that silently starts mid-conversation.
+  if (getActiveMsgEl().querySelector(".transcript-trimmed")) {
+    md +=
+      "> Earlier messages are not in this window — `kervan history` (or the " +
+      "History panel) is the archive.\n\n";
+  }
   getActiveMsgEl()
     .querySelectorAll(".msg")
     .forEach((el) => {
