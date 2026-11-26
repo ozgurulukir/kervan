@@ -915,8 +915,9 @@ body {
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  /* 22px = the badge's 18px plus the 4px it overhangs to the right. The narrow
-     block widens this to 33px for the enlarged touch target. */
+  /* 22px = the badge's 18px plus the 4px it overhangs to the right, which leaves
+     8px of clearance to the filename. The narrow block widens it to 33px for the
+     enlarged touch target, leaving 6px. */
   padding-right: 22px;
 }
 .preview-doc-info {
@@ -3098,6 +3099,14 @@ body,
     content: "";
     position: absolute;
     inset: 4px -2px -30px -13px;
+  }
+  /* `#docInput` is `multiple` and nothing caps the queue: at 44px a chip plus the
+     6px gap, a dozen attachments push the composer — the only place they can be
+     removed — out of a column that cannot scroll (`body { overflow: hidden }`), so
+     the strip scrolls itself instead. */
+  .doc-preview {
+    max-height: 30dvh;
+    overflow-y: auto;
   }
   /* A document chip is one line of text (~17px), so the badge's 44px-tall target
      would hang ~27px below it — over the composer, where a tap silently deletes

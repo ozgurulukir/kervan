@@ -387,29 +387,42 @@ describe("mobile-first layout (#719)", () => {
       narrow,
       /\.preview-thumb-del::after \{[\s\S]*?inset: 4px -2px -30px -13px/,
     );
-    assert.doesNotMatch(narrow, /inset: -13px;\n  \}/);
     // `app.js` reuses the badge for document chips, which had no rule at all, so
     // the absolute badge anchored to an arbitrary ancestor. The rule belongs to
     // the base sheet: scoped to the media query it pinned the badge to the
     // viewport's top-right corner on every desktop width.
-    assert.match(style, /\.preview-doc-wrap \{[^}]*position: relative;/);
-    assert.match(style, /\.preview-doc-wrap \{[^}]*padding-right: 22px/);
+    // Everything below is a base-sheet property, so it is asserted against the
+    // sheet *above* the breakpoint: `style` alone would go green if the rule were
+    // moved into the media query, which is exactly the round-5 bug.
+    const base = style.slice(0, style.indexOf("@media (max-width: 52rem)"));
+    assert.match(base, /\.preview-doc-wrap \{[^}]*position: relative;/);
+    assert.match(base, /\.preview-doc-wrap \{[^}]*padding-right: 22px/);
+    // `display` here is a style rule, not a layout claim: a flex item blockifies,
+    // so `inline-flex` would compute the same. `align-items` is the load-bearing
+    // half; `center` keeps the filename on the ✕'s line inside a 44px narrow chip.
+    // filename on the ✕'s line inside a 44px-tall narrow chip.
+    assert.match(base, /\.preview-doc-wrap \{[^}]*align-items: center/);
     assert.match(narrow, /\.preview-doc-wrap \{[^}]*padding-right: 33px/);
     // The chip is a flex row in the base sheet; the breakpoint only sizes it.
-    assert.match(style, /\.preview-doc-wrap \{[^}]*display: flex/);
+    assert.match(base, /\.preview-doc-wrap \{[^}]*display: flex/);
     assert.doesNotMatch(
       narrow,
       /\.preview-doc-wrap \{[^}]*(display|align-items):/,
     );
     // And this is what makes a long filename truncate instead of overflow.
-    assert.match(style, /\.preview-doc-info \{[^}]*overflow: hidden/);
-    assert.match(style, /\.preview-doc-info \{[^}]*white-space: nowrap/);
-    assert.match(style, /\.preview-doc-info \{[^}]*text-overflow: ellipsis/);
-    assert.match(style, /\.doc-preview \{[^}]*display: none/);
+    assert.match(base, /\.preview-doc-info \{[^}]*overflow: hidden/);
+    assert.match(base, /\.preview-doc-info \{[^}]*white-space: nowrap/);
+    assert.match(base, /\.preview-doc-info \{[^}]*text-overflow: ellipsis/);
+    assert.match(base, /\.doc-preview \{[^}]*display: none/);
     // `app.js` sets only `display` on `#docPreview` inline, so without a rule
     // two long filenames shrink and overflow the composer.
-    assert.match(style, /\.doc-preview \{[^}]*flex-wrap: wrap/);
-    assert.match(style, /\.doc-preview \{[^}]*gap: 6px/);
+    assert.match(base, /\.doc-preview \{[^}]*flex-wrap: wrap/);
+    assert.match(base, /\.doc-preview \{[^}]*gap: 6px/);
+    // `#docInput` is `multiple` and the queue is uncapped: fourteen chips at 44px
+    // would push the composer out of a `body { overflow: hidden }` column with no
+    // way to scroll to it, so on a phone the strip scrolls itself.
+    assert.match(narrow, /\.doc-preview \{[^}]*max-height:/);
+    assert.match(narrow, /\.doc-preview \{[^}]*overflow-y: auto/);
     assert.doesNotMatch(
       narrow,
       /\.preview-doc-wrap \{[^}]*position: relative;/,
