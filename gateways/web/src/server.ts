@@ -48,6 +48,11 @@ import {
   isPermissionDecision,
 } from "./permissionGate.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
+import {
+  readSessionCookie,
+  requestIsSecure,
+  serializeSessionCookie,
+} from "./sessionCookie.js";
 import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
 import { createUpgradeHandler } from "./wsUpgrade.js";
@@ -261,12 +266,29 @@ export function createHttpHandler(
     // resolved paths so trailing-slash or encoded variants that resolve
     // onto index.html ("/index.html/", "/index.html%2f", "/index.html/.")
     // cannot skip it.
+    let entryHeaders: http.OutgoingHttpHeaders | undefined;
     if (opts.expectedToken && resolvesToEntryDocument(pathname)) {
-      const token = new URL(
+      const queryToken = new URL(
         req.url || "/",
         "http://localhost",
       ).searchParams.get("token");
-      if (!isValidToken(token, opts.expectedToken)) {
+      const token = queryToken ?? "";
+      const tokenValid = isValidToken(token, opts.expectedToken);
+      // #731: the address-bar scrub leaves a reload with no query token, so
+      // the session cookie is the only credential a navigation can present.
+      // Only this path accepts it — /api/auth and the upgrade keep their own
+      // credential sets and ignore `Cookie` even though browsers attach it.
+      // An explicit query token wins over the cookie: the page's
+      // `resolveToken()` would otherwise store a stale URL token over the
+      // working one and load a document whose socket cannot authenticate.
+      const authenticated =
+        queryToken !== null
+          ? tokenValid
+          : isValidToken(
+              readSessionCookie(req.headers.cookie),
+              opts.expectedToken,
+            );
+      if (!authenticated) {
         logger.warn(
           `[web-auth] 401 Unauthorized static request for ${pathname} from ${req.socket.remoteAddress}`,
         );
@@ -274,8 +296,13 @@ export function createHttpHandler(
         res.end("Unauthorized: Missing or invalid authentication token.\n");
         return;
       }
+      if (tokenValid) {
+        entryHeaders = {
+          "Set-Cookie": serializeSessionCookie(token, requestIsSecure(req)),
+        };
+      }
     }
-    void serve(res, pathname, req);
+    void serve(res, pathname, req, entryHeaders);
   };
 }
 /**

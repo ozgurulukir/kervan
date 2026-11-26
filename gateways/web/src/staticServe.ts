@@ -16,11 +16,17 @@ import { AssetCache, respondWithAsset } from "./assetCache.js";
 
 const logger = createLogger("web");
 
-/** Seam for tests: the request is optional so a fake can ignore it. */
+/**
+ * Seam for tests: the request is optional so a fake can ignore it.
+ * `extraHeaders` lets the caller add response headers to one served file
+ * (the entry document's session cookie, #731) without putting them on every
+ * static asset.
+ */
 export type StaticServe = (
   res: import("http").ServerResponse,
   urlPath: string,
   req?: import("http").IncomingMessage,
+  extraHeaders?: import("http").OutgoingHttpHeaders,
 ) => Promise<void>;
 
 export const MIME: Record<string, string> = {
@@ -82,7 +88,7 @@ const assetCache = new AssetCache();
  * with gzip when it is accepted.
  */
 export function createStaticServe(root: string = PUBLIC_DIR): StaticServe {
-  return async (res, urlPath, req) => {
+  return async (res, urlPath, req, extraHeaders) => {
     const filePath = path.join(root, urlPath === "/" ? "index.html" : urlPath);
     const resolved = path.resolve(filePath);
     // Boundary check with an explicit separator so sibling directories such as
@@ -107,6 +113,9 @@ export function createStaticServe(root: string = PUBLIC_DIR): StaticServe {
     }
     res.writeHead(asset.status, {
       ...asset.headers,
+      ...extraHeaders,
+      // Security headers win: an extra-header caller must not be able to
+      // relax the CSP or Referrer-Policy on the entry document.
       ...securityResponseHeaders(),
     });
     // A 304 carries no body by definition; the browser keeps its stored copy.

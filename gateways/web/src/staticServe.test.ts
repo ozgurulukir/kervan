@@ -57,10 +57,11 @@ const request = (
   serve: ReturnType<typeof createStaticServe>,
   urlPath: string,
   headers: Record<string, string> = {},
+  extraHeaders?: http.OutgoingHttpHeaders,
 ): Promise<Captured> => {
   const { res, captured } = fakeResponse();
   const req = { headers } as unknown as http.IncomingMessage;
-  return serve(res, urlPath, req).then(() => captured);
+  return serve(res, urlPath, req, extraHeaders).then(() => captured);
 };
 
 describe("static serving", () => {
@@ -161,5 +162,27 @@ describe("static serving", () => {
         /frame-ancestors 'none'/,
       );
     }
+  });
+
+  test("caller-supplied headers ride the 200 and the 304, but cannot relax security (#731)", async () => {
+    const { dir } = await withTempDir({ "index.html": "<!doctype html>" });
+    const serve = createStaticServe(dir);
+    const extra = {
+      "Set-Cookie": "kervan_web_token=sekrit; HttpOnly",
+      "Referrer-Policy": "unsafe-url",
+    };
+    const first = await request(serve, "/", {}, extra);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers["Set-Cookie"], extra["Set-Cookie"]);
+    assert.equal(first.headers["Referrer-Policy"], "no-referrer");
+
+    const revalidated = await request(
+      serve,
+      "/",
+      { "if-none-match": first.headers.ETag },
+      extra,
+    );
+    assert.equal(revalidated.status, 304);
+    assert.equal(revalidated.headers["Set-Cookie"], extra["Set-Cookie"]);
   });
 });
