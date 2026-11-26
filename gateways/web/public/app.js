@@ -305,8 +305,7 @@ let activeTab = null; // cwd of active tab
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
   msgEl.className = "tab-messages";
-  // Live region semantics belong here, not on the #messages anchor: this is the
-  // container replies are written into (see a11y.js).
+  // The live region belongs on the container replies land in, not on #messages.
   window.KervanA11y?.decorateTranscript(msgEl);
   msgEl.addEventListener("scroll", onMsgScroll);
   msgEl.style.display = "none";
@@ -927,6 +926,9 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
   const body = ensureAssistantMessage(),
     div = document.createElement("div");
   div.className = "permission-dialog";
+  // Assertive: this card blocks the turn until it is answered, and the
+  // transcript it lands in is muted while a turn streams (see setBusy).
+  div.setAttribute("role", "alert");
   const ps = Object.entries(input || {})
     .slice(0, 3)
     .map(([k, v]) => k + "=" + String(v).slice(0, 40))
@@ -962,9 +964,13 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
         ": " +
         b.dataset.d +
         "</div>";
+      window.KervanA11y?.setBusy(true); // tokens resume: muted again
     };
   });
   body.appendChild(div);
+  // The turn cannot settle before this is answered, so a muted live region
+  // would swallow the one announcement the operator has to act on.
+  window.KervanA11y?.setBusy(false);
   endStick(stick);
 }
 
@@ -989,6 +995,7 @@ function addTrustCard(data) {
   const body = ensureAssistantMessage(),
     div = document.createElement("div");
   div.className = "permission-dialog trust-dialog";
+  div.setAttribute("role", "alert"); // blocks everything until answered
   div.dataset.wsKey = trustCardKey(data);
   // One card per workspace: drop the previous ask for this same workspace.
   [...body.querySelectorAll(".trust-dialog")]
@@ -1026,9 +1033,13 @@ function addTrustCard(data) {
         '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
         esc(b.dataset.d) +
         " sent\u2026</div>";
+      window.KervanA11y?.setBusy(true);
     };
   });
   body.appendChild(div);
+  // The turn cannot settle before this is answered, so a muted live region
+  // would swallow the one announcement the operator has to act on.
+  window.KervanA11y?.setBusy(false);
   endStick(stick);
 }
 

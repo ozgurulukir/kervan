@@ -69,7 +69,7 @@ describe("transcript live region (#717)", () => {
     // `createTab` inserts a sibling `.tab-messages` per tab and every render
     // path writes into the active one. Pinning the roles to #messages made the
     // whole feature a no-op that every assertion here still passed.
-    const app = publicFile("app.js");
+    const app = code(publicFile("app.js"));
     assert.match(app, /msgEl\.className = "tab-messages";/);
     assert.match(
       app,
@@ -121,6 +121,20 @@ describe("transcript live region (#717)", () => {
       /KervanA11y\?\.setBusy\(b\)/,
       "setBusy is where the turn starts and ends",
     );
+  });
+
+  test("a blocked turn is announced: consent cards are assertive and unmute", () => {
+    // The mute exists to stop token-by-token narration, but a permission or
+    // trust card blocks the turn until it is answered — a muted live region
+    // would swallow the one announcement the operator has to act on.
+    const app = code(publicFile("app.js"));
+    const cards = app.match(/div\.setAttribute\("role", "alert"\)/g) ?? [];
+    assert.equal(cards.length, 2, "permission + trust card");
+    // Both cards unmute when they appear and re-mute once a decision is sent.
+    const unmute = app.match(/KervanA11y\?\.setBusy\(false\)/g) ?? [];
+    const remute = app.match(/KervanA11y\?\.setBusy\(true\)/g) ?? [];
+    assert.equal(unmute.length, 2, "both cards unmute themselves");
+    assert.equal(remute.length, 2, "both restore the mute after the answer");
   });
 
   test("the reconnect status line announces itself", () => {
