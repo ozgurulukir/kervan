@@ -1087,12 +1087,14 @@ describe("the app wiring behind the module (#721)", () => {
     // into its transcript. So: 6-indent for state, 8-indent for DOM, behind one
     // `if (isActive()) {`.
     assert.match(caseBody, /^ {6}s\.queryStartTime = 0;$/m);
-    assert.match(caseBody, /^ {6}s\.submitNotice = /m);
     assert.match(caseBody, /^ {6}if \(isActive\(\)\) \{$/m);
     // …and every DOM write sits INSIDE it: a bare `assert.match` for the call is
     // satisfied by a call one indent out, which is the un-gated bug.
     assert.match(caseBody, /^ {8}setBusy\(false\);$/m);
     assert.match(caseBody, /^ {8}addSystemMessage\($/m);
+    // Only park the notice when the tab is in the background; otherwise
+    // switching away and back would print the same notice a second time.
+    assert.match(caseBody, /^ {6}\} else \{\n {8}s\.submitNotice = /m);
     assert.match(caseBody, /^ {8}setStatus\(/m);
     assert.match(caseBody, /^ {8}setStatus\(/m);
     assert.ok(
@@ -1117,9 +1119,9 @@ describe("the app wiring behind the module (#721)", () => {
     const body = code.slice(at, code.indexOf("\n    }\n", at));
     assert.match(body, /^ {6}if \(s\.queryStartTime > 0\) \{$/m);
     assert.match(body, /^ {8}resetTurnState\(s, notice\);$/m);
-    assert.match(body, /^ {8}s\.submitNotice = notice;$/m);
     assert.match(body, /^ {8}if \(isActive\(\)\) \{$/m);
     assert.match(body, /^ {10}setBusy\(false\);$/m);
+    assert.match(body, /^ {8}\} else \{\n {10}s\.submitNotice = notice;$/m);
     // The status still chooses the wording — the two cases are told apart in the
     // row the user reads, even though both settle.
     assert.match(body, /msg\.data\?\.status === "error"/);

@@ -2492,7 +2492,6 @@ function handleTabMessage(tab, msg) {
       s.queryStartTime = 0;
       s.currentText = "";
       s._streamCache = null;
-      s.submitNotice = msg.message || "Submit refused";
       if (isActive()) {
         setBusy(false);
         // Two surfaces for two audiences: the row is where a sighted operator is
@@ -2502,6 +2501,8 @@ function handleTabMessage(tab, msg) {
           "\u26A0 Not sent \u2014 " + esc(msg.message || "refused"),
         );
         setStatus(msg.message || "Submit refused", "error");
+      } else {
+        s.submitNotice = msg.message || "Submit refused";
       }
       break;
     }
@@ -2518,11 +2519,12 @@ function handleTabMessage(tab, msg) {
           ? "The turn ended without a result"
           : "The turn finished without a result frame";
         resetTurnState(s, notice);
-        s.submitNotice = notice;
         if (isActive()) {
           setBusy(false);
           addSystemMessage("\u26A0 " + notice);
           setStatus(notice, "error");
+        } else {
+          s.submitNotice = notice;
         }
       }
       break;
