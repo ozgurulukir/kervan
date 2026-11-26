@@ -332,3 +332,60 @@ describe("fallback daemon selection (#554)", () => {
     assert.doesNotMatch(code, /const daemon = daemons\[0\];/);
   });
 });
+
+/**
+ * #712: a refused core binary must reach the operator as the refusal itself.
+ *
+ * The defect was not the refusal — `verifyCoreBinary` has refused
+ * group-writable binaries for a long time — but that `cli.ts` swallowed the
+ * resolution error and passed the bare name `"kervan-core"` to the spawn
+ * helpers, which re-verified that cwd-relative name and reported a *missing*
+ * binary. So the assertions here are about the call sites: every helper that
+ * spawns the core binary receives `requireCoreBinary(core)`, and no bare-name
+ * fallback survives in the entry module.
+ */
+describe("core-binary spawn sites pass the refusal through (#712)", () => {
+  const SPAWN_HELPERS = [
+    "runSkillsCommand",
+    "runTrustCommand",
+    "startNewDaemon",
+  ] as const;
+
+  /** cli.ts with comments removed, so a comment cannot satisfy an assertion. */
+  function stripComments(source: string): string {
+    return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  }
+
+  const entry = stripComments(
+    fs.readFileSync(path.join(cliRoot, "cli.ts"), "utf-8"),
+  );
+
+  for (const helper of SPAWN_HELPERS) {
+    it(`passes requireCoreBinary(core) to ${helper}`, () => {
+      const calls = [...entry.matchAll(new RegExp(`\\b${helper}\\(`, "g"))];
+      assert.ok(calls.length > 0, `${helper} must be called from cli.ts`);
+      for (const call of calls) {
+        const args = entry.slice(call.index ?? 0, (call.index ?? 0) + 160);
+        assert.match(
+          args,
+          /requireCoreBinary\(core\)/,
+          `${helper}(...) must receive requireCoreBinary(core): a substituted path reports a refusal as "not found"`,
+        );
+      }
+    });
+  }
+
+  it("keeps no bare-name or `||` fallback for the binary path", () => {
+    assert.doesNotMatch(entry, /binaryPath\s*=/);
+    assert.doesNotMatch(entry, /\.path\s*\|\|/);
+    assert.doesNotMatch(entry, /selectCoreBinary\(\)\.error\s*\?\s*""/);
+  });
+
+  it("resolves once into the `core` selection, with no fallback vehicle", () => {
+    // The round-1 defect renamed rather than removed would pass the call-site
+    // pins above: `let core = { path: "kervan-core", … }` then a swallowed
+    // re-assignment. Both nets below are name- and shape-independent.
+    assert.match(entry, /const core = selectCoreBinary\(\);/);
+    assert.doesNotMatch(entry, /["'`]kervan-core["'`]/);
+  });
+});

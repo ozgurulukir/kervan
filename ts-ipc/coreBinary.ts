@@ -50,6 +50,8 @@ export interface ResolveCoreBinaryOptions {
   scriptDir?: string;
   uid?: number;
   stat?: StatFn;
+  /** Platform seam; the mode assertion is POSIX-only (see `verifyCoreBinary`). */
+  platform?: NodeJS.Platform;
 }
 
 /** Raised when a candidate exists but fails a safety assertion. */
@@ -82,10 +84,11 @@ function scriptDirOfThisPackage(): string {
  */
 export function verifyCoreBinary(
   binaryPath: string,
-  options: { uid?: number; stat?: StatFn } = {},
+  options: { uid?: number; stat?: StatFn; platform?: NodeJS.Platform } = {},
 ): void {
   const uid = options.uid ?? process.getuid?.();
   const stat = options.stat ?? defaultStat;
+  const platform = options.platform ?? process.platform;
   const st = stat(binaryPath);
 
   if (!st) {
@@ -109,8 +112,10 @@ export function verifyCoreBinary(
     );
   }
   // S_IWGRP (0o020) | S_IWOTH (0o002): group/other-writable is a privilege
-  // escalation vector even when the file is owned by us.
-  if (st.mode & 0o022) {
+  // escalation vector even when the file is owned by us. POSIX-only: win32
+  // synthesises 0o666 for every regular file, so this assertion could only
+  // ever fail there while NTFS ACLs are what actually gate the file.
+  if (platform !== "win32" && st.mode & 0o022) {
     throw new CoreBinaryError(
       `Refusing to run core binary at '${binaryPath}': writable by group or others (mode ${(st.mode & 0o777).toString(8)}). To fix, run \`chmod go-w '${binaryPath}'\`.`,
     );
@@ -132,6 +137,7 @@ export function resolveCoreBinary(
   const scriptDir = options.scriptDir ?? scriptDirOfThisPackage();
   const uid = options.uid ?? process.getuid?.();
   const stat = options.stat ?? defaultStat;
+  const platform = options.platform ?? process.platform;
 
   const candidates: Array<{ path: string; source: string }> = [];
 
@@ -205,7 +211,7 @@ export function resolveCoreBinary(
   for (const candidate of candidates) {
     if (stat(candidate.path)) {
       try {
-        verifyCoreBinary(candidate.path, { uid, stat });
+        verifyCoreBinary(candidate.path, { uid, stat, platform });
         return { path: candidate.path, source: candidate.source, found: true };
       } catch (err) {
         if (!verificationError) {
@@ -225,4 +231,50 @@ export function resolveCoreBinary(
     source: "not found",
     found: false,
   };
+}
+
+/**
+ * A resolve attempt with its failure kept instead of discarded: a discriminated
+ * union, so "resolved with no path" and "failed with a path" are unrepresentable
+ * and no caller has to invent a sentinel for either half (#712).
+ */
+export type CoreBinarySelection =
+  | { ok: true; path: string; found: boolean; source: string }
+  | { ok: false; error: Error };
+
+/**
+ * Resolve the core binary for a command that is about to spawn it, keeping the
+ * reason for a failure.
+ *
+ * `resolveCoreBinary` throws when a candidate exists but is unsafe (symlink,
+ * foreign-owned, group-writable). Callers that swallow that error and fall back
+ * to the bare name `"kervan-core"` turn a precise, actionable refusal into the
+ * misleading "Core binary not found at 'kervan-core'" — pointing the operator
+ * at a build step when the real fix is `chmod go-w` (#712). Commands that never
+ * spawn the binary (`--help`, connecting to a running daemon) can ignore
+ * `error`; report it as a failed check (`doctor`) or refuse (`requireCoreBinary`
+ * at every spawn site) rather than substituting a name.
+ */
+export function selectCoreBinary(
+  options: ResolveCoreBinaryOptions = {},
+): CoreBinarySelection {
+  try {
+    return { ok: true, ...resolveCoreBinary(options) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err : new Error(String(err)),
+    };
+  }
+}
+
+/**
+ * The path for a command that is about to spawn the core binary, or the kept
+ * refusal thrown (#712): `main()` renders it as a fatal error, so an unsafe or
+ * missing binary is reported as itself rather than as the bare name
+ * "kervan-core" that resolution failed to produce.
+ */
+export function requireCoreBinary(selection: CoreBinarySelection): string {
+  if (!selection.ok) throw selection.error;
+  return selection.path;
 }

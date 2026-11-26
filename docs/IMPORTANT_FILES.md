@@ -48,6 +48,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 - **deploy/** — systemd, launchd, and Windows service units, plus `Dockerfile.sandbox` (Node 24 image).
 - **scripts/build-sandbox.sh** — builds the sandbox image/artifacts.
+- **scripts/install-binary.sh** — the one binary-install path (`install.sh` and the manual deploy recipe both call it): staged copy, `chmod 0755`, `.prev` backup, rename.
 
 ### Docs
 

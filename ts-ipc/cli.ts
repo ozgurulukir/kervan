@@ -73,7 +73,7 @@ import { applyPendingAttachments } from "./cli/pendingAttachments.js";
 import * as fs from "fs";
 import { loadConfig, resolveApiKey } from "./config.js";
 import { runOnboard } from "./onboard.js";
-import { resolveCoreBinary } from "./coreBinary.js";
+import { requireCoreBinary, selectCoreBinary } from "./coreBinary.js";
 // pdf-parse and mammoth are loaded dynamically for CJS compat; both
 // resolved lazily below, so this is not a static-import suppression point.
 let pdf: any;
@@ -107,12 +107,7 @@ function hasApiKey(): boolean {
 // Main
 // ═══════════════════════════════════════════════════════════════
 async function main() {
-  let binaryPath = "kervan-core";
-  try {
-    binaryPath = resolveCoreBinary().path;
-  } catch {
-    // Tolerated for commands like --help, doctor, or version that don't need a live core binary
-  }
+  const core = selectCoreBinary();
 
   // Parse CLI flags
   const args = process.argv.slice(2);
@@ -122,7 +117,7 @@ async function main() {
   }
 
   if (args[0] === "trust") {
-    process.exit(runTrustCommand(args.slice(1), binaryPath));
+    process.exit(runTrustCommand(args.slice(1), requireCoreBinary(core)));
   }
 
   if (args[0] === "init" || args[0] === "onboard") {
@@ -169,7 +164,7 @@ async function main() {
   // The in-session `/skills` slash command (`/skills` inside the REPL) is a
   // different surface and is deliberately untouched.
   if (args[0] === "skills") {
-    process.exit(runSkillsCommand(args.slice(1), binaryPath));
+    process.exit(runSkillsCommand(args.slice(1), requireCoreBinary(core)));
   }
 
   // #392: `completion` prints a shell completion script derived from
@@ -352,7 +347,7 @@ async function main() {
       console.log(`${DIM}Connecting to daemon pid=${daemon.pid}...${RESET}`);
   } else {
     // 3. No existing daemon found — start a new one
-    socketPath = await startNewDaemon(binaryPath, sandboxMode);
+    socketPath = await startNewDaemon(requireCoreBinary(core), sandboxMode);
   }
 
   // Connect IPC. Interactive mode keeps the client's short default so a
@@ -374,7 +369,7 @@ async function main() {
           `${DIM}Daemon socket is stale; starting a new daemon...${RESET}`,
         );
       }
-      socketPath = await startNewDaemon(binaryPath, sandboxMode);
+      socketPath = await startNewDaemon(requireCoreBinary(core), sandboxMode);
       if (!isOneShot)
         startSpinner("Connecting to engine (loading MCP servers)...");
       await client.connect(socketPath);

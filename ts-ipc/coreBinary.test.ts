@@ -13,7 +13,9 @@ import {
   CoreBinaryError,
   type BinaryStat,
   type StatFn,
+  requireCoreBinary,
   resolveCoreBinary,
+  selectCoreBinary,
   verifyCoreBinary,
 } from "./coreBinary.js";
 
@@ -50,6 +52,9 @@ function resolveWith(
     homeDir: HOME,
     scriptDir: SCRIPT_DIR,
     uid: UID,
+    // Pinned, not inherited: the mode assertion is skipped on win32, so a host
+    // running these would otherwise assert nothing (#712).
+    platform: "linux",
     stat: statOnly(existing),
   });
 }
@@ -183,5 +188,106 @@ describe("core binary safety assertions (#462)", () => {
         stat: statOnly({ [bin]: regularFile() }),
       }),
     );
+  });
+});
+
+describe("selectCoreBinary keeps the refusal reason (#712)", () => {
+  it("returns the path and no error for a safe installed binary", () => {
+    const selection = selectCoreBinary({
+      env: {},
+      cwd: CWD,
+      homeDir: HOME,
+      scriptDir: SCRIPT_DIR,
+      uid: UID,
+      stat: statOnly({ [INSTALLED_BIN]: regularFile() }),
+    });
+    assert.ok(selection.ok);
+    assert.equal(selection.path, INSTALLED_BIN);
+  });
+
+  it("returns an empty path plus the refusal for a group-writable binary", () => {
+    const selection = selectCoreBinary({
+      env: {},
+      cwd: CWD,
+      homeDir: HOME,
+      scriptDir: SCRIPT_DIR,
+      uid: UID,
+      platform: "linux",
+      stat: statOnly({ [INSTALLED_BIN]: regularFile({ mode: 0o775 }) }),
+    });
+    // Not the bare fallback name "kervan-core", which reported a refused
+    // binary as merely missing.
+    assert.ok(!selection.ok);
+    assert.ok(selection.error instanceof CoreBinaryError);
+    assert.match(selection.error.message, /writable by group or others/);
+  });
+});
+
+describe("requireCoreBinary throws the refusal, not a bare name (#712)", () => {
+  it("returns the resolved path when resolution succeeded", () => {
+    const selection = selectCoreBinary({
+      env: {},
+      cwd: CWD,
+      homeDir: HOME,
+      scriptDir: SCRIPT_DIR,
+      uid: UID,
+      stat: statOnly({ [INSTALLED_BIN]: regularFile() }),
+    });
+    assert.ok(selection.ok);
+    assert.equal(requireCoreBinary(selection), INSTALLED_BIN);
+  });
+
+  it("throws the group-writable refusal so main() can print it verbatim", () => {
+    const selection = selectCoreBinary({
+      env: {},
+      cwd: CWD,
+      homeDir: HOME,
+      scriptDir: SCRIPT_DIR,
+      uid: UID,
+      platform: "linux",
+      stat: statOnly({ [INSTALLED_BIN]: regularFile({ mode: 0o775 }) }),
+    });
+    assert.throws(
+      () => requireCoreBinary(selection),
+      /writable by group or others/,
+    );
+  });
+});
+
+describe("platform-specific safety assertions (#712)", () => {
+  it("skips the POSIX mode assertion on win32, where Node reports 0o666", () => {
+    // Every regular file looks group/other-writable to Node on Windows, so the
+    // assertion could only ever fail there; NTFS ACLs are the real gate.
+    const winStat = regularFile({ mode: 0o666 });
+    assert.doesNotThrow(() =>
+      verifyCoreBinary(INSTALLED_BIN, {
+        uid: undefined,
+        platform: "win32",
+        stat: statOnly({ [INSTALLED_BIN]: winStat }),
+      }),
+    );
+    assert.throws(
+      () =>
+        verifyCoreBinary(INSTALLED_BIN, {
+          uid: undefined,
+          platform: "linux",
+          stat: statOnly({ [INSTALLED_BIN]: winStat }),
+        }),
+      /writable by group or others/,
+    );
+  });
+
+  it("carries the candidate label so callers can report a refusal", () => {
+    const selection = selectCoreBinary({
+      env: {},
+      cwd: CWD,
+      homeDir: HOME,
+      scriptDir: SCRIPT_DIR,
+      uid: UID,
+      stat: statOnly({ [INSTALLED_BIN]: regularFile() }),
+    });
+    assert.ok(selection.ok);
+    assert.equal(selection.found, true);
+    assert.equal(selection.source, "~/.kervan/bin");
   });
 });

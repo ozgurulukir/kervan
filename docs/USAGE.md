@@ -666,15 +666,16 @@ rm ~/.local/bin/kervan*
 `./install.sh` builds the Rust core and then lays everything into
 `${KERVAN_HOME:-$HOME/.kervan}`:
 
-| Path                                 | Contents                                        |
-| ------------------------------------ | ----------------------------------------------- |
-| `bin/kervan-core`, `bin/kervan-team` | Rust daemon/team binaries                       |
-| `ts-ipc/`, `gateways/*`              | CLI bundle + gateway sources                    |
-| `skills/`                            | the first-party built-in skills (see below)     |
-| `skills/.kervan-bundled.json`        | installer marker (provenance + edit protection) |
-| `fixtures/`                          | DAG templates used by the test suite            |
-| `workspace/`                         | isolated scratchpad workspace (`chmod 700`)     |
-| `docs/`                              | documentation copies                            |
+| `bin/kervan-core`, `bin/kervan-team` | Rust daemon/team binaries, installed `0755` |
+| `bin/*.prev` | the binary each install replaced (manual rollback) |
+| `ts-ipc/`, `gateways/*` | CLI bundle + gateway sources |
+| `skills/` | the first-party built-in skills (see below) |
+| `skills/.kervan-bundled.json` | installer marker (provenance + edit protection) |
+| `fixtures/` | DAG templates used by the test suite |
+| `workspace/` | isolated scratchpad workspace (`chmod 700`) |
+| `docs/` | documentation copies |
+
+The binaries are installed by `scripts/install-binary.sh`: a staged copy, `chmod 0755`, then a rename, with the replaced file kept as `<binary>.prev`. The mode is fixed rather than derived from your `umask` on purpose — the CLI's `verifyCoreBinary` refuses a group- or other-writable binary and tells you to `chmod go-w` it, so an installer that honoured `umask 002` would ship a tree its own CLI rejects (#712). To roll back, `mv` the `.prev` file over its successor.
 
 ### The skills step
 

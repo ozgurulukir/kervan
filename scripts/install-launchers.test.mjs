@@ -62,6 +62,13 @@ function makeFixture({ unitExecStart = null } = {}) {
   });
   fs.mkdirSync(path.join(repo, "node_modules"), { recursive: true });
   fs.copyFileSync(INSTALLER, path.join(repo, "install.sh"));
+  // install.sh delegates the binary copy to this script (#712), so the fixture
+  // repo needs it too — otherwise the installer cannot install its binaries.
+  fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
+  fs.copyFileSync(
+    path.join(REAL_ROOT, "scripts", "install-binary.sh"),
+    path.join(repo, "scripts", "install-binary.sh"),
+  );
   for (const bin of ["kervan-core", "kervan-team"]) {
     fs.writeFileSync(
       path.join(repo, `kervan-core/target/release/${bin}`),
@@ -95,8 +102,13 @@ function makeFixture({ unitExecStart = null } = {}) {
   return { root, repo, home, installDir, binDir, stubs, unit };
 }
 
-function runInstaller(fixture) {
-  const result = spawnSync("bash", [path.join(fixture.repo, "install.sh")], {
+function runInstaller(fixture, { umask = null } = {}) {
+  const installer = path.join(fixture.repo, "install.sh");
+  // `umask` reproduces the desktop default that exposed the 0775 install (#712).
+  const [command, args] = umask
+    ? ["bash", ["-c", `umask ${umask}; exec bash "$0"`, installer]]
+    : ["bash", [installer]];
+  const result = spawnSync(command, args, {
     encoding: "utf8",
     env: makeEnv(fixture),
   });
@@ -185,4 +197,39 @@ describe("install.sh launchers and systemd guard", () => {
       "the install unit's ExecStartPre was kept",
     );
   });
+});
+
+test("installs both Rust binaries 0755 even under umask 002 (#712)", () => {
+  const fixture = makeFixture();
+  runInstaller(fixture, { umask: "002" });
+
+  for (const bin of ["kervan-core", "kervan-team"]) {
+    const installed = path.join(fixture.installDir, "bin", bin);
+    const mode = fs.statSync(installed).mode & 0o777;
+    // verifyCoreBinary refuses group/other-writable binaries, so a 0775
+    // install is one its own CLI will not run.
+    assert.equal(
+      mode & 0o022,
+      0,
+      `${bin} landed group/other-writable (0${mode.toString(8)})`,
+    );
+    assert.ok(mode & 0o100, `${bin} is not owner-executable`);
+  }
+
+  // The same `chmod +x` trap sat on the launchers and the bin directory
+  // (install.sh), where a group-writable executable runs with the operator's
+  // privileges and a group-writable bin dir can swap the binary.
+  const groupWritable = [];
+  for (const rel of [
+    "bin",
+    "../bin/kervan",
+    "../bin/kervan-web",
+    "../bin/kervan-team",
+  ]) {
+    const target = path.resolve(fixture.installDir, rel);
+    if (!fs.existsSync(target)) continue;
+    const mode = fs.statSync(target).mode & 0o777;
+    if (mode & 0o022) groupWritable.push(`${rel} (0${mode.toString(8)})`);
+  }
+  assert.deepEqual(groupWritable, []);
 });

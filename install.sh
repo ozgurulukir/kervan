@@ -72,20 +72,18 @@ fi
 # 3. Create install dirs (including isolated Home scratchpad workspace)
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/workspace" "$BIN_DIR"
 chmod 700 "$INSTALL_DIR/workspace" 2>/dev/null || true
+# A 0775 bin dir lets a group member swap the 0755 binary installed into it.
+chmod 0755 "$INSTALL_DIR/bin" 2>/dev/null || true
 if [ ! -f "$INSTALL_DIR/workspace/.gitignore" ]; then
   printf "*\n!.gitignore\n" > "$INSTALL_DIR/workspace/.gitignore"
 fi
 
-# 4. Copy Rust binaries atomically via sibling staging + .prev backup (#676)
-install_binary_atomic() {
-  local src="$1" dest="$2"
-  local stage="${dest}.new"
-  cp "$src" "$stage" && chmod +x "$stage"
-  [ -f "$dest" ] && cp -f "$dest" "${dest}.prev"
-  mv -f "$stage" "$dest"
-}
-
-install_binary_atomic "$SCRIPT_DIR/kervan-core/target/release/kervan-core" "$INSTALL_DIR/bin/kervan-core"
+# 4. Copy Rust binaries atomically via sibling staging + .prev backup (#676).
+# The copy is chmod 0755 inside scripts/install-binary.sh: never a bare `cp` +
+# `chmod +x`, which under `umask 002` lands 0775 and `verifyCoreBinary` then
+# refuses — the installer must not ship a binary its own CLI rejects (#712).
+BIN_INSTALLER="$SCRIPT_DIR/scripts/install-binary.sh"
+bash "$BIN_INSTALLER" "$SCRIPT_DIR/kervan-core/target/release/kervan-core" "$INSTALL_DIR/bin/kervan-core"
 echo "✓ Rust binary kervan-core → $INSTALL_DIR/bin/"
 
 if [ ! -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
@@ -93,7 +91,7 @@ if [ ! -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
   (cd "$SCRIPT_DIR/kervan-core" && cargo build --release --bin kervan-team --quiet)
 fi
 if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
-  install_binary_atomic "$SCRIPT_DIR/kervan-core/target/release/kervan-team" "$INSTALL_DIR/bin/kervan-team"
+  bash "$BIN_INSTALLER" "$SCRIPT_DIR/kervan-core/target/release/kervan-team" "$INSTALL_DIR/bin/kervan-team"
   rm -f "$BIN_DIR/kervan-team"
   ln -sf "$INSTALL_DIR/bin/kervan-team" "$BIN_DIR/kervan-team"
   echo "✓ Rust binary kervan-team → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-team"
@@ -254,7 +252,7 @@ export PATH="\$KERVAN_HOME/bin:\$PATH"
 # registry fallback.
 exec "\$KERVAN_HOME/node_modules/.bin/tsx" "\$KERVAN_HOME/$target_subpath" "\$@"
 EOF
-  chmod +x "$BIN_DIR/$name"
+  chmod 0755 "$BIN_DIR/$name"
   echo "✓ $name → $BIN_DIR/$name"
 }
 
@@ -274,7 +272,7 @@ else
   exec "\$KERVAN_HOME/node_modules/.bin/tsx" "\$KERVAN_HOME/ts-ipc/cli.ts" "\$@"
 fi
 LAUNCHER
-chmod +x "$BIN_DIR/kervan"
+chmod 0755 "$BIN_DIR/kervan"
 echo "✓ kervan → $BIN_DIR/kervan"
 
 # Other gateway launchers
