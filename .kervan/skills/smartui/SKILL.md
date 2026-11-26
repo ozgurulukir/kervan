@@ -35,25 +35,25 @@ Cevabın içinde ` ```smartui ` fence'i aç, içine **TEK geçerli JSON** yaz
 
 ## Bileşen kataloğu (17)
 
-| type            | alanlar                                                                                                                                                                                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `heading`       | `{text, level?}` — `level` 1–6; aralık dışı seviye düz başlık olur                                                                                                                                                                                           |
-| `text`          | `{text}`                                                                                                                                                                                                                                                     |
-| `card`          | `{title?, tone?, children[]}` — `tone`: ok / warn / error / info / accent (yok ya da geçersiz → nötr)                                                                                                                                                        |
-| `metrics`       | `{items:[{label, value, delta?, tone?}]}` — `delta` "-x" ise kırmızı                                                                                                                                                                                         |
-| `table`         | `{columns:[{label, width?, align?}], rows, export?, exportFormats?}` — hücre: skaler ya da `{text, tone?}`; `width` sayıysa %, string'se CSS değeri                                                                                                          |
-| `status`        | `{items:[{label, state: ok\|warn\|error\|info\|running, detail?}]}`                                                                                                                                                                                          |
-| `alert`         | `{tone?, title?, text}` — `tone` yoksa `info`                                                                                                                                                                                                                |
-| `progress`      | `{label, value, max?, tone?}`                                                                                                                                                                                                                                |
-| `list`          | `{items:[string\|{text, href?, detail?}], ordered?}`                                                                                                                                                                                                         |
-| `links`         | `{items:[{label, href}]}` — href SADECE http(s)                                                                                                                                                                                                              |
-| `actions`       | `{items:[{label, prompt}]}` — tıklayınca `prompt` chat'e gönderilir                                                                                                                                                                                          |
-| `kv`            | `{items:[{k, v}]}`                                                                                                                                                                                                                                           |
-| `timeline`      | `{items:[{title, when?, detail?, tone?}]}`                                                                                                                                                                                                                   |
-| `chart`         | `{title?, tone?, labels:[], values:[]}` — CSS bar chart + a11y özeti                                                                                                                                                                                         |
-| `form`          | `{name?, action?, title?, fields:[{name, label, type: text\|select\|checkbox, options?, value?, placeholder?}], submit?}`                                                                                                                                    |
-| `activity-feed` | `{title?, searchable?, searchPlaceholder?, searchLabel?, kindLabel?, anyKindLabel?, reactions?}` — **feed'i kendi çeker** (`events/live.jsonl`, `tail` + rotation merge + 5s change-gated poll); `searchable:true` → metin/kind/tone filtre toolbar'ı (#317) |
-| `telemetry`     | `{title?, emptyText?, export?, exportFormats?}` — event feed'den per-run token/cost görünümü (team rollup, mesh satırları, fixture grubu)                                                                                                                    |
+| type            | alanlar                                                                                                                                                                                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `heading`       | `{text, level?}` — `level` 1–6; aralık dışı seviye düz başlık olur                                                                                                                                                                                                       |
+| `text`          | `{text}`                                                                                                                                                                                                                                                                 |
+| `card`          | `{title?, tone?, children[]}` — `tone`: ok / warn / error / info / accent (yok ya da geçersiz → nötr)                                                                                                                                                                    |
+| `metrics`       | `{items:[{label, value, delta?, tone?}]}` — `delta` "-x" ise kırmızı                                                                                                                                                                                                     |
+| `table`         | `{columns:[{label, width?, align?}], rows, export?, exportFormats?}` — hücre: skaler ya da `{text, tone?}`; `width` sayıysa %, string'se CSS değeri                                                                                                                      |
+| `status`        | `{items:[{label, state: ok\|warn\|error\|info\|running, detail?}]}`                                                                                                                                                                                                      |
+| `alert`         | `{tone?, title?, text}` — `tone` yoksa `info`                                                                                                                                                                                                                            |
+| `progress`      | `{label, value, max?, tone?}`                                                                                                                                                                                                                                            |
+| `list`          | `{items:[string\|{text, href?, detail?}], ordered?}`                                                                                                                                                                                                                     |
+| `links`         | `{items:[{label, href}]}` — href SADECE http(s)                                                                                                                                                                                                                          |
+| `actions`       | `{items:[{label, prompt}]}` — tıklayınca `prompt` chat'e gönderilir                                                                                                                                                                                                      |
+| `kv`            | `{items:[{k, v}]}`                                                                                                                                                                                                                                                       |
+| `timeline`      | `{items:[{title, when?, detail?, tone?}]}`                                                                                                                                                                                                                               |
+| `chart`         | `{title?, tone?, labels:[], values:[]}` — CSS bar chart + a11y özeti                                                                                                                                                                                                     |
+| `form`          | `{name?, action?, title?, fields:[{name, label, type: text\|select\|checkbox, options?, value?, placeholder?}], submit?}`                                                                                                                                                |
+| `activity-feed` | `{title?, emptyText?, searchable?, searchPlaceholder?, searchLabel?, kindLabel?, anyKindLabel?, reactions?}` — **feed'i kendi çeker** (`events/live.jsonl`, `tail` + rotation merge + 5s change-gated poll); `searchable:true` → metin/kind/tone filtre toolbar'ı (#317) |
+| `telemetry`     | `{title?, emptyText?, export?, exportFormats?}` — event feed'den per-run token/cost görünümü (team rollup, mesh satırları, fixture grubu)                                                                                                                                |
 
 Yetkili/derin referans: `docs/SMARTUI.md` (bileşen tablosu, export kolon modeli,
 feed araması, güvenlik, maliyet rollup kuralları).
@@ -99,7 +99,8 @@ beklenen imzadır, feed'de bug olduğu anlamına gelmez.
 **Fixture üçüncü kopya:** fixture dispatch her koşuyu tek-agent'lı bir takım
 olarak çalıştırır (`fixture-<id>`, agent id = run id), yani aynı harcama
 `fixture.run.end` + o agent'ın satırı + sarmalayıcı takım rollup'ı olarak 3 kez
-düşer. Sarmalayıcı rollup **yeni koşularda artık yazılmıyor** (`AgentTeam::without_rollup`), ama geçmiş satırlar 3 kopyayı taşır → maliyet panelin
+düşer. Sarmalayıcı rollup **yeni koşularda artık yazılmıyor**
+(`AgentTeam::without_rollup`), ama geçmiş satırlar 3 kopyayı taşır → maliyet panelin
 `fixture.run.end` satırlarını ayrı grup yapıyorsa o run'ın diğer iki satırını
 gruptan çıkar (run id'yi `reason`'dan parse et: `fixture '<id>' run <run_id>`);
 `telemetry` bileşeni bunu kendisi yapar. Takım bazlı görünüm için `team_id` +
@@ -174,7 +175,7 @@ yolu, symlink ve 2 MiB üstü dosya da fail-closed; state root çözülemezse
   symlink reddi, `MAX_DATA_FILE_BYTES` = 2 MiB), watcher'lar `dataWatch.ts`.
 - Köprüler (app.js): `smartui:send` (prompt), `smartui:rpc` (WS taşıma), gelen
   `data`/`formAck` → `smartui:data`.
-- Testler: `gateways/web/src/smartui*.test.ts` (5 dosya); demolar
+- Testler: `gateways/web/src/smartui*.test.ts` (export / feed / form / reactions / telemetry); demolar
   `gateways/web/public/smartui-demo.html` ve
   `gateways/web/public/smartui-live-test.html`.
 - **Değişiklik sonrası ne gerekiyor:** `gateways/web/public/*` (renderer) her
