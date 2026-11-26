@@ -9,7 +9,11 @@ describe("server startup logging security", () => {
     const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
       ? path.resolve("gateways/web/src/server.ts")
       : path.resolve("src/server.ts");
-    const code = fs.readFileSync(serverPath, "utf-8");
+    const upgradePath = path.join(path.dirname(serverPath), "wsUpgrade.ts");
+    const code =
+      fs.readFileSync(serverPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(upgradePath, "utf-8");
 
     // Ensure raw Auth Token line is not logged
     assert.equal(
@@ -73,7 +77,11 @@ describe("server startup logging security", () => {
     const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
       ? path.resolve("gateways/web/src/server.ts")
       : path.resolve("src/server.ts");
-    const code = fs.readFileSync(serverPath, "utf-8");
+    const upgradePath = path.join(path.dirname(serverPath), "wsUpgrade.ts");
+    const code =
+      fs.readFileSync(serverPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(upgradePath, "utf-8");
     assert.match(code, /securityResponseHeaders\(\)/);
   });
 });
@@ -127,7 +135,11 @@ describe("startup log redaction (#555)", () => {
   });
 
   test("no logger call interpolates the expected token", () => {
-    const code = fs.readFileSync(serverPath, "utf-8");
+    const upgradePath = path.join(path.dirname(serverPath), "wsUpgrade.ts");
+    const code =
+      fs.readFileSync(serverPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(upgradePath, "utf-8");
     assert.doesNotMatch(code, /logger\.\w+\([^)]*expectedToken/);
     // The upgrade-path redaction stays in place alongside the banner fix.
     assert.match(code, /\$1token=\[REDACTED\]/);
@@ -469,13 +481,15 @@ describe("loopback Host-header gate (#468 finding 1)", () => {
     const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
       ? path.resolve("gateways/web/src/server.ts")
       : path.resolve("src/server.ts");
+    const upgradePath = path.join(path.dirname(serverPath), "wsUpgrade.ts");
     const code = fs.readFileSync(serverPath, "utf-8");
+    const upgradeCode = fs.readFileSync(upgradePath, "utf-8");
     // The upgrade handler must consult isHostHeaderAllowed BEFORE the
     // origin check — origin equality cannot catch a rebound page.
-    const upgradeIdx = code.indexOf('server.on("upgrade"');
-    const originIdx = code.indexOf("isOriginAllowed(", upgradeIdx);
-    const hostIdx = code.indexOf("isHostHeaderAllowed(", upgradeIdx);
-    assert.ok(upgradeIdx >= 0 && originIdx > 0 && hostIdx > 0);
+    assert.match(code, /server\.on\(\s*"upgrade",\s*createUpgradeHandler\(/);
+    const originIdx = upgradeCode.indexOf("isOriginAllowed(");
+    const hostIdx = upgradeCode.indexOf("isHostHeaderAllowed(");
+    assert.ok(originIdx > 0 && hostIdx > 0);
     assert.ok(hostIdx < originIdx, "host check must precede the origin check");
     // The HTTP handler applies the same gate to static serving.
     assert.match(
@@ -508,7 +522,11 @@ describe("loopback Host-header gate (#468 finding 1)", () => {
     const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
       ? path.resolve("gateways/web/src/server.ts")
       : path.resolve("src/server.ts");
-    const code = fs.readFileSync(serverPath, "utf-8");
+    const upgradePath = path.join(path.dirname(serverPath), "wsUpgrade.ts");
+    const code =
+      fs.readFileSync(serverPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(upgradePath, "utf-8");
     assert.match(code, /derivePermissionRule\(/);
     assert.match(code, /PendingPermissionTracker\(\)/);
     // The forwarded params come from the derived value, never msg.rule.
@@ -539,7 +557,11 @@ describe("web gateway crash containment (#421)", () => {
     const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
       ? path.resolve("gateways/web/src/server.ts")
       : path.resolve("src/server.ts");
-    const code = fs.readFileSync(serverPath, "utf-8");
+    const upgradePath = path.join(path.dirname(serverPath), "wsUpgrade.ts");
+    const code =
+      fs.readFileSync(serverPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(upgradePath, "utf-8");
 
     // Process-level containment: one socket error or malformed header must
     // not kill the gateway and drop every live session.

@@ -9,7 +9,7 @@ import * as crypto from "crypto";
 import { pathToFileURL } from "url";
 import { WebSocketServer, WebSocket } from "ws";
 import { createLogger } from "kervan-ipc/logger";
-import { isHostHeaderAllowed, isOriginAllowed } from "./origin.js";
+import { isHostHeaderAllowed } from "./origin.js";
 
 const logger = createLogger("web");
 import { discoverDaemons } from "./discovery.js";
@@ -50,6 +50,8 @@ import {
 import { securityResponseHeaders } from "./securityHeaders.js";
 import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
+import { createUpgradeHandler } from "./wsUpgrade.js";
+export { createUpgradeHandler } from "./wsUpgrade.js";
 import { sanitizeAttachments } from "./attachments.js";
 import {
   ALLOWED_ROOTS_ENV,
@@ -386,96 +388,14 @@ async function main() {
   });
   startHeartbeat(wss, { warn: (m) => logger.warn(m) });
 
-  server.on("upgrade", (req, socket, head) => {
-    // The upgrade socket has no 'error' listener by default — an ECONNRESET
-    // between handshake writes would surface as uncaughtException.
-    socket.on("error", (err: Error) => {
-      logger.warn(`[web] upgrade socket error: ${err.message}`);
-      socket.destroy();
-    });
-    // DNS-rebinding defense (#468): on a loopback bind the Host header must
-    // name a loopback host. The Origin equality check below cannot catch a
-    // rebound page — it sends its own domain in BOTH headers — so this is
-    // the check that actually rejects the rebinding shape.
-    if (!isHostHeaderAllowed(req.headers.host, host)) {
-      logger.warn(
-        `[web-auth] 403 Forbidden WebSocket upgrade from ${req.socket.remoteAddress} (host: ${req.headers.host})`,
-      );
-      socket.write(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nForbidden: Non-loopback Host header on a loopback bind.\n",
-      );
-      socket.destroy();
-      return;
-    }
-    if (
-      !isOriginAllowed(
-        req.headers.origin as string | undefined,
-        req.headers.host,
-      )
-    ) {
-      logger.warn(
-        `[web-auth] 403 Forbidden WebSocket upgrade from ${req.socket.remoteAddress} (origin: ${req.headers.origin})`,
-      );
-      socket.write(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nForbidden: Cross-origin WebSocket connections are not allowed.\n",
-      );
-      socket.destroy();
-      return;
-    }
-
-    const reqUrl = parseRequestUrl(req.url, req.headers.host);
-    if (!reqUrl) {
-      logger.warn(
-        `[web-auth] 400 Bad Request WebSocket upgrade (malformed URL/Host header) from ${req.socket.remoteAddress}`,
-      );
-      socket.write(
-        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBad Request: Malformed request URL or Host header.\n",
-      );
-      socket.destroy();
-      return;
-    }
-    let token = reqUrl.searchParams.get("token");
-    if (!token && req.headers.authorization) {
-      const auth = req.headers.authorization;
-      if (auth.startsWith("Bearer ")) {
-        token = auth.slice(7).trim();
-      }
-    }
-    if (!token && req.headers["x-kervan-token"]) {
-      token = req.headers["x-kervan-token"] as string;
-    }
-    if (!token && req.headers["sec-websocket-protocol"]) {
-      token = req.headers["sec-websocket-protocol"] as string;
-    }
-
-    if (!isValidToken(token, expectedToken)) {
-      logger.warn(
-        `[web-auth] 401 Unauthorized WebSocket upgrade attempt from ${req.socket.remoteAddress}`,
-      );
-      socket.write(
-        "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nUnauthorized: Missing or invalid authentication token.\n",
-      );
-      socket.destroy();
-      return;
-    }
-
-    if (wss.clients.size >= MAX_WS_CLIENTS) {
-      socket.write(
-        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nToo Many Requests: WebSocket connection limit reached.\n",
-      );
-      socket.destroy();
-      return;
-    }
-
-    const redactedUrl = (req.url || "").replace(
-      /([?&])token=[^&]*/g,
-      "$1token=[REDACTED]",
-    );
-    logger.info(`HTTP upgrade request (authenticated): ${redactedUrl}`);
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit("connection", ws, req);
-    });
-  });
+  server.on(
+    "upgrade",
+    createUpgradeHandler(wss, {
+      host,
+      expectedToken,
+      maxClients: MAX_WS_CLIENTS,
+    }),
+  );
 
   /**
    * Trust-card wait loop (Phase 2). The daemon refused `initialize` with a

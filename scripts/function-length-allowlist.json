@@ -7,9 +7,9 @@
     "max": 1090,
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
-  "gateways/web/src/server.ts::<arrow>#12": {
+  "gateways/web/src/server.ts::<arrow>#9": {
     "max": 628,
-    "reason": "same catch, inside the websocket message handler (#721; #726)"
+    "reason": "same catch, inside the websocket message handler (#721; #726); index shifted from #12 after extracting wsUpgrade.ts (#714)"
   },
   "gateways/web/src/server.ts::main": {
     "max": 924,
