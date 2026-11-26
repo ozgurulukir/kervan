@@ -48,7 +48,7 @@ Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
   - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, and `rustfmt` on staged files.
 - **Deploy to live daemon**:
   - `cargo build --release` (inside `kervan-core/`)
-  - `cp target/release/kervan-core target/release/kervan-team ~/.kervan/bin/`
+  - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
   - Restart daemon **and gateways** (gateways exit when the daemon socket drops).
 
 ---

@@ -93,6 +93,11 @@ if [ ! -f "$BINARY" ]; then
   echo "✓ Build complete"
 fi
 
+# The cargo artifact inherits the ambient umask (0775 under `umask 002`), and
+# `verifyCoreBinary` refuses a group-writable binary — so `kervan skills` /
+# `kervan trust` would refuse the very binary this script exports (#712).
+chmod 0755 "$BINARY" 2>/dev/null || true
+
 # Install TS workspace deps if needed
 if [ ! -d "$SCRIPT_DIR/node_modules" ]; then
   echo "📦 Installing workspace dependencies..."

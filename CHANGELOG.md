@@ -10,6 +10,10 @@ encoding the break).
 
 ## [Unreleased]
 
+### Fixed
+
+- installer: `install.sh` installs the Rust binaries at **0755** through `scripts/install-binary.sh` instead of `cp` + `chmod +x`. Under the desktop-default `umask 002` that pair left `~/.kervan/bin/kervan-core` group-writable, and `verifyCoreBinary` refuses a group-writable binary — so a fresh or upgraded install answered every `kervan skills` / `kervan trust` call with the misleading `Core binary not found at 'kervan-core'` even though the file was right there (#712). The CLI now reports the kept refusal instead of substituting that bare name, and the deploy recipe in `AGENTS.md` uses the same script (#712)
+
 ### Changed
 
 - docs/agents: wire-or-remove becomes five ordered arms in [`docs/WIRE-OR-REMOVE.md`](docs/WIRE-OR-REMOVE.md), applied first-match-first: **delete** when nothing claims the capability, **leave it** when a reservation older than the PR, compiler-reachability and persisted config all hold, **port and delete** when the code is a second implementation of a job a live path already owns (the shape `622a1ffb` resolved for `engine/permission_gate/`), **retract and delete** when the claim is false (`50f62997` + `docs/FEATURES.md`, and the `mode: "Auto"` no-op now tracked as #681), otherwise **wire**. Reachable is no longer wired — `modelRoute` served constants for months — and a `#[cfg(test)]` caller, a call from another dead function or `#[allow(dead_code)]` do not count as one (#680)

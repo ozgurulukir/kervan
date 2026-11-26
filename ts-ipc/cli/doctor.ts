@@ -16,7 +16,7 @@ import {
   RESET,
 } from "../colors.js";
 import { configPath, loadConfig, resolveApiKey } from "../config.js";
-import { resolveCoreBinary, verifyCoreBinary } from "../coreBinary.js";
+import { selectCoreBinary } from "../coreBinary.js";
 import { maskKeyDisplay } from "../onboard.js";
 import { isLoopbackBaseUrl, probeProvider } from "../providerProbe.js";
 import { daemonSocketStatus } from "../daemonStatus.js";
@@ -30,26 +30,19 @@ export async function runDoctor(withProbe = false): Promise<boolean> {
   let allGood = true;
 
   // 1. Rust Binary — hardened resolution reports which candidate won (#462).
-  const binary = resolveCoreBinary();
-  if (binary.found) {
-    let safe = true;
-    let unsafeReason = "";
-    try {
-      verifyCoreBinary(binary.path);
-    } catch (err) {
-      safe = false;
-      unsafeReason = err instanceof Error ? err.message : String(err);
-    }
-    if (safe) {
-      console.log(
-        `  ${FG_GREEN}✓${RESET} Rust Core Binary: ${DIM}${binary.path}${RESET} ${DIM}(source: ${binary.source})${RESET}`,
-      );
-    } else {
-      console.log(
-        `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}${unsafeReason}${RESET} ${DIM}(source: ${binary.source})${RESET}`,
-      );
-      allGood = false;
-    }
+  // A refusal (unsafe or missing binary) is one failed check among the rest,
+  // never the end of the report: doctor is what the operator runs *because*
+  // something is wrong (#712).
+  const binary = selectCoreBinary();
+  if (!binary.ok) {
+    console.log(
+      `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}${binary.error.message}${RESET}`,
+    );
+    allGood = false;
+  } else if (binary.found) {
+    console.log(
+      `  ${FG_GREEN}✓${RESET} Rust Core Binary: ${DIM}${binary.path}${RESET} ${DIM}(source: ${binary.source})${RESET}`,
+    );
   } else {
     console.log(
       `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}Not found at ${binary.path} (run \`cargo build --release\` in kervan-core)${RESET} ${DIM}(source: ${binary.source})${RESET}`,
