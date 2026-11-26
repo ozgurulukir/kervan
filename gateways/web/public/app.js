@@ -157,7 +157,10 @@ async function renderMermaidBlocks(container) {
 const SU = window.StreamUX || null;
 const RC = window.KervanReconnect || null;
 if (!RC) console.error("[kervan] reconnect.js not loaded — retry policy off");
-const STREAM_STICK_THRESHOLD_PX = SU ? SU.STREAM_STICK_THRESHOLD_PX : 96;
+// `?? 96` as well as the module check: a half-updated deploy (new app.js, older
+// stream-ux.js) has `SU` without the field, and `undefined` here would let the
+// module fall back to its own default — two "near the bottom" numbers on one page.
+const STREAM_STICK_THRESHOLD_PX = SU?.STREAM_STICK_THRESHOLD_PX ?? 96;
 
 function isNearBottomEl(el) {
   if (!el) return true;
@@ -331,6 +334,57 @@ function showImageModal(src) {
 // Tab state management
 const tabs = new Map(); // cwd -> {ws, msgEl, state, label}
 let activeTab = null; // cwd of active tab
+/**
+ * Chips drawn after the session tabs on every render (the graph toggle is one).
+ * A list, not a monkey-patched `renderTabBar`: the old code re-assigned that
+ * function from two places — once per `activateTab` and once at module level —
+ * so each activation stacked another wrapper around the last one (#721).
+ *
+ * That wrapper existed only to write `localStorage["kervan-tabs"]`, which no code
+ * has ever read back (the open tab list was never restored on reload). The write
+ * went with it; restoring tabs is #723.
+ */
+const tabBarExtras = [];
+
+/**
+ * Append a message row to the active transcript and keep it bounded. Every
+ * `.msg` row goes through here, so a new renderer cannot bypass the window.
+ */
+function appendMessageRow(el) {
+  getActiveMsgEl().appendChild(el);
+  capTranscriptFor(tabs.get(activeTab));
+}
+
+/**
+ * Keep a tab's transcript inside its bounded window (#721). Rows that are still
+ * being written (`currentAssistantEl`) or that own a pending tool call are never
+ * dropped, and nothing is trimmed mid-stream.
+ */
+function capTranscriptFor(tab) {
+  if (!tab) return 0;
+  const pending = [...tab.state.pendingTools.values()];
+  // Optional call: `tabStore.js` is a separate file, so a half-updated deploy
+  // (new app.js, no module) degrades to "unbounded transcript" rather than to
+  // "nothing renders". Absence, not failure: a throw still propagates.
+  return (
+    window.KervanTabs?.capTranscript({
+      container: tab.msgEl,
+      // The rows a turn is still writing: the streaming assistant row (which also
+      // owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool call
+      // that has not returned. Those two cover everything a turn writes, which is
+      // why no separate "is streaming, do not trim" guard exists — and with one, a
+      // long turn overran the window until it finished, the only time it matters.
+      // An abandoned call keeps no protection: every path that ends or restarts a
+      // turn clears the map, because a stale entry would pin its row for the life
+      // of the tab and the eviction budget would walk past the streaming row.
+      keep: (row) =>
+        row === tab.state.currentAssistantEl ||
+        pending.some((tool) => tool && tool.el && row.contains(tool.el)),
+      nearBottomPx: STREAM_STICK_THRESHOLD_PX,
+      onOpenHistory: () => $("btn-history")?.click(),
+    }) ?? 0
+  );
+}
 
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
@@ -417,34 +471,17 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  // A refusal parked while this tab was in the background is written here: the row
+  // belongs to the tab, not to whatever was on screen when the frame arrived.
+  if (tab.state.submitNotice) {
+    addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
+    tab.state.submitNotice = null;
+  }
   // A tab chosen from the narrow-screen drawer must dismiss it, or the drawer
   // covers the transcript it just opened.
   setSidebarOpen(false);
   updateJumpPill();
-  // ── Persist open tabs to localStorage ──
-  function saveTabState() {
-    const openTabs = [...tabs.entries()].map(([cwd, t]) => ({
-      cwd,
-      label: t.label,
-    }));
-    try {
-      localStorage.setItem(
-        "kervan-tabs",
-        JSON.stringify({ tabs: openTabs, active: activeTab }),
-      );
-    } catch {}
-  }
-  // Save on tab changes
-  const origCreateTab = createTab,
-    origCloseTab = closeTab,
-    origActivateTab = activateTab;
-  // Wrap tab operations to auto-save
-  const _origRenderTabBar = renderTabBar;
-  renderTabBar = function () {
-    _origRenderTabBar();
-    saveTabState();
-  };
-
+  capTranscriptFor(tab);
   inputEl.focus();
 }
 
@@ -482,6 +519,7 @@ function renderTabBar() {
     };
     tabBarEl.appendChild(el);
   });
+  for (const extra of tabBarExtras) extra(tabBarEl);
 }
 
 // Get the active tab's message container
@@ -522,7 +560,7 @@ function addUserMessage(text, imageDataUrls, docNames) {
     }
     el.appendChild(docWrap);
   }
-  getActiveMsgEl().appendChild(el);
+  appendMessageRow(el);
   scrollToBottom();
 }
 function ensureAssistantMessage() {
@@ -532,9 +570,11 @@ function ensureAssistantMessage() {
     el.className = "msg assistant";
     el.innerHTML =
       '<div class="msg-header">Kervan</div><div class="msg-content"></div>';
-    getActiveMsgEl().appendChild(el);
+    // Reference first, append second: the trim inside `appendMessageRow` reads
+    // `currentAssistantEl` to decide what it may not remove.
     s.currentAssistantEl = el;
     s._currentTextEl = null; // current text segment being streamed into
+    appendMessageRow(el);
   }
   return s.currentAssistantEl.querySelector(".msg-content");
 }
@@ -640,6 +680,11 @@ function flushStreamSegment() {
 // finished/aborted assistant message.
 function endStreamAffordance(s) {
   cancelStreamRender();
+  clearStreamAffordances(s);
+}
+
+/** The half scoped to one tab's own nodes: safe from a background tab's frame. */
+function clearStreamAffordances(s) {
   endThinkingPulse(s);
   const root = s.currentAssistantEl;
   if (!root) return;
@@ -1121,7 +1166,7 @@ function addSystemMessage(html) {
     '<div class="msg-header">System</div><div class="msg-body">' +
     html +
     "</div>";
-  getActiveMsgEl().appendChild(el);
+  appendMessageRow(el);
   endStick(stick);
 }
 // Projects & WebSocket per tab
@@ -1406,23 +1451,32 @@ searchInput.addEventListener("input", () => {
           params: { query: q, max_results: 20 },
         }),
       );
-    searchResults.innerHTML = hits.length
-      ? hits
-          .map(
-            (h, i) =>
-              '<div class="search-hit" data-idx="' +
-              i +
-              '"><div class="hit-role">' +
-              esc(h.role) +
-              '</div><div class="hit-text">' +
-              esc(h.snippet).replace(
-                new RegExp(escapeRegExp(esc(h.query)), "gi"),
-                (m) => "<mark>" + m + "</mark>",
-              ) +
-              "</div></div>",
-          )
-          .join("")
-      : '<div style="padding:20px;color:var(--text-dim)">No results</div>';
+    // A hit list that silently starts mid-conversation is worse than one that
+    // names the gap (#721).
+    const trimNote = container.querySelector(".transcript-trimmed")
+      ? '<div style="padding:8px 10px;color:var(--text-dim)">Earlier messages ' +
+        "are not kept in this window — any session-history matches the " +
+        "daemon returns are listed after the in-page ones.</div>"
+      : "";
+    searchResults.innerHTML =
+      trimNote +
+      (hits.length
+        ? hits
+            .map(
+              (h, i) =>
+                '<div class="search-hit" data-idx="' +
+                i +
+                '"><div class="hit-role">' +
+                esc(h.role) +
+                '</div><div class="hit-text">' +
+                esc(h.snippet).replace(
+                  new RegExp(escapeRegExp(esc(h.query)), "gi"),
+                  (m) => "<mark>" + m + "</mark>",
+                ) +
+                "</div></div>",
+            )
+            .join("")
+        : '<div style="padding:20px;color:var(--text-dim)">No results</div>');
     searchResults.querySelectorAll(".search-hit").forEach((el, i) => {
       el.onclick = () => {
         hits[i].el.scrollIntoView({
@@ -1713,7 +1767,7 @@ function sendMessage() {
       return;
     }
     if (t === "/clear") {
-      getActiveMsgEl().innerHTML = "";
+      clearTranscript();
       return;
     }
     if (t === "/abort") {
@@ -1731,6 +1785,21 @@ function sendMessage() {
     }
     // Unknown command — send as regular message
   }
+  const s = getActiveState();
+  // One turn at a time from this tab. `setBusy` disables the composer for it, but
+  // a `smartui` action button calls this directly — and a second submit would
+  // append a user row the daemon then refuses (`session busy`, -32001), reset the
+  // live turn's stream state, and leave the answer streaming into a second bubble
+  // under a prompt that was never sent.
+  if (s.queryStartTime > 0) {
+    // Both surfaces, because they cover different readers: the row is where a
+    // sighted operator looks (the status line lives in the sidebar, a closed drawer
+    // on a phone — closed by this very click on wide layouts), and the status line
+    // is the `role=status` live region a screen reader announces.
+    addSystemMessage("\u26A0 A turn is running \u2014 abort it before sending");
+    setStatus("A turn is running \u2014 abort it before sending", "error");
+    return;
+  }
   addUserMessage(
     t,
     attachments ? pendingImages.map((i) => i.dataUrl) : undefined,
@@ -1744,12 +1813,15 @@ function sendMessage() {
   inputEl.style.height = "auto";
   clearPendingImages();
   clearPendingDocuments();
-  const s = getActiveState();
   s.currentText = "";
   s.isStreaming = false;
   s.toolCount = 0;
   s.currentAssistantEl = null;
   s._streamCache = null;
+  // A new turn supersedes anything the last one *left* pending: their results
+  // will never arrive here, and an unmarked card would read "Running…" forever.
+  // No live turn exists at this point (the guard above), so "left" is literal.
+  retirePendingTools(s, "Superseded by a new turn");
   s.queryStartTime = Date.now();
   setBusy(true);
   const msg = { action: "submit", prompt: t || "" };
@@ -1769,11 +1841,86 @@ inputEl.addEventListener("input", () => {
 });
 btnSend.onclick = sendMessage;
 
+/**
+ * The state a turn ends in, in one place: a `result`, an `error`, and a `submitDone`
+ * whose terminal frame never arrived all pass through here. Clear is allowed again
+ * the moment `queryStartTime` is 0, so a field left behind is a field the NEXT turn
+ * inherits — a stale buffer to append to, a detached node to render into, or
+ * `.is-streaming`/`.is-thinking` classes nothing can reach to remove afterwards.
+ */
+function resetTurnState(s, label) {
+  clearStreamAffordances(s);
+  s.currentText = "";
+  s.thinkingText = "";
+  s._thinkingEl = null;
+  s._currentTextEl = null;
+  s.isStreaming = false;
+  s.toolCount = 0;
+  s.loopNum = 0;
+  s.loopToolCount = 0;
+  s.lastStreamType = "";
+  s.currentAssistantEl = null;
+  s.queryStartTime = 0;
+  if (label) retirePendingTools(s, label);
+}
+
+/**
+ * Retire the tool cards a dead turn leaves behind. Nothing will ever report back,
+ * so an unmarked card reads "Running…" for the life of the tab — and, worse,
+ * `capTranscriptFor` treats a pending entry as a reason to keep its row.
+ */
+function retirePendingTools(s, label) {
+  // Every caller passes a real tab's state, but this is the one helper reached
+  // from `getActiveState()`'s `{}` fallback: throwing here would take the rest of
+  // the handler (the "Aborted" row, the wipe) with it.
+  if (!s.pendingTools) return;
+  for (const tool of s.pendingTools.values()) {
+    const body = tool?.el?.querySelector(".tool-body");
+    if (!body) continue;
+    body.className = "tool-body tool-result-err";
+    body.textContent = "\u2717 " + label;
+  }
+  s.pendingTools.clear();
+}
+
+/**
+ * Empty the visible transcript, and everything that pointed into it. The tracked
+ * calls go with their cards: an entry whose node is detached can never be marked
+ * again (every mark writes into limbo) and `capTranscriptFor` keeps paying for a
+ * pending lookup that protects nothing.
+ *
+ * Refused while a turn is live, and not out of politeness: the answer only exists
+ * in `currentText`, the daemon keeps streaming into it, and the next chunk
+ * re-renders the whole buffer into a fresh bubble — so a mid-turn Clear would
+ * delete the question and replay the answer. It would also destroy a permission
+ * card the daemon is still blocked on. Abort is the way out of a turn.
+ */
+function clearTranscript() {
+  const s = getActiveState();
+  if (s.queryStartTime > 0) {
+    // Same two surfaces as the submit refusal, for the same reasons.
+    addSystemMessage(
+      "\u26A0 A turn is running \u2014 abort it before clearing",
+    );
+    setStatus("A turn is running \u2014 abort it before clearing", "error");
+    return;
+  }
+  retirePendingTools(s, "Cleared");
+  s.currentAssistantEl = null;
+  s._currentTextEl = null;
+  s._thinkingEl = null;
+  s._streamCache = null;
+  getActiveMsgEl().innerHTML = "";
+}
+
 function doAbort() {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "abort" }));
-  addSystemMessage("\u26A0 Aborted");
   const s = getActiveState();
+  // Marked before the "Aborted" row, whose append trims: these rows are dead and
+  // must not be protected by a pending entry.
+  retirePendingTools(s, "Aborted");
+  addSystemMessage("\u26A0 Aborted");
   endStreamAffordance(s);
   s._streamCache = null;
   s.currentText = "";
@@ -1799,23 +1946,16 @@ $("btn-compact").onclick = () => {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "compact" }));
 };
-$("btn-history").onclick = () => {
-  const w = getActiveWs();
-  if (w?.readyState === 1)
-    w.send(
-      JSON.stringify({
-        action: "rpc",
-        method: "talkTail",
-        params: { count: 100 },
-      }),
-    );
-};
-$("btn-clear").onclick = () => {
-  getActiveMsgEl().innerHTML = "";
-};
+$("btn-clear").onclick = clearTranscript;
 
 $("btn-download-md").onclick = () => {
   let md = "# Kervan Conversation\n\n";
+  // Say so rather than hand over a file that starts mid-conversation (#721).
+  if (getActiveMsgEl().querySelector(".transcript-trimmed")) {
+    md +=
+      "> Earlier messages are not kept in this window — the History panel " +
+      "(#btn-history) lists the session's earlier messages.\n\n";
+  }
   getActiveMsgEl()
     .querySelectorAll(".msg")
     .forEach((el) => {
@@ -1910,18 +2050,10 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     msg.data.turn_outcome,
   );
   if (reconcile.reset) {
-    // Same stream fields the terminal handlers reset, so a half-drawn
-    // stream cannot wedge the next render.
-    s.currentText = "";
-    s.thinkingText = "";
-    s._thinkingEl = null;
-    s.isStreaming = false;
-    s.toolCount = 0;
-    s.currentAssistantEl = null;
-    s._currentTextEl = null;
-    s.loopNum = 0;
-    s.loopToolCount = 0;
-    s.lastStreamType = "";
+    // The same reset every terminal uses, with this path's own label; the turn's own
+    // start time is kept so the restore below does not restamp a live turn.
+    const wasRunning = s.queryStartTime;
+    resetTurnState(s, "Turn ended while reconnecting");
     if (isActive() && msg.data.turn_outcome)
       addSystemMessage(
         "\u2139\uFE0F Previous turn " +
@@ -1932,8 +2064,8 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
       );
   }
   s.queryStartTime = reconcile.busy
-    ? s.queryStartTime > 0
-      ? s.queryStartTime
+    ? wasRunning > 0
+      ? wasRunning
       : Date.now()
     : 0;
   if (isActive()) setBusy(reconcile.busy);
@@ -2039,6 +2171,24 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     case "tool_result": {
       s.lastStreamType = "tool_result";
       if (isActive()) addToolResult(e.tool_use_id, e.output, e.is_error);
+      // A result that arrives while this tab is in the background cannot be
+      // rendered by `addToolResult` (it is active-tab-only), but the entry has to
+      // go either way — and the card must stop claiming the call is still running.
+      // The verdict is the result's own, not "unrendered": a successful call
+      // painted with a red cross reads as a failure the operator has to explain.
+      else {
+        const body = s.pendingTools
+          .get(e.tool_use_id)
+          ?.el?.querySelector(".tool-body");
+        if (body) {
+          body.className =
+            "tool-body " + (e.is_error ? "tool-result-err" : "tool-result-ok");
+          body.textContent =
+            (e.is_error ? "\u2717" : "\u2713") +
+            " Result not shown \u2014 this tab was in the background";
+        }
+        s.pendingTools.delete(e.tool_use_id);
+      }
       const outStr =
         typeof e.output === "string"
           ? e.output
@@ -2049,7 +2199,8 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
         outStr.includes("--- a/") ||
         outStr.includes("+++ b/")
       ) {
-        showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
+        if (isActive())
+          showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
       }
       break;
     }
@@ -2074,20 +2225,16 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
             JSON.stringify({ action: "rpc", method: "session.tokens" }),
           );
       }
-      s.currentText = "";
-      s.thinkingText = "";
-      s._thinkingEl = null;
-      s.isStreaming = false;
-      s.toolCount = 0;
-      s.currentAssistantEl = null;
-      s._currentTextEl = null;
-      s.queryStartTime = 0;
-      s.loopNum = 0;
-      s.loopToolCount = 0;
-      s.lastStreamType = "";
+      // A turn that finished should have no pending call left; if it does, the
+      // result never arrived and its card must not keep saying "Running…".
+      resetTurnState(s, "No result reported");
+      capTranscriptFor(tab);
       if (isActive()) setBusy(false);
       break;
     case "error":
+      // Retired before the error row is appended: that append trims, and a card
+      // whose call errored out must not keep reading "Running…".
+      retirePendingTools(s, "Errored");
       if (isActive()) flushStreamSegment();
       if (isActive()) {
         ensureAssistantMessage().innerHTML +=
@@ -2097,10 +2244,9 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
           esc(e.message || "") +
           "</div>";
       }
-      s.currentText = "";
-      s.isStreaming = false;
-      s.currentAssistantEl = null;
-      s.queryStartTime = 0;
+      // The scheduler is global: only the active tab's frame may cancel its rAF.
+      if (isActive()) cancelStreamRender();
+      resetTurnState(s);
       if (isActive()) setBusy(false);
       break;
     case "state_update": {
@@ -2130,6 +2276,8 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
   );
   if (action === "drop") return;
   if (action === "replay") {
+    // The earlier messages are back in this window: the note cannot stay above them.
+    getActiveMsgEl().querySelector(".transcript-trimmed")?.remove();
     let loopNum = 0;
     for (const m of ms) {
       const txt = (m.text || "").trim();
@@ -2328,32 +2476,60 @@ function handleTabMessage(tab, msg) {
     case "error":
       if (isActive()) setStatus(msg.message, "error");
       break;
+    case "submitRejected": {
+      // The gateway names a submit the daemon refused (`session busy`, -32001: one
+      // submitter per session, so a message from another tab). This frame is the
+      // only evidence — no stream event follows, and "no frame has arrived yet"
+      // is indistinguishable from a slow model — so the rejection is a frame of its
+      // own rather than a guess from three state fields. It arrives on the socket
+      // that submitted, so exactly this tab gives its turn back.
+      //
+      // The state resets are per-tab and run either way; everything under them
+      // touches GLOBAL DOM — the composer, the appended row, the status line — and
+      // a refusal arriving while another tab is on screen would otherwise hide that
+      // tab's abort button, unmute its live region and write this tab's failure
+      // into its transcript.
+      s.queryStartTime = 0;
+      s.currentText = "";
+      s._streamCache = null;
+      if (isActive()) {
+        setBusy(false);
+        // Two surfaces for two audiences: the row is where a sighted operator is
+        // looking (the sidebar is a closed drawer on a phone), the status line is
+        // the live region a screen reader announces — the transcript is muted.
+        addSystemMessage(
+          "\u26A0 Not sent \u2014 " + esc(msg.message || "refused"),
+        );
+        setStatus(msg.message || "Submit refused", "error");
+      } else {
+        s.submitNotice = msg.message || "Submit refused";
+      }
+      break;
+    }
+    case "submitDone":
+      // A resolved submit can still be a failed turn: the daemon answers
+      // `{status:"error"}` when the turn's stream closed without a terminal event,
+      // and no `result`/`error` frame follows. Nothing else would ever settle it.
+      // Any resolved submit while this tab still believes a turn is running means
+      // the terminal frame is not coming (a tab has one submit in flight), so the
+      // turn is over either way; the status only chooses the wording.
+      if (s.queryStartTime > 0) {
+        const failed = msg.data?.status === "error";
+        const notice = failed
+          ? "The turn ended without a result"
+          : "The turn finished without a result frame";
+        resetTurnState(s, notice);
+        if (isActive()) {
+          setBusy(false);
+          addSystemMessage("\u26A0 " + notice);
+          setStatus(notice, "error");
+        } else {
+          s.submitNotice = notice;
+        }
+      }
+      break;
   }
 }
-
-// ── Persist open tabs to localStorage ──
-function saveTabState() {
-  const openTabs = [...tabs.entries()].map(([cwd, t]) => ({
-    cwd,
-    label: t.label,
-  }));
-  try {
-    localStorage.setItem(
-      "kervan-tabs",
-      JSON.stringify({ tabs: openTabs, active: activeTab }),
-    );
-  } catch {}
-}
-// Save on tab changes
-const origCreateTab = createTab,
-  origCloseTab = closeTab,
-  origActivateTab = activateTab;
-// Wrap tab operations to auto-save
-const _origRenderTabBar = renderTabBar;
-renderTabBar = function () {
-  _origRenderTabBar();
-  saveTabState();
-};
 
 // ═══════════════════════════════════════════════════════════════
 // Management Panels
@@ -3795,26 +3971,28 @@ handleTabMessage = function (tab, msg) {
     });
   }
 
-  // Tab bar hook
-  const _prevRenderTabBar = renderTabBar;
-  renderTabBar = function () {
-    _prevRenderTabBar();
-    if (tabBarEl && graphPanel) {
-      const existing = tabBarEl.querySelector(".tab-graph-toggle");
-      if (existing) existing.remove();
-      const graphTabBtn = document.createElement("div");
-      graphTabBtn.className =
-        "tab tab-graph-toggle" +
-        (!graphPanel.classList.contains("hidden") ? " active" : "");
-      graphTabBtn.innerHTML = "📊 Graph &amp; DAG";
-      graphTabBtn.title = "Toggle Graph & DAG Visualizer";
-      graphTabBtn.onclick = (e) => {
-        e.stopPropagation();
-        btnGraph?.click();
-      };
-      tabBarEl.appendChild(graphTabBtn);
-    }
-  };
+  // Tab bar hook: a chip renderer, not a `renderTabBar` wrapper. The bar is
+  // emptied before the extras run, so there is nothing to remove first — and a
+  // re-init cannot stack a second wrapper (or a second chip).
+  function renderGraphTabChip(bar) {
+    if (!bar || !graphPanel) return;
+    const graphTabBtn = document.createElement("div");
+    graphTabBtn.className =
+      "tab tab-graph-toggle" +
+      (!graphPanel.classList.contains("hidden") ? " active" : "");
+    graphTabBtn.innerHTML = "📊 Graph &amp; DAG";
+    graphTabBtn.title = "Toggle Graph & DAG Visualizer";
+    graphTabBtn.onclick = (e) => {
+      e.stopPropagation();
+      btnGraph?.click();
+    };
+    bar.appendChild(graphTabBtn);
+  }
+  // `initGraphVisualizer` is an IIFE, so this runs once; the guard is what keeps
+  // a future second call from drawing the chip twice.
+  if (!tabBarExtras.includes(renderGraphTabChip)) {
+    tabBarExtras.push(renderGraphTabChip);
+  }
   renderTabBar();
 
   // Hook into handleTabMessage for visualizer RPC results and streams

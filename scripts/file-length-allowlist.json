@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4456,
-    "reason": "narrow-screen drawer: one state function, focus move/return, the delegated in-drawer close, tab-activation dismissal, and closing the nested inspector with its panel (#719)"
+    "max": 4634,
+    "reason": "submitRejected DOM gating and the submitDone error settle — both would be a stuck composer otherwise (#721; app.js needs the #726 split)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
@@ -24,8 +24,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1218,
-    "reason": "static serving and its MIME table moved to staticServe.ts; the remaining growth is one guard install and one heartbeat start inside main (#715)"
+    "max": 1247,
+    "reason": "rejectSubmit classifies the refusal instead of forwarding daemon text (#721)"
   },
   "gateways/web/src/visualizer.ts": {
     "max": 375,

@@ -276,6 +276,31 @@ export function createHttpHandler(
     void serve(res, pathname, req);
   };
 }
+/**
+ * Name a refused submit on the socket that made it. The daemon allows one submitter
+ * per session (`session busy`, -32001: another tab, or a `smartui` button) and the
+ * refusal produces no stream event at all, so the client cannot tell it from a slow
+ * model. The generic catch below flattens it into "Internal error; see gateway log.",
+ * which is both untruthful for a deliberate refusal and unusable for the operator.
+ */
+function rejectSubmit(ws: WebSocket, err: unknown): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  // The daemon's own text stays off the wire, like the generic handler's: the
+  // browser needs to know it was REFUSED and which situation it was in, not the
+  // provider's string (which would ride into the markdown export). The CODE is the
+  // protocol — -32001 is the one-submitter refusal — with the prose a fallback, and
+  // a failure with no code named as never having reached the daemon at all.
+  const code = (err as { code?: unknown } | null)?.code;
+  const detail = err instanceof Error ? err.message : String(err);
+  const message =
+    code === -32001 || /session busy/i.test(detail)
+      ? "Another turn is already running in this session"
+      : code === undefined
+        ? "The gateway could not reach the daemon, so the submit never arrived"
+        : "The submit was refused by the daemon";
+  ws.send(JSON.stringify({ type: "submitRejected", message }));
+}
+
 async function main() {
   const cfg = loadConfig();
   const args = process.argv.slice(2);
@@ -927,6 +952,8 @@ async function main() {
               if (ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "submitDone", data: result }));
               }
+            } catch (err) {
+              rejectSubmit(ws, err);
             } finally {
               pendingTurns.end();
               sessionTurns.end(sharedSessionId);

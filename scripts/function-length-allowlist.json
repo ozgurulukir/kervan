@@ -8,12 +8,12 @@
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#12": {
-    "max": 626,
-    "reason": "transport guards installed once per upgraded socket (#715)"
+    "max": 628,
+    "reason": "same catch, inside the websocket message handler (#721; #726)"
   },
   "gateways/web/src/server.ts::main": {
-    "max": 923,
-    "reason": "heartbeat start and its close-event stop are one line each (#715)"
+    "max": 924,
+    "reason": "the submit catch names the refusal instead of flattening it (#721; main is 924 lines and needs the #726 split)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 815,

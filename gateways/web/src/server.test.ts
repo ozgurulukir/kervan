@@ -133,6 +133,63 @@ describe("startup log redaction (#555)", () => {
     assert.match(code, /\$1token=\[REDACTED\]/);
   });
 
+  test("a refused submit is named, not flattened into a gateway error", () => {
+    // The daemon permits one submitter per session (`session busy`, -32001). Until
+    // this frame existed the client could not tell a refusal from a slow model, and
+    // kept a composer it had disabled for a turn that would never stream — so the
+    // submit call gets its own catch, and the generic one stays generic.
+    const code = fs.readFileSync(serverPath, "utf-8");
+    const submitAt = code.indexOf('"submitMessage"');
+    assert.ok(submitAt > 0);
+    // Both anchors checked: an unguarded end (`indexOf` → -1) widens the block to
+    // the rest of the file, where any catch would satisfy the assertions below.
+    const endAt = code.indexOf('case "abort":', submitAt);
+    assert.ok(endAt > submitAt, "the submit block is bounded");
+    const block = code.slice(submitAt, endAt);
+    // The submit call has its own catch, and it names the refusal.
+    assert.match(
+      block,
+      /catch \(err\) \{\s*\n\s*rejectSubmit\(ws, err\);\s*\n\s*\}/,
+    );
+    // …via one helper, so the frame's shape is asserted where it lives.
+    const helperAt = code.indexOf("function rejectSubmit(");
+    assert.ok(helperAt > 0);
+    const helper = code.slice(helperAt, code.indexOf("\n}\n", helperAt));
+    assert.match(helper, /type: "submitRejected"/);
+    // The daemon's own error text stays off the wire, like the generic handler's:
+    // the frame carries what happened, not the provider string that would also end
+    // up in the operator's markdown export.
+    assert.doesNotMatch(
+      helper,
+      /message: err instanceof Error|\bdetail\b\s*\|\|/,
+    );
+    // Fixed literals, chosen off the daemon's CODE: appending its text would ride
+    // into the transcript and the markdown export, and matching on prose alone
+    // breaks the day upstream rewords the refusal.
+    assert.match(
+      helper,
+      /^ {4}code === -32001 \|\| \/session busy\/i\.test\(detail\)$/m,
+    );
+    assert.match(helper, /"Another turn is already running in this session"/);
+    // …and a submit that never reached the daemon is not called a refusal.
+    assert.match(helper, /"The gateway could not reach the daemon/);
+    assert.match(helper, /"The submit was refused by the daemon"/);
+    // Nothing from the daemon's own text rides out: every branch is a literal, and
+    // `detail` is only ever tested, never rendered.
+    assert.doesNotMatch(helper, /\$\{detail\}/);
+    assert.doesNotMatch(helper, /" \+ detail|detail \+ "/);
+    // …on the socket that submitted, so exactly one tab hears it.
+    assert.match(helper, /if \(ws\.readyState !== WebSocket\.OPEN\) return;/);
+    // The frame that CLEARED refusal has a producer on this same socket, inside the
+    // submit block: `submitDone` is what un-busies the tab when the daemon's answer
+    // is "closed stream, no terminal event", and a client handler with no sender is
+    // dead code wearing a test.
+    assert.match(
+      block,
+      /ws\.send\(JSON\.stringify\(\{ type: "submitDone", data: result \}\)\);/,
+    );
+  });
+
   test("the message handler sends a fixed error instead of daemon detail", () => {
     const code = fs.readFileSync(serverPath, "utf-8");
     assert.match(code, /message: "Internal error; see gateway log\."/);
