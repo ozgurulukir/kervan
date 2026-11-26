@@ -141,8 +141,12 @@ describe("app.js talkTail wiring (#662)", () => {
       code,
       /if \(t === "\/history"\) \{\s*w\.send\(\s*JSON\.stringify\(\{\s*action: "rpc",\s*method: "talkTail",/,
     );
-    // History panel button and its Load control.
-    assert.match(code, /panelRpc\("talkTail", \{ count: 50 \}\);/);
-    assert.match(code, /panelRpc\("talkTail", \{ count: c \}\);/);
+    // History panel button and its Load control (extracted to panels.js, #726).
+    const panelsCode = fs.readFileSync(
+      new URL("../public/panels.js", import.meta.url),
+      "utf8",
+    );
+    assert.match(panelsCode, /panelRpc\("talkTail", \{ count: 50 \}\);/);
+    assert.match(panelsCode, /panelRpc\("talkTail", \{ count: c \}\);/);
   });
 });

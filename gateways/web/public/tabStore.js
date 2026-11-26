@@ -179,8 +179,86 @@
     return removed;
   }
 
-  // One export, one consumer (`app.js`). The row budget, the marker class and the
-  // marker builder stay inside the module: they are implementation, and a test
-  // that reaches for them is testing a name rather than a behaviour.
-  window.KervanTabs = { capTranscript };
+  const STORAGE_KEY = "kervan-tabs";
+  const DEFAULT_MAX_TABS = 5;
+
+  /**
+   * Persist open tabs and active cwd to storage (#723).
+   *
+   * @param {Storage|null|undefined} storage
+   * @param {Iterable<[string, { label?: string }]>|Array<{ cwd: string, label?: string }>} entries
+   * @param {string|null} active
+   */
+  function savePersistedTabs(storage, entries, active) {
+    if (!storage || typeof storage.setItem !== "function") return;
+    const tabs = [];
+    const seen = new Set();
+    for (const item of entries || []) {
+      const cwd = Array.isArray(item) ? item[0] : item?.cwd;
+      const label = Array.isArray(item) ? item[1]?.label : item?.label;
+      if (typeof cwd !== "string" || !cwd || cwd === "__default__") continue;
+      if (seen.has(cwd)) continue;
+      seen.add(cwd);
+      tabs.push({ cwd, label: typeof label === "string" ? label : "" });
+    }
+    try {
+      storage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          tabs,
+          active: typeof active === "string" ? active : null,
+        }),
+      );
+    } catch {
+      // Private browsing / quota errors must not break tab operations.
+    }
+  }
+
+  /**
+   * Read and validate persisted tabs from storage (#723).
+   * Tolerates malformed JSON or wrong shapes, deduplicates cwds, caps at
+   * `maxTabs` (default 5), and resolves `active` (falling back to the last
+   * restored tab if `active` is null or unknown).
+   *
+   * @param {Storage|null|undefined} storage
+   * @param {number} [maxTabs=5]
+   * @returns {{ tabs: Array<{ cwd: string, label: string }>, active: string } | null}
+   */
+  function loadPersistedTabs(storage, maxTabs) {
+    if (!storage || typeof storage.getItem !== "function") return null;
+    const cap =
+      typeof maxTabs === "number" && maxTabs > 0 ? maxTabs : DEFAULT_MAX_TABS;
+    let parsed;
+    try {
+      const raw = storage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.tabs)) {
+      return null;
+    }
+    const tabs = [];
+    const seen = new Set();
+    for (const entry of parsed.tabs) {
+      if (tabs.length >= cap) break;
+      if (!entry || typeof entry !== "object") continue;
+      const cwd = typeof entry.cwd === "string" ? entry.cwd.trim() : "";
+      if (!cwd || cwd === "__default__" || seen.has(cwd)) continue;
+      seen.add(cwd);
+      const label =
+        typeof entry.label === "string" && entry.label.trim()
+          ? entry.label.trim()
+          : cwd.split("/").pop() || cwd;
+      tabs.push({ cwd, label });
+    }
+    if (!tabs.length) return null;
+    const rawActive =
+      typeof parsed.active === "string" ? parsed.active.trim() : "";
+    const active = seen.has(rawActive) ? rawActive : tabs[tabs.length - 1].cwd;
+    return { tabs, active };
+  }
+
+  window.KervanTabs = { capTranscript, savePersistedTabs, loadPersistedTabs };
 })();
