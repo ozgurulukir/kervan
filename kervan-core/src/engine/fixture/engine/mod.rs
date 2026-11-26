@@ -79,6 +79,10 @@ pub struct FixtureEngine {
     /// N times; deliveries from distinct chains queue alongside each other so
     /// each fire re-enters its own chain.
     trigger_queue: std::sync::Arc<std::sync::Mutex<Vec<QueuedTrigger>>>,
+    /// Test-only sink for observing emitted feed events without touching the
+    /// process-global feed.
+    #[cfg(test)]
+    feed_sink: Option<std::sync::Arc<std::sync::Mutex<Vec<FeedEvent>>>>,
 }
 
 impl FixtureEngine {
@@ -102,9 +106,30 @@ impl FixtureEngine {
             state_suspect: false,
             run_seq: 0,
             trigger_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            #[cfg(test)]
+            feed_sink: None,
         };
         engine.load_state();
         engine
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_feed_sink(
+        mut self,
+        sink: std::sync::Arc<std::sync::Mutex<Vec<FeedEvent>>>,
+    ) -> Self {
+        self.feed_sink = Some(sink);
+        self
+    }
+
+    fn emit_feed(&self, event: FeedEvent) {
+        #[cfg(test)]
+        if let Some(ref sink) = self.feed_sink {
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event.clone());
+        }
+        emit_global(event);
     }
 
     /// Builder override for the persisted state file (startup points this at
@@ -232,7 +257,7 @@ impl FixtureEngine {
         }
         self.run_seq += 1;
         let run_id = format!("{}:{}:{}", spec.id, now.timestamp(), self.run_seq);
-        emit_global(
+        self.emit_feed(
             FeedEvent::new(EventKind::FixtureRunStart)
                 .reason(format!("fixture '{}' firing", spec.id))
                 .correlation_id(chain.to_string())
@@ -241,8 +266,35 @@ impl FixtureEngine {
         );
         let ctx = (self.context_fn)();
         let rendered = render_template(spec, &ctx);
-        let outcome = self.dispatcher.dispatch(spec, rendered, &run_id, chain);
-        emit_global(
+        // Catch unwinds across the dispatcher boundary so a panicking dispatch
+        // never leaves `fixture.run.start` without its terminal
+        // `fixture.run.end` record (#710).
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.dispatcher.dispatch(spec, rendered, &run_id, chain)
+        })) {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "non-string panic payload".to_string()
+                };
+                eprintln!(
+                    "[fixture] ERROR: dispatcher panicked for '{}' run {run_id}: {msg}",
+                    spec.id
+                );
+                super::render::FixtureRunOutcome {
+                    ok: false,
+                    tokens_used: 0,
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                    summary: format!("dispatcher panicked: {msg}"),
+                }
+            }
+        };
+        self.emit_feed(
             FeedEvent::new(EventKind::FixtureRunEnd)
                 .reason(format!("fixture '{}' run {run_id}", spec.id))
                 .correlation_id(chain.to_string())

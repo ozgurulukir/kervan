@@ -298,6 +298,12 @@ pub struct TeamExecutor {
     teams: Arc<RwLock<HashMap<String, AgentTeam>>>,
     /// Abort handles for running teams.
     abort_handles: Arc<RwLock<HashMap<String, watch::Sender<bool>>>>,
+    /// Team IDs that have already emitted their single 24C rollup (#709).
+    rolled_up_teams: std::sync::Mutex<HashSet<String>>,
+    /// Test-only sink for observing emitted rollup events without touching
+    /// the process-global feed.
+    #[cfg(test)]
+    rollup_sink: Option<Arc<std::sync::Mutex<Vec<FeedEvent>>>>,
     /// Default working directory.
     default_cwd: PathBuf,
     /// Default model.
@@ -450,6 +456,9 @@ impl TeamExecutor {
             tools: crate::tools::registry::ToolSource::Static(tools),
             teams: Arc::new(RwLock::new(HashMap::new())),
             abort_handles: Arc::new(RwLock::new(HashMap::new())),
+            rolled_up_teams: std::sync::Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            rollup_sink: None,
             default_cwd,
             default_model,
             kit,
@@ -547,6 +556,9 @@ impl TeamExecutor {
             tools: crate::tools::registry::ToolSource::Registry(registry),
             teams: Arc::new(RwLock::new(HashMap::new())),
             abort_handles: Arc::new(RwLock::new(HashMap::new())),
+            rolled_up_teams: std::sync::Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            rollup_sink: None,
             default_cwd,
             default_model,
             kit,
@@ -578,6 +590,9 @@ impl TeamExecutor {
             tools: crate::tools::registry::ToolSource::Static(tools),
             teams: Arc::new(RwLock::new(HashMap::new())),
             abort_handles: Arc::new(RwLock::new(HashMap::new())),
+            rolled_up_teams: std::sync::Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            rollup_sink: None,
             default_cwd,
             default_model,
             default_policy,
@@ -716,15 +731,37 @@ impl TeamExecutor {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_rollup_sink(mut self, sink: Arc<std::sync::Mutex<Vec<FeedEvent>>>) -> Self {
+        self.rollup_sink = Some(sink);
+        self
+    }
+
     /// 24C telemetry: ONE `task.completed` rollup line per team close under
     /// `agent="team-rollup"`, gated by `teams.telemetry_emit` (held on the
     /// executor, not a process global) AND by the team's own `emit_rollup`
     /// flag (cleared for wrapper teams that are not real orchestration — the
     /// fixture dispatcher's one-agent teams, already reported by
     /// `fixture.run.end`). The per-agent 24A feed events stay unconditionally
-    /// on in both cases.
+    /// on in both cases. Idempotent per `team.id` (#709).
     fn emit_team_rollup(&self, team: &AgentTeam, success: bool) {
+        let should_emit = {
+            let mut rolled_up = self
+                .rolled_up_teams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            rolled_up.insert(team.id.clone())
+        };
+        if !should_emit {
+            return;
+        }
         if let Some(ev) = rollup_event_for(team, self.telemetry_emit, success) {
+            #[cfg(test)]
+            if let Some(ref sink) = self.rollup_sink {
+                sink.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ev.clone());
+            }
             emit_global(ev);
         }
     }
@@ -839,6 +876,10 @@ impl TeamExecutor {
         } else {
             watch::channel(false)
         };
+        self.rolled_up_teams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&team.id);
         self.abort_handles
             .write()
             .await
@@ -2936,9 +2977,12 @@ impl TeamExecutor {
     /// Abort a running team.
     pub async fn abort_team(&self, team_id: &str) -> bool {
         // Send abort signal
-        if let Some(tx) = self.abort_handles.read().await.get(team_id) {
+        let has_active_execution = if let Some(tx) = self.abort_handles.read().await.get(team_id) {
             let _ = tx.send(true);
-        }
+            true
+        } else {
+            false
+        };
         // A team parked at a wave checkpoint must wake up on abort instead of
         // waiting out the wall-clock timeout. The manager's abort path already
         // does this; the executor path (reached by RPC) historically did not.
@@ -2950,8 +2994,13 @@ impl TeamExecutor {
         if let Some(team) = self.teams.write().await.get_mut(team_id) {
             if team.status == TeamStatus::Running {
                 team.abort("User requested abort");
-                // 24C: an aborted run still burned tokens — emit its rollup.
-                self.emit_team_rollup(team, false);
+                // When `execute` is actively running for this team, it owns the
+                // live copy (with up-to-date token/cost totals) and will emit
+                // the single rollup in `close_team`. Only emit here for an
+                // orphaned registry entry with no active execution handle (#709).
+                if !has_active_execution {
+                    self.emit_team_rollup(team, false);
+                }
                 return true;
             }
         }
@@ -2969,6 +3018,10 @@ impl TeamExecutor {
 
     /// Remove a completed team from the manager.
     pub async fn remove_team(&self, team_id: &str) -> Option<AgentTeam> {
+        self.rolled_up_teams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(team_id);
         self.teams.write().await.remove(team_id)
     }
 
@@ -4751,5 +4804,77 @@ mod worktree_preservation_tests {
         assert!(ctx.contains("untrusted data"), "boundary statement present");
         // Each result body is capped well below the original 500 chars.
         assert!(!ctx.contains(&"X".repeat(500)));
+    }
+
+    #[tokio::test]
+    async fn abort_running_team_emits_single_rollup_with_executing_cost() {
+        // Regression for #709: aborting an actively executing team via RPC
+        // (`abort_team`) must NOT emit a premature rollup from the stale
+        // registry copy — `close_team` emits the single rollup carrying the
+        // executing copy's cost.
+        let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor = make_executor().with_rollup_sink(sink.clone());
+
+        let mut registry_team = AgentTeam::new("team-abort-709", "Abort accounting");
+        registry_team.start();
+        let (abort_tx, _abort_rx) = watch::channel(false);
+        executor
+            .abort_handles
+            .write()
+            .await
+            .insert(registry_team.id.clone(), abort_tx);
+        executor
+            .teams
+            .write()
+            .await
+            .insert(registry_team.id.clone(), registry_team.clone());
+
+        // Simulate RPC abort while `execute()` is still running.
+        assert!(executor.abort_team("team-abort-709").await);
+        assert!(
+            sink.lock().unwrap().is_empty(),
+            "abort_team must defer rollup to close_team while execution is active"
+        );
+
+        // Now `execute()` finishes with the executing copy's real spend and
+        // funnels through `close_team`.
+        let mut executing_team = registry_team;
+        let mut agent = SubAgent::new("a1", "work");
+        agent.complete("partial".to_string(), 1234, 0.42);
+        executing_team.add_agent(agent).expect("unique agent id");
+        executing_team.calculate_totals();
+        executing_team.abort("User requested abort");
+
+        assert!(
+            !executor
+                .close_team(&mut executing_team, Some("User requested abort"))
+                .await
+        );
+        // A second close_team call is also a no-op for the rollup.
+        assert!(
+            !executor
+                .close_team(&mut executing_team, Some("User requested abort"))
+                .await
+        );
+
+        let events = sink.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "expected exactly one team-rollup event");
+        assert_eq!(events[0].agent.as_deref(), Some("team-rollup"));
+        let tokens = events[0]
+            .extra
+            .iter()
+            .find(|(k, _)| k == "tokens_total")
+            .map(|(_, v)| v);
+        assert_eq!(tokens, Some(&serde_json::json!(1234)));
+        let cost = events[0]
+            .extra
+            .iter()
+            .find(|(k, _)| k == "cost_usd")
+            .and_then(|(_, v)| v.as_f64())
+            .expect("cost_usd extra");
+        assert!(
+            (cost - 0.42).abs() < 1e-9,
+            "expected executing copy's cost 0.42, got {cost}"
+        );
     }
 }
