@@ -893,6 +893,16 @@ body {
   height: 64px;
   flex-shrink: 0;
 }
+/* `app.js` renders document chips and reuses `.preview-thumb-del` for their
+   remove button, but no rule ever positioned the chip: the badge is
+   `position: absolute`, so it anchored to whichever ancestor happened to be
+   positioned — on a desktop layout (nothing on that chain is positioned) that is
+   the initial containing block, i.e. the viewport's top-right corner. The
+   reserved right padding is where the badge sits. */
+.preview-doc-wrap {
+  position: relative;
+  padding-right: 20px;
+}
 .preview-thumb {
   width: 64px;
   height: 64px;
@@ -3060,19 +3070,21 @@ body,
      rows are 6px apart, so a symmetric box would own an invisible destructive
      strip over a neighbour's thumbnail, where a tap deletes the wrong
      attachment. It therefore starts at the wrap's top edge (no upward growth —
-     wrapped rows sit above) and grows left and down, ending inside the 64px
-     thumbnail and exactly at the next wrap's left edge. */
+     wrapped rows sit above) and grows left and down: inside the 64px thumbnail on
+     the left and bottom, spilling 6px into the inter-thumbnail gutter on the
+     right to stop exactly at the next wrap's edge. The gutter holds no target. */
   .preview-thumb-del::after {
     content: "";
     position: absolute;
     inset: 4px -2px -30px -13px;
   }
-  /* `app.js` also renders document chips (`.preview-doc-wrap`) and reuses
-     `.preview-thumb-del` for their remove button, but no rule ever positioned the
-     chip: the badge is `position: absolute`, so it anchored to whichever ancestor
-     happened to be positioned and its hit area had no box of its own. */
+  /* A document chip is one line of text (~17px), so the badge's 44px-tall target
+     would hang ~27px below it — over the composer, where a tap silently deletes
+     the attachment. Give the chip the height the target needs. */
   .preview-doc-wrap {
-    position: relative;
+    display: flex;
+    align-items: center;
+    min-height: 44px;
   }
   /* The tab's ✕ cannot use that trick: `#tab-bar` is `overflow-x: auto`, and a
      non-visible overflow-x forces overflow-y to auto as well, which would clip
@@ -3148,7 +3160,8 @@ body,
   #panel-close,
   .tab-close,
   .sui-feed-search,
-  .sui-feed-kind {
+  .sui-feed-kind,
+  .sui-feed-tone {
     min-height: 44px;
   }
   .sidebar-btn,

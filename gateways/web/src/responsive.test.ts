@@ -388,9 +388,14 @@ describe("mobile-first layout (#719)", () => {
       /\.preview-thumb-del::after \{[\s\S]*?inset: 4px -2px -30px -13px/,
     );
     assert.doesNotMatch(narrow, /inset: -13px;\n  \}/);
-    // `app.js` reuses the badge for document chips, which had no rule at all —
-    // so the absolute badge anchored to an arbitrary ancestor.
-    assert.match(narrow, /\.preview-doc-wrap \{\s*position: relative;/);
+    // `app.js` reuses the badge for document chips, which had no rule at all, so
+    // the absolute badge anchored to an arbitrary ancestor. The rule belongs to
+    // the base sheet: scoped to the media query it pinned the badge to the
+    // viewport's top-right corner on every desktop width.
+    assert.match(style, /\.preview-doc-wrap \{\s*position: relative;/);
+    assert.doesNotMatch(narrow, /\.preview-doc-wrap \{\s*position: relative;/);
+    // And on a phone the chip is tall enough to hold the 44px target.
+    assert.match(narrow, /\.preview-doc-wrap \{[^}]*min-height: 44px/);
     assert.match(read("app.js"), /className = "preview-doc-wrap"/);
     assert.match(read("app.js"), /del\.className = "preview-thumb-del"/);
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
@@ -483,6 +488,14 @@ describe("drawer wiring (#719)", () => {
         /inspectorDrawer\.classList\.add\("hidden"\)/,
         `${handler} must hide the nested inspector`,
       );
+      if (handler === "btnGraph.onclick") {
+        // Toggling the panel *open* must not clear the inspector: the guard is
+        // the semantic, and an unguarded call would still pass the line above.
+        assert.match(
+          body,
+          /if \(isHidden\) inspectorDrawer\.classList\.add\("hidden"\)/,
+        );
+      }
     }
     // And the two surfaces it names are the ones the table dismisses.
     assert.match(
