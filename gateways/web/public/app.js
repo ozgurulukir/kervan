@@ -1781,10 +1781,12 @@ function sendMessage() {
   // live turn's stream state, and leave the answer streaming into a second bubble
   // under a prompt that was never sent.
   if (s.queryStartTime > 0) {
-    // A row, not the status line: the status lives in the sidebar, which is a
-    // closed drawer on a phone — and it is closed by this very click on wide
-    // layouts. A refusal nobody can see is a click that does nothing.
+    // Both surfaces, because they cover different readers: the row is where a
+    // sighted operator looks (the status line lives in the sidebar, a closed drawer
+    // on a phone — closed by this very click on wide layouts), and the status line
+    // is the `role=status` live region a screen reader announces.
     addSystemMessage("\u26A0 A turn is running \u2014 abort it before sending");
+    setStatus("A turn is running \u2014 abort it before sending", "error");
     return;
   }
   addUserMessage(
@@ -1862,10 +1864,11 @@ function retirePendingTools(s, label) {
 function clearTranscript() {
   const s = getActiveState();
   if (s.queryStartTime > 0) {
-    // Same surface as the submit refusal, for the same reason.
+    // Same two surfaces as the submit refusal, for the same reasons.
     addSystemMessage(
       "\u26A0 A turn is running \u2014 abort it before clearing",
     );
+    setStatus("A turn is running \u2014 abort it before clearing", "error");
     return;
   }
   retirePendingTools(s, "Cleared");
@@ -2227,12 +2230,20 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
           esc(e.message || "") +
           "</div>";
       }
+      // Before the pointers go: a background tab's terminal error skips
+      // `flushStreamSegment` (it is `isActive()`-gated), and `endStreamAffordance`
+      // is what stops the blinking caret and the thinking pulse — nulling the
+      // references first leaves both animating for the life of the tab.
+      endStreamAffordance(s);
       s.currentText = "";
       s.thinkingText = "";
       s._thinkingEl = null;
       s._currentTextEl = null;
       s.isStreaming = false;
       s.toolCount = 0;
+      s.loopNum = 0;
+      s.loopToolCount = 0;
+      s.lastStreamType = "";
       s.currentAssistantEl = null;
       s.queryStartTime = 0;
       if (isActive()) setBusy(false);
@@ -2461,39 +2472,30 @@ function handleTabMessage(tab, msg) {
     case "trustError":
       if (isActive()) showTrustError(msg.data);
       break;
-    case "error": {
-      // A submit the daemon refused (`session busy`, -32001, from another tab or a
-      // `smartui` button) arrives here and nowhere else. Nothing of that turn
-      // exists locally, so no terminal event will ever settle it and the composer
-      // the submit disabled is the only way back — so release exactly that state
-      // and say so in the transcript, not in the sidebar the operator may not see.
-      const released = releaseUnstartedTurn();
-      if (!isActive()) break;
-      if (released) addSystemMessage("\u26A0 " + esc(msg.message || "Error"));
-      else setStatus(msg.message, "error");
+    case "error":
+      if (isActive()) setStatus(msg.message, "error");
+      break;
+    case "submitRejected": {
+      // The gateway names a submit the daemon refused (`session busy`, -32001: one
+      // submitter per session, so a message from another tab). This frame is the
+      // only evidence — no stream event follows, and "no frame has arrived yet"
+      // is indistinguishable from a slow model — so the rejection is a frame of
+      // its own rather than a guess from three state fields. It arrives on the
+      // socket that submitted, so exactly this tab gives its turn back.
+      s.queryStartTime = 0;
+      s.currentText = "";
+      s._streamCache = null;
+      setBusy(false);
+      // Two surfaces for two audiences: the row is where a sighted operator is
+      // looking (the sidebar is a closed drawer on a phone), the status line is the
+      // live region a screen reader announces — the transcript is muted mid-turn.
+      addSystemMessage(
+        "\u26A0 Not sent \u2014 " + esc(msg.message || "refused"),
+      );
+      setStatus(msg.message || "Submit refused", "error");
       break;
     }
   }
-}
-
-/**
- * Give back the composer after a submit the daemon never accepted. Only a tab
- * whose turn produced nothing qualifies: a turn that has streamed anything is a
- * real turn, and its own `result`/`error` frame settles the state.
- */
-function releaseUnstartedTurn() {
-  let released = false;
-  for (const tab of tabs.values()) {
-    const s = tab.state;
-    if (s.queryStartTime === 0 || s.isStreaming || s.currentAssistantEl)
-      continue;
-    s.queryStartTime = 0;
-    s.currentText = "";
-    s._streamCache = null;
-    if (tab === tabs.get(activeTab)) setBusy(false);
-    released = true;
-  }
-  return released;
 }
 
 // ═══════════════════════════════════════════════════════════════

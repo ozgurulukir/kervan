@@ -628,7 +628,11 @@ describe("the app wiring behind the module (#721)", () => {
   // check has to read the code and not the comments about it.
   const code = app
     .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "");
+    // Trailing comments too, not just whole-line ones: `foo(); // bar` survives a
+    // line-anchored strip, and then every substring assertion on `code` can be
+    // satisfied by a comment while the call it names is gone. `(?<![:"'])` keeps
+    // `http://` and `"…://…"` intact.
+    .replace(/(^|[^:"'])\/\/.*$/gm, "$1");
 
   test("`renderTabBar` is never re-assigned", () => {
     // The bug in one assertion: `renderTabBar` is a hoisted declaration, so a
@@ -925,6 +929,12 @@ describe("the app wiring behind the module (#721)", () => {
       capBody,
       /pending\.some\(\(tool\) => tool && tool\.el && row\.contains\(tool\.el\)\)/,
     );
+    // …and no sibling exemption: `limit: queryStartTime > 0 ? MAX : undefined`
+    // turns the bound off for the whole turn while every assertion above holds.
+    assert.doesNotMatch(
+      capBody,
+      /limit:|queryStartTime|isStreaming|pendingTools\.size/,
+    );
     assert.match(capBody, /nearBottomPx: STREAM_STICK_THRESHOLD_PX/);
     assert.match(
       capBody,
@@ -980,42 +990,42 @@ describe("the app wiring behind the module (#721)", () => {
     );
   });
 
-  test("a submit the daemon never accepted gives the composer back", () => {
-    // Two tabs share one session and the daemon allows one submitter, so a message
-    // from the other tab is refused (`session busy`, -32001) — arriving as a
-    // top-level `{type:"error"}` and nowhere else. Without this, the tab that sent
-    // it stays "busy" forever: the composer is disabled, `queryStartTime > 0`
-    // blocks every further submit and Clear, and no terminal event is coming.
-    const at = code.indexOf("function releaseUnstartedTurn() {");
-    assert.ok(at > 0, "the release exists");
-    const body = code.slice(at, code.indexOf("\n}\n", at));
-    // Only a turn that produced nothing: anything that streamed is a real turn
-    // whose own terminal settles it.
-    assert.match(
-      body,
-      /if \(s\.queryStartTime === 0 \|\| s\.isStreaming \|\| s\.currentAssistantEl\)/,
-    );
-    assert.match(body, /s\.queryStartTime = 0;/);
-    assert.match(body, /setBusy\(false\)/);
-    // …and it is wired into the top-level error frame, which is the only frame a
-    // refused submit produces.
-    const handler = code.slice(code.indexOf('case "trustError":'));
-    const errAt = handler.indexOf('case "error":');
-    assert.ok(errAt > 0);
-    const errCase = handler.slice(errAt, handler.indexOf("\n  }", errAt));
-    assert.match(errCase, /releaseUnstartedTurn\(\)/);
-    // Reported where it can be read: a row, not the sidebar status line.
-    assert.match(errCase, /addSystemMessage\(/);
+  test("a refused submit gives this tab its composer back", () => {
+    // Two tabs share one session and the daemon permits one submitter, so the
+    // other tab's message is refused (`session busy`, -32001). The gateway names
+    // that refusal on the socket that submitted (`submitRejected`) because no
+    // stream event follows and "nothing arrived yet" cannot be told apart from a
+    // slow model by looking at three state fields — a heuristic that also matched
+    // three legitimate live-turn states (awaiting the first token, reattached
+    // mid-turn, first output was a background tool call).
+    const at = code.indexOf('case "submitRejected": {');
+    assert.ok(at > 0, "the refusal frame is handled");
+    const caseBody = code.slice(at, code.indexOf("\n    }\n", at));
+    const reset = caseBody.indexOf("s.queryStartTime = 0;");
+    const released = caseBody.indexOf("setBusy(false);");
+    assert.ok(reset > 0, "the turn this tab claimed is given back");
+    assert.ok(reset < released, "state first, then the composer");
+    assert.match(caseBody, /s\.currentText = "";/, "and its buffer");
+    // Two surfaces: the row is where a sighted operator looks, the status line is
+    // the live region a screen reader announces (the transcript is muted mid-turn).
+    assert.match(caseBody, /addSystemMessage\(/);
+    assert.match(caseBody, /setStatus\(/);
+    // No cross-tab sweep: the frame arrives per connection, so nothing loops over
+    // `tabs` — a loop released genuinely running turns in other tabs.
+    assert.doesNotMatch(code, /releaseUnstartedTurn/);
+    assert.doesNotMatch(caseBody, /for \(const tab of tabs\.values\(\)\)/);
   });
 
   test("the stream error terminal resets what the result terminal resets", () => {
     // Clear is allowed again the moment `queryStartTime` is 0, and it only nulls
     // `_thinkingEl`. A terminal that leaves `thinkingText` and `_currentTextEl`
     // behind hands the next turn a stale buffer to append to and a detached node to
-    // render into — so both terminals reset the same set.
+    // render into — so both terminals reset the same set, at the case's own indent
+    // (an `includes` check is satisfied by an `isActive()`-wrapped block, which
+    // would leave a background tab's turn running forever).
     const resultAt = code.indexOf('case "result":');
     const errorAt = code.indexOf('case "error":', resultAt);
-    const resultBody = code.slice(resultAt, errorAt);
+    assert.ok(resultAt > 0 && errorAt > resultAt);
     const errorBody = code.slice(
       errorAt,
       code.indexOf('case "state_update"', errorAt),
@@ -1025,13 +1035,32 @@ describe("the app wiring behind the module (#721)", () => {
       's.thinkingText = "";',
       "s._thinkingEl = null;",
       "s._currentTextEl = null;",
+      "s.isStreaming = false;",
       "s.toolCount = 0;",
+      "s.loopNum = 0;",
+      "s.loopToolCount = 0;",
+      's.lastStreamType = "";',
       "s.currentAssistantEl = null;",
       "s.queryStartTime = 0;",
-    ]) {
-      assert.ok(resultBody.includes(line), "result resets " + line);
-      assert.ok(errorBody.includes(line), "error resets " + line);
-    }
+    ])
+      assert.match(
+        errorBody,
+        new RegExp(
+          "^ {6}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
+          "m",
+        ),
+        "error terminal resets " + line,
+      );
+    // The live affordances go while their nodes are still in hand: a background
+    // tab's terminal skips `flushStreamSegment` (it is `isActive()`-gated), so
+    // nulling the pointers first leaves a caret and a thinking pulse animating for
+    // the life of the tab.
+    assert.match(errorBody, /^ {6}endStreamAffordance\(s\);$/m);
+    assert.ok(
+      errorBody.indexOf("endStreamAffordance(s);") <
+        errorBody.indexOf("s._thinkingEl = null;"),
+      "before the pointers are dropped",
+    );
   });
 
   test("the reconnect reconcile retires only the turn it just reset", () => {
@@ -1048,11 +1077,15 @@ describe("the app wiring behind the module (#721)", () => {
       'retirePendingTools(s, "Turn ended while reconnecting")',
     );
     assert.ok(retired > resetAt, "inside it");
+    // Bounded to the block itself: a lazy `[\s\S]*?` crosses the branch's closing
+    // brace, so a 4-indent block *after* it satisfied the old shape.
+    const branch = body.slice(resetAt, body.indexOf("\n  }", resetAt));
     assert.match(
-      body,
-      /^ {2}if \(reconcile\.reset\) \{[\s\S]*?^ {4}retirePendingTools\(s, "Turn ended while reconnecting"\);\n[\s\S]*?^ {2}\}/m,
-      "and nested in it, not after its close",
+      branch,
+      /^ {4}retirePendingTools\(s, "Turn ended while reconnecting"\);$/m,
+      "inside the branch",
     );
+    assert.equal(branch.match(/retirePendingTools\(s, "/g)!.length, 1);
   });
 
   test("clearing the transcript clears what pointed into it", () => {
@@ -1080,7 +1113,7 @@ describe("the app wiring behind the module (#721)", () => {
     // a closed drawer on a phone, and the click that triggers this is a sidebar
     // button, which closes it — a refusal nobody can read is a dead control.
     assert.match(body, /addSystemMessage\(\s*"\\u26A0 A turn is running/);
-    assert.doesNotMatch(body, /setStatus\(/);
+    assert.match(body, /setStatus\(\s*"A turn is running/);
     assert.match(body, /retirePendingTools\(s, "Cleared"\);/);
     for (const pointer of [
       "s.currentAssistantEl = null;",
@@ -1095,6 +1128,9 @@ describe("the app wiring behind the module (#721)", () => {
         body.indexOf('getActiveMsgEl().innerHTML = ""'),
       "retired while the nodes still exist, then wiped",
     );
+    // At the function's own indent — not inside the refusal branch, where it would
+    // clear the map only when the Clear was refused and never on a real one.
+    assert.match(body, /^ {2}retirePendingTools\(s, "Cleared"\);$/m);
     // Wired at both surfaces, and the wipe itself appears nowhere else: a second
     // unguarded wipe is the same bug without the retirement.
     assert.equal(app.match(/getActiveMsgEl\(\)\.innerHTML = "";/g)!.length, 1);
@@ -1140,24 +1176,53 @@ describe("the app wiring behind the module (#721)", () => {
     // selector is where hiding rules actually turn up.
     // Comments stripped first: they would otherwise ride along inside `[^{}]+`
     // and the marker's own selector would read "/* … */ .transcript-trimmed".
-    const markerRules = [
-      ...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g),
-    ]
-      .map((m) => ({ selector: m[1].trim(), decl: m[2] }))
-      .filter((r) =>
-        /(?:^|[\s,>+~])\.transcript-trimmed(?![-\w])/.test(r.selector),
-      );
-    assert.ok(markerRules.length >= 1, "the marker has a rule");
-    // The box itself: the bare class, matched by SELECTOR. Filtering by content
-    // (as this did) hid the `.transcript-trimmed-open` button by its
-    // `cursor: pointer` — and would equally hide a qualified rule that carries
+    // Every `.transcript-trimmed` rule in the sheet, found by scanning the class
+    // name and then brace-matching its block — a `[^{}]+\{` capture cannot see a
+    // rule nested in `@media` (the at-rule eats the selector), and that is exactly
+    // where a narrow-viewport `display: none` would be written.
+    const sheet = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const markers: { selector: string; decl: string }[] = [];
+    for (
+      let at = sheet.indexOf(".transcript-trimmed");
+      at >= 0;
+      at = sheet.indexOf(".transcript-trimmed", at + 1)
+    ) {
+      if (/[-\w]/.test(sheet[at + 19] || "")) continue; // -open, -foo
+      const open = sheet.indexOf("{", at);
+      if (open < 0) continue;
+      let depth = 0,
+        close = -1;
+      for (let i = open; i < sheet.length; i++) {
+        if (sheet[i] === "{") depth++;
+        else if (sheet[i] === "}" && --depth === 0) {
+          close = i;
+          break;
+        }
+      }
+      if (close < 0) continue;
+      markers.push({
+        // The selector is what precedes the brace back to the previous rule or
+        // at-rule boundary, so `@media (…) {` prefixes drop out.
+        selector: sheet
+          .slice(Math.max(sheet.lastIndexOf("}", at), open - 120), open)
+          .split(/[{};]/)
+          .pop()!
+          .trim(),
+        decl: sheet.slice(open + 1, close),
+      });
+    }
+    assert.ok(markers.length >= 1, "the marker has a rule");
+    // The box itself: the bare class, matched by SELECTOR. Filtering the declaration
+    // block by content (as this did) hid `.transcript-trimmed-open` behind its own
+    // `cursor: pointer` — and would equally hide a qualified rule carrying
     // `cursor: pointer` and `display: none`.
-    const box = markerRules.filter((r) => r.selector === ".transcript-trimmed");
+    const box = markers.filter((r) => r.selector === ".transcript-trimmed");
     assert.equal(box.length, 1, "one marker box rule");
     assert.match(box[0].decl, /flex-wrap:\s*wrap/);
-    // Hiding is refused on EVERY rule that selects the marker, however qualified:
-    // `#content-split .transcript-trimmed { display: none }` beats the box rule.
-    for (const r of markerRules) {
+    // Hiding is refused on EVERY rule that selects the marker, however qualified or
+    // nested: `#content-split .transcript-trimmed` and a `@media`-nested
+    // `.transcript-trimmed` both beat the box rule.
+    for (const r of markers) {
       assert.doesNotMatch(r.decl, /display:\s*none|visibility:\s*hidden/);
       assert.doesNotMatch(r.decl, /(?:opacity:\s*0\b|height:\s*0\b)/);
     }

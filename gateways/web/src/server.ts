@@ -276,6 +276,26 @@ export function createHttpHandler(
     void serve(res, pathname, req);
   };
 }
+/**
+ * Name a refused submit on the socket that made it.
+ *
+ * The daemon allows one submitter per session (`session busy`, -32001: another
+ * tab, or a `smartui` button), and the refusal produces no stream event at all —
+ * so the client cannot tell it from a slow model, and would keep a composer it
+ * disabled for a turn that will never stream. The generic message-handler catch
+ * below flattens every daemon error into "Internal error; see gateway log.", which
+ * is both untruthful for a deliberate refusal and unusable for the operator.
+ */
+function rejectSubmit(ws: WebSocket, err: unknown): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  ws.send(
+    JSON.stringify({
+      type: "submitRejected",
+      message: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
 async function main() {
   const cfg = loadConfig();
   const args = process.argv.slice(2);
@@ -927,6 +947,8 @@ async function main() {
               if (ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "submitDone", data: result }));
               }
+            } catch (err) {
+              rejectSubmit(ws, err);
             } finally {
               pendingTurns.end();
               sessionTurns.end(sharedSessionId);

@@ -133,6 +133,33 @@ describe("startup log redaction (#555)", () => {
     assert.match(code, /\$1token=\[REDACTED\]/);
   });
 
+  test("a refused submit is named, not flattened into a gateway error", () => {
+    // The daemon permits one submitter per session (`session busy`, -32001). Until
+    // this frame existed the client could not tell a refusal from a slow model, and
+    // kept a composer it had disabled for a turn that would never stream — so the
+    // submit call gets its own catch, and the generic one stays generic.
+    const code = fs.readFileSync(serverPath, "utf-8");
+    const submitAt = code.indexOf('"submitMessage"');
+    assert.ok(submitAt > 0);
+    const block = code.slice(submitAt, code.indexOf('case "abort":', submitAt));
+    // The submit call has its own catch, and it names the refusal.
+    assert.match(
+      block,
+      /catch \(err\) \{\s*\n\s*rejectSubmit\(ws, err\);\s*\n\s*\}/,
+    );
+    // …via one helper, so the frame's shape is asserted where it lives.
+    const helperAt = code.indexOf("function rejectSubmit(");
+    assert.ok(helperAt > 0);
+    const helper = code.slice(helperAt, code.indexOf("\n}\n", helperAt));
+    assert.match(helper, /type: "submitRejected"/);
+    assert.match(
+      helper,
+      /message: err instanceof Error \? err\.message : String\(err\)/,
+    );
+    // …on the socket that submitted, so exactly one tab hears it.
+    assert.match(helper, /if \(ws\.readyState !== WebSocket\.OPEN\) return;/);
+  });
+
   test("the message handler sends a fixed error instead of daemon detail", () => {
     const code = fs.readFileSync(serverPath, "utf-8");
     assert.match(code, /message: "Internal error; see gateway log\."/);
