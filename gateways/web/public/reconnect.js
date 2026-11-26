@@ -90,7 +90,10 @@
    * Returns whether a reconnect was started.
    */
   function reviveIfDead(tab, cwd, connectTab) {
-    if (tab.ws?.readyState === 1 || tab.reconnectTimer) return false;
+    // 0 = CONNECTING, 1 = OPEN: a handshake in flight is not a dead tab, and
+    // treating it as one restarts the handshake on every tab switch.
+    const live = tab.ws && tab.ws.readyState <= 1;
+    if (live || tab.reconnectTimer) return false;
     tab.reconnectAttempts = 0;
     connectTab(cwd);
     return true;

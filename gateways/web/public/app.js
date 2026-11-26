@@ -1122,8 +1122,7 @@ function openHome() {
     }
   }
   createTab("__home__", "🏠 Home HQ");
-  activateTab("__home__");
-  connectTab("__home__");
+  activateTab("__home__"); // activation connects: see reviveIfDead
 }
 
 function openProject(p) {
@@ -1132,10 +1131,9 @@ function openProject(p) {
     activateTab(p.cwd);
     return;
   }
-  // Create new tab and connect
-  const tab = createTab(p.cwd, p.description);
+  // Create new tab; activation connects it
+  createTab(p.cwd, p.description);
   activateTab(p.cwd);
-  connectTab(p.cwd);
 }
 
 let currentDiffText = "";
@@ -1800,8 +1798,7 @@ $("btn-download-pdf").onclick = async () => {
 (function init() {
   const initialCwd = "__default__";
   createTab(initialCwd, "Connecting...");
-  activateTab(initialCwd);
-  connectTab(initialCwd);
+  activateTab(initialCwd); // activation connects: see reviveIfDead
 })();
 
 // Helper sub-handlers for handleTabMessage

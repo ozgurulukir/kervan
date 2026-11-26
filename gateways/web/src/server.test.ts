@@ -823,6 +823,16 @@ describe("transport and payload wiring (#715)", () => {
       /RC\?\.reviveIfDead\(tab, cwd, connectTab\)/,
       "switching to a tab with no socket must re-arm it",
     );
+    // A CONNECTING socket is not a dead one: testing `=== 1` restarted every
+    // handshake in flight on each tab switch, and every new tab connected twice.
+    assert.match(rc, /readyState <= 1/);
+    assert.doesNotMatch(rc, /readyState === 1\) return false/);
+    const creates = app.match(/activateTab\(\w+\);\s*\n\s*connectTab\(/g) ?? [];
+    assert.deepEqual(
+      creates,
+      [],
+      "activation already connects; no second call",
+    );
     // A 401 clears the stored token; without a click-to-retry the operator had
     // no way back except a page reload.
     assert.match(app, /RC\?\.offerManualReconnect\([\s\S]{0,80}Auth failed/);

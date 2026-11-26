@@ -28,7 +28,8 @@ export const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 export const HEARTBEAT_INTERVAL_MS = 30_000;
 /**
  * Two missed pongs (~90 s end to end): a phone whose radio dozed, or a link in
- * TCP retransmit backoff, still gets a second chance. One strike terminates.
+ * TCP retransmit backoff, still gets a second chance; the sweep after the
+ * second unanswered ping terminates.
  */
 export const MISSES_BEFORE_TERMINATE = 2;
 /** RFC 6455 1013 — "Try Again Later": the client should reconnect. */
