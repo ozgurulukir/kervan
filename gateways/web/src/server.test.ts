@@ -827,11 +827,14 @@ describe("transport and payload wiring (#715)", () => {
     // handshake in flight on each tab switch, and every new tab connected twice.
     assert.match(rc, /readyState <= 1/);
     assert.doesNotMatch(rc, /readyState === 1\) return false/);
-    const creates = app.match(/activateTab\(\w+\);\s*\n\s*connectTab\(/g) ?? [];
-    assert.deepEqual(
-      creates,
-      [],
-      "activation already connects; no second call",
+    // `[^)]*` and not `\w+`: the three creation sites also pass `"__home__"`
+    // and `p.cwd`, and the narrower group silently covered only the boot IIFE.
+    const doubled = app.match(/activateTab\([^)]*\);\s*\n\s*connectTab\(/g);
+    assert.equal(doubled, null, "activation connects; no second call");
+    // Guard the guard: the pattern must still catch a reintroduced call.
+    assert.match(
+      "activateTab(p.cwd);\n  connectTab(p.cwd);",
+      /activateTab\([^)]*\);\s*\n\s*connectTab\(/,
     );
     // A 401 clears the stored token; without a click-to-retry the operator had
     // no way back except a page reload.
