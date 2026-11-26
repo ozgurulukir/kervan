@@ -18,8 +18,6 @@ const read = (name: string) =>
   fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
 
 type TabsApi = {
-  MAX_TRANSCRIPT_MESSAGES: number;
-  TRIMMED_CLASS: string;
   capTranscript: (options: {
     container: Element | null;
     limit?: number;
@@ -55,8 +53,10 @@ function page() {
   };
   const messages = (el: Element) =>
     [...el.children].filter((c) => c.classList.contains("msg"));
+  // The class is a stylesheet contract too (`style.css` styles it), so the test
+  // spells it out rather than importing it from the module's internals.
   const marker = (el: Element) =>
-    el.querySelector(`.${tabs.TRIMMED_CLASS}`) as HTMLElement | null;
+    el.querySelector(".transcript-trimmed") as HTMLElement | null;
   return { window, tabs, transcript, messages, marker };
 }
 
@@ -79,7 +79,7 @@ describe("bounded transcript window (#721)", () => {
     tabs.capTranscript({ container: el, limit: 4 });
     tabs.capTranscript({ container: el, limit: 4 });
     assert.ok(marker(el), "the marker must exist");
-    assert.equal(el.querySelectorAll(`.${tabs.TRIMMED_CLASS}`).length, 1);
+    assert.equal(el.querySelectorAll(".transcript-trimmed").length, 1);
     assert.equal(el.firstElementChild, marker(el), "one marker, at the top");
   });
 
@@ -184,101 +184,180 @@ describe("bounded transcript window (#721)", () => {
     assert.equal(messages(el).length, 2);
   });
 
+  /**
+   * Give an element the scroll geometry and a `scrollTo` like the one a browser
+   * provides, and record every correction. `scrollTop` deliberately has no
+   * setter: the container sets `scroll-behavior: smooth`, so a bare assignment
+   * animates the correction instead of applying it — assigning must fail loudly
+   * rather than pass as a correction.
+   */
+  function withScroll(
+    el: Element,
+    frame: { scrollHeight: number; clientHeight: number },
+    start?: number,
+  ) {
+    withLayout(el, frame);
+    const calls: { top: number; behavior?: string }[] = [];
+    let top = start ?? 0;
+    Object.defineProperty(el, "scrollTop", {
+      get: () => top,
+      configurable: true,
+    });
+    (el as unknown as { scrollTo: (a: ScrollToOptions) => void }).scrollTo = (
+      arg,
+    ) => {
+      calls.push({ top: arg.top as number, behavior: arg.behavior as string });
+      top = arg.top as number;
+    };
+    return calls;
+  }
+
+  /** Every `remove()` shrinks the transcript by `px`, as real rows do. */
+  function shrinkOnRemove(
+    window: { Element: { prototype: object } },
+    frame: { scrollHeight: number },
+    px: number,
+  ) {
+    const proto = window.Element.prototype as unknown as {
+      remove: () => void;
+    };
+    const original = proto.remove;
+    proto.remove = function (this: Element) {
+      frame.scrollHeight -= px;
+      return original.call(this);
+    };
+    return () => {
+      proto.remove = original;
+    };
+  }
+
   test("compensates the reading position by exactly what was removed", () => {
     const { tabs, transcript, window } = page();
     const el = transcript(10);
     const frame = { scrollHeight: 4000, clientHeight: 400 };
-    withLayout(el, frame);
-    el.scrollTop = 1000; // 2600 from the bottom: reading, not live
-    const originalRemove = window.Element.prototype.remove;
-    let writes = 0;
-    const proto = window.Element.prototype as unknown as {
-      remove: () => void;
-    };
-    proto.remove = function (this: Element) {
-      frame.scrollHeight -= 100; // one removed row is 100px tall
-      return originalRemove.call(this);
-    };
-    Object.defineProperty(el, "scrollTop", {
-      get: () =>
-        el.dataset.scrollTop === undefined ? 0 : Number(el.dataset.scrollTop),
-      set: (v: number) => {
-        writes++;
-        el.dataset.scrollTop = String(v);
-      },
-    });
-    el.scrollTop = 1000;
-    writes = 0;
+    // 2600 from the bottom: reading, not live.
+    const calls = withScroll(el, frame, 1000);
+    const restore = shrinkOnRemove(window, frame, 100);
     try {
       assert.equal(tabs.capTranscript({ container: el, limit: 4 }), 6);
     } finally {
-      proto.remove = originalRemove;
+      restore();
     }
     // Six rows × 100px removed above the viewport: the same text stays under it
-    // only if scrollTop drops by exactly 600 — not more (the clamp would hide
+    // only if the position drops by exactly 600 — not more (the clamp would hide
     // it), not less (the view would jump forward).
-    assert.equal(writes, 1, "exactly one scrollTop write");
-    assert.equal(el.scrollTop, 400);
+    assert.equal(calls.length, 1, "exactly one correction");
+    assert.equal(calls[0].top, 400);
+    // `instant` is not a detail: `scroll-behavior: smooth` on the container would
+    // animate the correction, so the text still travels for the length of the
+    // animation — the one thing a compensation exists to prevent.
+    assert.equal(calls[0].behavior, "instant");
   });
 
-  test("never writes a negative position", () => {
+  test("never scrolls to a negative position", () => {
     // A trim can remove more content than the operator had scrolled past, so the
-    // subtraction has to clamp rather than hand a negative to the setter.
+    // subtraction has to clamp rather than hand a negative to the browser.
     const { tabs, transcript, window } = page();
     const el = transcript(10);
     const frame = { scrollHeight: 4000, clientHeight: 400 };
-    withLayout(el, frame);
-    const originalRemove = window.Element.prototype.remove;
-    const proto = window.Element.prototype as unknown as { remove: () => void };
-    proto.remove = function (this: Element) {
-      frame.scrollHeight -= 100;
-      return originalRemove.call(this);
-    };
-    Object.defineProperty(el, "scrollTop", {
-      get: () => Number(el.dataset.scrollTop || "0"),
-      set: (v: number) => {
-        el.dataset.scrollTop = String(v);
-      },
-    });
-    el.scrollTop = 100; // 3500 from the bottom: reading, and 600px are about to go
+    const calls = withScroll(el, frame, 100); // 3500 from the bottom
+    const restore = shrinkOnRemove(window, frame, 100);
     try {
       tabs.capTranscript({ container: el, limit: 4 });
     } finally {
-      proto.remove = originalRemove;
+      restore();
     }
-    assert.equal(el.scrollTop, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].top, 0);
   });
 
   test("a live view is not touched at all", () => {
-    // At the bottom the browser pins the view itself when content above is
-    // removed; writing scrollTop there would push the newest row out of sight.
-    // The heights must actually shrink for this to reach the guard it names —
-    // with a static `scrollHeight` the `shrunk > 0` test short-circuits and the
-    // assertion holds even with the `atBottom` branch deleted.
+    // At the bottom the removed height comes off the scroll range, so the view is
+    // already at the new bottom; correcting there would push the newest row out of
+    // sight. The heights must actually shrink for this to reach the guard it
+    // names — with a static `scrollHeight` the `shrunk > 0` test short-circuits
+    // and the assertion holds even with the `atBottom` branch deleted.
     const { tabs, transcript, window } = page();
     const el = transcript(6);
     const frame = { scrollHeight: 400, clientHeight: 400 };
-    withLayout(el, frame);
-    const originalRemove = window.Element.prototype.remove;
-    const proto = window.Element.prototype as unknown as { remove: () => void };
-    proto.remove = function (this: Element) {
-      frame.scrollHeight -= 100;
-      return originalRemove.call(this);
-    };
-    let writes = 0;
-    Object.defineProperty(el, "scrollTop", {
-      get: () => 0, // scrollHeight === clientHeight: pinned at the live edge
-      set: () => {
-        writes++;
-      },
-    });
+    const calls = withScroll(el, frame, 0);
+    const restore = shrinkOnRemove(window, frame, 100);
     try {
       tabs.capTranscript({ container: el, limit: 4 });
     } finally {
-      proto.remove = originalRemove;
+      restore();
     }
-    assert.equal(writes, 0, "no compensation while the view is live");
+    assert.equal(calls.length, 0, "no correction while the view is live");
     assert.equal(window.document.querySelectorAll(".msg").length, 4);
+  });
+
+  test("no correction when the removal changed no height", () => {
+    // A hidden tab, a `display:none` container, or rows that were already
+    // zero-height: nothing moved, so nothing may be scrolled.
+    const { tabs, transcript } = page();
+    const el = transcript(8);
+    const calls = withScroll(
+      el,
+      { scrollHeight: 4000, clientHeight: 400 },
+      1000,
+    );
+    assert.equal(tabs.capTranscript({ container: el, limit: 4 }), 4);
+    assert.equal(calls.length, 0);
+  });
+
+  test("the near-bottom band is the caller's, and inclusive", () => {
+    // The app passes its own streaming band so one page has one "near the bottom"
+    // number; a module default would be a second, invisible one.
+    const atBand = page();
+    const a = atBand.transcript(6);
+    const frameA = { scrollHeight: 1000, clientHeight: 400 };
+    // 1000 - 500 - 400 === 100: exactly the band. The rows must really shrink, or
+    // `shrunk > 0` short-circuits and the band is never consulted at all.
+    const callsA = withScroll(a, frameA, 500);
+    const restoreA = shrinkOnRemove(atBand.window, frameA, 100);
+    try {
+      // scrollHeight - scrollTop - clientHeight === 100: inside the band.
+      atBand.tabs.capTranscript({ container: a, limit: 4, nearBottomPx: 100 });
+    } finally {
+      restoreA();
+    }
+    assert.equal(callsA.length, 0, "equal to the band is still live");
+
+    const pastBand = page();
+    const b = pastBand.transcript(6);
+    const frame = { scrollHeight: 1000, clientHeight: 400 };
+    const callsB = withScroll(b, frame, 499); // one px past the band
+    const restoreB = shrinkOnRemove(pastBand.window, frame, 100);
+    try {
+      pastBand.tabs.capTranscript({
+        container: b,
+        limit: 4,
+        nearBottomPx: 100,
+      });
+    } finally {
+      restoreB();
+    }
+    assert.equal(callsB.length, 1, "past the band is compensated");
+  });
+
+  test("the default window is the module's own 300 rows", () => {
+    // The headline number of the feature, exercised without a caller-supplied
+    // limit: a caller that forgets one still gets a bound.
+    const { tabs, transcript, messages } = page();
+    const el = transcript(305);
+    assert.equal(tabs.capTranscript({ container: el }), 5);
+    assert.equal(messages(el).length, 300);
+  });
+
+  test("an over-limit transcript with nothing removable claims nothing", () => {
+    const { tabs, transcript, messages, marker } = page();
+    const el = transcript(4);
+    assert.equal(
+      tabs.capTranscript({ container: el, limit: 2, keep: () => true }),
+      0,
+    );
+    assert.equal(messages(el).length, 4);
+    assert.equal(marker(el), null, "no marker when no row was dropped");
   });
 
   test("appends a marker once even when the trim repeats", () => {
@@ -295,7 +374,7 @@ describe("bounded transcript window (#721)", () => {
       el.appendChild(row);
       assert.equal(tabs.capTranscript({ container: el, limit: 3 }), 1);
     }
-    assert.equal(el.querySelectorAll(`.${tabs.TRIMMED_CLASS}`).length, 1);
+    assert.equal(el.querySelectorAll(".transcript-trimmed").length, 1);
     assert.equal(marker(el), afterFirst, "the same marker node is reused");
     assert.equal(el.firstElementChild, afterFirst, "and it stays at the top");
   });
@@ -309,7 +388,57 @@ describe("bounded transcript window (#721)", () => {
     // on it), so an announced note would read as a message from the assistant.
     assert.equal(m.getAttribute("aria-live"), "off");
     assert.equal(m.getAttribute("role"), "note");
-    assert.equal(m.querySelector("button")!.tagName, "BUTTON");
+    // The note has to say something: a strip with only a button claims nothing.
+    assert.match(m.textContent || "", /not kept in this window/);
+    const button = m.querySelector("button") as HTMLButtonElement;
+    assert.equal(button.tagName, "BUTTON");
+    // `tagName` alone would pass for a control nobody can reach.
+    assert.equal(button.disabled, false);
+    assert.ok(button.tabIndex >= 0);
+  });
+
+  test("a marker created without a handler gains one later", () => {
+    // `ensureTrimMarker` is exported and callable on its own, and a note with no
+    // way back is worse than no note — the early return must still add the
+    // button when a handler finally arrives.
+    const { tabs, transcript, window, marker } = page();
+    const el = transcript(4);
+    tabs.capTranscript({ container: el, limit: 2 });
+    assert.equal(marker(el)!.querySelector("button"), null);
+    const row = window.document.createElement("div");
+    row.className = "msg assistant";
+    el.appendChild(row);
+    let opened = 0;
+    assert.equal(
+      tabs.capTranscript({
+        container: el,
+        limit: 2,
+        onOpenHistory: () => opened++,
+      }),
+      1,
+    );
+    assert.equal(el.querySelectorAll(".transcript-trimmed").length, 1);
+    const button = marker(el)!.querySelector("button")!;
+    button.dispatchEvent(new window.Event("click"));
+    assert.equal(opened, 1);
+  });
+
+  test("the marker is found by identity even when something is prepended", () => {
+    // Position-based detection would insert a second marker the moment any other
+    // module puts a banner at the top of the transcript.
+    const { tabs, transcript, window, marker } = page();
+    const el = transcript(8);
+    tabs.capTranscript({ container: el, limit: 3 });
+    const first = marker(el);
+    const banner = window.document.createElement("div");
+    banner.className = "system-banner";
+    el.insertBefore(banner, el.firstChild);
+    const row = window.document.createElement("div");
+    row.className = "msg assistant";
+    el.appendChild(row);
+    assert.equal(tabs.capTranscript({ container: el, limit: 3 }), 1);
+    assert.equal(el.querySelectorAll(".transcript-trimmed").length, 1);
+    assert.equal(marker(el), first);
   });
 });
 
@@ -321,7 +450,13 @@ describe("the app wiring behind the module (#721)", () => {
     // The bug in one assertion: `renderTabBar` is a hoisted declaration, so a
     // wrapper installed from inside `activateTab` stacks one layer per
     // activation. Three such assignments existed; now there are none.
-    assert.doesNotMatch(app, /renderTabBar\s*=\s*function/);
+    // Any assignment, not `= function`: `renderTabBar = (...a) => f(...a)` and
+    // `renderTabBar = ((f) => (...a) => f(...a))(renderTabBar)` are the same bug
+    // in other clothes. `(?!=)` keeps `==`/`===` comparisons out of it.
+    assert.doesNotMatch(app, /renderTabBar\s*=(?!=)/);
+    // Nor may anything capture the reference to build a wrapper from: that is
+    // the first half of every wrapper, whatever the variable is called.
+    assert.doesNotMatch(app, /(?:const|let|var)\s+\w+\s*=\s*renderTabBar\b/);
     assert.doesNotMatch(app, /_prevRenderTabBar|_origRenderTabBar/);
     assert.doesNotMatch(app, /origCreateTab|origCloseTab|origActivateTab/);
     assert.match(app, /function renderTabBar\(\) \{/);
@@ -336,6 +471,14 @@ describe("the app wiring behind the module (#721)", () => {
       1,
       "one extras loop per render",
     );
+    // The exact line, at the function's own indent: `extra()` without the bar
+    // leaves `renderGraphTabChip` an early-return no-op, and moving the loop
+    // inside `tabs.forEach` would draw one chip per session tab. Both keep the
+    // count and the ordering below, so those two assertions cannot catch them.
+    assert.match(
+      body,
+      /^ {2}for \(const extra of tabBarExtras\) extra\(tabBarEl\);$/m,
+    );
     assert.ok(
       body.indexOf("tabBarEl.appendChild(el)") <
         body.indexOf("for (const extra of tabBarExtras)"),
@@ -349,13 +492,18 @@ describe("the app wiring behind the module (#721)", () => {
     // that existed to call it are deleted rather than left as a claim.
     // The key survives only in the comment that explains the deletion, so the
     // assertion is on the write, not on the string.
-    assert.doesNotMatch(app, /localStorage\.setItem/);
+    // Any write, not `setItem`: the deleted code wrote the key by subscript
+    // (`localStorage["kervan-tabs"] = ...`), which this must also refuse.
+    assert.doesNotMatch(app, /localStorage\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)/);
     assert.doesNotMatch(read("tabStore.js"), /localStorage|kervan-tabs/);
     assert.doesNotMatch(read("tabStore.js"), /saveTabState|serializeTabs/);
   });
 
   test("the graph chip is a renderer, not a wrapper", () => {
     assert.match(app, /tabBarExtras\.includes\(renderGraphTabChip\)/);
+    // …and it is actually registered: the `includes` guard alone matches forever
+    // after the push is deleted, and the chip silently disappears.
+    assert.match(app, /tabBarExtras\.push\(renderGraphTabChip\)/);
     assert.match(app, /function renderGraphTabChip\(bar\)/);
   });
 
@@ -374,15 +522,55 @@ describe("the app wiring behind the module (#721)", () => {
     // the window is enforced mid-turn too — `keep` protects the live rows.
     assert.match(
       app,
-      /s\.lastStreamType = "";\s*\n\s*capTranscriptFor\(tab\);/,
+      /s\.pendingTools\.clear\(\);\s*\n\s*capTranscriptFor\(tab\);/,
     );
-    // No mid-turn exemption in the caller either: `keep` names the rows a turn is
-    // writing, so "streaming, do not trim" is not a thing that can come back.
+    // Every path that ends or restarts a turn clears the calls it left pending:
+    // `keep` treats a pending call as "this row is in use", so a leaked entry pins
+    // its row for the life of the tab and the window stops being one. Five: abort,
+    // a `result` frame, an `error` frame, a new submit, and the reconnect reconcile
+    // — the last two reset the same stream fields and abandon the same calls.
+    assert.equal(app.match(/s\.pendingTools\.clear\(\);/g)!.length, 5);
+    // No mid-turn exemption in the caller either, and not by banning one word:
+    // an early return IS an exemption, so the function may only have the two it
+    // needs (the null guard and the module call). `if (tab.state.currentAssistantEl)
+    // return 0;` — the exemption in other clothes — fails here.
     const capAt = app.indexOf("function capTranscriptFor(tab) {");
     assert.ok(capAt > 0);
     const capBody = app.slice(capAt, app.indexOf("\n}", capAt));
-    assert.doesNotMatch(capBody, /isStreaming/);
+    assert.equal(capBody.match(/\breturn\b/g)!.length, 2);
+    assert.match(capBody, /if \(!tab\) return 0;/);
+    assert.match(capBody, /return \(\s*window\.KervanTabs\?\.capTranscript\(/);
+    // The predicate is the protection, so it is asserted, not assumed: dropping
+    // it makes the streaming row and every in-flight tool card trimmable.
+    assert.match(capBody, /keep: \(row\) =>/);
+    assert.match(capBody, /row === tab\.state\.currentAssistantEl \|\|/);
+    // `contains` is the whole test: a pending entry whose row is already gone is
+    // false for every row, so an `isConnected` conjunct could not change an
+    // outcome — the defence is clearing the map, asserted just below.
+    assert.match(
+      capBody,
+      /pending\.some\(\(tool\) => tool && tool\.el && row\.contains\(tool\.el\)\)/,
+    );
     assert.match(capBody, /nearBottomPx: STREAM_STICK_THRESHOLD_PX/);
+    assert.match(
+      capBody,
+      /onOpenHistory: \(\) => \$\("btn-history"\)\?\.click\(\)/,
+    );
+  });
+
+  test("the transcript opts out of the browser's own scroll anchoring", () => {
+    // `overflow-anchor: none` is load-bearing, not decoration: with anchoring on,
+    // the browser also corrects the position when rows above the viewport vanish,
+    // and the module's correction lands on top of it — the text moves by the
+    // removed height even though the module did its arithmetic right. jsdom has
+    // no layout, so the stylesheet is the only place this can be pinned.
+    const css = read("style.css");
+    const start = css.indexOf(".tab-messages {");
+    assert.ok(start > 0);
+    const block = css.slice(start);
+    const rule = block.slice(0, block.indexOf("}"));
+    assert.match(rule, /overflow-anchor:\s*none;/);
+    assert.match(rule, /scroll-behavior:\s*smooth;/);
   });
 
   test("the module is loaded, before the app that uses it", () => {

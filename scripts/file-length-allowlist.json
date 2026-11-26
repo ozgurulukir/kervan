@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4480,
-    "reason": "bounded-window honesty (#721): the markdown export and the in-transcript search both name the dropped-history gap instead of silently starting mid-conversation, and the module call degrades on a partial deploy"
+    "max": 4481,
+    "reason": "bounded-window honesty (#721): the pending tool calls that pin rows are cleared on every path that ends or restarts a turn (abort, result, error, new submit, reconnect reconcile), the streaming row is referenced before the append that trims, and the export/search/replay paths name the dropped history instead of starting mid-conversation"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

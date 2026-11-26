@@ -363,17 +363,20 @@ function appendMessageRow(el) {
 function capTranscriptFor(tab) {
   if (!tab) return 0;
   const pending = [...tab.state.pendingTools.values()];
-  // Optional call: `tabStore.js` is a separate file, and a partial deploy (new
-  // app.js, missing module) must degrade to "unbounded transcript", not to
-  // "nothing renders" — every message row comes through here.
+  // Optional call: `tabStore.js` is a separate file, so a half-updated deploy
+  // (new app.js, no module) degrades to "unbounded transcript" rather than to
+  // "nothing renders". Absence, not failure: a throw still propagates.
   return (
     window.KervanTabs?.capTranscript({
       container: tab.msgEl,
-      // The rows a turn is still writing: the streaming assistant row (which
-      // also owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool
-      // call that has not returned yet. Those are the whole reason no separate
-      // "is streaming, do not trim" guard is needed — and with one, a long turn
-      // overran the window until it finished, which is the only time it matters.
+      // The rows a turn is still writing: the streaming assistant row (which also
+      // owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool call
+      // that has not returned. Those two cover everything a turn writes, which is
+      // why no separate "is streaming, do not trim" guard exists — and with one, a
+      // long turn overran the window until it finished, the only time it matters.
+      // An abandoned call keeps no protection: every path that ends or restarts a
+      // turn clears the map, because a stale entry would pin its row for the life
+      // of the tab and the eviction budget would walk past the streaming row.
       keep: (row) =>
         row === tab.state.currentAssistantEl ||
         pending.some((tool) => tool && tool.el && row.contains(tool.el)),
@@ -561,9 +564,11 @@ function ensureAssistantMessage() {
     el.className = "msg assistant";
     el.innerHTML =
       '<div class="msg-header">Kervan</div><div class="msg-content"></div>';
-    appendMessageRow(el);
+    // Reference first, append second: the trim inside `appendMessageRow` reads
+    // `currentAssistantEl` to decide what it may not remove.
     s.currentAssistantEl = el;
     s._currentTextEl = null; // current text segment being streamed into
+    appendMessageRow(el);
   }
   return s.currentAssistantEl.querySelector(".msg-content");
 }
@@ -1435,12 +1440,12 @@ searchInput.addEventListener("input", () => {
           params: { query: q, max_results: 20 },
         }),
       );
-    // The transcript is a bounded window (#721): a hit list that silently starts
-    // mid-conversation is worse than one that names the gap.
+    // A hit list that silently starts mid-conversation is worse than one that
+    // names the gap (#721).
     const trimNote = container.querySelector(".transcript-trimmed")
       ? '<div style="padding:8px 10px;color:var(--text-dim)">Earlier messages ' +
-        "are not in this window — use the History panel to search the " +
-        "archive.</div>"
+        "are not kept in this window — any session-history matches the " +
+        "daemon returns are listed after the in-page ones.</div>"
       : "";
     searchResults.innerHTML =
       trimNote +
@@ -1788,6 +1793,7 @@ function sendMessage() {
   s.toolCount = 0;
   s.currentAssistantEl = null;
   s._streamCache = null;
+  s.pendingTools.clear();
   s.queryStartTime = Date.now();
   setBusy(true);
   const msg = { action: "submit", prompt: t || "" };
@@ -1810,8 +1816,10 @@ btnSend.onclick = sendMessage;
 function doAbort() {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "abort" }));
-  addSystemMessage("\u26A0 Aborted");
   const s = getActiveState();
+  // Before the "Aborted" row is appended: that append trims, and a call this turn
+  // started will never report back.
+  s.pendingTools.clear();
   endStreamAffordance(s);
   s._streamCache = null;
   s.currentText = "";
@@ -1837,29 +1845,17 @@ $("btn-compact").onclick = () => {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "compact" }));
 };
-$("btn-history").onclick = () => {
-  const w = getActiveWs();
-  if (w?.readyState === 1)
-    w.send(
-      JSON.stringify({
-        action: "rpc",
-        method: "talkTail",
-        params: { count: 100 },
-      }),
-    );
-};
 $("btn-clear").onclick = () => {
   getActiveMsgEl().innerHTML = "";
 };
 
 $("btn-download-md").onclick = () => {
   let md = "# Kervan Conversation\n\n";
-  // The transcript is a bounded window (#721); say so rather than hand over a
-  // file that silently starts mid-conversation.
+  // Say so rather than hand over a file that starts mid-conversation (#721).
   if (getActiveMsgEl().querySelector(".transcript-trimmed")) {
     md +=
-      "> Earlier messages are not in this window — `kervan history` (or the " +
-      "History panel) is the archive.\n\n";
+      "> Earlier messages are not kept in this window — the History panel " +
+      "(#btn-history) lists the session's earlier messages.\n\n";
   }
   getActiveMsgEl()
     .querySelectorAll(".msg")
@@ -1967,6 +1963,7 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     s.loopNum = 0;
     s.loopToolCount = 0;
     s.lastStreamType = "";
+    s.pendingTools.clear();
     if (isActive() && msg.data.turn_outcome)
       addSystemMessage(
         "\u2139\uFE0F Previous turn " +
@@ -2130,6 +2127,7 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       s.loopNum = 0;
       s.loopToolCount = 0;
       s.lastStreamType = "";
+      s.pendingTools.clear();
       capTranscriptFor(tab);
       if (isActive()) setBusy(false);
       break;
@@ -2146,6 +2144,7 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       s.currentText = "";
       s.isStreaming = false;
       s.currentAssistantEl = null;
+      s.pendingTools.clear();
       s.queryStartTime = 0;
       if (isActive()) setBusy(false);
       break;
@@ -2176,6 +2175,8 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
   );
   if (action === "drop") return;
   if (action === "replay") {
+    // The earlier messages are back in this window: the note cannot stay above them.
+    getActiveMsgEl().querySelector(".transcript-trimmed")?.remove();
     let loopNum = 0;
     for (const m of ms) {
       const txt = (m.text || "").trim();

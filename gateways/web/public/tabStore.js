@@ -1,12 +1,13 @@
 /**
  * The bounded transcript window (#721).
  *
- * `#714`'s operator decision is that the UI keeps a bounded window and
- * `kervan history` stays the archive, so this drops the oldest `.msg` rows and
- * leaves one marker pointing at the History panel. It never removes the message
- * being streamed or one that owns a pending tool call, and it compensates
- * `scrollTop` when the operator is reading further up, so a trim cannot move the
- * text under their eyes.
+ * `#714`'s operator decision is that the UI keeps a bounded window and the
+ * session history stays the record (there is no `kervan history` command; the
+ * History panel's `talkTail` view is what the marker points at), so this drops
+ * the oldest `.msg` rows and leaves one marker. It never removes the message
+ * being streamed or one that owns a pending tool call, and it corrects the
+ * scroll position when the operator is reading further up, so a trim cannot move
+ * the text under their eyes.
  *
  * It lives in its own file, loaded before `app.js` by `index.html`, because the
  * alternative — a helper inside `app.js` — cannot be called from a test: `app.js`
@@ -41,6 +42,16 @@
     return rows;
   }
 
+  /** The marker's "Open History" control. */
+  function historyButton(container, onOpenHistory) {
+    const button = container.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "transcript-trimmed-open";
+    button.textContent = "Open History";
+    button.addEventListener("click", onOpenHistory);
+    return button;
+  }
+
   /**
    * The marker that tells the operator where the dropped rows went. It is not a
    * `.msg`, so it can never itself be trimmed. The button is only rendered when
@@ -48,24 +59,35 @@
    * control.
    */
   function ensureTrimMarker(container, onOpenHistory) {
-    const first = container.firstElementChild;
-    if (first && first.classList.contains(TRIMMED_CLASS)) return first;
-    const marker = container.ownerDocument.createElement("div");
+    // Identity, not position: a later author who prepends anything to the
+    // transcript (a banner, a divider) must not turn the next trim into a
+    // second marker.
+    let marker = null;
+    for (const child of container.children) {
+      if (child.classList.contains(TRIMMED_CLASS)) {
+        marker = child;
+        break;
+      }
+    }
+    const wantsButton = typeof onOpenHistory === "function";
+    if (marker) {
+      // A marker created by a caller that passed no handler can still gain one:
+      // a note with no way back is worse than no note.
+      if (wantsButton && !marker.querySelector("button"))
+        marker.appendChild(historyButton(container, onOpenHistory));
+      return marker;
+    }
+    marker = container.ownerDocument.createElement("div");
     marker.className = TRIMMED_CLASS;
     marker.setAttribute("role", "note");
     // The transcript container is the live region (a11y.js stamps `role="log"`
-    // on it), so inserting this note would be announced as a message, and its
-    // button would join the transcript's tab order as if it were content.
+    // on it), so without this the note is announced as a message every time it
+    // appears. It is chrome, not conversation. Its button is a real control and
+    // deliberately does join the container's focus order.
     marker.setAttribute("aria-live", "off");
     marker.textContent = "Earlier messages are not kept in this window. ";
-    if (typeof onOpenHistory === "function") {
-      const button = container.ownerDocument.createElement("button");
-      button.type = "button";
-      button.className = "transcript-trimmed-open";
-      button.textContent = "Open History";
-      button.addEventListener("click", onOpenHistory);
-      marker.appendChild(button);
-    }
+    if (wantsButton)
+      marker.appendChild(historyButton(container, onOpenHistory));
     container.insertBefore(marker, container.firstChild);
     return marker;
   }
@@ -111,19 +133,29 @@
     }
     if (!removed) return 0;
 
+    // The marker goes in BEFORE the shrink is measured: it sits above the
+    // viewport too, so leaving its height out of `shrunk` would move the reading
+    // position by the marker's own height on the first trim.
+    ensureTrimMarker(container, opts.onOpenHistory);
+
     if (!atBottom) {
       const shrunk = beforeHeight - container.scrollHeight;
       if (shrunk > 0)
-        container.scrollTop = Math.max(0, container.scrollTop - shrunk);
+        // `scrollTo` with an explicit `instant`, not `scrollTop =`: the
+        // transcript sets `scroll-behavior: smooth`, and an animated correction
+        // still moves the text under the reader's eyes for the length of the
+        // animation. `overflow-anchor: none` on `.tab-messages` keeps the
+        // browser from applying its own anchoring correction on top of this one.
+        container.scrollTo({
+          top: Math.max(0, container.scrollTop - shrunk),
+          behavior: "instant",
+        });
     }
-    ensureTrimMarker(container, opts.onOpenHistory);
     return removed;
   }
 
-  window.KervanTabs = {
-    MAX_TRANSCRIPT_MESSAGES,
-    TRIMMED_CLASS,
-    capTranscript,
-    ensureTrimMarker,
-  };
+  // One export, one consumer (`app.js`). The row budget, the marker class and the
+  // marker builder stay inside the module: they are implementation, and a test
+  // that reaches for them is testing a name rather than a behaviour.
+  window.KervanTabs = { capTranscript };
 })();
