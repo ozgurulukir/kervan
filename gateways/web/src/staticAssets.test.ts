@@ -7,15 +7,17 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  AssetCache,
   acceptsGzip,
   cacheControlFor,
   etagFor,
   etagMatches,
   isCompressible,
+} from "./staticAssets.js";
+import {
+  AssetCache,
   respondWithAsset,
   type AssetSource,
-} from "./staticAssets.js";
+} from "./assetCache.js";
 import * as zlib from "zlib";
 
 const fakeSource = (

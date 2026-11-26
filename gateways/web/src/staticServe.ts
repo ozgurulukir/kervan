@@ -12,7 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createLogger } from "kervan-ipc/logger";
 import { securityResponseHeaders } from "./securityHeaders.js";
-import { AssetCache, respondWithAsset } from "./staticAssets.js";
+import { AssetCache, respondWithAsset } from "./assetCache.js";
 
 const logger = createLogger("web");
 
