@@ -320,6 +320,26 @@ describe("bounded transcript window (#721)", () => {
     assert.equal(window.document.querySelectorAll(".msg").length, 4);
   });
 
+  test("a live view is not scrolled when the removal changed no height", () => {
+    // The at-bottom branch has its own guard. Without it, every trim of a live
+    // view issues a scroll even when nothing moved — which on a hidden tab with a
+    // shown-by-css container is a real `scrollTo(0)` on a transcript the operator
+    // cannot see.
+    const { tabs, transcript, window } = page();
+    const el = transcript(8);
+    const frame = { scrollHeight: 400, clientHeight: 400 }; // at the bottom
+    const calls = withScroll(el, frame, 0);
+    const restore = shrinkOnRemove(window, frame, 0); // rows had no height
+    let removed = 0;
+    try {
+      removed = tabs.capTranscript({ container: el, limit: 4 });
+    } finally {
+      restore();
+    }
+    assert.equal(removed, 4, "the rows still went");
+    assert.equal(calls.length, 0, "and nothing moved, so nothing scrolled");
+  });
+
   test("no correction when the removal changed no height", () => {
     // A hidden tab, a `display:none` container, or rows that were already
     // zero-height: nothing moved, so nothing may be scrolled.
@@ -683,15 +703,37 @@ describe("the app wiring behind the module (#721)", () => {
     assert.equal(app.match(/getActiveMsgEl\(\)\.appendChild/g)!.length, 1);
     // Any other way of adding a row to a transcript bypasses the cap entirely.
     assert.doesNotMatch(app, /msgEl\.appendChild/);
+    // The fallback container is reachable by its own name too, and a captured
+    // reference is the same bypass with a different left-hand side.
+    assert.doesNotMatch(app, /messagesEl\.appendChild/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.insertBefore\(/);
     assert.match(app, /function appendMessageRow\(el\) \{/);
+    // …and the three row renderers all end there, by name: a count of three call
+    // sites is satisfied by any three, so each renderer is checked for its own.
+    for (const renderer of [
+      "addUserMessage(text, imageDataUrls, docNames)",
+      "ensureAssistantMessage()",
+      "addSystemMessage(html)",
+    ]) {
+      const start = app.indexOf("function " + renderer + " {");
+      assert.ok(start > 0, renderer + " is still a renderer");
+      const body = app.slice(start, app.indexOf("\n}\n", start));
+      assert.match(body, /appendMessageRow\(el\);/, renderer + " trims");
+    }
     // …and the choke point really trims. This is the only place the window is
     // enforced *during* a turn, which the issue names as the only time it matters.
     const rowAt = app.indexOf("function appendMessageRow(el) {");
     assert.ok(rowAt > 0);
     const rowBody = app.slice(rowAt, app.indexOf("\n}", rowAt));
     assert.match(rowBody, /capTranscriptFor\(tabs\.get\(activeTab\)\);/);
+    // Unguarded: `if (tabs.size > 1) capTranscriptFor(…)` matches the line above
+    // and re-arms the mid-turn exemption one level up from `capTranscriptFor`.
+    assert.doesNotMatch(
+      rowBody,
+      /\bif\s*\(/,
+      "the choke point has no condition",
+    );
     assert.equal(
       app.match(/^\s+appendMessageRow\(el\);$/gm)!.length,
       3,
@@ -711,7 +753,7 @@ describe("the app wiring behind the module (#721)", () => {
     // *sites* are counted separately — a comment that names the call cannot stand in
     // for it, because comments are stripped first.
     assert.equal(code.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
-    assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 5);
+    assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 6);
     // The helper marks before it clears: a card whose call died reads "Running…"
     // for the life of the tab otherwise.
     const helperAt = code.indexOf("function retirePendingTools(s, label) {");
@@ -726,17 +768,48 @@ describe("the app wiring behind the module (#721)", () => {
       "marked while the entries are still in hand",
     );
     // The error frame is the one that used to clear ten lines after the row whose
-    // append trims, so its ordering is pinned by name.
-    assert.match(
-      code,
-      /case "error":[\s\S]{0,400}?retirePendingTools\(s, "Errored"\)/,
+    // append trims, so its ordering is asserted as ordering: a gap-bounded
+    // `assert.match` says "somewhere in this case", which is the bug.
+    const errorAt = code.indexOf('case "error":');
+    assert.ok(errorAt > 0);
+    const errorBody = code.slice(
+      errorAt,
+      code.indexOf('case "state_update"', errorAt),
+    );
+    const errorRetire = errorBody.indexOf('retirePendingTools(s, "Errored")');
+    assert.ok(errorRetire > 0, "the error frame retires its dead calls");
+    assert.ok(
+      errorRetire < errorBody.indexOf("ensureAssistantMessage().innerHTML +="),
+      "before the error row, whose append trims",
     );
     // A `tool_result` that lands while its tab is in the background is skipped by
     // the renderer, so the map has to be retired there without it — and its card
-    // must stop claiming the call is still running.
+    // must stop claiming the call is still running. Asserted statement by
+    // statement: a gap-bounded regex swallows the marking block whole, so
+    // deleting it (or guarding it with the `isActive()` this branch is the else
+    // of) leaves the assertion green and the card lying.
+    const bgAt = code.indexOf(
+      "Result arrived while this tab was in the background",
+    );
+    assert.ok(bgAt > 0);
+    const bgBranch = code.slice(
+      code.lastIndexOf("else {", bgAt),
+      code.indexOf("s.pendingTools.delete(e.tool_use_id);", bgAt) + 39,
+    );
+    assert.match(bgBranch, /if \(body\) \{/, "no condition can skip the mark");
     assert.match(
-      code,
-      /else \{\s*const body = s\.pendingTools[\s\S]{0,400}?s\.pendingTools\.delete\(e\.tool_use_id\);/,
+      bgBranch,
+      /body\.className =\s*"tool-body " \+ \(e\.is_error \? "tool-result-err" : "tool-result-ok"\);/,
+      "the result's own verdict, not a blanket failure",
+    );
+    assert.match(
+      bgBranch,
+      /body\.textContent =\s*\(e\.is_error \? "\\u2717" : "\\u2713"\) \+/,
+    );
+    assert.ok(
+      bgBranch.indexOf("body.textContent") <
+        bgBranch.lastIndexOf("s.pendingTools.delete"),
+      "marked while the entry is still in hand",
     );
     // No mid-turn exemption in the caller either, and not by banning one word:
     // an early return IS an exemption, so the function may only have the two it
@@ -792,6 +865,50 @@ describe("the app wiring behind the module (#721)", () => {
     assert.match(rule, /scroll-behavior:\s*smooth;/);
   });
 
+  test("a submit supersedes a finished turn, not a live one", () => {
+    // A live turn's tool calls still have results coming, and a `smartui` action
+    // button submits through the input `setBusy` disables — so retiring on every
+    // submit marks a running card dead and then swallows its real output
+    // (`addToolResult` returns when the entry is gone).
+    const at = code.indexOf("function sendMessage(");
+    assert.ok(at > 0);
+    const body = code.slice(at, code.indexOf("\n}\n", at));
+    const retired = body.indexOf(
+      'retirePendingTools(s, "Superseded by a new turn")',
+    );
+    assert.ok(retired > 0, "the submit path retires");
+    assert.match(
+      body,
+      /if \(s\.queryStartTime === 0\)\s*retirePendingTools\(s, "Superseded by a new turn"\);/,
+      "and only when no turn is running",
+    );
+  });
+
+  test("clearing the transcript clears what pointed into it", () => {
+    // `getActiveMsgEl().innerHTML = ""` removes the cards but leaves their entries
+    // in the map: every later mark then writes into a detached node and
+    // `capTranscriptFor` pays for a pending lookup that protects nothing. The
+    // streaming pointers survive too, so the rest of a live turn renders into the
+    // tree that was just thrown away.
+    const at = code.indexOf("function clearTranscript() {");
+    assert.ok(at > 0, "both clear surfaces share one implementation");
+    const body = code.slice(at, code.indexOf("\n}\n", at));
+    assert.match(body, /retirePendingTools\(s, "Cleared"\);/);
+    for (const pointer of [
+      "s.currentAssistantEl = null;",
+      "s._currentTextEl = null;",
+      "s._thinkingEl = null;",
+      "s._streamCache = null;",
+    ])
+      assert.ok(body.includes(pointer), pointer);
+    assert.match(body, /getActiveMsgEl\(\)\.innerHTML = "";/);
+    // Wired at both surfaces, and the wipe itself appears nowhere else: a second
+    // unguarded wipe is the same bug without the retirement.
+    assert.equal(app.match(/getActiveMsgEl\(\)\.innerHTML = "";/g)!.length, 1);
+    assert.match(code, /if \(t === "\/clear"\) \{\s*\n\s*clearTranscript\(\);/);
+    assert.match(code, /\$\("btn-clear"\)\.onclick = clearTranscript;/);
+  });
+
   test("abort retires the calls it kills, before the trim it triggers", () => {
     // A source assertion, and only that: `app.js` needs a socket to run. What it
     // can see is the ordering that matters — the cards are marked, the map is
@@ -819,6 +936,23 @@ describe("the app wiring behind the module (#721)", () => {
     for (const decl of declarations)
       assert.doesNotMatch(decl, /display:\s*none|visibility:\s*hidden/);
     assert.match(declarations[0], /cursor:\s*pointer/);
+  });
+
+  test("the marker itself is visible, and Open History is a real id", () => {
+    // The button styling was already guarded; the container it sits in was not, so
+    // `display: none` on the marker rule hides the affordance whole.
+    const css = read("style.css");
+    const containers = [
+      ...css.matchAll(/(?:^|\n)\.transcript-trimmed[^{]*\{([^}]*)\}/g),
+    ].map((m) => m[1]);
+    assert.ok(containers.length >= 1);
+    for (const decl of containers) {
+      assert.doesNotMatch(decl, /display:\s*none|visibility:\s*hidden/);
+      assert.doesNotMatch(decl, /(?:opacity:\s*0\b|height:\s*0\b)/);
+    }
+    // The marker's only route back is `$("btn-history")?.click()`: rename that id
+    // and the handler is a silent no-op on a control nobody can see.
+    assert.match(html, /id="btn-history"/);
   });
 
   test("the module is loaded, before the app that uses it", () => {

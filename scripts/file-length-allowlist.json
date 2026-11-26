@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4518,
-    "reason": "retirePendingTools marks pending tool cards on every dead-turn path so no card claims Running forever and capTranscriptFor cannot pin a dead row (#721)"
+    "max": 4539,
+    "reason": "one dead-turn retire point (retirePendingTools) plus clearTranscript, so no cleared or abandoned tool card keeps a pending entry or a stale streaming pointer (#721)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

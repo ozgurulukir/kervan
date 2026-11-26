@@ -1756,7 +1756,7 @@ function sendMessage() {
       return;
     }
     if (t === "/clear") {
-      getActiveMsgEl().innerHTML = "";
+      clearTranscript();
       return;
     }
     if (t === "/abort") {
@@ -1793,9 +1793,11 @@ function sendMessage() {
   s.toolCount = 0;
   s.currentAssistantEl = null;
   s._streamCache = null;
-  // A new turn supersedes anything the last one left pending: their results will
-  // never arrive here, and an unmarked card would read "Running…" forever.
-  retirePendingTools(s, "Superseded by a new turn");
+  // A new turn supersedes anything the last one *left* pending: their results
+  // will never arrive here, and an unmarked card would read "Running…" forever.
+  // Only when the last turn is over — a live turn's results are still coming, and
+  // a `smartui` action button submits through `setBusy`'s disabled input.
+  if (s.queryStartTime === 0) retirePendingTools(s, "Superseded by a new turn");
   s.queryStartTime = Date.now();
   setBusy(true);
   const msg = { action: "submit", prompt: t || "" };
@@ -1828,6 +1830,23 @@ function retirePendingTools(s, label) {
     body.textContent = "\u2717 " + label;
   }
   s.pendingTools.clear();
+}
+
+/**
+ * Empty the visible transcript, and everything that pointed into it. The tracked
+ * calls go with their cards: an entry whose node is detached can never be marked
+ * again (every mark writes into limbo) and `capTranscriptFor` keeps paying for a
+ * pending lookup that protects nothing. The streaming pointers go too, or the
+ * rest of a live turn renders into the tree that was just thrown away.
+ */
+function clearTranscript() {
+  const s = getActiveState();
+  retirePendingTools(s, "Cleared");
+  s.currentAssistantEl = null;
+  s._currentTextEl = null;
+  s._thinkingEl = null;
+  s._streamCache = null;
+  getActiveMsgEl().innerHTML = "";
 }
 
 function doAbort() {
@@ -1863,9 +1882,7 @@ $("btn-compact").onclick = () => {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "compact" }));
 };
-$("btn-clear").onclick = () => {
-  getActiveMsgEl().innerHTML = "";
-};
+$("btn-clear").onclick = clearTranscript;
 
 $("btn-download-md").onclick = () => {
   let md = "# Kervan Conversation\n\n";
@@ -2102,14 +2119,18 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       // A result that arrives while this tab is in the background cannot be
       // rendered by `addToolResult` (it is active-tab-only), but the entry has to
       // go either way — and the card must stop claiming the call is still running.
+      // The verdict is the result's own, not "unrendered": a successful call
+      // painted with a red cross reads as a failure the operator has to explain.
       else {
         const body = s.pendingTools
           .get(e.tool_use_id)
           ?.el?.querySelector(".tool-body");
         if (body) {
-          body.className = "tool-body tool-result-err";
+          body.className =
+            "tool-body " + (e.is_error ? "tool-result-err" : "tool-result-ok");
           body.textContent =
-            "\u2717 Result arrived while this tab was in the background";
+            (e.is_error ? "\u2717" : "\u2713") +
+            " Result arrived while this tab was in the background";
         }
         s.pendingTools.delete(e.tool_use_id);
       }
