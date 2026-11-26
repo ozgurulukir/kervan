@@ -78,7 +78,14 @@ const PAIRS: [token: string, surface: string, why: string][] = [
   ["text", "code-bg", ".msg-body pre"],
   ["text-dim", "bg", ".stats-bar"],
   ["text-dim", "bg-secondary", ".section-title"],
-  ["text-dim", "bg-msg-user", ".msg.user .msg-meta"],
+  ["text-dim", "bg-msg-user", ".msg .msg-header span"],
+  // The label on a saturated surface is its own pair: white on --accent is
+  // 3.04:1 in the dark theme, which is why --on-accent exists.
+  ["on-accent", "accent", "#btn-send, .graph-primary-btn, .scrub-btn.active"],
+  ["on-accent", "red", "#btn-abort, .preview-thumb-del"],
+  ["border-control", "bg", "#input, #uploadBtn, .sidebar-btn (border only)"],
+  ["border-control", "bg-secondary", "#search-input, .diff-btn"],
+  ["border-control", "bg-tool", "#panel-body input, #graph-urn-input"],
   ["text-dim", "bg-tool", ".tool-call .tool-body"],
   ["text-dim", "code-bg", ".msg-body pre"],
   ["text-bright", "bg", "headings"],
@@ -87,13 +94,13 @@ const PAIRS: [token: string, surface: string, why: string][] = [
   ["accent", "bg-secondary", ".logo, .tab.active, .project-item.active"],
   ["accent", "bg-msg-ai", ".msg.assistant .msg-header, .sui-tone-accent"],
   ["accent", "bg-tool", "#panel-body textarea:focus"],
-  ["green", "bg", ".status .connected"],
+  ["green", "bg-secondary", ".status .connected (sidebar)"],
+  ["red", "bg-msg-ai", ".sui-card.sui-tone-error"],
   ["green", "bg-secondary", ".inspector-badge.fresh"],
   ["green", "bg-msg-ai", ".sui-card.sui-tone-ok"],
   ["green", "bg-tool", ".tool-result-ok"],
-  ["red", "bg", ".status .error"],
-  ["red", "bg-secondary", ".mermaid-error"],
-  ["red", "bg-msg-ai", ".sui-card.sui-tone-error"],
+  ["red", "bg-secondary", ".status .error (sidebar)"],
+  ["red", "code-bg", "pre.mermaid-error"],
   ["red", "bg-tool", ".tool-result-err, .permission-dialog button.deny"],
   ["cyan", "bg", ".stats-bar .stat-tools"],
   ["cyan", "bg-tool", ".tool-call summary"],
@@ -122,10 +129,14 @@ describe("auto-theme contrast (#719)", () => {
         const bg = root[surface];
         assert.ok(fg, `${mode}: --${token} must be a hex colour`);
         assert.ok(bg, `${mode}: --${surface} must be a hex colour`);
+        // Non-text contrast (WCAG 1.4.11) is 3:1; a control boundary is not a
+        // text pair.
+        const minimum = token === "border-control" ? 3 : 4.5;
         const ratio = contrast(fg, bg);
-        if (ratio < 4.5) {
+        if (ratio < minimum) {
           failures.push(
-            `--${token} on --${surface}: ${ratio.toFixed(2)}:1 — ${why}`,
+            `--${token} on --${surface}: ${ratio.toFixed(2)}:1 ` +
+              `(need ${minimum}) — ${why}`,
           );
         }
       }
@@ -136,7 +147,7 @@ describe("auto-theme contrast (#719)", () => {
   test("the pair table is not vacuous", () => {
     // A table that only ever listed `text` would pass while `text-dim`
     // regressed, which is the token that actually failed.
-    assert.ok(PAIRS.length >= 25);
+    assert.ok(PAIRS.length >= 30);
     const covered = new Set(PAIRS.map(([token]) => token));
     for (const token of [
       "text",
@@ -147,8 +158,41 @@ describe("auto-theme contrast (#719)", () => {
       "cyan",
       "yellow",
       "blue",
+      "on-accent",
+      "border-control",
     ]) {
       assert.ok(covered.has(token), `--${token} must be covered`);
+    }
+  });
+
+  test("every colour a pair cites is a token the stylesheet defines", () => {
+    for (const [, surface] of PAIRS) {
+      assert.ok(darkRoot[surface] || lightRoot[surface], `--${surface} exists`);
+    }
+  });
+
+  test("the inverse pairs are the ones the buttons actually paint", () => {
+    // `#btn-send` and `#btn-abort` put a label on a saturated background: white
+    // failed there (3.00:1 and 2.77:1), so the label is a token now.
+    assert.equal(darkRoot["on-accent"], "#12122a");
+    assert.equal(lightRoot["on-accent"], "#ffffff");
+    const app = read("style.css");
+    const white = [...app.matchAll(/color: #fff\b/g)];
+    assert.deepEqual(white, [], "no hard-coded white label on a token surface");
+  });
+
+  test("a control whose border is its only boundary uses --border-control", () => {
+    for (const selector of [
+      "#input",
+      "#uploadBtn",
+      ".sidebar-btn",
+      "#search-input",
+    ]) {
+      const rule = new RegExp(
+        `${selector.replace(/[#.]/g, "\\$&")}\\s*\\{([^}]*)\\}`,
+      );
+      const body = rule.exec(style)?.[1] ?? "";
+      assert.match(body, /border: 1px solid var\(--border-control\)/, selector);
     }
   });
 
@@ -159,13 +203,25 @@ describe("auto-theme contrast (#719)", () => {
     assert.equal(lightRoot["green"], "#177f44");
   });
 
-  test("the primitive themes are out of scope, and say so", () => {
-    // The operator scoped contrast work to `auto`; the other themes are a cheap
-    // token retune rather than silently left broken.
-    const themes = [...style.matchAll(/\[data-theme="([^"]+)"\]/g)].map(
-      (m) => m[1],
+  test("the themes left out of scope are named, and the debt is recorded", () => {
+    // The operator scoped contrast work to `auto`. Three primitive themes are
+    // light, and their semantic colours measure below AA (gruvbox-light
+    // --green is 2.73:1 on its own --bg) — so the debt has to be written down
+    // rather than implied by a comment.
+    const light = ["catppuccin-latte", "tokyo-night-day", "gruvbox-light"];
+    for (const theme of light) {
+      assert.ok(
+        style.includes(`[data-theme="${theme}"]`),
+        `${theme} must still exist`,
+      );
+    }
+    const docs = fs.readFileSync(
+      new URL("../../../docs/INTERNALS.md", import.meta.url),
+      "utf8",
     );
-    assert.ok(themes.length >= 3, "the primitive themes still exist");
+    for (const theme of light) {
+      assert.ok(docs.includes(theme), `INTERNALS must name ${theme}`);
+    }
   });
 });
 
@@ -217,22 +273,43 @@ describe("mobile-first layout (#719)", () => {
     assert.match(narrow, /#sidebar-backdrop \{[^}]*position: fixed/);
   });
 
-  test("controls grow to a thumb-sized target, and inputs to 16px", () => {
+  test("controls grow to a thumb-sized target, and every selector resolves", () => {
     assert.match(narrow, /min-height: 44px/);
+    // A selector in this list that matches nothing is dead CSS protecting
+    // nothing: `.panel-close` did not exist, and `#panel-close` did.
+    const html = read("index.html");
+    const app = read("app.js");
+    const corpus = html + app;
     for (const control of [
       "#btn-send",
       "#btn-abort",
       "#uploadBtn",
+      "#docUploadBtn",
+      "#panel-close",
+      "#btn-close-inspector",
       ".sidebar-btn",
+      ".tab-close",
+      ".preview-thumb-del",
     ]) {
       assert.ok(
         narrow.includes(control),
         `${control} must be in the touch-target set`,
       );
+      const name = control.slice(1);
+      const found = control.startsWith("#")
+        ? corpus.includes(`id="${name}"`)
+        : corpus.includes(`"${name}"`);
+      assert.ok(found, `${control} matches nothing in index.html or app.js`);
     }
-    // iOS zooms the whole page when a focused input is under 16px.
-    assert.match(narrow, /font-size: 16px/);
-    assert.match(narrow, /#input,[\s\S]*?font-size: 16px/);
+  });
+
+  test("the 16px rule outranks the 12px rules it has to beat", () => {
+    // `#panel-body textarea` and `input#graph-urn-input` are 12px and are more
+    // specific than a bare `textarea`, so a naive list loses the cascade and iOS
+    // zooms the page anyway.
+    assert.match(narrow, /#panel-body input,[\s\S]*?#panel-body textarea,/);
+    assert.match(narrow, /input#graph-urn-input/);
+    assert.match(narrow, /input#graph-team-id-input[\s\S]*?font-size: 16px/);
   });
 
   test("the drawer button is hidden above the breakpoint", () => {
@@ -278,6 +355,23 @@ describe("drawer wiring (#719)", () => {
       activate.slice(0, activate.indexOf("\n}")),
       /setSidebarOpen\(false\)/,
     );
+  });
+
+  test("the dismissal order follows the paint order", () => {
+    // The table is "topmost first". The dialog is z-index 100 and the drawer 60,
+    // so a drawer listed first would swallow Escape while the dialog is open —
+    // and `openModal()` would read the drawer's `modal: false` and stop trapping
+    // Tab inside a `role="dialog" aria-modal="true"`.
+    const order = [
+      ...a11y
+        .slice(a11y.indexOf("const DISMISSABLE"), a11y.indexOf("];"))
+        .matchAll(/surface: "([^"]+)"/g),
+    ].map((m) => m[1]);
+    assert.ok(order.length >= 6, `expected the table, got ${order.length}`);
+    const at = (id: string) => order.indexOf(id);
+    assert.ok(at("panel-overlay") < at("sidebar"), "dialog above drawer");
+    assert.ok(at("sidebar") < at("search-overlay"), "drawer above z-10 search");
+    assert.equal(at("panel-overlay"), 0);
   });
 
   test("Escape closes the drawer through the same toggle", () => {

@@ -150,6 +150,43 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     assert.equal(window.document.activeElement, $("input"));
   });
 
+  test("a dialog over an open drawer owns Escape and the Tab trap", () => {
+    // Regression for the ordering bug: with the drawer listed first, Escape
+    // closed it while the dialog stayed on screen, and `openModal()` read the
+    // drawer's `modal: false`, so Tab leaked out of the dialog.
+    const { window, $, bindClose, show, hidden, press } = page();
+    const sidebar = $("sidebar")!;
+    const toggle = $("btn-sidebar")!;
+    bindClose("panel-close");
+    toggle.addEventListener("click", () => {
+      sidebar.classList.toggle("drawer-open");
+    });
+    toggle.click();
+    show("panel-overlay");
+    assert.ok(sidebar.classList.contains("drawer-open"), "drawer starts open");
+
+    press("Escape");
+    assert.equal(hidden("panel-overlay"), true, "the dialog closes first");
+    assert.ok(
+      sidebar.classList.contains("drawer-open"),
+      "the drawer behind it is untouched",
+    );
+
+    press("Escape");
+    assert.equal(
+      sidebar.classList.contains("drawer-open"),
+      false,
+      "the second press reaches the drawer",
+    );
+
+    // And with the dialog open, Tab is still trapped inside it.
+    show("panel-overlay");
+    $("input")!.focus();
+    const trapped = press("Tab");
+    assert.ok(trapped.defaultPrevented);
+    assert.ok($("panel-overlay")!.contains(window.document.activeElement));
+  });
+
   test("with nothing open Escape is left alone", () => {
     const { press } = page();
     const event = press("Escape");

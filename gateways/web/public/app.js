@@ -9,14 +9,27 @@ const $ = (id) => document.getElementById(id);
 function setSidebarOpen(open) {
   const sidebar = $("sidebar");
   if (!sidebar) return;
+  const wasOpen = sidebar.classList.contains("drawer-open");
   sidebar.classList.toggle("drawer-open", open);
   $("btn-sidebar")?.setAttribute("aria-expanded", String(open));
   $("sidebar-backdrop")?.classList.toggle("hidden", !open);
+  if (open === wasOpen) return;
+  // The drawer precedes #chat-area in the DOM, so focus left on the toggle would
+  // never reach its contents with Tab. Move focus in on open, and back out on
+  // close so the operator is not stranded on an off-canvas element.
+  if (open) $("sidebar").querySelector("button, input, select")?.focus();
+  else if (sidebar.contains(document.activeElement)) $("btn-sidebar")?.focus();
 }
 $("btn-sidebar")?.addEventListener("click", () => {
-  setSidebarOpen(!$("sidebar").classList.contains("drawer-open"));
+  setSidebarOpen(!$("sidebar")?.classList.contains("drawer-open"));
 });
 $("sidebar-backdrop")?.addEventListener("click", () => setSidebarOpen(false));
+// One place closes the drawer for every control inside it: any button that opens
+// a panel (or a tab) would otherwise leave the drawer over its own result, and a
+// modal at z 100 with a drawer at z 60 behind it confuses Escape and the Tab trap.
+$("sidebar")?.addEventListener("click", (event) => {
+  if (event.target.closest("button")) setSidebarOpen(false);
+});
 const messagesEl = $("messages"),
   inputEl = $("input"),
   btnSend = $("btn-send"),

@@ -36,14 +36,19 @@
    * it is open. `openClass` names the class that means "open" for a surface that
    * is not toggled with `.hidden` — the narrow-screen sidebar drawer is one.
    */
+  // Ordered by paint order, not by importance: #panel-overlay is z-index 100 and
+  // sits above the z-60 drawer, so it has to be dismissed first or Escape would
+  // close the drawer hidden behind an open dialog — and `openModal` would read
+  // the drawer's `modal: false` and stop trapping Tab.
   const DISMISSABLE = [
+    { surface: "panel-overlay", close: "panel-close", modal: true },
+    // z-index 60: above the panels and the search overlay, below the dialog.
     {
       surface: "sidebar",
       close: "btn-sidebar",
       modal: false,
       openClass: "drawer-open",
     },
-    { surface: "panel-overlay", close: "panel-close", modal: true },
     { surface: "search-overlay", close: "search-close", modal: false },
     { surface: "diff-panel", close: "btn-close-diff", modal: false },
     { surface: "graph-panel", close: "btn-close-graph", modal: false },
