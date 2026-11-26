@@ -6,8 +6,7 @@
   "main": "./src/server.ts",
   "exports": {
     ".": "./src/server.ts",
-    "./export": "./src/export.ts",
-    "./visualizer": "./src/visualizer.ts"
+    "./export": "./src/export.ts"
   },
   "scripts": {
     "start": "tsx src/server.ts",
@@ -18,13 +17,11 @@
   },
   "dependencies": {
     "kervan-ipc": "*",
-    "pdfkit": "^0.21.0",
     "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.6",
-    "@types/pdfkit": "^0.17.7",
     "@types/ws": "^8.18.2",
     "jsdom": "^30.1.3"
   }

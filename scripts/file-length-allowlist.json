@@ -27,10 +27,6 @@
     "max": 1247,
     "reason": "rejectSubmit classifies the refusal instead of forwarding daemon text (#721)"
   },
-  "gateways/web/src/visualizer.ts": {
-    "max": 375,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1069,
     "reason": "release a stale per-sender turn waiter before replacing it (#609)"
