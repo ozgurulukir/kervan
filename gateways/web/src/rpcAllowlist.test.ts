@@ -92,7 +92,11 @@ describe("isRpcMethodAllowed", () => {
     // RPC_ALLOWED_METHODS, or the daemon call hard-fails with
     // "Unsupported rpc method". Re-adding a dead panel or a new RPC call
     // without growing the allowlist must fail here.
-    const code = fs.readFileSync(appJsPath(), "utf-8");
+    const panelsPath = appJsPath().replace(/app\.js$/, "panels.js");
+    const code =
+      fs.readFileSync(appJsPath(), "utf-8") +
+      "\n" +
+      fs.readFileSync(panelsPath, "utf-8");
     const literals = new Set<string>();
     for (const match of code.matchAll(/panelRpc\(\s*"([^"]+)"/g)) {
       literals.add(match[1]);
@@ -113,7 +117,11 @@ describe("isRpcMethodAllowed", () => {
   test("every allowlisted method is still sent by the frontend", () => {
     // Inverse direction of the drift guard: an entry with no sender is
     // dead allowlist surface and must be removed (wire-or-remove).
-    const code = fs.readFileSync(appJsPath(), "utf-8");
+    const panelsPath = appJsPath().replace(/app\.js$/, "panels.js");
+    const code =
+      fs.readFileSync(appJsPath(), "utf-8") +
+      "\n" +
+      fs.readFileSync(panelsPath, "utf-8");
     for (const m of RPC_ALLOWED_METHODS) {
       const sent =
         code.includes(`panelRpc("${m}"`) ||

@@ -434,13 +434,16 @@ describe("mobile-first layout (#719)", () => {
     assert.match(narrow, /\.preview-doc-wrap \{[^}]*min-height: 44px/);
     // The tone chips share the feed row, so they get the same floor.
     assert.match(narrow, /\.sui-feed-tone \{[^}]*min-height: 44px/);
-    assert.match(read("app.js"), /className = "preview-doc-wrap"/);
+    assert.match(read("attachments.js"), /className = "preview-doc-wrap"/);
     // The strip becomes a scroll region on a phone, so it needs a name.
     assert.match(
       read("index.html"),
       /id="docPreview"[\s\S]*?role="group"[\s\S]*?aria-label="Attached documents"/,
     );
-    assert.match(read("app.js"), /del\.className = "preview-thumb-del"/);
+    assert.match(
+      read("attachments.js"),
+      /del\.className = "preview-thumb-del"/,
+    );
     assert.doesNotMatch(narrow, /\.preview-thumb-del \{[^}]*min-height/);
     assert.match(style, /\.preview-thumb-del \{[^}]*position: absolute/);
     assert.match(style, /\.preview-thumb-wrap \{[^}]*position: relative/);

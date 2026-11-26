@@ -169,10 +169,12 @@ describe("sanitizeRpcParams", () => {
     // Param validation surfaced that the Tasks panel used to send {id},
     // which the daemon (TaskStopParams {task_id}) always rejected — the
     // Stop button had never worked. Keep the corrected shape pinned.
-    const appPath = fs.existsSync(path.resolve("gateways/web/public/app.js"))
-      ? path.resolve("gateways/web/public/app.js")
-      : path.resolve("public/app.js");
-    const code = fs.readFileSync(appPath, "utf-8");
+    const panelsPath = fs.existsSync(
+      path.resolve("gateways/web/public/panels.js"),
+    )
+      ? path.resolve("gateways/web/public/panels.js")
+      : path.resolve("public/panels.js");
+    const code = fs.readFileSync(panelsPath, "utf-8");
     assert.match(code, /panelRpc\("taskStop", \{ task_id: id \}\)/);
     assert.doesNotMatch(code, /panelRpc\("taskStop", \{ id \}\)/);
   });

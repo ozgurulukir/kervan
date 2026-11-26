@@ -300,7 +300,13 @@ function rejectSubmit(ws: WebSocket, err: unknown): void {
       : code === undefined
         ? "The gateway could not reach the daemon, so the submit never arrived"
         : "The submit was refused by the daemon";
-  ws.send(JSON.stringify({ type: "submitRejected", message }));
+  const payload: Record<string, unknown> = {
+    type: "submitRejected",
+    message,
+    action: "submit",
+  };
+  if (typeof code === "number") payload.code = code;
+  ws.send(JSON.stringify(payload));
 }
 
 async function main() {

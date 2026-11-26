@@ -49,12 +49,6 @@ const docUploadBtn = $("docUploadBtn"),
   docInput = $("docInput"),
   docPreviewEl = $("docPreview");
 
-// Pending image attachments: [{ file, dataUrl, mediaType }]
-let pendingImages = [];
-
-// Pending document attachments: [{ file, mediaType, base64 }]
-let pendingDocuments = [];
-
 marked.setOptions({ breaks: true });
 
 // marked v5+ dropped the `highlight` option — the old setOptions callback
@@ -347,44 +341,44 @@ let activeTab = null; // cwd of active tab
 const tabBarExtras = [];
 
 /**
- * Append a message row to the active transcript and keep it bounded. Every
+ * Append a message row to a tab's transcript and keep it bounded. Every
  * `.msg` row goes through here, so a new renderer cannot bypass the window.
  */
+function appendMessageRowFor(tab, el) {
+  const container = tab?.msgEl || messagesEl;
+  container.appendChild(el);
+  capTranscriptFor(tab);
+}
 function appendMessageRow(el) {
-  getActiveMsgEl().appendChild(el);
-  capTranscriptFor(tabs.get(activeTab));
+  appendMessageRowFor(tabs.get(activeTab), el);
 }
 
-/**
- * Keep a tab's transcript inside its bounded window (#721). Rows that are still
- * being written (`currentAssistantEl`) or that own a pending tool call are never
- * dropped, and nothing is trimmed mid-stream.
- */
-function capTranscriptFor(tab) {
-  if (!tab) return 0;
-  const pending = [...tab.state.pendingTools.values()];
-  // Optional call: `tabStore.js` is a separate file, so a half-updated deploy
-  // (new app.js, no module) degrades to "unbounded transcript" rather than to
-  // "nothing renders". Absence, not failure: a throw still propagates.
-  return (
-    window.KervanTabs?.capTranscript({
-      container: tab.msgEl,
-      // The rows a turn is still writing: the streaming assistant row (which also
-      // owns `_thinkingEl` and `_currentTextEl`) and any row holding a tool call
-      // that has not returned. Those two cover everything a turn writes, which is
-      // why no separate "is streaming, do not trim" guard exists — and with one, a
-      // long turn overran the window until it finished, the only time it matters.
-      // An abandoned call keeps no protection: every path that ends or restarts a
-      // turn clears the map, because a stale entry would pin its row for the life
-      // of the tab and the eviction budget would walk past the streaming row.
-      keep: (row) =>
-        row === tab.state.currentAssistantEl ||
-        pending.some((tool) => tool && tool.el && row.contains(tool.el)),
-      nearBottomPx: STREAM_STICK_THRESHOLD_PX,
-      onOpenHistory: () => $("btn-history")?.click(),
-    }) ?? 0
+function persistTabs() {
+  window.KervanTabs?.savePersistedTabs(
+    window.localStorage,
+    tabs.entries(),
+    activeTab,
   );
 }
+
+const turnState = window.KervanTurnState.create({
+  getActiveState,
+  getActiveMsgEl,
+  setBusy,
+  addSystemMessage,
+  setStatus,
+  clearStreamAffordances,
+  esc,
+  streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
+  onOpenHistory: () => $("btn-history")?.click(),
+});
+const {
+  capTranscriptFor,
+  retirePendingTools,
+  resetTurnState,
+  releaseUnstartedTurn,
+  clearTranscript,
+} = turnState;
 
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
@@ -414,6 +408,7 @@ function createTab(cwd, label) {
   const tab = { ws: null, msgEl, state, label, cwd };
   tabs.set(cwd, tab);
   renderTabBar();
+  persistTabs();
   return tab;
 }
 
@@ -461,6 +456,7 @@ function activateTab(cwd) {
   );
   RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
+  persistTabs();
   // Update project list active state
   projectListEl.querySelectorAll(".project-item").forEach((el) => {
     if (el.dataset.cwd === "__home__") {
@@ -500,6 +496,7 @@ function closeTab(cwd) {
     if (remaining.length) activateTab(remaining[remaining.length - 1]);
   }
   renderTabBar();
+  persistTabs();
 }
 
 function renderTabBar() {
@@ -562,21 +559,25 @@ function addUserMessage(text, imageDataUrls, docNames) {
   }
   appendMessageRow(el);
   scrollToBottom();
+  return el;
 }
-function ensureAssistantMessage() {
-  const s = getActiveState();
+function ensureAssistantMessageFor(tab) {
+  const s = tab?.state || getActiveState();
   if (!s.currentAssistantEl) {
     const el = document.createElement("div");
     el.className = "msg assistant";
     el.innerHTML =
       '<div class="msg-header">Kervan</div><div class="msg-content"></div>';
-    // Reference first, append second: the trim inside `appendMessageRow` reads
+    // Reference first, append second: the trim inside `appendMessageRowFor` reads
     // `currentAssistantEl` to decide what it may not remove.
     s.currentAssistantEl = el;
     s._currentTextEl = null; // current text segment being streamed into
-    appendMessageRow(el);
+    appendMessageRowFor(tab || tabs.get(activeTab), el);
   }
   return s.currentAssistantEl.querySelector(".msg-content");
+}
+function ensureAssistantMessage() {
+  return ensureAssistantMessageFor(tabs.get(activeTab));
 }
 function ensureTextSegment() {
   const s = getActiveState();
@@ -773,192 +774,16 @@ function renderAssistantStreaming() {
   }
 }
 
-function addToolCall(toolName, input, toolUseId) {
-  const s2 = getActiveState();
-  const stick = beginStick();
-  // Flush current text segment before inserting tool
-  if (s2._currentTextEl) {
-    s2._currentTextEl = null;
-  }
-  const body = ensureAssistantMessage(),
-    d = document.createElement("details");
-  d.className = "tool-call";
-  let s = toolName;
-  const inp = typeof input === "object" && input ? input : {};
-  if (toolName === "Bash" && inp.command) s = "$ " + inp.command;
-  else if (["FileRead", "Read"].includes(toolName) && inp.file_path)
-    s = "\u{1F4C4} " + inp.file_path;
-  else if (["FileWrite", "Write"].includes(toolName) && inp.file_path)
-    s = "\u270F\uFE0F " + inp.file_path;
-  else if (["FileEdit", "Edit"].includes(toolName) && inp.file_path)
-    s = "\u270E " + inp.file_path;
-  else if (toolName === "GrepTool" && inp.pattern)
-    s = "\u{1F50D} /" + inp.pattern + "/";
-  else if (toolName === "GlobTool" && inp.pattern)
-    s = "\u{1F4C2} " + inp.pattern;
-  else if (toolName === "WebSearchTool" && inp.query)
-    s = '\u{1F50E} "' + inp.query + '"';
-  else if (toolName === "WebFetchTool" && inp.url) s = "\u{1F310} " + inp.url;
-  else if (toolName === "AgentTool" && inp.prompt)
-    s = "\u{1F916} " + inp.prompt;
-  d.innerHTML =
-    "<summary>\u26A1 " +
-    esc(s) +
-    '</summary><div class="tool-body" id="tool-' +
-    esc(toolUseId) +
-    '">Running\u2026</div>';
-  body.appendChild(d);
-  getActiveState().pendingTools.set(toolUseId, {
-    name: toolName,
-    input: inp,
-    el: d,
-  });
-  endStick(stick);
-}
-
-function addToolResult(toolUseId, output, isError) {
-  const st = getActiveState(),
-    tool = st.pendingTools.get(toolUseId);
-  const stick = beginStick();
-  st.pendingTools.delete(toolUseId);
-  const el = tool?.el?.querySelector(".tool-body");
-  if (!el) return;
-  const name = tool?.name || "",
-    inp = tool?.input || {},
-    cls = isError ? "tool-result-err" : "tool-result-ok",
-    pfx = isError ? "\u2717 " : "\u2713 ";
-  // WebSearch links
-  if (
-    ["WebSearchTool", "Search"].includes(name) &&
-    !isError &&
-    typeof output === "object" &&
-    output
-  ) {
-    const r = output.results || [];
-    if (r.length) {
-      el.className = "tool-body tool-result-ok";
-      el.innerHTML = r
-        .slice(0, 8)
-        .map(
-          (x) =>
-            '<div style="margin-bottom:6px"><a href="' +
-            esc(x.url) +
-            '" target="_blank" style="color:var(--blue)">' +
-            esc(x.title) +
-            '</a><br><span style="font-size:11px;color:var(--text-dim)">' +
-            esc((x.snippet || "").slice(0, 120)) +
-            "</span></div>",
-        )
-        .join("");
-      endStick(stick);
-      return;
-    }
-  }
-  // Images — multiple formats
-  // Case 1: Top-level image (ImageGenTool): {type:"image", source:{type:"base64", media_type:"...", data:"..."}}
-  if (
-    typeof output === "object" &&
-    output &&
-    output.type === "image" &&
-    output.source &&
-    output.source.data
-  ) {
-    el.className = "tool-body";
-    el.innerHTML = "";
-    const ie = document.createElement("img");
-    ie.src =
-      "data:" +
-      (output.source.media_type || "image/png") +
-      ";base64," +
-      output.source.data;
-    ie.className = "tool-image";
-    ie.onclick = () => showImageModal(ie.src);
-    el.appendChild(ie);
-    if (output.prompt) {
-      const cap = document.createElement("div");
-      cap.style.cssText = "font-size:11px;color:var(--text-dim);margin-top:4px";
-      cap.textContent = output.prompt;
-      el.appendChild(cap);
-    }
-    endStick(stick);
-    return;
-  }
-  // Case 2: Content array (MCP format): {content:[{type:"image", data:"...", mimeType:"..."}]}
-  if (typeof output === "object" && output && Array.isArray(output.content)) {
-    const imgs = output.content.filter(
-      (c) => c?.type === "image" && (c?.data || c?.source?.data),
-    );
-    if (imgs.length) {
-      el.className = "tool-body";
-      el.innerHTML = "";
-      for (const i of imgs) {
-        const ie = document.createElement("img");
-        if (i.source && i.source.data)
-          ie.src =
-            "data:" +
-            (i.source.media_type || "image/png") +
-            ";base64," +
-            i.source.data;
-        else
-          ie.src = "data:" + (i.mimeType || "image/png") + ";base64," + i.data;
-        ie.className = "tool-image";
-        ie.onclick = () => showImageModal(ie.src);
-        el.appendChild(ie);
-      }
-      endStick(stick);
-      return;
-    }
-  }
-  // Case 3: Top-level MCP image: {type:"image", data:"...", mimeType:"..."}
-  if (
-    typeof output === "object" &&
-    output &&
-    output.type === "image" &&
-    output.data
-  ) {
-    el.className = "tool-body";
-    el.innerHTML = "";
-    const ie = document.createElement("img");
-    ie.src =
-      "data:" + (output.mimeType || "image/png") + ";base64," + output.data;
-    ie.className = "tool-image";
-    ie.onclick = () => showImageModal(ie.src);
-    el.appendChild(ie);
-    endStick(stick);
-    return;
-  }
-  // Generic text
-  let text = "";
-  if (typeof output === "string") text = output;
-  else if (typeof output === "object" && output) {
-    if (name === "Bash") text = output.output || output.stdout || "";
-    else if (["FileRead", "Read"].includes(name))
-      text =
-        (output.lines_read || output.total_lines || "?") +
-        " lines from " +
-        (output.file_path || "");
-    else if (["FileWrite", "Write"].includes(name))
-      text =
-        (output.file_path || "") +
-        " (" +
-        (output.bytes_written || "?") +
-        " bytes)";
-    else if (name === "GrepTool")
-      text = (output.matches || []).length + " matches";
-    else if (name === "GlobTool") text = (output.files || []).length + " files";
-    else if (name === "AgentTool") text = output.result || "done";
-    else
-      text =
-        output.output ||
-        output.stdout ||
-        output.content ||
-        output.result ||
-        JSON.stringify(output).slice(0, 500);
-  }
-  el.className = "tool-body " + cls;
-  el.textContent = pfx + text;
-  endStick(stick);
-}
+const toolCards = window.KervanToolCards.create({
+  getActiveTab: () => tabs.get(activeTab),
+  ensureAssistantMessageFor,
+  beginStick,
+  endStick,
+  esc,
+  showImageModal,
+  $,
+});
+const { addToolCall, addToolResult, showDiffPreview } = toolCards;
 
 function addStatsBar(result) {
   const stick = beginStick();
@@ -1234,59 +1059,7 @@ function openProject(p) {
   activateTab(p.cwd);
 }
 
-let currentDiffText = "";
-
-function showDiffPreview(title, diffText) {
-  const panel = $("diff-panel");
-  const titleEl = $("diff-title");
-  const bodyEl = $("diff-content");
-  if (!panel || !titleEl || !bodyEl) return;
-
-  currentDiffText = diffText || "";
-  titleEl.textContent = title || "📄 Diff Preview";
-  bodyEl.innerHTML = "";
-
-  const lines = currentDiffText.split("\n");
-  lines.forEach((line) => {
-    const lineEl = document.createElement("div");
-    lineEl.className = "diff-line";
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      lineEl.classList.add("diff-line-add");
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
-      lineEl.classList.add("diff-line-del");
-    } else if (line.startsWith("@@")) {
-      lineEl.classList.add("diff-line-hunk");
-    } else if (
-      line.startsWith("diff ") ||
-      line.startsWith("index ") ||
-      line.startsWith("---") ||
-      line.startsWith("+++")
-    ) {
-      lineEl.classList.add("diff-line-meta");
-    }
-    lineEl.textContent = line || " ";
-    bodyEl.appendChild(lineEl);
-  });
-
-  panel.classList.remove("hidden");
-}
-
-$("btn-close-diff")?.addEventListener("click", () => {
-  $("diff-panel")?.classList.add("hidden");
-});
-
-$("btn-copy-diff")?.addEventListener("click", () => {
-  if (currentDiffText) {
-    navigator.clipboard.writeText(currentDiffText).then(() => {
-      const btn = $("btn-copy-diff");
-      if (btn) {
-        const old = btn.textContent;
-        btn.textContent = "✓ Copied!";
-        setTimeout(() => (btn.textContent = old), 1500);
-      }
-    });
-  }
-});
+// Diff preview moved to toolCards.js (#726).
 
 function connectTab(cwd) {
   const tab = tabs.get(cwd);
@@ -1498,179 +1271,19 @@ $("search-close").onclick = () => {
 };
 
 // ═══════════════════════════════════════════════════════════════
-// Image upload
+// Image & Document attachments (extracted to attachments.js, #726)
 // ═══════════════════════════════════════════════════════════════
-uploadBtn.addEventListener("click", () => imageInput.click());
-imageInput.addEventListener("change", () => {
-  const files = Array.from(imageInput.files || []);
-  if (!files.length) return;
-  let loaded = 0;
-  for (const file of files) {
-    if (!file.type.startsWith("image/")) continue;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target.result;
-      const base64 = dataUrl.split(",")[1];
-      pendingImages.push({ file, dataUrl, mediaType: file.type, base64 });
-      renderImagePreview();
-    };
-    reader.readAsDataURL(file);
-  }
-  imageInput.value = ""; // reset so same file can be re-selected
+const attachmentsUi = window.KervanAttachments.create({
+  uploadBtn,
+  imageInput,
+  imagePreviewEl,
+  docUploadBtn,
+  docInput,
+  docPreviewEl,
 });
-
-function renderImagePreview() {
-  imagePreviewEl.innerHTML = "";
-  if (!pendingImages.length) {
-    imagePreviewEl.style.display = "none";
-    return;
-  }
-  imagePreviewEl.style.display = "flex";
-  pendingImages.forEach((img, idx) => {
-    const wrap = document.createElement("div");
-    wrap.className = "preview-thumb-wrap";
-    const thumb = document.createElement("img");
-    thumb.className = "preview-thumb";
-    thumb.src = img.dataUrl;
-    thumb.title = img.file.name || "image";
-    const del = document.createElement("button");
-    del.className = "preview-thumb-del";
-    del.textContent = "✕";
-    del.title = "Remove attachment";
-    del.onclick = () => {
-      pendingImages.splice(idx, 1);
-      renderImagePreview();
-    };
-    wrap.appendChild(thumb);
-    wrap.appendChild(del);
-    imagePreviewEl.appendChild(wrap);
-  });
-}
-
-// Build attachments array from pending images and documents
-function buildAttachments() {
-  const attachments = [];
-  for (const img of pendingImages) {
-    attachments.push({
-      type: "image",
-      source: { type: "base64", media_type: img.mediaType, data: img.base64 },
-    });
-  }
-  for (const doc of pendingDocuments) {
-    attachments.push({
-      type: "document",
-      source: { type: "base64", media_type: doc.mediaType, data: doc.base64 },
-    });
-  }
-  return attachments.length ? attachments : undefined;
-}
-
-function clearPendingImages() {
-  pendingImages = [];
-  renderImagePreview();
-}
-
-// ═══════════════════════════════════════════════════════════════
-// Document upload
-// ═══════════════════════════════════════════════════════════════
-const MAX_DOC_SIZE = 10 * 1024 * 1024; // 10MB
-const ALLOWED_DOC_TYPES = {
-  "application/pdf": "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-};
-
-function getDocMediaType(file) {
-  if (file.type && ALLOWED_DOC_TYPES[file.type]) return file.type;
-  const ext = file.name.split(".").pop().toLowerCase();
-  if (ext === "pdf") return "application/pdf";
-  if (ext === "docx")
-    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  return null;
-}
-
-function formatFileSize(bytes) {
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
-}
-
-docUploadBtn.addEventListener("click", () => docInput.click());
-docInput.addEventListener("change", () => {
-  const files = Array.from(docInput.files || []);
-  if (!files.length) return;
-  for (const file of files) {
-    const mediaType = getDocMediaType(file);
-    if (!mediaType) {
-      alert(
-        "Unsupported file type: " +
-          file.name +
-          "\nOnly PDF and DOCX are accepted.",
-      );
-      continue;
-    }
-    if (file.size > MAX_DOC_SIZE) {
-      alert(
-        "File too large: " +
-          file.name +
-          " (" +
-          formatFileSize(file.size) +
-          ")\nThe limit is 10 MB.",
-      );
-      continue;
-    }
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const arrayBuffer = e.target.result;
-      const bytes = new Uint8Array(arrayBuffer);
-      let binary = "";
-      for (let i = 0; i < bytes.length; i++)
-        binary += String.fromCharCode(bytes[i]);
-      const base64 = btoa(binary);
-      pendingDocuments.push({ file, mediaType, base64 });
-      renderDocPreview();
-    };
-    reader.readAsArrayBuffer(file);
-  }
-  docInput.value = "";
-});
-
-function renderDocPreview() {
-  docPreviewEl.innerHTML = "";
-  if (!pendingDocuments.length) {
-    docPreviewEl.style.display = "none";
-    return;
-  }
-  docPreviewEl.style.display = "flex";
-  pendingDocuments.forEach((doc, idx) => {
-    const wrap = document.createElement("div");
-    wrap.className = "preview-doc-wrap";
-    const icon = document.createElement("span");
-    icon.className = "preview-doc-icon";
-    icon.textContent = doc.mediaType === "application/pdf" ? "📕" : "📘";
-    const info = document.createElement("span");
-    info.className = "preview-doc-info";
-    info.textContent =
-      doc.file.name + " (" + formatFileSize(doc.file.size) + ")";
-    const del = document.createElement("button");
-    del.className = "preview-thumb-del";
-    del.textContent = "✕";
-    del.title = "Remove attachment";
-    del.onclick = () => {
-      pendingDocuments.splice(idx, 1);
-      renderDocPreview();
-    };
-    wrap.appendChild(icon);
-    wrap.appendChild(info);
-    wrap.appendChild(del);
-    docPreviewEl.appendChild(wrap);
-  });
-}
-
-function clearPendingDocuments() {
-  pendingDocuments = [];
-  renderDocPreview();
-}
+const { buildAttachments, clearPendingImages, clearPendingDocuments } =
+  attachmentsUi;
+const { formatFileSize } = window.KervanAttachments;
 
 // ═══════════════════════════════════════════════════════════════
 // UI controls
@@ -1800,13 +1413,15 @@ function sendMessage() {
     setStatus("A turn is running \u2014 abort it before sending", "error");
     return;
   }
-  addUserMessage(
+  s._pendingUserEl = addUserMessage(
     t,
-    attachments ? pendingImages.map((i) => i.dataUrl) : undefined,
     attachments
-      ? pendingDocuments.map(
-          (d) => d.file.name + " (" + formatFileSize(d.file.size) + ")",
-        )
+      ? attachmentsUi.getPendingImages().map((i) => i.dataUrl)
+      : undefined,
+    attachments
+      ? attachmentsUi
+          .getPendingDocuments()
+          .map((d) => d.file.name + " (" + formatFileSize(d.file.size) + ")")
       : undefined,
   );
   inputEl.value = "";
@@ -1841,77 +1456,7 @@ inputEl.addEventListener("input", () => {
 });
 btnSend.onclick = sendMessage;
 
-/**
- * The state a turn ends in, in one place: a `result`, an `error`, and a `submitDone`
- * whose terminal frame never arrived all pass through here. Clear is allowed again
- * the moment `queryStartTime` is 0, so a field left behind is a field the NEXT turn
- * inherits — a stale buffer to append to, a detached node to render into, or
- * `.is-streaming`/`.is-thinking` classes nothing can reach to remove afterwards.
- */
-function resetTurnState(s, label) {
-  clearStreamAffordances(s);
-  s.currentText = "";
-  s.thinkingText = "";
-  s._thinkingEl = null;
-  s._currentTextEl = null;
-  s.isStreaming = false;
-  s.toolCount = 0;
-  s.loopNum = 0;
-  s.loopToolCount = 0;
-  s.lastStreamType = "";
-  s.currentAssistantEl = null;
-  s.queryStartTime = 0;
-  if (label) retirePendingTools(s, label);
-}
-
-/**
- * Retire the tool cards a dead turn leaves behind. Nothing will ever report back,
- * so an unmarked card reads "Running…" for the life of the tab — and, worse,
- * `capTranscriptFor` treats a pending entry as a reason to keep its row.
- */
-function retirePendingTools(s, label) {
-  // Every caller passes a real tab's state, but this is the one helper reached
-  // from `getActiveState()`'s `{}` fallback: throwing here would take the rest of
-  // the handler (the "Aborted" row, the wipe) with it.
-  if (!s.pendingTools) return;
-  for (const tool of s.pendingTools.values()) {
-    const body = tool?.el?.querySelector(".tool-body");
-    if (!body) continue;
-    body.className = "tool-body tool-result-err";
-    body.textContent = "\u2717 " + label;
-  }
-  s.pendingTools.clear();
-}
-
-/**
- * Empty the visible transcript, and everything that pointed into it. The tracked
- * calls go with their cards: an entry whose node is detached can never be marked
- * again (every mark writes into limbo) and `capTranscriptFor` keeps paying for a
- * pending lookup that protects nothing.
- *
- * Refused while a turn is live, and not out of politeness: the answer only exists
- * in `currentText`, the daemon keeps streaming into it, and the next chunk
- * re-renders the whole buffer into a fresh bubble — so a mid-turn Clear would
- * delete the question and replay the answer. It would also destroy a permission
- * card the daemon is still blocked on. Abort is the way out of a turn.
- */
-function clearTranscript() {
-  const s = getActiveState();
-  if (s.queryStartTime > 0) {
-    // Same two surfaces as the submit refusal, for the same reasons.
-    addSystemMessage(
-      "\u26A0 A turn is running \u2014 abort it before clearing",
-    );
-    setStatus("A turn is running \u2014 abort it before clearing", "error");
-    return;
-  }
-  retirePendingTools(s, "Cleared");
-  s.currentAssistantEl = null;
-  s._currentTextEl = null;
-  s._thinkingEl = null;
-  s._streamCache = null;
-  getActiveMsgEl().innerHTML = "";
-}
+// resetTurnState, retirePendingTools, clearTranscript moved to turnState.js (#726).
 
 function doAbort() {
   const w = getActiveWs();
@@ -1992,9 +1537,22 @@ $("btn-download-pdf").onclick = async () => {
 };
 
 // ═══════════════════════════════════════════════════════════════
-// Startup — create initial tab from server's cwd
+// Startup — restore persisted tabs (#723) or open initial tab
 // ═══════════════════════════════════════════════════════════════
 (function init() {
+  const saved = window.KervanTabs?.loadPersistedTabs(window.localStorage, 5);
+  if (saved && saved.tabs.length) {
+    for (const entry of saved.tabs) {
+      createTab(entry.cwd, entry.label);
+      try {
+        connectTab(entry.cwd);
+      } catch {
+        // A single failed tab connection must not block restoring the rest.
+      }
+    }
+    activateTab(saved.active);
+    return;
+  }
   const initialCwd = "__default__";
   createTab(initialCwd, "Connecting...");
   activateTab(initialCwd); // activation connects: see reviveIfDead
@@ -2156,39 +1714,20 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       if (s.lastStreamType !== "tool_use") {
         s.loopNum++;
         s.loopToolCount = 0;
-        if (isActive()) {
-          const container = ensureAssistantMessage();
-          const hdr = document.createElement("div");
-          hdr.className = "loop-header";
-          hdr.textContent = "\u{1F504} loop " + s.loopNum;
-          container.appendChild(hdr);
-        }
+        const container = ensureAssistantMessageFor(tab);
+        const hdr = document.createElement("div");
+        hdr.className = "loop-header";
+        hdr.textContent = "\u{1F504} loop " + s.loopNum;
+        container.appendChild(hdr);
       }
       s.loopToolCount++;
       s.lastStreamType = "tool_use";
-      if (isActive()) addToolCall(e.tool_name, e.input, e.tool_use_id);
+      s._pendingUserEl = null;
+      addToolCall(e.tool_name, e.input, e.tool_use_id, tab);
       break;
     case "tool_result": {
       s.lastStreamType = "tool_result";
-      if (isActive()) addToolResult(e.tool_use_id, e.output, e.is_error);
-      // A result that arrives while this tab is in the background cannot be
-      // rendered by `addToolResult` (it is active-tab-only), but the entry has to
-      // go either way — and the card must stop claiming the call is still running.
-      // The verdict is the result's own, not "unrendered": a successful call
-      // painted with a red cross reads as a failure the operator has to explain.
-      else {
-        const body = s.pendingTools
-          .get(e.tool_use_id)
-          ?.el?.querySelector(".tool-body");
-        if (body) {
-          body.className =
-            "tool-body " + (e.is_error ? "tool-result-err" : "tool-result-ok");
-          body.textContent =
-            (e.is_error ? "\u2717" : "\u2713") +
-            " Result not shown \u2014 this tab was in the background";
-        }
-        s.pendingTools.delete(e.tool_use_id);
-      }
+      addToolResult(e.tool_use_id, e.output, e.is_error, tab);
       const outStr =
         typeof e.output === "string"
           ? e.output
@@ -2474,38 +2013,19 @@ function handleTabMessage(tab, msg) {
       if (isActive()) showTrustError(msg.data);
       break;
     case "error":
-      if (isActive()) setStatus(msg.message, "error");
-      break;
-    case "submitRejected": {
-      // The gateway names a submit the daemon refused (`session busy`, -32001: one
-      // submitter per session, so a message from another tab). This frame is the
-      // only evidence — no stream event follows, and "no frame has arrived yet"
-      // is indistinguishable from a slow model — so the rejection is a frame of its
-      // own rather than a guess from three state fields. It arrives on the socket
-      // that submitted, so exactly this tab gives its turn back.
-      //
-      // The state resets are per-tab and run either way; everything under them
-      // touches GLOBAL DOM — the composer, the appended row, the status line — and
-      // a refusal arriving while another tab is on screen would otherwise hide that
-      // tab's abort button, unmute its live region and write this tab's failure
-      // into its transcript.
-      s.queryStartTime = 0;
-      s.currentText = "";
-      s._streamCache = null;
-      if (isActive()) {
-        setBusy(false);
-        // Two surfaces for two audiences: the row is where a sighted operator is
-        // looking (the sidebar is a closed drawer on a phone), the status line is
-        // the live region a screen reader announces — the transcript is muted.
-        addSystemMessage(
-          "\u26A0 Not sent \u2014 " + esc(msg.message || "refused"),
-        );
-        setStatus(msg.message || "Submit refused", "error");
-      } else {
-        s.submitNotice = msg.message || "Submit refused";
+      if (
+        (msg.action === "submit" || msg.code === -32001) &&
+        s.queryStartTime > 0 &&
+        !s.isStreaming
+      ) {
+        releaseUnstartedTurn(s, isActive(), msg.message);
+      } else if (isActive()) {
+        setStatus(msg.message, "error");
       }
       break;
-    }
+    case "submitRejected":
+      releaseUnstartedTurn(s, isActive(), msg.message);
+      break;
     case "submitDone":
       // A resolved submit can still be a failed turn: the daemon answers
       // `{status:"error"}` when the turn's stream closed without a terminal event,
@@ -2729,217 +2249,23 @@ $("btn-memory").onclick = () => {
   panelRpc("memoryList");
 };
 
-function renderMemoryPanel(memories) {
-  const items = (memories || [])
-    .map(
-      (m) =>
-        '<div class="panel-item"><div class="panel-item-text"><div>' +
-        esc(m.content || m.text || "") +
-        '</div><div class="panel-item-id">' +
-        esc(m.id || "") +
-        (m.category ? " · " + esc(m.category) : "") +
-        "</div></div></div>",
-    )
-    .join("");
-  panelBody.innerHTML = items || '<div class="panel-empty">No memories</div>';
-}
-
-// ── 7.5 Cron Management Panel ──
-// List view only: cron mutations stay behind the operator-typed
-// slash-command bridge (/cron add|remove|toggle).
-$("btn-cron").onclick = () => {
-  openPanel("⏰ Cron Jobs", '<div class="panel-empty">Loading...</div>');
-  panelRpc("cronList");
-};
-
-function renderCronPanel(jobs) {
-  const items = (jobs || [])
-    .map(
-      (j) =>
-        '<div class="panel-item"><div class="panel-item-text"><div>' +
-        esc(j.name || j.id || "") +
-        '</div><div class="panel-item-id">' +
-        esc(j.schedule || "") +
-        " · " +
-        (j.enabled
-          ? '<span style="color:var(--green)">enabled</span>'
-          : '<span style="color:var(--red)">disabled</span>') +
-        '</div><div class="panel-item-id" style="margin-top:2px">' +
-        esc((j.prompt || "").slice(0, 60)) +
-        "</div></div></div>",
-    )
-    .join("");
-  panelBody.innerHTML = items || '<div class="panel-empty">No cron jobs</div>';
-}
-
-// ── 7.6 MCP Servers Panel ──
-// Plain script: cannot import ts-ipc/mcp.ts — the state→color grouping
-// must stay field-compatible with mcp.ts's statusGlyph semantics.
-let mcpRelistTimer = null;
-// Rows currently rendered; row buttons pass the index (server names can
-// contain quotes that esc() does not JS-escape for inline handlers).
-let mcpPanelServers = [];
-
-$("btn-mcp").onclick = () => {
-  clearTimeout(mcpRelistTimer);
-  mcpRelistTimer = null;
-  openPanel(
-    "🔌 MCP Servers",
-    '<div id="panel-mcp-info" class="panel-empty">Loading...</div>' +
-      '<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">' +
-      '<button id="panel-mcp-refresh-all">Refresh All</button>' +
-      '<span id="panel-mcp-status" style="margin-left:8px;color:var(--text-dim)"></span></div>',
-  );
-  $("panel-mcp-refresh-all").onclick = () => requestMcpRefresh(null);
-  panelRpc("listMcpServers"); // no params: unit-variant RPC (see panelRpc)
-};
-
-function mcpStateColor(state) {
-  if (state === "ready") return "var(--green)";
-  if (state === "connecting") return "var(--accent)";
-  if (state === "failed" || state === "disconnected") return "var(--red)";
-  return "var(--text-dim)"; // skipped / requires_restart / disabled_by_config
-}
-
-function renderMcpPanel(data) {
-  const el = $("panel-mcp-info");
-  if (!el) return; // panel closed or content replaced mid-settle
-  const st = $("panel-mcp-status");
-  if (st) st.textContent = "";
-  if (data.error) {
-    el.innerHTML = panelError(data.error);
-    return;
-  }
-  mcpPanelServers = data.servers || [];
-  const rows = mcpPanelServers
-    .map((s, i) => {
-      const rt = s.runtime || {};
-      const state = rt.state || null;
-      const color = state
-        ? mcpStateColor(state)
-        : s.disabled
-          ? "var(--text-dim)"
-          : "var(--green)";
-      const cmd = s.command
-        ? (s.command + " " + (s.args || []).join(" ")).trim()
-        : "";
-      const target = cmd || s.url || "";
-      const meta = [];
-      if (state) meta.push(state);
-      if (rt.tool_count) meta.push(rt.tool_count + " tools");
-      if (rt.restarts) meta.push(rt.restarts + " restarts");
-      if (rt.reason) meta.push(rt.reason);
-      let h =
-        '<div class="panel-item"><div class="panel-item-text"><div>' +
-        '<span style="color:' +
-        color +
-        '">●</span> <b>' +
-        esc(s.name) +
-        "</b>" +
-        ' <span style="color:var(--text-dim)">[' +
-        esc(s.server_type) +
-        "] [" +
-        esc(s.source) +
-        "]</span></div>";
-      if (target)
-        h +=
-          '<div class="panel-item-id">' +
-          esc(target.length > 60 ? target.slice(0, 60) + "…" : target) +
-          "</div>";
-      if (meta.length)
-        h += '<div class="panel-item-id">' + esc(meta.join(" — ")) + "</div>";
-      h +=
-        '</div><div class="panel-item-actions"><button class="btn-secondary" data-action="mcp-refresh" data-id="' +
-        i +
-        '">Refresh</button></div></div>';
-      return h;
-    })
-    .join("");
-  el.innerHTML =
-    rows || '<div class="panel-empty">No MCP servers configured</div>';
-}
-
-// mcpRefresh replies with the PRE-refresh snapshot; re-list once states settle.
-function requestMcpRefresh(name) {
-  panelRpc("mcpRefresh", { server: name });
-  const st = $("panel-mcp-status");
-  if (st)
-    st.textContent = name
-      ? "Refreshing " + name + "…"
-      : "Refreshing all servers…";
-  clearTimeout(mcpRelistTimer);
-  mcpRelistTimer = setTimeout(() => {
-    mcpRelistTimer = null;
-    if (panelOverlay.classList.contains("hidden")) return;
-    if (!$("panel-mcp-info")) return; // another panel replaced the content
-    panelRpc("listMcpServers");
-  }, 2000);
-}
-window.panelMcpRefresh = function (i) {
-  const s = mcpPanelServers[i];
-  if (s) requestMcpRefresh(s.name);
-};
-
-// ── 7.7 Background Tasks Panel ──
-// List view only: task creation stays behind the operator-typed
-// slash-command bridge (/task).
-$("btn-tasks").onclick = () => {
-  openPanel("📋 Background Tasks", '<div class="panel-empty">Loading...</div>');
-  panelRpc("taskList");
-};
-
-function renderTasksPanel(tasks) {
-  const items = (tasks || [])
-    .map(
-      (t) =>
-        '<div class="panel-item"><div class="panel-item-text"><div>' +
-        esc(t.description || t.id || "") +
-        '</div><div class="panel-item-id">' +
-        esc(t.id || "") +
-        ' · <span style="color:' +
-        (t.status === "running"
-          ? "var(--green)"
-          : t.status === "failed"
-            ? "var(--red)"
-            : "var(--text-dim)") +
-        '">' +
-        esc(t.status || "unknown") +
-        "</span></div></div>" +
-        '<div class="panel-item-actions">' +
-        (t.status === "running"
-          ? '<button class="btn-danger" data-action="task-stop" data-id="' +
-            esc(t.id) +
-            '">Stop</button>'
-          : "") +
-        "</div></div>",
-    )
-    .join("");
-  panelBody.innerHTML =
-    items || '<div class="panel-empty">No background tasks</div>';
-}
-window.panelTaskStop = function (id) {
-  // Daemon schema is TaskStopParams {task_id} (#468 param validation
-  // surfaced the old `{id}` shape, which the daemon always rejected).
-  panelRpc("taskStop", { task_id: id });
-  panelBody.innerHTML = '<div class="panel-empty">Stopping...</div>';
-};
-
-// ── 7.9 Conversation History Panel ──
-$("btn-history").onclick = () => {
-  openPanel(
-    "📜 Conversation History",
-    '<div class="panel-empty">Loading...</div>' +
-      '<div style="margin-top:12px"><label>Count:</label> <input id="panel-hist-count" type="number" value="50" style="width:60px;display:inline-block"> <button id="panel-hist-load">Load</button></div>',
-  );
-  panelRpc("talkTail", { count: 50 });
-  const loadBtn = $("panel-hist-load");
-  if (loadBtn)
-    loadBtn.onclick = () => {
-      const c = parseInt($("panel-hist-count").value) || 50;
-      panelRpc("talkTail", { count: c });
-      panelBody.innerHTML = '<div class="panel-empty">Loading...</div>';
-    };
-};
+// Memory, Cron, MCP, Background Tasks & History panels moved to panels.js (#726).
+const panels = window.KervanPanels.create({
+  $,
+  panelOverlay,
+  panelBody,
+  openPanel,
+  panelRpc,
+  panelError,
+  esc,
+});
+const {
+  renderMemoryPanel,
+  renderCronPanel,
+  renderMcpPanel,
+  requestMcpRefresh,
+  renderTasksPanel,
+} = panels;
 
 function renderHealthPanel(data) {
   const el = $("panel-health-info");

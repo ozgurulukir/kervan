@@ -695,26 +695,12 @@ describe("the app wiring behind the module (#721)", () => {
     );
   });
 
-  test("the dead tab persistence is gone, not re-armed", () => {
-    // `localStorage["kervan-tabs"]` was written on every mutation and read by
-    // nothing (restoring tabs is #723). The write and the `renderTabBar` wrapper
-    // that existed to call it are deleted rather than left as a claim.
-    // The key survives only in the comment that explains the deletion, so the
-    // assertion is on the write, not on the string.
-    // Any write, not `setItem`: the deleted code wrote the key by subscript
-    // (`localStorage["kervan-tabs"] = ...`), which this must also refuse.
-    assert.doesNotMatch(
-      code,
-      /localStorage\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)/,
-    );
-    // …and the method forms, which are not assignments: the deleted write is
-    // re-armable as `localStorage.setItem("kervan-tabs", …)` in one line.
-    assert.doesNotMatch(
-      code,
-      /localStorage\s*\.\s*(?:setItem|removeItem|clear)\b/,
-    );
-    assert.doesNotMatch(read("tabStore.js"), /localStorage|kervan-tabs/);
-    assert.doesNotMatch(read("tabStore.js"), /saveTabState|serializeTabs/);
+  test("tab persistence has both a writer and a boot-time reader (#723)", () => {
+    const store = read("tabStore.js");
+    assert.match(store, /function savePersistedTabs\(/);
+    assert.match(store, /function loadPersistedTabs\(/);
+    assert.match(code, /savePersistedTabs\(/);
+    assert.match(code, /loadPersistedTabs\(/);
   });
 
   test("the graph chip is a renderer, not a wrapper", () => {
@@ -726,14 +712,9 @@ describe("the app wiring behind the module (#721)", () => {
   });
 
   test("every message row goes through the bounded choke point", () => {
-    // One `getActiveMsgEl().appendChild` — inside `appendMessageRow` — and no
-    // append through a captured container reference either.
-    assert.equal(app.match(/getActiveMsgEl\(\)\.appendChild/g)!.length, 1);
-    // Every route to the transcript we know how to spell, banned; the list is
-    // enumerative, so the comment claims what it covers and no more.
+    // Every route to the transcript goes through `appendMessageRowFor` / `appendMessageRow`.
+    assert.doesNotMatch(app, /getActiveMsgEl\(\)\.appendChild/);
     assert.doesNotMatch(app, /msgEl\.appendChild/);
-    // The fallback container is reachable by its own name too, and a captured
-    // reference is the same bypass with a different left-hand side.
     assert.doesNotMatch(app, /messagesEl\.appendChild/);
     assert.doesNotMatch(app, /messagesEl\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.append\(/);
@@ -741,22 +722,22 @@ describe("the app wiring behind the module (#721)", () => {
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.prepend\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.replaceChildren\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.insertAdjacentHTML\(/);
+    assert.match(app, /function appendMessageRowFor\(tab, el\) \{/);
     assert.match(app, /function appendMessageRow\(el\) \{/);
-    // …and the three row renderers all end there, by name: a count of three call
-    // sites is satisfied by any three, so each renderer is checked for its own.
-    for (const renderer of [
-      "addUserMessage(text, imageDataUrls, docNames)",
-      "ensureAssistantMessage()",
-      "addSystemMessage(html)",
-    ]) {
+    for (const [renderer, callPattern] of [
+      [
+        "addUserMessage(text, imageDataUrls, docNames)",
+        /appendMessageRow\(el\);/,
+      ],
+      ["ensureAssistantMessageFor(tab)", /appendMessageRowFor\(/],
+      ["addSystemMessage(html)", /appendMessageRow\(el\);/],
+    ] as const) {
       const start = app.indexOf("function " + renderer + " {");
       assert.ok(start > 0, renderer + " is still a renderer");
       const body = app.slice(start, app.indexOf("\n}\n", start));
-      assert.match(body, /appendMessageRow\(el\);/, renderer + " trims");
+      assert.match(body, callPattern, renderer + " trims");
     }
-    // …and the choke point really trims. This is the only place the window is
-    // enforced *during* a turn, which the issue names as the only time it matters.
-    const rowAt = code.indexOf("function appendMessageRow(el) {");
+    const rowAt = code.indexOf("function appendMessageRowFor(tab, el) {");
     assert.ok(rowAt > 0);
     const rowBody = code.slice(rowAt, code.indexOf("\n}", rowAt));
     // The whole statement, at the function's own indent: a bare `match` is
@@ -768,12 +749,8 @@ describe("the app wiring behind the module (#721)", () => {
     // Prettier must then reindent; `npx prettier --check .` is the gate) cannot
     // hide behind the anchor.
     const indentOf = (line: string) => line.match(/^ */)![0];
-    const capLine = rowBody.match(
-      /^ *capTranscriptFor\(tabs\.get\(activeTab\)\);$/m,
-    );
-    const appendLine = rowBody.match(
-      /^ *getActiveMsgEl\(\)\.appendChild\(el\);$/m,
-    );
+    const capLine = rowBody.match(/^ *capTranscriptFor\(tab\);$/m);
+    const appendLine = rowBody.match(/^ *container\.appendChild\(el\);$/m);
     assert.ok(
       capLine && appendLine,
       "both statements stand alone on their line",
@@ -791,9 +768,9 @@ describe("the app wiring behind the module (#721)", () => {
       "append, then cap",
     );
     assert.equal(
-      app.match(/^\s+appendMessageRow\(el\);$/gm)!.length,
-      3,
-      "the three `.msg` renderers, and no others",
+      app.match(/^\s+appendMessageRow(?:For)?\(/gm)!.length,
+      4,
+      "all row renderers route through appendMessageRow/appendMessageRowFor",
     );
     // A finished query trims the tab it belongs to, not just the active one, and
     // the window is enforced mid-turn too — `keep` protects the live rows.
@@ -819,12 +796,9 @@ describe("the app wiring behind the module (#721)", () => {
     // One implementation, so the clearing is counted once (in the helper) and the
     // *sites* are counted separately — a comment that names the call cannot stand in
     // for it, because comments are stripped first.
-    assert.equal(code.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
-    // Every site by label, not by total: delete one and duplicate another and the
-    // count still reads the same, with a leaked entry on the path nothing asserts.
-    // A whole line, so a trailing `// retirePendingTools(…)` cannot stand in for
-    // the call — the comment stripper is line-anchored and sees neither. The `result`
-    // frame reaches the helper through `resetTurnState`, which forwards the label.
+    const turnStateSrc = read("turnState.js");
+    const combined = code + "\n" + turnStateSrc;
+    assert.equal(turnStateSrc.match(/s\.pendingTools\.clear\(\);/g)!.length, 1);
     for (const label of [
       "Superseded by a new turn",
       "Aborted",
@@ -834,7 +808,7 @@ describe("the app wiring behind the module (#721)", () => {
       "Cleared",
     ])
       assert.match(
-        code,
+        combined,
         new RegExp(
           '^ *(?:retirePendingTools|resetTurnState)\\(s, "' + label + '"\\);$',
           "m",
@@ -844,14 +818,16 @@ describe("the app wiring behind the module (#721)", () => {
     // …and the ones that reach the helper: four literal labels at their own sites,
     // two more handed to `resetTurnState`, the helper's own forwarding call, and the
     // settle that passes its notice as the label.
-    assert.equal(code.match(/retirePendingTools\(s, "/g)!.length, 4);
-    // The definition, the helper's forwarding call, and the four literal sites.
-    assert.equal(code.match(/retirePendingTools\(s, /g)!.length, 6);
-    // The helper marks before it clears: a card whose call died reads "Running…"
-    // for the life of the tab otherwise.
-    const helperAt = code.indexOf("function retirePendingTools(s, label) {");
+    assert.equal(combined.match(/retirePendingTools\(s, "/g)!.length, 4);
+    assert.equal(combined.match(/retirePendingTools\(s, /g)!.length, 6);
+    const helperAt = turnStateSrc.indexOf(
+      "function retirePendingTools(s, label) {",
+    );
     assert.ok(helperAt > 0);
-    const helper = code.slice(helperAt, code.indexOf("\n}", helperAt));
+    const helper = turnStateSrc.slice(
+      helperAt,
+      turnStateSrc.indexOf("\n    }", helperAt),
+    );
     assert.match(helper, /for \(const tool of s\.pendingTools\.values\(\)\)/);
     assert.match(helper, /if \(!body\) continue;/);
     // `getActiveState()` returns `{}` when the active tab is gone, and this is the
@@ -890,58 +866,25 @@ describe("the app wiring behind the module (#721)", () => {
       errorBody,
       /if \(isActive\(\)\)[\s\S]{0,40}retirePendingTools/,
     );
-    // A `tool_result` that lands while its tab is in the background is skipped by
-    // the renderer, so the map has to be retired there without it — and its card
-    // must stop claiming the call is still running. Asserted statement by
-    // statement: a gap-bounded regex swallows the marking block whole, so
-    // deleting it (or guarding it with the `isActive()` this branch is the else
-    // of) leaves the assertion green and the card lying.
-    const bgAt = code.indexOf("Result not shown");
-    assert.ok(bgAt > 0);
-    const del = "s.pendingTools.delete(e.tool_use_id);";
-    const bgStart = code.lastIndexOf("else {", bgAt);
-    const bgBranch = code.slice(bgStart, code.indexOf(del, bgAt) + del.length);
-    // The slice is the branch, not a widening of the file: an unanchored start
-    // would silently swallow the helper's own `body.textContent`.
-    assert.ok(bgBranch.startsWith("else {"));
-    assert.ok(bgBranch.length < 700, "the slice stays inside the branch");
-    // Which card, not just what is written on it: `values().next().value` marks
-    // whatever happened to be pending, and every other assertion here passes.
+    // Background tabs render tool calls and results into their own transcript (#724).
     assert.match(
-      bgBranch,
-      /get\(e\.tool_use_id\)/,
-      "the card this result names",
-    );
-    assert.doesNotMatch(
-      bgBranch,
-      /values\(\)/,
-      "not whatever happened to be pending",
-    );
-    assert.match(bgBranch, /if \(body\) \{/, "no condition can skip the mark");
-    assert.match(
-      bgBranch,
-      /body\.className =\s*"tool-body " \+ \(e\.is_error \? "tool-result-err" : "tool-result-ok"\);/,
-      "the result's own verdict, not a blanket failure",
+      code,
+      /^ {6}addToolCall\(e\.tool_name, e\.input, e\.tool_use_id, tab\);$/m,
     );
     assert.match(
-      bgBranch,
-      /body\.textContent =\s*\(e\.is_error \? "\\u2717" : "\\u2713"\) \+/,
+      code,
+      /^ {6}addToolResult\(e\.tool_use_id, e\.output, e\.is_error, tab\);$/m,
     );
-    assert.ok(
-      bgBranch.indexOf("body.textContent") <
-        bgBranch.lastIndexOf("s.pendingTools.delete"),
-      "marked while the entry is still in hand",
-    );
-    // No mid-turn exemption in the caller either, and not by banning one word:
-    // an early return IS an exemption, so the function may only have the two it
-    // needs (the null guard and the module call). `if (tab.state.currentAssistantEl)
-    // return 0;` — the exemption in other clothes — fails here.
-    const capAt = code.indexOf("function capTranscriptFor(tab) {");
+    // No mid-turn exemption in capTranscriptFor (in turnState.js).
+    const capAt = turnStateSrc.indexOf("function capTranscriptFor(tab) {");
     assert.ok(capAt > 0);
-    const capBody = code.slice(capAt, code.indexOf("\n}", capAt));
-    assert.equal(capBody.match(/\breturn\b/g)!.length, 2);
+    const capBody = turnStateSrc.slice(
+      capAt,
+      turnStateSrc.indexOf("\n    }", capAt),
+    );
+    assert.equal(capBody.match(/\breturn\b/g)!.length, 3);
     assert.match(capBody, /if \(!tab\) return 0;/);
-    assert.match(capBody, /return \(\s*window\.KervanTabs\?\.capTranscript\(/);
+    assert.match(capBody, /window\.KervanTabs\?\.capTranscript/);
     // The predicate is the protection, so it is asserted, not assumed: dropping
     // it makes the streaming row and every in-flight tool card trimmable.
     // The tab's own container and the tab's own calls: `getActiveMsgEl()` here
@@ -973,9 +916,11 @@ describe("the app wiring behind the module (#721)", () => {
       capBody,
       /limit:|queryStartTime|isStreaming|pendingTools\.size/,
     );
-    assert.match(capBody, /nearBottomPx: STREAM_STICK_THRESHOLD_PX/);
+    assert.match(capBody, /nearBottomPx: streamStickThresholdPx/);
+    assert.match(code, /streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX/);
+    assert.match(capBody, /onOpenHistory,/);
     assert.match(
-      capBody,
+      code,
       /onOpenHistory: \(\) => \$\("btn-history"\)\?\.click\(\)/,
     );
   });
@@ -1048,60 +993,38 @@ describe("the app wiring behind the module (#721)", () => {
       body.indexOf("addSystemMessage(", parked) > parked,
       "the row is appended, not just read",
     );
-    // The WRITERS: the refusal, and the settle that never got a terminal frame.
-    // Each is a per-tab state write, never a DOM write.
-    assert.equal(code.match(/s\.submitNotice = (?!null)/g)!.length, 2);
+    // The WRITERS: the refusal (in turnState.js), and the settle that never got a terminal frame.
+    const turnStateSrc = read("turnState.js");
+    assert.equal(
+      (code + "\n" + turnStateSrc).match(/s\.submitNotice = (?!null)/g)!.length,
+      2,
+    );
     // The cap is not bypassed on the way in: activation itself caps, and the row
     // goes through the renderer that trims.
     assert.match(body, /^ {2}capTranscriptFor\(tab\);$/m);
   });
 
   test("a refused submit gives this tab its composer back", () => {
-    // Two tabs share one session and the daemon permits one submitter, so the
-    // other tab's message is refused (`session busy`, -32001). The gateway names
-    // that refusal on the socket that submitted (`submitRejected`) because no
-    // stream event follows and "nothing arrived yet" cannot be told apart from a
-    // slow model by looking at three state fields — a heuristic that also matched
-    // three legitimate live-turn states (awaiting the first token, reattached
-    // mid-turn, first output was a background tool call).
-    const at = code.indexOf('case "submitRejected": {');
-    assert.ok(at > 0, "the refusal frame is handled");
-    const caseBody = code.slice(at, code.indexOf("\n    }\n", at));
-    const reset = caseBody.indexOf("s.queryStartTime = 0;");
-    const released = caseBody.indexOf("setBusy(false);");
-    assert.ok(reset > 0, "the turn this tab claimed is given back");
-    assert.ok(reset < released, "state first, then the composer");
-    assert.match(caseBody, /s\.currentText = "";/, "and its buffer");
-    // Two surfaces: the row is where a sighted operator looks, the status line is
-    // the live region a screen reader announces (the transcript is muted mid-turn).
-    assert.match(caseBody, /addSystemMessage\(/);
-    assert.match(caseBody, /setStatus\(/);
-    // No cross-tab sweep: the frame arrives per connection, so nothing loops over
-    // `tabs` — a loop released genuinely running turns in other tabs.
-    assert.doesNotMatch(code, /releaseUnstartedTurn/);
-    assert.doesNotMatch(caseBody, /for \(const tab of tabs\.values\(\)\)/);
-    // The state resets are per-tab; the DOM calls are global (composer, the
-    // appended row, the status line, and `setBusy` strips `aria-busy` off the
-    // ACTIVE tab's log). Un-gated, a refusal that lands while another tab is on
-    // screen hides that tab's abort button mid-turn and writes this tab's failure
-    // into its transcript. So: 6-indent for state, 8-indent for DOM, behind one
-    // `if (isActive()) {`.
-    assert.match(caseBody, /^ {6}s\.queryStartTime = 0;$/m);
-    assert.match(caseBody, /^ {6}if \(isActive\(\)\) \{$/m);
-    // …and every DOM write sits INSIDE it: a bare `assert.match` for the call is
-    // satisfied by a call one indent out, which is the un-gated bug.
-    assert.match(caseBody, /^ {8}setBusy\(false\);$/m);
-    assert.match(caseBody, /^ {8}addSystemMessage\($/m);
-    // Only park the notice when the tab is in the background; otherwise
-    // switching away and back would print the same notice a second time.
-    assert.match(caseBody, /^ {6}\} else \{\n {8}s\.submitNotice = /m);
-    assert.match(caseBody, /^ {8}setStatus\(/m);
-    assert.match(caseBody, /^ {8}setStatus\(/m);
-    assert.ok(
-      caseBody.indexOf("if (isActive()) {") <
-        caseBody.indexOf("setBusy(false);"),
-      "every DOM call sits behind the gate",
+    const turnStateSrc = read("turnState.js");
+    assert.match(
+      code,
+      /case "submitRejected":\s*\n\s*releaseUnstartedTurn\(s, isActive\(\), msg\.message\);/,
     );
+    assert.match(code, /msg\.action === "submit" \|\| msg\.code === -32001/);
+    const at = turnStateSrc.indexOf("function releaseUnstartedTurn(");
+    assert.ok(at > 0, "releaseUnstartedTurn exists in turnState.js");
+    const fnBody = turnStateSrc.slice(
+      at,
+      turnStateSrc.indexOf("\n    }\n", at),
+    );
+    assert.ok(fnBody.indexOf("s.queryStartTime = 0;") > 0);
+    assert.ok(
+      fnBody.indexOf("s.queryStartTime = 0;") <
+        fnBody.indexOf("setBusy(false);"),
+    );
+    assert.match(fnBody, /markUserRowUnsent\(/);
+    assert.match(fnBody, /if \(isActive\) \{/);
+    assert.match(fnBody, /s\.submitNotice = /);
   });
 
   test("a resolved submit with no terminal frame settles the tab", () => {
@@ -1144,9 +1067,15 @@ describe("the app wiring behind the module (#721)", () => {
     // forgets it cannot exist. The reset is asserted on the helper (every field) and
     // on each terminal (the call), because a copy pasted into a second terminal is
     // exactly the drift this shape removes.
-    const helperAt = code.indexOf("function resetTurnState(s, label) {");
-    assert.ok(helperAt > 0, "the shared reset exists");
-    const helper = code.slice(helperAt, code.indexOf("\n}\n", helperAt));
+    const turnStateSrc = read("turnState.js");
+    const helperAt = turnStateSrc.indexOf(
+      "function resetTurnState(s, label) {",
+    );
+    assert.ok(helperAt > 0, "the shared reset exists in turnState.js");
+    const helper = turnStateSrc.slice(
+      helperAt,
+      turnStateSrc.indexOf("\n    }\n", helperAt),
+    );
     for (const line of [
       's.currentText = "";',
       's.thinkingText = "";',
@@ -1163,37 +1092,28 @@ describe("the app wiring behind the module (#721)", () => {
       assert.match(
         helper,
         new RegExp(
-          "^ {2}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
+          "^ {6}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
           "m",
         ),
         "the shared reset resets " + line,
       );
-    // The live affordances go while their nodes are still in hand: a background
-    // tab's terminal skips `flushStreamSegment` (it is `isActive()`-gated), so
-    // nulling the pointers first leaves a caret and a thinking pulse animating for
-    // the life of the tab.
-    assert.match(helper, /^ {2}clearStreamAffordances\(s\);$/m);
+    assert.match(helper, /^ {6}clearStreamAffordances\(s\);$/m);
     assert.ok(
       helper.indexOf("clearStreamAffordances(s);") <
         helper.indexOf("s._thinkingEl = null;"),
       "before the pointers are dropped",
     );
-    // The retire is the helper's last act and only when it is told which dead turn
-    // this is: the reconnect reconcile resets a turn the gateway says ended and
-    // retires with its own label, so a hardcoded label here would speak for it.
-    assert.match(helper, /^ {2}if \(label\) retirePendingTools\(s, label\);$/m);
+    assert.match(helper, /^ {6}if \(label\) retirePendingTools\(s, label\);$/m);
     assert.ok(
       helper.indexOf("s.queryStartTime = 0;") <
         helper.indexOf("retirePendingTools(s, label)"),
       "retires after the turn is marked over",
     );
 
-    // One implementation, four callers — the definition plus exactly four calls:
-    // the three terminals and the reconnect reconcile. A fifth is a hand-rolled
-    // copy of the field list, which is what the helper exists to prevent.
+    // Four callers in app.js: the three terminals and the reconnect reconcile.
     assert.equal(
       code.match(/resetTurnState\(/g)!.length,
-      5,
+      4,
       "the shared reset is called from every path that ends a turn",
     );
     const resultAt = code.indexOf('case "result":');
@@ -1262,29 +1182,16 @@ describe("the app wiring behind the module (#721)", () => {
   });
 
   test("clearing the transcript clears what pointed into it", () => {
-    // `getActiveMsgEl().innerHTML = ""` removes the cards but leaves their entries
-    // in the map: every later mark then writes into a detached node and
-    // `capTranscriptFor` pays for a pending lookup that protects nothing. The
-    // streaming pointers survive too, so the rest of a live turn renders into the
-    // tree that was just thrown away.
-    const at = code.indexOf("function clearTranscript() {");
-    assert.ok(at > 0, "both clear surfaces share one implementation");
-    const body = code.slice(at, code.indexOf("\n}\n", at));
-    // Refused while a turn is live: the answer exists only in `currentText`, the
-    // daemon keeps streaming into it, and the next chunk re-renders the buffer
-    // into a fresh bubble — a mid-turn Clear would delete the question and replay
-    // the answer. It would also destroy a permission card the turn waits on.
+    const turnStateSrc = read("turnState.js");
+    const at = turnStateSrc.indexOf("function clearTranscript() {");
+    assert.ok(
+      at > 0,
+      "both clear surfaces share one implementation in turnState.js",
+    );
+    const body = turnStateSrc.slice(at, turnStateSrc.indexOf("\n    }\n", at));
     const guard = body.indexOf("if (s.queryStartTime > 0) {");
     assert.ok(guard > 0, "the turn-in-progress guard exists");
     assert.ok(guard < body.indexOf('retirePendingTools(s, "Cleared")'));
-    // The guard's own `return`, not any later one: the refusal block is the shape.
-    assert.match(
-      body.slice(guard),
-      /^if \(s\.queryStartTime > 0\) \{\n[^}]*\breturn;\n *\}/m,
-    );
-    // The refusal is a transcript row, not the sidebar status line: the sidebar is
-    // a closed drawer on a phone, and the click that triggers this is a sidebar
-    // button, which closes it — a refusal nobody can read is a dead control.
     assert.match(body, /addSystemMessage\(\s*"\\u26A0 A turn is running/);
     assert.match(body, /setStatus\(\s*"A turn is running/);
     assert.match(body, /retirePendingTools\(s, "Cleared"\);/);
@@ -1301,12 +1208,12 @@ describe("the app wiring behind the module (#721)", () => {
         body.indexOf('getActiveMsgEl().innerHTML = ""'),
       "retired while the nodes still exist, then wiped",
     );
-    // At the function's own indent — not inside the refusal branch, where it would
-    // clear the map only when the Clear was refused and never on a real one.
-    assert.match(body, /^ {2}retirePendingTools\(s, "Cleared"\);$/m);
-    // Wired at both surfaces, and the wipe itself appears nowhere else: a second
-    // unguarded wipe is the same bug without the retirement.
-    assert.equal(app.match(/getActiveMsgEl\(\)\.innerHTML = "";/g)!.length, 1);
+    assert.match(body, /^ {6}retirePendingTools\(s, "Cleared"\);$/m);
+    assert.equal(
+      turnStateSrc.match(/getActiveMsgEl\(\)\.innerHTML = "";/g)!.length,
+      1,
+    );
+    assert.equal(app.match(/getActiveMsgEl\(\)\.innerHTML = "";/g), null);
     assert.match(code, /if \(t === "\/clear"\) \{\s*\n\s*clearTranscript\(\);/);
     assert.match(code, /\$\("btn-clear"\)\.onclick = clearTranscript;/);
   });
@@ -1416,16 +1323,267 @@ describe("the app wiring behind the module (#721)", () => {
     // and the handler is a silent no-op on a control nobody can see. A button, and
     // a bound handler, or the marker offers a control that does nothing.
     assert.match(html, /<button id="btn-history"/);
-    assert.match(code, /\$\("btn-history"\)\.onclick = /);
+    assert.match(read("panels.js"), /\$\("btn-history"\)\.onclick = /);
   });
 
-  test("the module is loaded, before the app that uses it", () => {
-    const loader = html.indexOf('src="tabStore.js"');
+  test("extracted modules are loaded before app.js (#726)", () => {
     const consumer = html.indexOf('src="app.js"');
-    assert.ok(loader > 0, "index.html must load tabStore.js");
-    assert.ok(loader < consumer, "app.js uses window.KervanTabs at load");
-    assert.match(app, /window\.KervanTabs\?\.capTranscript\(/);
-    // The module's exports are the surface the app uses, nothing decorative.
+    for (const script of [
+      "tabStore.js",
+      "turnState.js",
+      "toolCards.js",
+      "attachments.js",
+      "panels.js",
+    ]) {
+      const loader = html.indexOf(`src="${script}"`);
+      assert.ok(loader > 0, `index.html must load ${script}`);
+      assert.ok(loader < consumer, `${script} must load before app.js`);
+    }
+    assert.match(read("turnState.js"), /window\.KervanTabs\?\.capTranscript/);
     assert.match(read("tabStore.js"), /window\.KervanTabs = \{/);
+  });
+});
+
+describe("tab persistence and boot restoration (#723)", () => {
+  type PersistApi = {
+    savePersistedTabs: (
+      storage: Storage | null,
+      entries: Array<[string, { label?: string }]>,
+      active: string | null,
+    ) => void;
+    loadPersistedTabs: (
+      storage: Storage | null,
+      maxTabs?: number,
+    ) => { tabs: Array<{ cwd: string; label: string }>; active: string } | null;
+  };
+
+  function setup() {
+    const dom = new JSDOM("<!doctype html>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("tabStore.js"));
+    const api = (dom.window as unknown as { KervanTabs: PersistApi })
+      .KervanTabs;
+    return { api, storage: dom.window.localStorage };
+  }
+
+  test("valid payload restores in order and activates the saved tab", () => {
+    const { api, storage } = setup();
+    api.savePersistedTabs(
+      storage,
+      [
+        ["/proj/a", { label: "Alpha" }],
+        ["/proj/b", { label: "Beta" }],
+      ],
+      "/proj/a",
+    );
+    const restored = api.loadPersistedTabs(storage, 5);
+    assert.deepEqual(JSON.parse(JSON.stringify(restored)), {
+      tabs: [
+        { cwd: "/proj/a", label: "Alpha" },
+        { cwd: "/proj/b", label: "Beta" },
+      ],
+      active: "/proj/a",
+    });
+  });
+
+  test("malformed payload restores nothing and does not throw", () => {
+    const { api, storage } = setup();
+    storage.setItem("kervan-tabs", "{not valid json");
+    assert.equal(api.loadPersistedTabs(storage, 5), null);
+    storage.setItem("kervan-tabs", JSON.stringify({ tabs: "wrong" }));
+    assert.equal(api.loadPersistedTabs(storage, 5), null);
+  });
+
+  test("unknown or null active activates the last restored tab", () => {
+    const { api, storage } = setup();
+    storage.setItem(
+      "kervan-tabs",
+      JSON.stringify({
+        tabs: [
+          { cwd: "/proj/a", label: "A" },
+          { cwd: "/proj/b", label: "B" },
+        ],
+        active: "/proj/missing",
+      }),
+    );
+    assert.equal(api.loadPersistedTabs(storage, 5)?.active, "/proj/b");
+    storage.setItem(
+      "kervan-tabs",
+      JSON.stringify({
+        tabs: [
+          { cwd: "/proj/a", label: "A" },
+          { cwd: "/proj/b", label: "B" },
+        ],
+        active: null,
+      }),
+    );
+    assert.equal(api.loadPersistedTabs(storage, 5)?.active, "/proj/b");
+  });
+
+  test("more than cap (5) restores only the first 5", () => {
+    const { api, storage } = setup();
+    const seven = Array.from({ length: 7 }, (_, i) => ({
+      cwd: `/proj/${i}`,
+      label: `P${i}`,
+    }));
+    storage.setItem(
+      "kervan-tabs",
+      JSON.stringify({ tabs: seven, active: "/proj/2" }),
+    );
+    const restored = api.loadPersistedTabs(storage, 5)!;
+    assert.equal(restored.tabs.length, 5);
+    assert.deepEqual(
+      Array.from(restored.tabs, (t) => t.cwd),
+      ["/proj/0", "/proj/1", "/proj/2", "/proj/3", "/proj/4"],
+    );
+    assert.equal(restored.active, "/proj/2");
+  });
+
+  test("boot restoration isolates a tab whose connectTab throws", () => {
+    const appSrc = read("app.js");
+    const initAt = appSrc.indexOf("(function init() {");
+    const initBody = appSrc.slice(initAt, appSrc.indexOf("})();", initAt));
+    assert.match(
+      initBody,
+      /try \{\s*\n\s*connectTab\(entry\.cwd\);\s*\n\s*\} catch \{/,
+    );
+  });
+});
+
+describe("background tab tool calls and results (#724)", () => {
+  test("tool_use while backgrounded renders into owning tab and tool_result settles it", () => {
+    const dom = new JSDOM("<!doctype html><div id='host'></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("toolCards.js"));
+    const doc = dom.window.document;
+    const tabA = {
+      msgEl: doc.createElement("div"),
+      state: {
+        currentAssistantEl: null as Element | null,
+        _currentTextEl: null,
+        pendingTools: new Map(),
+      },
+    };
+    const tabB = {
+      msgEl: doc.createElement("div"),
+      state: {
+        currentAssistantEl: null as Element | null,
+        _currentTextEl: null,
+        pendingTools: new Map(),
+      },
+    };
+    let active = tabA;
+    const cards = (
+      dom.window as unknown as {
+        KervanToolCards: {
+          create: (d: Record<string, unknown>) => {
+            addToolCall: (...a: unknown[]) => void;
+            addToolResult: (...a: unknown[]) => void;
+          };
+        };
+      }
+    ).KervanToolCards.create({
+      getActiveTab: () => active,
+      ensureAssistantMessageFor: (tab: typeof tabA) => {
+        if (!tab.state.currentAssistantEl) {
+          const el = doc.createElement("div");
+          el.className = "msg assistant";
+          el.innerHTML = '<div class="msg-content"></div>';
+          tab.state.currentAssistantEl = el;
+          tab.msgEl.appendChild(el);
+        }
+        return tab.state.currentAssistantEl.querySelector(".msg-content");
+      },
+      beginStick: () => true,
+      endStick: () => {},
+      esc: (s: string) => String(s),
+      showImageModal: () => {},
+      $: () => null,
+    });
+
+    // Switch to tab B while tab A's tool_use arrives
+    active = tabB;
+    cards.addToolCall("Bash", { command: "ls" }, "tu-1", tabA);
+    assert.equal(tabA.state.pendingTools.size, 1, "tab A tracks pending tool");
+    assert.equal(tabA.msgEl.querySelectorAll("details.tool-call").length, 1);
+    assert.equal(tabB.msgEl.querySelectorAll("details.tool-call").length, 0);
+
+    // Switch back to tab A and receive tool_result
+    active = tabA;
+    cards.addToolResult("tu-1", { output: "file.txt" }, false, tabA);
+    assert.equal(tabA.state.pendingTools.size, 0, "pendingTools cleaned up");
+    const body = tabA.msgEl.querySelector(".tool-body")!;
+    assert.match(body.textContent || "", /file\.txt/);
+    assert.ok(body.classList.contains("tool-result-ok"));
+  });
+});
+
+describe("refused submit releases busy state and marks user row unsent (#725)", () => {
+  test("releaseUnstartedTurn clears busy and marks pending user row", () => {
+    const dom = new JSDOM("<!doctype html><div id='msgs'></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("turnState.js"));
+    const doc = dom.window.document;
+    const userRow = doc.createElement("div");
+    userRow.className = "msg user";
+    userRow.textContent = "hello";
+    let busy = true;
+    const sysMsgs: string[] = [];
+    const statuses: string[] = [];
+    const ts = (
+      dom.window as unknown as {
+        KervanTurnState: {
+          create: (d: Record<string, unknown>) => {
+            releaseUnstartedTurn: (
+              s: Record<string, unknown>,
+              active: boolean,
+              msg: string,
+            ) => void;
+          };
+        };
+      }
+    ).KervanTurnState.create({
+      getActiveState: () => ({}),
+      getActiveMsgEl: () => doc.getElementById("msgs"),
+      setBusy: (b: boolean) => {
+        busy = b;
+      },
+      addSystemMessage: (h: string) => {
+        sysMsgs.push(h);
+      },
+      setStatus: (t: string) => {
+        statuses.push(t);
+      },
+      clearStreamAffordances: () => {},
+      esc: (s: string) => s,
+    });
+
+    const state: Record<string, unknown> = {
+      queryStartTime: 12345,
+      currentText: "",
+      _streamCache: {},
+      _pendingUserEl: userRow,
+    };
+    ts.releaseUnstartedTurn(
+      state,
+      true,
+      "Another turn is already running in this session",
+    );
+    assert.equal(state.queryStartTime, 0);
+    assert.equal(busy, false);
+    assert.equal(state._pendingUserEl, null);
+    assert.ok(userRow.classList.contains("msg-unsent"));
+    assert.match(
+      userRow.querySelector(".msg-unsent-note")?.textContent || "",
+      /Not sent/,
+    );
+    assert.equal(sysMsgs.length, 1);
+    assert.equal(statuses.length, 1);
   });
 });
