@@ -65,7 +65,7 @@ describe("bounded transcript window (#721)", () => {
     const { tabs, transcript, messages } = page();
     const el = transcript(10);
     assert.equal(tabs.capTranscript({ container: el, limit: 4 }), 6);
-    assert.equal(messages(el).length, 4);
+    assert.equal(el.querySelectorAll(".msg").length, 4);
     assert.deepEqual(
       messages(el).map((m) => m.textContent),
       ["6", "7", "8", "9"],
@@ -338,6 +338,23 @@ describe("bounded transcript window (#721)", () => {
     }
     assert.equal(removed, 4, "the rows still went");
     assert.equal(calls.length, 0, "and nothing moved, so nothing scrolled");
+  });
+
+  test("a transcript already inside the window is not trimmed", () => {
+    // The production path: `app.js` passes no `limit`, so the default 300 meets a
+    // handful of rows on every render. Without the `rows.length <= limit` guard the
+    // loop starts at a negative `remaining`, never reaches `remaining === 0`, and
+    // removes EVERY row — a permanently blank transcript.
+    const { tabs, transcript } = page();
+    const el = transcript(4);
+    assert.equal(tabs.capTranscript({ container: el, limit: 5 }), 0);
+    assert.equal(el.querySelectorAll(".msg").length, 4);
+    assert.equal(el.querySelectorAll(".transcript-trimmed").length, 0);
+    // …and exactly at the limit, too: the boundary belongs to the window.
+    const { tabs: tabs2, transcript: transcript2 } = page();
+    const full = transcript2(5);
+    assert.equal(tabs2.capTranscript({ container: full, limit: 5 }), 0);
+    assert.equal(full.querySelectorAll(".msg").length, 5);
   });
 
   test("no correction when the removal changed no height", () => {
@@ -630,8 +647,12 @@ describe("the app wiring behind the module (#721)", () => {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     // Trailing comments too, not just whole-line ones: `foo(); // bar` survives a
     // line-anchored strip, and then every substring assertion on `code` can be
-    // satisfied by a comment while the call it names is gone. `(?<![:"'])` keeps
-    // `http://` and `"…://…"` intact.
+    // satisfied by a comment while the call it names is gone. The `[^:"']` guard
+    // keeps `http://` and `"…://…"` intact, which is also the limit of a text
+    // stripper: a `//` glued to a quote, or a string literal holding the text this
+    // file matches on, is not distinguishable from code by regex. The defence
+    // against THAT is the shape of each assertion — whole lines at a known indent,
+    // slices bounded to a case or a branch — never the stripper alone.
     .replace(/(^|[^:"'])\/\/.*$/gm, "$1");
 
   test("`renderTabBar` is never re-assigned", () => {
@@ -763,6 +784,12 @@ describe("the app wiring behind the module (#721)", () => {
       "the choke point trims at the renderer's own indent",
     );
     assert.doesNotMatch(rowBody, /\bif\s*\(/, "and holds no condition");
+    // Appended first, then trimmed: swapped, every message settles at
+    // `limit + 1` and the window is off by one for the life of the tab.
+    assert.ok(
+      rowBody.indexOf("appendChild") < rowBody.indexOf("capTranscriptFor"),
+      "append, then cap",
+    );
     assert.equal(
       app.match(/^\s+appendMessageRow\(el\);$/gm)!.length,
       3,
@@ -1014,51 +1041,86 @@ describe("the app wiring behind the module (#721)", () => {
     // `tabs` — a loop released genuinely running turns in other tabs.
     assert.doesNotMatch(code, /releaseUnstartedTurn/);
     assert.doesNotMatch(caseBody, /for \(const tab of tabs\.values\(\)\)/);
+    // The state resets are per-tab; the DOM calls are global (composer, the
+    // appended row, the status line, and `setBusy` strips `aria-busy` off the
+    // ACTIVE tab's log). Un-gated, a refusal that lands while another tab is on
+    // screen hides that tab's abort button mid-turn and writes this tab's failure
+    // into its transcript. So: 6-indent for state, 8-indent for DOM, behind one
+    // `if (isActive()) {`.
+    assert.match(caseBody, /^ {6}s\.queryStartTime = 0;$/m);
+    assert.match(caseBody, /^ {6}s\.submitNotice = /m);
+    assert.match(caseBody, /^ {6}if \(isActive\(\)\) \{$/m);
+    assert.match(caseBody, /^ {8}setBusy\(false\);$/m);
+    assert.match(caseBody, /^ {8}setStatus\(/m);
+    assert.ok(
+      caseBody.indexOf("if (isActive()) {") <
+        caseBody.indexOf("setBusy(false);"),
+      "every DOM call sits behind the gate",
+    );
   });
 
-  test("the stream error terminal resets what the result terminal resets", () => {
+  test("a resolved-but-failed submit settles the tab too", () => {
+    // `submitMessage` also resolves with `{status:"error"}` when the turn's stream
+    // closed without a terminal event (`STREAM_CLOSED`). No `result`/`error` frame
+    // follows, and `submitDone` was dropped on the floor — the same stuck composer
+    // this PR exists to remove, on a different path.
+    const at = code.indexOf('case "submitDone":');
+    assert.ok(at > 0, "the frame is handled");
+    const body = code.slice(at, code.indexOf("\n    }\n", at));
+    assert.match(body, /msg\.data\?\.status === "error"/);
+    assert.match(body, /^ {8}s\.queryStartTime = 0;$/m);
+    assert.match(body, /^ {8}if \(isActive\(\)\) \{$/m);
+    assert.match(body, /^ {10}setBusy\(false\);$/m);
+  });
+
+  test("both terminals reset the same set", () => {
     // Clear is allowed again the moment `queryStartTime` is 0, and it only nulls
     // `_thinkingEl`. A terminal that leaves `thinkingText` and `_currentTextEl`
     // behind hands the next turn a stale buffer to append to and a detached node to
-    // render into — so both terminals reset the same set, at the case's own indent
-    // (an `includes` check is satisfied by an `isActive()`-wrapped block, which
-    // would leave a background tab's turn running forever).
+    // render into — so the SAME list is asserted against both, at the case's own
+    // indent (an `includes` check is satisfied by an `isActive()`-wrapped block,
+    // which would leave a background tab's turn running forever).
     const resultAt = code.indexOf('case "result":');
     const errorAt = code.indexOf('case "error":', resultAt);
-    assert.ok(resultAt > 0 && errorAt > resultAt);
-    const errorBody = code.slice(
-      errorAt,
-      code.indexOf('case "state_update"', errorAt),
-    );
-    for (const line of [
-      's.currentText = "";',
-      's.thinkingText = "";',
-      "s._thinkingEl = null;",
-      "s._currentTextEl = null;",
-      "s.isStreaming = false;",
-      "s.toolCount = 0;",
-      "s.loopNum = 0;",
-      "s.loopToolCount = 0;",
-      's.lastStreamType = "";',
-      "s.currentAssistantEl = null;",
-      "s.queryStartTime = 0;",
-    ])
-      assert.match(
-        errorBody,
-        new RegExp(
-          "^ {6}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
-          "m",
-        ),
-        "error terminal resets " + line,
-      );
+    const stateAt = code.indexOf('case "state_update"', errorAt);
+    assert.ok(resultAt > 0 && errorAt > resultAt && stateAt > errorAt);
+    const bodies = {
+      result: code.slice(resultAt, errorAt),
+      error: code.slice(errorAt, stateAt),
+    };
+    for (const [name, body] of Object.entries(bodies))
+      for (const line of [
+        's.currentText = "";',
+        's.thinkingText = "";',
+        "s._thinkingEl = null;",
+        "s._currentTextEl = null;",
+        "s.isStreaming = false;",
+        "s.toolCount = 0;",
+        "s.loopNum = 0;",
+        "s.loopToolCount = 0;",
+        's.lastStreamType = "";',
+        "s.currentAssistantEl = null;",
+        "s.queryStartTime = 0;",
+      ])
+        assert.match(
+          body,
+          new RegExp(
+            "^ {6}" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
+            "m",
+          ),
+          name + " terminal resets " + line,
+        );
     // The live affordances go while their nodes are still in hand: a background
     // tab's terminal skips `flushStreamSegment` (it is `isActive()`-gated), so
     // nulling the pointers first leaves a caret and a thinking pulse animating for
-    // the life of the tab.
-    assert.match(errorBody, /^ {6}endStreamAffordance\(s\);$/m);
+    // the life of the tab. The render scheduler is global, so only the active tab
+    // cancels it.
+    const errBody = bodies.error;
+    assert.match(errBody, /^ {6}clearStreamAffordances\(s\);$/m);
+    assert.match(errBody, /if \(isActive\(\)\) cancelStreamRender\(\);/);
     assert.ok(
-      errorBody.indexOf("endStreamAffordance(s);") <
-        errorBody.indexOf("s._thinkingEl = null;"),
+      errBody.indexOf("clearStreamAffordances(s);") <
+        errBody.indexOf("s._thinkingEl = null;"),
       "before the pointers are dropped",
     );
   });
@@ -1187,7 +1249,12 @@ describe("the app wiring behind the module (#721)", () => {
       at >= 0;
       at = sheet.indexOf(".transcript-trimmed", at + 1)
     ) {
-      if (/[-\w]/.test(sheet[at + 19] || "")) continue; // -open, -foo
+      // Skip `-open`/`-foo`, and skip an occurrence inside a declaration block
+      // (a selector's class name is always followed by `{` before the next `}`).
+      if (/[-\w]/.test(sheet[at + 19] || "")) continue;
+      const nextBrace = sheet.indexOf("{", at);
+      const nextClose = sheet.indexOf("}", at);
+      if (nextBrace < 0 || (nextClose >= 0 && nextClose < nextBrace)) continue;
       const open = sheet.indexOf("{", at);
       if (open < 0) continue;
       let depth = 0,
@@ -1224,7 +1291,12 @@ describe("the app wiring behind the module (#721)", () => {
     // `.transcript-trimmed` both beat the box rule.
     for (const r of markers) {
       assert.doesNotMatch(r.decl, /display:\s*none|visibility:\s*hidden/);
-      assert.doesNotMatch(r.decl, /(?:opacity:\s*0\b|height:\s*0\b)/);
+      // `0` and `0px`, `max-height`, `scale(0)`, a clip — the idioms, not one of
+      // them: `height:\s*0\b` never matches the natural `height: 0px`.
+      assert.doesNotMatch(
+        r.decl,
+        /opacity:\s*0(?:\.\d+)?\b|(?:max-)?height:\s*0(?:px|em|rem)?\b|transform:\s*scale\(0|clip-path:\s*inset\(100%/,
+      );
     }
     // The marker's only route back is `$("btn-history")?.click()`: rename that id
     // and the handler is a silent no-op on a control nobody can see. A button, and

@@ -288,10 +288,17 @@ export function createHttpHandler(
  */
 function rejectSubmit(ws: WebSocket, err: unknown): void {
   if (ws.readyState !== WebSocket.OPEN) return;
+  // The daemon's own text stays off the wire, like the generic handler's fixed
+  // message: the browser needs to know the submit was REFUSED and which situation
+  // it was in, not the provider's error string (which would also ride into the
+  // operator's markdown export).
+  const detail = err instanceof Error ? err.message : String(err);
   ws.send(
     JSON.stringify({
       type: "submitRejected",
-      message: err instanceof Error ? err.message : String(err),
+      message: /session busy/i.test(detail)
+        ? "Another turn is already running in this session"
+        : "The submit was refused by the daemon",
     }),
   );
 }

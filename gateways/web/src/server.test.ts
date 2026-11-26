@@ -141,7 +141,11 @@ describe("startup log redaction (#555)", () => {
     const code = fs.readFileSync(serverPath, "utf-8");
     const submitAt = code.indexOf('"submitMessage"');
     assert.ok(submitAt > 0);
-    const block = code.slice(submitAt, code.indexOf('case "abort":', submitAt));
+    // Both anchors checked: an unguarded end (`indexOf` → -1) widens the block to
+    // the rest of the file, where any catch would satisfy the assertions below.
+    const endAt = code.indexOf('case "abort":', submitAt);
+    assert.ok(endAt > submitAt, "the submit block is bounded");
+    const block = code.slice(submitAt, endAt);
     // The submit call has its own catch, and it names the refusal.
     assert.match(
       block,
@@ -152,10 +156,17 @@ describe("startup log redaction (#555)", () => {
     assert.ok(helperAt > 0);
     const helper = code.slice(helperAt, code.indexOf("\n}\n", helperAt));
     assert.match(helper, /type: "submitRejected"/);
-    assert.match(
+    // The daemon's own error text stays off the wire, like the generic handler's:
+    // the frame carries what happened, not the provider string that would also end
+    // up in the operator's markdown export.
+    assert.doesNotMatch(
       helper,
-      /message: err instanceof Error \? err\.message : String\(err\)/,
+      /message: err instanceof Error|\bdetail\b\s*\|\|/,
     );
+    // Exactly one of two literals: appending the daemon's text would ride into the
+    // transcript and the markdown export.
+    assert.match(helper, /^ {6}message: \/session busy\/i\.test\(detail\)$/m);
+    assert.match(helper, /"Another turn is already running in this session"/);
     // …on the socket that submitted, so exactly one tab hears it.
     assert.match(helper, /if \(ws\.readyState !== WebSocket\.OPEN\) return;/);
   });

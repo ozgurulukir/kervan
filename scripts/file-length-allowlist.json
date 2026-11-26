@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4601,
-    "reason": "the submitRejected handler replaces the cross-tab release heuristic (#721)"
+    "max": 4632,
+    "reason": "submitRejected DOM gating and the submitDone error settle — both would be a stuck composer otherwise (#721; app.js needs the #726 split)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
@@ -24,8 +24,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1240,
-    "reason": "rejectSubmit: a refused submit is a named frame, not a flattened gateway error (#721)"
+    "max": 1247,
+    "reason": "rejectSubmit classifies the refusal instead of forwarding daemon text (#721)"
   },
   "gateways/web/src/visualizer.ts": {
     "max": 375,
