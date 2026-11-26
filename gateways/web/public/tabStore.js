@@ -120,7 +120,12 @@
     const atBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight <=
       nearBottomPx;
+    // Both sampled BEFORE a single row goes: `scrollHeight` is the yardstick for
+    // the shrink, and `scrollTop` must be sampled here too, because the browser
+    // clamps it to the new scroll range the moment content above is removed —
+    // reading it afterwards and subtracting the shrink again moves the reader twice.
     const beforeHeight = container.scrollHeight;
+    const beforeTop = container.scrollTop;
 
     let remaining = rows.length - limit;
     let removed = 0;
@@ -140,16 +145,24 @@
 
     if (!atBottom) {
       const shrunk = beforeHeight - container.scrollHeight;
-      if (shrunk > 0)
+      // `!== 0`, not `> 0`: on a tab's first trim the marker can be taller than a
+      // short evicted row, so the content below moved *down* and needs the same
+      // correction with the opposite sign.
+      if (shrunk !== 0)
         // `scrollTo` with an explicit `instant`, not `scrollTop =`: the
         // transcript sets `scroll-behavior: smooth`, and an animated correction
         // still moves the text under the reader's eyes for the length of the
         // animation. `overflow-anchor: none` on `.tab-messages` keeps the
         // browser from applying its own anchoring correction on top of this one.
-        container.scrollTo({
-          top: Math.max(0, container.scrollTop - shrunk),
-          behavior: "instant",
-        });
+        try {
+          container.scrollTo({
+            top: Math.max(0, beforeTop - shrunk),
+            behavior: "instant",
+          });
+        } catch {
+          // Cosmetic, and the DOM is already trimmed: a rejected option must not
+          // abandon the caller, which is mid-render (and, on a send, mid-submit).
+        }
     }
     return removed;
   }

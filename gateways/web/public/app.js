@@ -1817,9 +1817,17 @@ function doAbort() {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "abort" }));
   const s = getActiveState();
-  // Before the "Aborted" row is appended: that append trims, and a call this turn
-  // started will never report back.
+  // Retire the calls this turn started, while the entries are still in hand:
+  // nothing will ever report back, so their cards would read "Running…" forever
+  // and `capTranscriptFor` would keep their rows for the life of the tab.
+  for (const tool of s.pendingTools.values()) {
+    const body = tool?.el?.querySelector(".tool-body");
+    if (!body) continue;
+    body.className = "tool-body tool-result-err";
+    body.textContent = "\u2717 Aborted";
+  }
   s.pendingTools.clear();
+  addSystemMessage("\u26A0 Aborted");
   endStreamAffordance(s);
   s._streamCache = null;
   s.currentText = "";
@@ -2081,6 +2089,10 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     case "tool_result": {
       s.lastStreamType = "tool_result";
       if (isActive()) addToolResult(e.tool_use_id, e.output, e.is_error);
+      // The map is bookkeeping, not rendering: a result that arrives while this
+      // tab is in the background still retires its entry, or the row it pins
+      // outlives the cap for the rest of the session.
+      else s.pendingTools.delete(e.tool_use_id);
       const outStr =
         typeof e.output === "string"
           ? e.output
@@ -2132,6 +2144,9 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       if (isActive()) setBusy(false);
       break;
     case "error":
+      // Cleared before the error row is appended: that append trims, and these
+      // calls are dead either way.
+      s.pendingTools.clear();
       if (isActive()) flushStreamSegment();
       if (isActive()) {
         ensureAssistantMessage().innerHTML +=
@@ -2144,7 +2159,6 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       s.currentText = "";
       s.isStreaming = false;
       s.currentAssistantEl = null;
-      s.pendingTools.clear();
       s.queryStartTime = 0;
       if (isActive()) setBusy(false);
       break;

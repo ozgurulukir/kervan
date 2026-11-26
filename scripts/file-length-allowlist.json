@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 4481,
-    "reason": "bounded-window honesty (#721): the pending tool calls that pin rows are cleared on every path that ends or restarts a turn (abort, result, error, new submit, reconnect reconcile), the streaming row is referenced before the append that trims, and the export/search/replay paths name the dropped history instead of starting mid-conversation"
+    "max": 4495,
+    "reason": "bounded-window bookkeeping (#721): abort now marks and retires the tool cards it kills before the trim its own row triggers, an error row clears the pending map before the append that trims, and a tool_result for a backgrounded tab retires its entry instead of pinning its row"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
