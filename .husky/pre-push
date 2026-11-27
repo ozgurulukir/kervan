@@ -12,9 +12,11 @@
 #     structurally blind to those.
 #
 # Deliberately NOT re-running eslint/typecheck here. They already run per staged
-# file at commit time, and a whole-tree `eslint .` needs more than the default
-# node heap on this machine — a gate that fails for reasons unrelated to the
-# change is a gate people learn to bypass with SKIP_HOOKS=1.
+# file at commit time, and a slow gate is a gate people learn to bypass with
+# SKIP_HOOKS=1. (The whole-tree `eslint .` used to die on the default node heap
+# because it parsed `public/vendor/`'s minified bundles; #734 put that directory in
+# the top-level `ignores`, so the gate runs in default memory again — this note
+# stays as the reason the split exists, not as a claim about the heap.)
 #
 # Tests live at push rather than commit: once per push instead of once per
 # commit, and only when the push actually touches Rust, so a docs-only push

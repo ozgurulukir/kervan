@@ -1162,6 +1162,17 @@ describe("the app wiring behind the module (#721)", () => {
     const body = code.slice(at, code.indexOf("\n}\n", at));
     const resetAt = body.indexOf("if (reconcile.reset) {");
     assert.ok(resetAt > 0, "the branch exists");
+    // The start time is read BEFORE the branch and outside it (#734): declaring it
+    // inside made it a `ReferenceError` on every `tab_init`, because the restore
+    // below reads it after the block closes. The scope gate in `staticScope.test.ts`
+    // is the general check; this names the specific line that shipped broken.
+    const startAt = body.indexOf("const wasRunning = s.queryStartTime;");
+    assert.ok(startAt > 0 && startAt < resetAt, "declared outside the branch");
+    assert.match(
+      body,
+      /^ {2}const wasRunning = s\.queryStartTime;$/m,
+      "at the handler's own indent, not the branch's",
+    );
     // The reset is the SHARED one, with this path's own label — a second copy of the
     // field list here is a copy that drifts, and the affordance classes inside the
     // helper go while the nodes they sit on are still in hand.
