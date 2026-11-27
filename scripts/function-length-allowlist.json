@@ -1,10 +1,10 @@
 {
-  "gateways/telegram/src/gateway.ts::<arrow>#5": {
+  "gateways/telegram/src/gateway.ts::<arrow>#7": {
     "max": 381,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "reason": "grandfathered inline callback renumbered from #5 after gateway hardening (#759)"
   },
   "gateways/telegram/src/gateway.ts::main": {
-    "max": 1090,
+    "max": 1078,
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#10": {
@@ -12,7 +12,7 @@
     "reason": "same websocket message handler (#721; #726); index shifted after moving the team-event relay to module scope, which brought it DOWN from 628 (#741)"
   },
   "gateways/web/src/server.ts::main": {
-    "max": 924,
+    "max": 827,
     "reason": "the submit catch names the refusal instead of flattening it (#721; main is 924 lines and needs the #726 split)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
@@ -36,7 +36,7 @@
     "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 846,
+    "max": 832,
     "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
@@ -52,7 +52,7 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 1328,
+    "max": 1323,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli/commands/project.ts::execute": {

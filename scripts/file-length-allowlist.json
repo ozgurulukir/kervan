@@ -1,15 +1,15 @@
 {
   "gateways/feishu/src/gateway.ts": {
-    "max": 1016,
-    "reason": "reset per-turn error state and abort abandoned turns on watchdog timeout (#599)"
+    "max": 1034,
+    "reason": "Feishu gateway hardening and IpcClient/reconnect fixes (#759, #760)"
   },
   "gateways/telegram/src/escalations.ts": {
-    "max": 318,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 324,
+    "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1286,
-    "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
+    "max": 1365,
+    "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
     "max": 3913,
@@ -24,23 +24,23 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1268,
+    "max": 1265,
     "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1069,
+    "max": 1047,
     "reason": "release a stale per-sender turn waiter before replacing it (#609)"
   },
   "gateways/whatsapp/src/media.ts": {
-    "max": 338,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 411,
+    "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/whatsapp/src/session.ts": {
     "max": 442,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.sh": {
-    "max": 360,
+    "max": 347,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/api/client.rs": {
@@ -66,6 +66,10 @@
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/discovery/mcp_config.rs": {
+    "max": 347,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/discovery/mcp_config_tests.rs": {
     "max": 328,
@@ -151,6 +155,10 @@
     "max": 396,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
+  "kervan-core/src/engine/compact/strategies.rs": {
+    "max": 555,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+  },
   "kervan-core/src/engine/cost_tracker.rs": {
     "max": 325,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
@@ -216,8 +224,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/archive.rs": {
-    "max": 428,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 440,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
     "max": 409,
@@ -232,8 +240,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1514,
-    "reason": "leveled tracing macros replace persistence diagnostics (#604)"
+    "max": 1532,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/model_router/budget.rs": {
     "max": 394,
@@ -264,8 +272,8 @@
     "reason": "leveled tracing macros replace query-loop diagnostics (#604)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
-    "max": 429,
-    "reason": "dead wrap_command helper removed; backend selection and mount wiring (#594)"
+    "max": 484,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/security.rs": {
     "max": 1549,
@@ -296,8 +304,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/budget.rs": {
-    "max": 615,
-    "reason": "PR #497 team budget governance"
+    "max": 643,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
     "max": 1227,
@@ -320,8 +328,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 534,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 628,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1746,
@@ -340,16 +348,16 @@
     "reason": "digest-shape suffix closes the crafted-id collision (#641 review)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 652,
-    "reason": "shutdown now flushes pending telemetry (#588)"
+    "max": 665,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/telemetry/export.rs": {
     "max": 328,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
-    "max": 412,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 415,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/telemetry/types.rs": {
     "max": 370,
@@ -436,8 +444,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1937,
-    "reason": "credential pattern scrubber (#643), model_routing.json (#639), and cross-node consent gate (#636)"
+    "max": 1938,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -460,8 +468,8 @@
     "reason": "dedup capabilities before trimming in DiscoveryBeaconPayload::create (#645)"
   },
   "kervan-core/src/mesh/bridge.rs": {
-    "max": 626,
-    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
+    "max": 821,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
   },
   "kervan-core/src/mesh/cas.rs": {
     "max": 809,
@@ -508,8 +516,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3176,
-    "reason": "inbound-execution refusal names the no-state-root condition on the Some(empty) shape (#669)"
+    "max": 3546,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 363,
@@ -524,8 +532,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1233,
-    "reason": "wire scrubbing with real secrets + inbound tenant binding tests (#643, #644)"
+    "max": 1239,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
   },
   "kervan-core/src/mesh/worker.rs": {
     "max": 824,
@@ -544,11 +552,11 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/permissions/distributed_gate.rs": {
-    "max": 325,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 512,
+    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 729,
+    "max": 713,
     "reason": "evaluates the ported built-in write-path deny (#636) and additive matches_explicit_ask_rule query (#635)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
@@ -580,8 +588,8 @@
     "reason": "recover poisoned model_budget mutex instead of dropping spend (#639)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 646,
-    "reason": "memory config reload updates per-project stores (#588)"
+    "max": 660,
+    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 976,
@@ -620,8 +628,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
-    "max": 341,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 355,
+    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
     "max": 591,
@@ -644,8 +652,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/path_utils.rs": {
-    "max": 444,
-    "reason": "containment and output-bound tests for search tools (#570, #571)"
+    "max": 481,
+    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/tools/builtins/project_tool_tests.rs": {
     "max": 426,
@@ -720,7 +728,7 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608)"
   },
   "ts-ipc/cli.ts": {
-    "max": 1446,
+    "max": 1441,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commandTable.ts": {
@@ -748,20 +756,24 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/client.ts": {
-    "max": 403,
-    "reason": "log swallowed notification-handler throws instead of silent catch (#591)"
+    "max": 437,
+    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/config.ts": {
     "max": 698,
     "reason": "combined turn-loop redaction (#582) and CLI contract fixes (#579)"
   },
   "ts-ipc/daemon.ts": {
-    "max": 389,
-    "reason": "add initParamsOverride hook and expose effective init params/result for gateway surfaces (#598)"
+    "max": 403,
+    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
     "max": 832,
     "reason": "reviewed and merged growth from the PR stack #540 through #547; /task and /cron and /spec subcommands restored to the shared bridge (#628)"
+  },
+  "ts-ipc/gateway/turnSession.ts": {
+    "max": 303,
+    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,
