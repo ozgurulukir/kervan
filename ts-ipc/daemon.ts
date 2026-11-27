@@ -307,10 +307,6 @@ export class DaemonConnector {
     const client = new IpcClient({ requestTimeoutMs: 0 });
     await client.connect(info.socket);
     this.lastConnectAtValue = new Date();
-    client.onDisconnect((error) => {
-      this.reconnectCountValue++;
-      this.lastDisconnectErrorValue = error;
-    });
     const initParams = buildDaemonInitParams(
       info,
       sharedSessionId ?? this.sessionTag,
@@ -330,6 +326,10 @@ export class DaemonConnector {
       await client.disconnect().catch(() => {});
       throw err;
     }
+    client.onDisconnect((error) => {
+      this.reconnectCountValue++;
+      this.lastDisconnectErrorValue = error;
+    });
     this.lastInitResultValue = initResult ?? {};
     this.lastClientIdValue =
       typeof initResult?.client_id === "number" ? initResult.client_id : null;

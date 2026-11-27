@@ -72,6 +72,7 @@ export class IpcClient {
     this.socket = null;
     this.disconnectHandled = true;
     this.rejectPendingRequests(new Error("Connection replaced"));
+    this.notificationQueues.clear();
     prevSocket?.destroy();
     this.buffer = "";
     this.decoder = new StringDecoder("utf-8");

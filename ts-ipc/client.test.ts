@@ -586,13 +586,16 @@ describe("IpcClient connection hardening (#463)", () => {
           sock.write = () => {
             throw new Error("write boom");
           };
-          await assert.rejects(client.request("failWrite"), /write boom/);
-          assert.equal(
-            (client as unknown as { pendingRequests: Map<unknown, unknown> })
-              .pendingRequests.size,
-            0,
-          );
-          sock.write = origWrite;
+          try {
+            await assert.rejects(client.request("failWrite"), /write boom/);
+            assert.equal(
+              (client as unknown as { pendingRequests: Map<unknown, unknown> })
+                .pendingRequests.size,
+              0,
+            );
+          } finally {
+            sock.write = origWrite;
+          }
 
           await client.disconnect();
         },
