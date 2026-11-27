@@ -132,54 +132,38 @@ pub struct PermissionManager {
     pub(super) headless_toolbelt_allow: RwLock<Vec<PermissionRule>>,
 }
 
-/// Simple glob matching with `*` wildcard.
+/// Simple glob matching with `*` wildcard (case-insensitive ASCII).
 /// `*` matches any sequence of characters (including empty).
+/// Uses a two-pointer backtracking scan in O(1) space.
 fn glob_matches(pattern: &str, text: &str) -> bool {
-    let pattern_bytes = pattern.as_bytes();
-    let text_bytes = text.as_bytes();
-    let p_len = pattern_bytes.len();
-    let t_len = text_bytes.len();
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
 
-    // DP approach: dp[i][j] = pattern[0..i] matches text[0..j]
-    // Use two rows for space efficiency
-    let mut prev = vec![false; t_len + 1];
-    prev[0] = true;
-
-    // Handle leading *s
-    for &b in pattern_bytes.iter().take(p_len) {
-        if b == b'*' {
-            prev[0] = true;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi].eq_ignore_ascii_case(&t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
         } else {
-            break;
+            return false;
         }
     }
 
-    // Fill first row: pattern[0..i] vs empty text is only true if all *
-    // Already handled above for prev[0]; for j>0 with empty pattern it's false.
-
-    // Actually, let's redo with a cleaner DP
-    // dp[i][j] means pattern[0..i] matches text[0..j]
-    let mut dp = vec![vec![false; t_len + 1]; p_len + 1];
-    dp[0][0] = true;
-
-    for i in 1..=p_len {
-        if pattern_bytes[i - 1] == b'*' {
-            dp[i][0] = dp[i - 1][0];
-        }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
     }
 
-    for i in 1..=p_len {
-        for j in 1..=t_len {
-            if pattern_bytes[i - 1] == b'*' {
-                // * matches zero chars (dp[i-1][j]) or one more char (dp[i][j-1])
-                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
-            } else if pattern_bytes[i - 1].eq_ignore_ascii_case(&text_bytes[j - 1]) {
-                dp[i][j] = dp[i - 1][j - 1];
-            }
-        }
-    }
-
-    dp[p_len][t_len]
+    pi == p.len()
 }
 
 /// Selects which parts of the serialized tool input a rule's content glob may

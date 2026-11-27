@@ -52,6 +52,14 @@ fn test_glob_case_insensitive() {
     assert!(glob_matches("GIT *", "git push"));
 }
 
+#[test]
+fn test_glob_large_input_o1_space() {
+    let large_text = format!("prefix {} suffix", "a".repeat(100_000));
+    let large_pattern = format!("prefix *{}* suffix", "a".repeat(1_000));
+    assert!(glob_matches(&large_pattern, &large_text));
+    assert!(!glob_matches(&large_pattern, &"b".repeat(100_000)));
+}
+
 // --- matches_rule tests ---
 
 #[test]

@@ -112,7 +112,7 @@ Guidelines for skill creation:
             .get("operation")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        matches!(op, "list_candidates" | "export_training")
+        matches!(op, "list_candidates")
     }
 
     fn is_concurrency_safe(&self, input: &Value) -> bool {
@@ -272,7 +272,7 @@ Guidelines for skill creation:
                     );
                 }
 
-                // Also write to a file for easy access
+                // Also write to a file atomically for easy access
                 let dir = context.cwd.join(".kervan").join(EVOLUTION_DIR);
                 let _ = tokio::fs::create_dir_all(&dir).await;
                 let export_path = dir.join("training_export.jsonl");
@@ -283,7 +283,21 @@ Guidelines for skill creation:
                         let _ = writeln!(buf, "{}", line);
                     }
                 }
-                let _ = tokio::fs::write(&export_path, buf).await;
+                let tmp_path = dir.join(format!(".training_export.{}.tmp", uuid::Uuid::new_v4()));
+                if let Err(e) = tokio::fs::write(&tmp_path, &buf).await {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Failed to write training export: {}",
+                        e
+                    )));
+                }
+                if let Err(e) = tokio::fs::rename(&tmp_path, &export_path).await {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Failed to finalize training export: {}",
+                        e
+                    )));
+                }
 
                 Ok(ToolResult {
                     data: json!({

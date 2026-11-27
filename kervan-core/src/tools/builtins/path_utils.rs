@@ -198,7 +198,8 @@ fn boundary_root(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> Option
     std::iter::once(cwd)
         .chain(additional_dirs.iter().map(PathBuf::as_path))
         .map(normalize_path)
-        .find(|root| path.starts_with(root))
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
 }
 
 pub(crate) fn is_within_canonical_boundaries(
@@ -218,9 +219,13 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             std::path::Component::ParentDir => {
-                // Only pop if we have a normal component to pop
-                if !components.is_empty() {
+                // Pop a preceding normal component; preserve leading `..` on relative paths.
+                if matches!(components.last(), Some(std::path::Component::Normal(_))) {
                     components.pop();
+                } else if components.is_empty()
+                    || components.last() == Some(&std::path::Component::ParentDir)
+                {
+                    components.push(std::path::Component::ParentDir);
                 }
             }
             std::path::Component::CurDir => {
@@ -337,6 +342,27 @@ mod tests {
         symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
         assert!(resolve_and_validate_pointer("linked/secret.md", &root, &[]).is_err());
     }
+
+    #[test]
+    fn normalize_path_preserves_root_dir_on_excess_parent_dirs() {
+        assert_eq!(normalize_path(Path::new("/a/../../b")), PathBuf::from("/b"));
+        assert_eq!(
+            normalize_path(Path::new("/../../../etc/passwd")),
+            PathBuf::from("/etc/passwd")
+        );
+        assert_eq!(normalize_path(Path::new("/..")), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn boundary_root_selects_deepest_matching_root() {
+        let cwd = Path::new("/workspace");
+        let nested = PathBuf::from("/workspace/sub/deep");
+        let path = Path::new("/workspace/sub/deep/file.rs");
+        assert_eq!(
+            boundary_root(path, cwd, std::slice::from_ref(&nested)),
+            Some(nested)
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -440,5 +466,16 @@ mod pointer_containment_probes {
         symlink("a.v1.md", root.join("docs/a.md")).unwrap();
         let resolved = resolve_and_validate_pointer("docs/a.md", &root, &[]).unwrap();
         assert_eq!(resolved, root.join("docs/a.md"));
+    }
+
+    #[test]
+    fn normalize_path_preserves_leading_parent_dir() {
+        assert_eq!(normalize_path(Path::new("../foo")), PathBuf::from("../foo"));
+        assert_eq!(
+            normalize_path(Path::new("../../foo/bar")),
+            PathBuf::from("../../foo/bar")
+        );
+        assert_eq!(normalize_path(Path::new("a/../b")), PathBuf::from("b"));
+        assert_eq!(normalize_path(Path::new("/../foo")), PathBuf::from("/foo"));
     }
 }
