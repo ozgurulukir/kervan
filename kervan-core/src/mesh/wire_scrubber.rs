@@ -6,6 +6,7 @@
 
 use aho_corasick::AhoCorasick;
 use regex::Regex;
+use std::borrow::Cow;
 
 /// Redaction marker substituted in place of detected secrets.
 pub const REDACTION_MARKER: &str = "[REDACTED_SECRET]";
@@ -77,6 +78,15 @@ impl WireScrubber {
         }
 
         current
+    }
+
+    /// Redacts known secrets and credential patterns from arbitrary wire bytes.
+    /// Non-UTF-8 payloads are returned borrowed and untouched.
+    pub fn scrub_bytes<'a>(&self, plaintext: &'a [u8]) -> Cow<'a, [u8]> {
+        match std::str::from_utf8(plaintext) {
+            Ok(text) => Cow::Owned(self.scrub_text(text).into_bytes()),
+            Err(_) => Cow::Borrowed(plaintext),
+        }
     }
 }
 

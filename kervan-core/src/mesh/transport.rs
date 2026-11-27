@@ -297,14 +297,20 @@ impl MeshTransportServer {
             reg.block_peer(query, noise_static_hex.as_deref())?
         };
         if let Some(ref peer) = blocked {
-            // Immediately drop active session to sever connection
-            self.state
-                .active_sessions
-                .write()
-                .await
-                .remove(&peer.node_id);
+            self.sever_live_peer(&peer.node_id).await;
         }
         Ok(blocked)
+    }
+
+    /// Drops any active session and severs live router/bridge state for `node_id` (#746).
+    async fn sever_live_peer(&self, node_id: &str) {
+        self.state.active_sessions.write().await.remove(node_id);
+        if let Some(router) = self.state.stream_router.read().await.clone() {
+            router.disconnect_peer(node_id).await;
+        }
+        if let Some(bridge) = self.state.event_bridge.read().await.clone() {
+            bridge.unregister_peer(node_id).await;
+        }
     }
 
     /// Restores a peer's trust tier from Untrusted back to specified tier.
@@ -332,7 +338,7 @@ impl MeshTransportServer {
             }
         };
         if let Some((peer_id, removed)) = outcome {
-            self.state.active_sessions.write().await.remove(&peer_id);
+            self.sever_live_peer(&peer_id).await;
             Ok(removed)
         } else {
             Ok(None)

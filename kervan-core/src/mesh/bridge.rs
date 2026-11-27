@@ -10,6 +10,7 @@ use super::identity::NodeIdentity;
 use super::noise::NoiseSession;
 use super::peers::PeerRegistry;
 use super::sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
+use super::wire_scrubber::WireScrubber;
 use crate::engine::catalog::entry::IndexEntry;
 use crate::engine::catalog::event_bus::{CatalogEventEnvelope, FleetEventBus};
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,7 @@ pub struct MeshEventBridge {
     history_capacity: usize,
     forwarded_count: AtomicU64,
     received_count: AtomicU64,
+    wire_scrubber: RwLock<Option<Arc<WireScrubber>>>,
     shutdown_notify: Arc<Notify>,
 }
 
@@ -135,6 +137,7 @@ impl MeshEventBridge {
             history_capacity: DEFAULT_HISTORY_CAPACITY,
             forwarded_count: AtomicU64::new(0),
             received_count: AtomicU64::new(0),
+            wire_scrubber: RwLock::new(None),
             shutdown_notify: Arc::new(Notify::new()),
         });
 
@@ -165,6 +168,41 @@ impl MeshEventBridge {
         bridge
     }
 
+    /// Installs the egress wire scrubber applied to outbound Stream 0x03
+    /// frames before encryption (#746).
+    pub async fn set_wire_scrubber(&self, scrubber: Arc<WireScrubber>) {
+        *self.wire_scrubber.write().await = Some(scrubber);
+    }
+
+    /// Scrubs (when a wire scrubber is installed), reserves an outbound
+    /// channel permit BEFORE advancing the Noise AEAD send nonce, encrypts,
+    /// and enqueues one Stream 0x03 frame (#746).
+    async fn send_encrypted_frame(
+        scrubber: Option<&WireScrubber>,
+        session: &NoiseSession,
+        tx: &mpsc::Sender<MeshFrame>,
+        frame_type: MeshFrameType,
+        plaintext: &[u8],
+    ) -> Result<bool, io::Error> {
+        let scrubbed = match scrubber {
+            Some(s) => s.scrub_bytes(plaintext),
+            None => std::borrow::Cow::Borrowed(plaintext),
+        };
+
+        // Hold the session's shared send_lock across reserve+encrypt+enqueue (#521, #746).
+        // Reserving the channel permit before encrypt() guarantees a full or closed
+        // channel never advances the Noise send nonce without enqueuing the frame.
+        let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(permit) = tx.try_reserve() else {
+            return Ok(false);
+        };
+        let ciphertext = session
+            .encrypt(&scrubbed)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        permit.send(MeshFrame::new(EVENT_BUS_STREAM_ID, frame_type, ciphertext));
+        Ok(true)
+    }
+
     /// Forwards a local or ingested event to connected peer channels.
     pub async fn forward_local_event(&self, mut envelope: CatalogEventEnvelope) {
         // Drop events that exceeded maximum propagation hops
@@ -186,6 +224,7 @@ impl MeshEventBridge {
             hist.push_back(envelope.clone());
         }
 
+        let scrubber = self.wire_scrubber.read().await.clone();
         let peers_guard = self.peers.read().await;
         if peers_guard.is_empty() {
             return;
@@ -215,21 +254,16 @@ impl MeshEventBridge {
             outbound.hop_count += 1;
 
             if let Ok(json_bytes) = serde_json::to_vec(&outbound) {
-                // Serialize encrypt+enqueue under the session's shared send_lock (#521)
-                let _send_guard = peer
-                    .session
-                    .send_lock
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if let Ok(ciphertext) = peer.session.encrypt(&json_bytes) {
-                    let frame = MeshFrame::new(
-                        EVENT_BUS_STREAM_ID,
-                        MeshFrameType::EventBroadcast,
-                        ciphertext,
-                    );
-                    if peer.tx.try_send(frame).is_ok() {
-                        self.forwarded_count.fetch_add(1, Ordering::Relaxed);
-                    }
+                if let Ok(true) = Self::send_encrypted_frame(
+                    scrubber.as_deref(),
+                    &peer.session,
+                    &peer.tx,
+                    MeshFrameType::EventBroadcast,
+                    &json_bytes,
+                )
+                .await
+                {
+                    self.forwarded_count.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
@@ -334,22 +368,17 @@ impl MeshEventBridge {
                 let resp_bytes = serde_json::to_vec(&response)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
+                let scrubber = self.wire_scrubber.read().await.clone();
                 let peers_guard = self.peers.read().await;
                 if let Some(peer) = peers_guard.get(peer_node_id) {
-                    // Hold the session's shared send_lock across encrypt+enqueue (#521)
-                    let _send_guard = peer
-                        .session
-                        .send_lock
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let ciphertext = session
-                        .encrypt(&resp_bytes)
-                        .map_err(|e| io::Error::other(e.to_string()))?;
-                    let _ = peer.tx.try_send(MeshFrame::new(
-                        EVENT_BUS_STREAM_ID,
+                    Self::send_encrypted_frame(
+                        scrubber.as_deref(),
+                        &peer.session,
+                        &peer.tx,
                         MeshFrameType::EventSyncResponse,
-                        ciphertext,
-                    ));
+                        &resp_bytes,
+                    )
+                    .await?;
                 }
                 Ok(())
             }
@@ -418,16 +447,18 @@ impl MeshEventBridge {
             .await
             .insert(peer_node_id.clone(), handle);
 
+        let scrubber = self.wire_scrubber.read().await.clone();
+
         // Transmit local subscription filter frame to peer
         if let Ok(filter_bytes) = serde_json::to_vec(&local_filter) {
-            let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(ciphertext) = session.encrypt(&filter_bytes) {
-                let _ = tx.try_send(MeshFrame::new(
-                    EVENT_BUS_STREAM_ID,
-                    MeshFrameType::SubscriptionFilter,
-                    ciphertext,
-                ));
-            }
+            let _ = Self::send_encrypted_frame(
+                scrubber.as_deref(),
+                &session,
+                &tx,
+                MeshFrameType::SubscriptionFilter,
+                &filter_bytes,
+            )
+            .await;
         }
 
         // Request catch-up against the peer's known prior high-water mark
@@ -437,14 +468,14 @@ impl MeshEventBridge {
             local_filter,
         );
         if let Ok(req_bytes) = serde_json::to_vec(&sync_req) {
-            let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(ciphertext) = session.encrypt(&req_bytes) {
-                let _ = tx.try_send(MeshFrame::new(
-                    EVENT_BUS_STREAM_ID,
-                    MeshFrameType::EventSyncRequest,
-                    ciphertext,
-                ));
-            }
+            let _ = Self::send_encrypted_frame(
+                scrubber.as_deref(),
+                &session,
+                &tx,
+                MeshFrameType::EventSyncRequest,
+                &req_bytes,
+            )
+            .await;
         }
     }
 
@@ -620,6 +651,170 @@ mod tests {
             .unwrap();
 
         assert!(rx.try_recv().is_err(), "Duplicate event must be dropped");
+
+        bridge.shutdown();
+    }
+
+    #[tokio::test]
+    async fn bridge_scrubs_outbound_event_broadcast_and_sync_response() {
+        let dir = TempDir::new().unwrap();
+        let reg = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir.path().join("mesh_peers.json")).unwrap(),
+        ));
+
+        let id_a = NodeIdentity::generate(Some("bridge-a".to_string()));
+        let id_b = NodeIdentity::generate(Some("bridge-b".to_string()));
+        let bus = Arc::new(FleetEventBus::new(32));
+        let bridge = MeshEventBridge::start(id_a.clone(), bus, reg);
+
+        let secret = "sk-super-secret-token-746";
+        bridge
+            .set_wire_scrubber(Arc::new(WireScrubber::new(&[secret.to_string()])))
+            .await;
+
+        let (session_a, session_b) = crate::mesh::establish_in_memory_session_pair(&id_a, &id_b);
+        let session_a = Arc::new(session_a);
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(16);
+
+        bridge
+            .register_peer_channel(
+                id_b.node_id.clone(),
+                session_a.clone(),
+                tx,
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+        // Drain initial SubscriptionFilter + EventSyncRequest frames
+        let f1 = rx.recv().await.unwrap();
+        let _ = session_b.decrypt(&f1.payload).unwrap();
+        let f2 = rx.recv().await.unwrap();
+        let _ = session_b.decrypt(&f2.payload).unwrap();
+
+        // 1. Outbound EventBroadcast must be scrubbed before encryption
+        let secret_env = CatalogEventEnvelope {
+            seq: 10,
+            timestamp: 100,
+            source_project: "proj-a".to_string(),
+            urn: Some("urn:kervan:artifact:proj-a:doc".to_string()),
+            event: CatalogEvent::EntryInvalidated {
+                urn: "urn:kervan:artifact:proj-a:doc".to_string(),
+                reason: format!("leaked {secret} here"),
+            },
+            origin_node: None,
+            hop_count: 0,
+            correlation_id: None,
+        };
+        bridge.forward_local_event(secret_env).await;
+
+        let broadcast_frame = rx.recv().await.expect("outbound EventBroadcast");
+        assert_eq!(broadcast_frame.frame_type, MeshFrameType::EventBroadcast);
+        let plain = session_b.decrypt(&broadcast_frame.payload).unwrap();
+        let text = String::from_utf8(plain).unwrap();
+        assert!(!text.contains(secret), "secret must not cross wire: {text}");
+        assert!(text.contains("[REDACTED_SECRET]"), "{text}");
+
+        // 2. Outbound EventSyncResponse must also be scrubbed before encryption
+        let sync_req =
+            EventCatchupSync::build_sync_request(&id_b.node_urn, 0, MeshSubscriptionFilter::all());
+        let req_frame = MeshFrame::new(
+            EVENT_BUS_STREAM_ID,
+            MeshFrameType::EventSyncRequest,
+            session_b
+                .encrypt(&serde_json::to_vec(&sync_req).unwrap())
+                .unwrap(),
+        );
+        bridge
+            .handle_inbound_frame(&id_b.node_id, &session_a, req_frame)
+            .await
+            .unwrap();
+
+        let sync_resp_frame = rx.recv().await.expect("outbound EventSyncResponse");
+        assert_eq!(sync_resp_frame.frame_type, MeshFrameType::EventSyncResponse);
+        let resp_plain = session_b.decrypt(&sync_resp_frame.payload).unwrap();
+        let resp_text = String::from_utf8(resp_plain).unwrap();
+        assert!(
+            !resp_text.contains(secret),
+            "secret must not leak in sync response: {resp_text}"
+        );
+        assert!(resp_text.contains("[REDACTED_SECRET]"), "{resp_text}");
+
+        bridge.shutdown();
+    }
+
+    #[tokio::test]
+    async fn bridge_full_channel_does_not_desync_noise_send_nonce() {
+        let dir = TempDir::new().unwrap();
+        let reg = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir.path().join("mesh_peers.json")).unwrap(),
+        ));
+
+        let id_a = NodeIdentity::generate(Some("bridge-a".to_string()));
+        let id_b = NodeIdentity::generate(Some("bridge-b".to_string()));
+        let bus = Arc::new(FleetEventBus::new(32));
+        let bridge = MeshEventBridge::start(id_a.clone(), bus, reg);
+
+        let (session_a, session_b) = crate::mesh::establish_in_memory_session_pair(&id_a, &id_b);
+        let session_a = Arc::new(session_a);
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(2);
+
+        bridge
+            .register_peer_channel(
+                id_b.node_id.clone(),
+                session_a.clone(),
+                tx.clone(),
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+        // Drain the 2 startup frames (SubscriptionFilter + EventSyncRequest)
+        let f1 = rx.recv().await.unwrap();
+        let _ = session_b.decrypt(&f1.payload).unwrap();
+        let f2 = rx.recv().await.unwrap();
+        let _ = session_b.decrypt(&f2.payload).unwrap();
+
+        // Fill the capacity-2 channel with 2 unencrypted ping frames
+        tx.try_send(MeshFrame::pong(0)).unwrap();
+        tx.try_send(MeshFrame::pong(0)).unwrap();
+
+        // Forward while full: must fail try_reserve() BEFORE session.encrypt()
+        let dropped_env = CatalogEventEnvelope {
+            seq: 1,
+            timestamp: 100,
+            source_project: "proj-a".to_string(),
+            urn: None,
+            event: CatalogEvent::EntryRemoved {
+                urn: "urn:kervan:artifact:proj-a:dropped".to_string(),
+            },
+            origin_node: None,
+            hop_count: 0,
+            correlation_id: None,
+        };
+        bridge.forward_local_event(dropped_env).await;
+
+        // Drain the 2 pings
+        assert_eq!(rx.recv().await.unwrap().frame_type, MeshFrameType::Pong);
+        assert_eq!(rx.recv().await.unwrap().frame_type, MeshFrameType::Pong);
+
+        // Next forward must succeed AND decrypt cleanly with session_b
+        let delivered_env = CatalogEventEnvelope {
+            seq: 2,
+            timestamp: 101,
+            source_project: "proj-a".to_string(),
+            urn: None,
+            event: CatalogEvent::EntryRemoved {
+                urn: "urn:kervan:artifact:proj-a:delivered".to_string(),
+            },
+            origin_node: None,
+            hop_count: 0,
+            correlation_id: None,
+        };
+        bridge.forward_local_event(delivered_env).await;
+
+        let frame = rx.recv().await.expect("delivered EventBroadcast");
+        let plain = session_b
+            .decrypt(&frame.payload)
+            .expect("Noise send nonce must remain synchronized after full-channel drop");
+        let env: CatalogEventEnvelope = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(env.seq, 2);
 
         bridge.shutdown();
     }
