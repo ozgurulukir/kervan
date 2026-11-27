@@ -16,11 +16,6 @@ pub(super) async fn scm_session_info(
     writer: WriterRef<'_>,
     id: RequestId,
 ) {
-    // Asked before `engine_read` is parked: this is the same submitter lock the
-    // `-32001 session busy` guard consults, and a client that reconnects has no
-    // other way to learn whether the turn it was watching is still running
-    // (a restarted gateway's in-memory turn record knows nothing — #741).
-    let turn_busy = session.has_active_submitter().await;
     let engine = session.engine_read().await;
     let msg_count = engine.get_messages().len();
     drop(engine);
@@ -28,6 +23,13 @@ pub(super) async fn scm_session_info(
     let created_at = session.created_at().to_string();
     let last_active = session.last_active().await;
     let model = shared.kervan_config.read().unwrap().model.clone();
+    // Sampled LAST, immediately before the reply is built: `engine_read` can park
+    // behind a compaction, and a flag taken before that wait describes a moment
+    // the client is no longer in. This is the same submitter lock the `-32001`
+    // guard consults, and a reconnecting tab has no other way to learn whether
+    // the turn it was watching is still running — a restarted gateway's
+    // in-memory turn record knows nothing (#741).
+    let turn_busy = session.has_active_submitter().await;
 
     let result = info_payload(
         session_id,

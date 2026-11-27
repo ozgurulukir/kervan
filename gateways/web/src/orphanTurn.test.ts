@@ -2,11 +2,12 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
   BUSY_SETTLE_MESSAGES,
-  daemonTurnBusy,
+  daemonTurnState,
   isBusyRefusal,
   orphanTerminal,
   watchOrphanTurn,
 } from "./orphanTurn.js";
+import { watchBusySettle } from "./server.js";
 
 /** Resolve on the first frame the watch sends, or reject on timeout. */
 function firstFrame(start: (send: (f: string) => void) => () => void) {
@@ -16,34 +17,124 @@ function firstFrame(start: (send: (f: string) => void) => () => void) {
   });
 }
 
-describe("daemonTurnBusy (#741)", () => {
+describe("daemonTurnState (#741)", () => {
   test("passes the daemon's answer through", async () => {
-    const busy = await daemonTurnBusy({
-      request: async () => ({ turn_busy: true }),
+    const busy = await daemonTurnState({
+      request: async () => ({ turn_busy: true, session_id: "home" }),
     });
-    assert.equal(busy, true);
-    const idle = await daemonTurnBusy({
-      request: async () => ({ turn_busy: false }),
+    assert.equal(busy.busy, true);
+    assert.equal(busy.sessionId, "home");
+    const idle = await daemonTurnState({
+      request: async () => ({ turn_busy: false, session_id: "abc123-web" }),
     });
-    assert.equal(idle, false);
+    assert.equal(idle.busy, false);
+    assert.equal(idle.sessionId, "abc123-web", "the daemon's own key");
   });
 
   test("an older daemon is unknown, never idle", async () => {
     // A daemon that predates the field would otherwise read as "no turn
     // running" — the exact lie this change exists to remove.
-    assert.equal(await daemonTurnBusy({ request: async () => ({}) }), null);
-    assert.equal(await daemonTurnBusy({ request: async () => null }), null);
+    assert.deepEqual(await daemonTurnState({ request: async () => ({}) }), {
+      busy: null,
+      sessionId: null,
+    });
+    assert.deepEqual(await daemonTurnState({ request: async () => null }), {
+      busy: null,
+      sessionId: null,
+    });
   });
 
   test("a failed probe is unknown, never idle", async () => {
-    assert.equal(
-      await daemonTurnBusy({
+    assert.deepEqual(
+      await daemonTurnState({
         request: async () => {
           throw new Error("socket gone");
         },
       }),
-      null,
+      { busy: null, sessionId: null },
     );
+  });
+
+  test("the probe is bounded, because the init frame waits on it", async () => {
+    // `session.info` can park behind a compaction; an unbounded probe would hold
+    // the whole init frame for the client's 30 s default (#741 review).
+    let seen: number | undefined;
+    await daemonTurnState(
+      {
+        request: async (_m, _p, timeoutMs) => {
+          seen = timeoutMs;
+          return { turn_busy: false, session_id: "home" };
+        },
+      },
+      3000,
+    );
+    assert.equal(seen, 3000);
+  });
+});
+
+describe("watchBusySettle (#741)", () => {
+  /** The slice of `ws` the watch touches, and the frames it sent. */
+  function fakeSocket() {
+    const sent: string[] = [];
+    return {
+      sent,
+      ws: {
+        readyState: 1,
+        send: (frame: string) => sent.push(frame),
+      } as unknown as Parameters<typeof watchBusySettle>[1],
+    };
+  }
+
+  test("settles the turned-away tab when the daemon's lock frees", async () => {
+    // The end-to-end shape a `-32001` leaves behind: the run belongs to another
+    // connection, so nothing on this socket will ever send a terminal. The watch
+    // asks the daemon instead, and synthesizes one.
+    const { sent, ws } = fakeSocket();
+    const answers = [
+      { turn_busy: true, session_id: "home" },
+      { turn_busy: true, session_id: "home" },
+      { turn_busy: false, session_id: "home" },
+    ];
+    const ipc = {
+      request: async () => answers.shift() ?? { turn_busy: false },
+    } as unknown as Parameters<typeof watchBusySettle>[0];
+    const stop = watchBusySettle(ipc, ws, 5);
+    await new Promise((r) => setTimeout(r, 200));
+    stop();
+    assert.equal(sent.length, 1, "exactly one terminal");
+    const frame = JSON.parse(sent[0]) as {
+      type: string;
+      data: { type: string; code: string };
+    };
+    assert.equal(frame.type, "stream");
+    assert.equal(frame.data.type, "error");
+    assert.equal(frame.data.code, "turn_over");
+  });
+
+  test("a daemon that cannot be asked is not an idle daemon", async () => {
+    // Unknown must never settle the tab: it would unlock into the same -32001.
+    const { sent, ws } = fakeSocket();
+    const ipc = {
+      request: async () => {
+        throw new Error("socket gone");
+      },
+    } as unknown as Parameters<typeof watchBusySettle>[0];
+    const stop = watchBusySettle(ipc, ws, 5);
+    await new Promise((r) => setTimeout(r, 100));
+    stop();
+    assert.deepEqual(sent, []);
+  });
+
+  test("it stops with the socket", async () => {
+    const { sent, ws } = fakeSocket();
+    const ipc = {
+      request: async () => ({ turn_busy: false }),
+    } as unknown as Parameters<typeof watchBusySettle>[0];
+    const stop = watchBusySettle(ipc, ws, 5);
+    (ws as unknown as { readyState: number }).readyState = 3;
+    await new Promise((r) => setTimeout(r, 100));
+    stop();
+    assert.deepEqual(sent, [], "a closed tab is not written to");
   });
 });
 

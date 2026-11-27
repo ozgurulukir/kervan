@@ -477,13 +477,21 @@ function updateSessionInfo(tab, cwd) {
         "</span>"
       : "");
 }
+/** Park the composer into a tab, so switching never costs the operator text. */
+function parkDraft(tab) {
+  if (tab && inputEl.value) tab.state.draft = inputEl.value;
+}
+
 function activateTab(cwd) {
   const tab = tabs.get(cwd);
   if (!tab) return;
   // One composer for every tab: park the outgoing draft (#741 review), or a
   // parked refusal merges into it and one Enter sends both.
   const prev = tabs.get(activeTab);
-  if (prev && prev !== tab) prev.state.draft = inputEl.value;
+  if (prev !== tab) {
+    parkDraft(prev);
+    inputEl.value = tab.state.draft || "";
+  }
   // Hide all tab message containers, show the active one
   tabs.forEach((t) => {
     t.msgEl.style.display = "none";
@@ -511,7 +519,6 @@ function activateTab(cwd) {
       el.classList.toggle("active", !isHome && el.dataset.cwd === cwd);
     }
   });
-  inputEl.value = tab.state.draft || "";
   setBusy(tab.state.queryStartTime > 0);
   // This tab's own history (#736): write the tail parked while it was in the
   // background, or ask for one it never got. Dropped tails left it empty until reload.
@@ -547,6 +554,10 @@ function closeTab(cwd) {
       tab.ws.close();
     } catch {}
   tab.msgEl.remove();
+  // The composer holds the operator's unsent text, not the tab's: closing the
+  // tab on screen hands it to the one that takes over (#741 review).
+  if (activeTab === cwd)
+    parkDraft(tabs.get([...tabs.keys()].filter((k) => k !== cwd).pop()));
   tabs.delete(cwd);
   if (activeTab === cwd) {
     const remaining = [...tabs.keys()];

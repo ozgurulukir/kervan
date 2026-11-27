@@ -166,6 +166,46 @@ describe("loadModule (#739)", () => {
   });
 });
 
+describe("app.js cannot destructure a method that is not there (#741)", () => {
+  // The guard's vocabulary test above compares a module's *own* API with the stub.
+  // It cannot see the other half of the same mistake: `app.js` reading a name off
+  // the factory's RESULT when the module publishes it as a static. That shipped —
+  // `const { mergeComposer } = turnState` was `undefined` on every page, and the
+  // only assertions on it were source-text regexes that a dead read satisfies.
+  const app = fs.readFileSync(new URL("app.js", PUBLIC), "utf8");
+
+  /** Every `const {...} = <module>;` in app.js, keyed by the file it came from. */
+  function destructures(): [string, string[]][] {
+    const found: [string, string[]][] = [];
+    for (const m of app.matchAll(/const \{([^}]+)\} =\s*(\w+);/g)) {
+      const names = m[1]
+        .split(",")
+        .map((n) => n.trim())
+        .filter(Boolean);
+      // Which loadModule() call produced this variable? Its name is the binding.
+      const bind = app.match(
+        new RegExp(`const ${m[2]} = moduleGuard\\.loadModule\\(\\s*"([^"]+)"`),
+      );
+      if (bind) found.push([bind[1], names]);
+    }
+    return found;
+  }
+
+  test("every destructured name is a method the module returns", () => {
+    const seen = destructures();
+    assert.ok(seen.length >= 4, "the scan found app.js's module bindings");
+    for (const [file, names] of seen) {
+      const api = realApi(file);
+      for (const name of names)
+        assert.equal(
+          typeof api[name],
+          "function",
+          `app.js destructures ${name} from ${file}, which does not return it`,
+        );
+    }
+  });
+});
+
 describe("the fallback vocabulary still matches the modules (#739)", () => {
   for (const file of MODULES) {
     test(`${file}'s API is fully stubbed`, () => {

@@ -58,6 +58,12 @@ interface TurnRecord {
 }
 
 export class SessionTurnRegistry {
+  /**
+   * Keyed by the daemon's `session_id` (see `server.ts`). Bounded, not leaked:
+   * the daemon only mints a session per cwd within the gateway's allowed roots
+   * (or the single `home`), so the map grows with the operator's project count,
+   * never with requests.
+   */
   private records = new Map<string, TurnRecord>();
 
   private record(sessionId: string): TurnRecord {

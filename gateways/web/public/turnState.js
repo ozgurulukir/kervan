@@ -152,7 +152,7 @@
         // tab on screen: text committed from a background tab would sit under
         // the wrong session's title and be sent there. Park the prompt;
         // `activateTab` hands it back with the notice.
-        s.refusedText = refused;
+        s.refusedText = refused || s.refusedText || "";
         s.submitNotice = reason + lost + hint;
         return;
       }
@@ -172,9 +172,10 @@
     function restoreParkedRefusal(s) {
       if (!s || !s.refusedText) return;
       const parked = s.refusedText;
-      s.refusedText = "";
-      if (typeof restoreComposerText === "function")
+      if (typeof restoreComposerText === "function") {
         restoreComposerText(parked);
+        s.refusedText = "";
+      }
     }
 
     function clearTranscript() {
@@ -201,9 +202,10 @@
       resetTurnState,
       releaseUnstartedTurn,
       restoreParkedRefusal,
+      mergeComposer,
       clearTranscript,
     };
   }
 
-  window.KervanTurnState = { create, markUserRowUnsent, mergeComposer };
+  window.KervanTurnState = { create, markUserRowUnsent };
 })();

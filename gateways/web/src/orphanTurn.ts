@@ -16,24 +16,54 @@
 
 /** The only `IpcClient` surface this module needs. */
 export interface TurnBusyClient {
-  request(method: string, params?: unknown): Promise<unknown>;
+  request(
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown>;
 }
 
 /**
- * Ask the daemon whether a turn is in flight. `null` means "could not ask" —
- * an older daemon without `turn_busy`, or a dead socket — and must never be
- * read as idle: unknown is not the same answer as false (#741).
+ * The daemon's own answer about a session: whether a turn is in flight, and the
+ * identity it keys that session by. `busy: null` means "could not ask" — an
+ * older daemon without `turn_busy`, or a dead socket — and must never be read as
+ * idle: unknown is not the same answer as false (#741). `sessionId` is what the
+ * gateway's turn registry is keyed by, because a cwd is only a guess at it — the
+ * daemon keys `home` without a cwd at all, and a `/projects` switch moves the
+ * connection to another session mid-life.
  */
-export async function daemonTurnBusy(
+export interface DaemonTurnState {
+  busy: boolean | null;
+  sessionId: string | null;
+}
+
+/**
+ * Ask the daemon. A probe that lands late is worse than useless — it would hold
+ * the whole `init` frame — so the timeout is the caller's to set. `null` covers
+ * a dead socket, a timeout, and a daemon that predates the field.
+ */
+export async function daemonTurnState(
   client: TurnBusyClient,
-): Promise<boolean | null> {
+  timeoutMs?: number,
+): Promise<DaemonTurnState> {
   try {
-    const info = (await client.request("session.info")) as {
+    const info = (await client.request(
+      "session.info",
+      undefined,
+      timeoutMs,
+    )) as {
       turn_busy?: unknown;
+      session_id?: unknown;
     } | null;
-    return typeof info?.turn_busy === "boolean" ? info.turn_busy : null;
+    return {
+      busy: typeof info?.turn_busy === "boolean" ? info.turn_busy : null,
+      sessionId:
+        typeof info?.session_id === "string" && info.session_id
+          ? info.session_id
+          : null,
+    };
   } catch {
-    return null;
+    return { busy: null, sessionId: null };
   }
 }
 
@@ -64,7 +94,7 @@ export interface SettleMessages {
 export const BUSY_SETTLE_MESSAGES: SettleMessages = {
   lostCode: "turn_over",
   lostMessage:
-    "The turn that was blocking this session is over \u2014 your prompt is back in the composer.",
+    "The turn that was blocking this session is over \u2014 you can send now.",
   capCode: "turn_over_cap",
   capMessage:
     "The gateway stopped watching the turn that was blocking this session; send again to retry.",

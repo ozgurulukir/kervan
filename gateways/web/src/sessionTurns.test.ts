@@ -227,15 +227,21 @@ describe("server init payload and detached-observer wiring (#651)", () => {
   });
 
   test("a turn is marked at dispatch and settled at the terminal event", () => {
-    // The registry is keyed the way the daemon keys the session (cwd + shared
-    // session id), so one project's live turn cannot answer for another's.
-    assert.match(code, /const turnKey = `\$\{wsCwd\}.*\$\{sharedSessionId\}`/);
-    assert.match(code, /sessionTurns\.begin\(turnKey\)/);
+    // One key for the whole run: the daemon names the session at init, and a
+    // dispatch files its record under whatever the connection is keyed by THEN
+    // — captured in `runKey`, so a `/projects` switch mid-flight still ends the
+    // record it began (#741 review).
+    assert.match(code, /if \(probe\.sessionId\) turnKey = probe\.sessionId;/);
+    assert.match(code, /let runKey = turnKey;/);
+    assert.match(code, /sessionTurns\.begin\(\(runKey = turnKey\)\)/);
+    assert.match(code, /sessionTurns\.end\(runKey\)/);
     assert.match(
       code,
-      /recordTerminal\(\s*turnKey,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
+      /recordTerminal\(\s*runKey,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
     );
-    assert.match(code, /sessionTurns\.end\(turnKey\)/);
+    // The detached cap settles the run it was watching, under the same key.
+    assert.match(code, /sessionTurns\.broadcast\(\s*runKey,/);
+    assert.match(code, /sessionTurns\.releaseSinks\(runKey\)/);
   });
 
   test("ws close defers the IPC teardown while a turn is active", () => {
@@ -254,6 +260,20 @@ describe("server init payload and detached-observer wiring (#651)", () => {
     assert.doesNotMatch(closeBody, /sessionTurns\.hasActive/);
     assert.match(closeBody, /detachedCapTimer/);
     assert.match(code, /DETACHED_TURN_CAP_MS/);
-    assert.match(code, /sessionTurns\.broadcast\(turnKey, frame\)/);
+    assert.match(code, /sessionTurns\.broadcast\(runKey, frame\)/);
+  });
+  test("a frame broadcast under another key reaches nobody (#741 review)", () => {
+    // Why the gateway captures the key its run BEGAN under and reuses it for the
+    // detached cap's broadcast: the record only exists under that key, so a
+    // broadcast under any other (the shared session id, a cwd) is silently
+    // dropped, and the reattached tab stays busy forever.
+    const turns = new SessionTurnRegistry();
+    const got: string[] = [];
+    turns.begin("/tmp/proj\0web");
+    turns.subscribe("/tmp/proj\0web", (f) => got.push(f));
+    turns.broadcast("web", "cap");
+    assert.deepEqual(got, [], "no record under the bare session id");
+    turns.broadcast("/tmp/proj\0web", "cap");
+    assert.deepEqual(got, ["cap"]);
   });
 });

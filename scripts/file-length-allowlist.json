@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 3902,
-    "reason": "per-tab composer drafts (park on leave, restore on activate) — the round-1 BLOCKING finding could not be closed inside the old ceiling (#741)"
+    "max": 3913,
+    "reason": "per-tab composer drafts: park on leave, restore on activate (never onto itself), and hand a closed tab's text to the next one — three data-loss paths a round-1 review found; the draft policy lives in turnState.js already (#741)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
@@ -24,8 +24,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1251,
-    "reason": "include action and numeric RPC code on submitRejected frame (#725)"
+    "max": 1268,
+    "reason": "the daemon's session_id is adopted as the turn key at init and re-read on a /projects switch, the init probe is bounded, and one beginRun/endRun pair owns the per-socket hooks (#741)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1069,

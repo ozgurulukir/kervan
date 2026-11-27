@@ -38,6 +38,9 @@
       resetTurnState: () => {},
       releaseUnstartedTurn: () => {},
       restoreParkedRefusal: () => {},
+      // Without the module the merge policy is gone with it: put the refused
+      // text back the pre-#741 way rather than dropping the operator's prompt.
+      mergeComposer: (draft, refused) => refused || draft || "",
       clearTranscript: () => 0,
     },
     "toolCards.js": {
