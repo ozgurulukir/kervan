@@ -71,16 +71,23 @@ describe("armDetachedCap (#651, #741)", () => {
     assert.match(got[0], /detached_turn_cap/);
   });
 
-  test("a sink on another session hears nothing", async () => {
-    const mine = running(KEY);
-    const other = running("home");
+  test("a sink on another session of the SAME registry hears nothing", async () => {
+    // One registry, two live sessions: the key is what separates them, so a cap
+    // that broadcast to the wrong one has to show up here.
+    const turns = new SessionTurnRegistry();
+    const mine: string[] = [];
+    const other: string[] = [];
+    turns.begin(KEY);
+    turns.begin("home");
+    turns.subscribe(KEY, (frame) => mine.push(frame));
+    turns.subscribe("home", (frame) => other.push(frame));
     armDetachedCap(
-      { key: KEY, turns: mine.turns, release: () => {}, session: "web", warn },
+      { key: KEY, turns, release: () => {}, session: "web", warn },
       5,
     ).unref();
     await new Promise((r) => setTimeout(r, 50));
-    assert.equal(mine.got.length, 1);
-    assert.deepEqual(other.got, [], "another session's tab is not settled");
+    assert.equal(mine.length, 1);
+    assert.deepEqual(other, [], "another session's tab is not settled");
   });
 
   test("the cap does not fire before it elapses", async () => {

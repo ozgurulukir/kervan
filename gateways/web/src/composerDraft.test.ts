@@ -188,4 +188,14 @@ describe("a refused prompt comes back to the composer (#741)", () => {
       "the successor's own draft survives, with the unsent text below it",
     );
   });
+  test("closing the tab on screen does not duplicate text both already hold", async () => {
+    // Merging blindly turned one draft into two copies of the same line.
+    page.type("same words");
+    open(page, BETA);
+    page.type("same words");
+    open(page, ALPHA);
+    page.type("same words");
+    page.window.eval(`closeTab(${JSON.stringify(ALPHA)})`);
+    assert.equal(page.composer(), "same words");
+  });
 });
