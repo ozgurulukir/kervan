@@ -628,6 +628,9 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
+                // Roll back the in-memory push while still holding `_persist`
+                // so a failed disk append never leaves a ghost entry (#750).
+                self.entries.lock().await.retain(|x| x.id != entry.id);
                 error!("ERROR: memory write failed for entry {}: {}", entry.id, e);
                 Err(e)
             }
@@ -671,6 +674,7 @@ impl MemoryStore {
                 });
             }
 
+            let prev_entry = existing.clone();
             existing.content = content;
             existing.importance = importance.clamp(0.0, 1.0);
             existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
@@ -682,6 +686,11 @@ impl MemoryStore {
 
             let fp = self.file_path.lock().await.clone();
             if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                // Roll back the in-memory update while still holding `_persist` (#750).
+                let mut entries = self.entries.lock().await;
+                if let Some(slot) = entries.iter_mut().find(|x| x.id == prev_entry.id) {
+                    *slot = prev_entry;
+                }
                 error!("ERROR: memory decision upsert rewrite failed: {}", e);
                 return Err(e);
             }
@@ -730,6 +739,8 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
+                // Roll back the in-memory push while still holding `_persist` (#750).
+                self.entries.lock().await.retain(|x| x.id != entry.id);
                 error!(
                     "ERROR: memory decision append failed for entry {}: {}",
                     entry.id, e
@@ -1113,6 +1124,7 @@ impl MemoryStore {
             }
         }
         *last_write = Some(now);
+        drop(last_write);
 
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &snapshot).await {

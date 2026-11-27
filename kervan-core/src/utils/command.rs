@@ -106,18 +106,18 @@ pub async fn run_command_async_with_options(
     }
 
     match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs.max(1)), async {
-        tokio::join!(read_capped_pipe(stdout_pipe), read_capped_pipe(stderr_pipe),)
+        let (out, err) = tokio::join!(read_capped_pipe(stdout_pipe), read_capped_pipe(stderr_pipe));
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, out, err))
     })
     .await
     {
-        Ok((out, err)) => {
-            let status = child.wait().await?;
-            Ok(CommandOutput {
-                status,
-                stdout: String::from_utf8_lossy(&out).into_owned(),
-                stderr: String::from_utf8_lossy(&err).into_owned(),
-            })
-        }
+        Ok(Ok((status, out, err))) => Ok(CommandOutput {
+            status,
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        }),
+        Ok(Err(e)) => Err(e),
         Err(_) => {
             // Timed out: kill the child (kill_on_drop also covers a dropped
             // future) and report a bounded, distinguishable result.
@@ -205,5 +205,28 @@ mod command_tests {
             COMMAND_OUTPUT_CAP_BYTES,
             "output must be capped at the byte budget"
         );
+    }
+
+    /// #751: a child that closes stdout/stderr early and then hangs must still
+    /// respect `timeout_secs` because `child.wait()` runs inside the timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_async_times_out_when_child_closes_stdio_early() {
+        let started = std::time::Instant::now();
+        let output = run_command_async_with_options(
+            "sh",
+            &["-c", "exec >/dev/null 2>&1; sleep 60"],
+            None,
+            &[],
+            1,
+        )
+        .await
+        .expect("timeout must produce a result");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "must return promptly after 1s budget (took {:?})",
+            started.elapsed()
+        );
+        assert!(output.stdout.contains("timed out"));
     }
 }

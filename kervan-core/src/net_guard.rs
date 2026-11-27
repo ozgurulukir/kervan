@@ -192,8 +192,9 @@ pub fn guarded_client(
         .no_gzip()
         .no_brotli()
         .no_deflate();
-    for a in &target.addrs {
-        builder = builder.resolve(target.url.host_str().unwrap_or_default(), *a);
+    if !target.addrs.is_empty() {
+        builder =
+            builder.resolve_to_addrs(target.url.host_str().unwrap_or_default(), &target.addrs);
     }
     builder
         .build()

@@ -13,6 +13,9 @@ struct DbHelper {
 
 impl DbHelper {
     fn open(&self) -> Result<rusqlite::Connection, String> {
+        if self.path.as_os_str().is_empty() {
+            return Err("Telemetry database path is empty (no state root)".to_string());
+        }
         if self.path.exists() {
             rusqlite::Connection::open(&self.path)
                 .map_err(|e| format!("Failed to open telemetry db: {}", e))

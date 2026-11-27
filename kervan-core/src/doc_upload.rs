@@ -96,14 +96,32 @@ pub fn build_attachment_from_file(path: &Path) -> Result<Value, DocError> {
     }
 }
 
+/// Reads a regular file handle up to `MAX_FILE_SIZE`, rejecting non-regular
+/// files (FIFOs, directories, device nodes) and files that grow past the cap
+/// between `metadata()` and reading (#751).
+fn read_capped_regular_file(file: &mut std::fs::File) -> Result<Vec<u8>, DocError> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(DocError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "document path is not a regular file",
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_SIZE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_SIZE {
+        return Err(DocError::FileTooLarge);
+    }
+    Ok(bytes)
+}
+
 /// Builds a PDF document attachment block.
 ///
 /// Reads the file bytes and base64 encodes them into the Anthropic document block format.
 /// Reads through the already-open handle: stat and read observe the same
 /// file (#460 finding 4).
 fn build_pdf_attachment_from_handle(file: &mut std::fs::File) -> Result<Value, DocError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_capped_regular_file(file)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
 
     Ok(json!({
@@ -130,8 +148,7 @@ fn build_docx_attachment_from_handle(
     path: &Path,
     file: &mut std::fs::File,
 ) -> Result<Value, DocError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_capped_regular_file(file)?;
     let text = docx_extract::extract_text(&bytes, docx_extract::MAX_DOCUMENT_XML_BYTES)
         .map_err(|e| DocError::ParseError(e.to_string()))?;
 
@@ -213,5 +230,15 @@ mod tests {
         let result = build_attachment_from_file(tmp.path()).unwrap();
         let text = result["text"].as_str().unwrap();
         assert!(text.contains("[document truncated at 400000 bytes]"));
+    }
+
+    #[test]
+    fn test_rejects_non_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_pdf_dir = dir.path().join("not_a_file.pdf");
+        std::fs::create_dir(&fake_pdf_dir).unwrap();
+        let err = build_attachment_from_file(&fake_pdf_dir)
+            .expect_err("directory with .pdf extension must be rejected");
+        assert!(matches!(err, DocError::Io(_)), "got: {err:?}");
     }
 }

@@ -146,6 +146,18 @@ pub async fn execute_remote_subagent(
         timestamp: crate::utils::time::now_secs(),
     };
 
+    // Check if already aborted before dispatching to the remote peer.
+    if *abort_rx.borrow_and_update() {
+        return Err(TeamError::with_agent(
+            "aborted",
+            &agent.id,
+            format!(
+                "Sub-agent '{}' execution aborted before remote dispatch to peer '{}'",
+                agent.id, peer.alias
+            ),
+        ));
+    }
+
     // Dispatch over mesh with abort observation. The abort branch drops the
     // in-flight dispatch future and propagates the cancellation to the
     // executing peer over Stream 0x07 (best effort, bounded wait).
@@ -170,21 +182,29 @@ pub async fn execute_remote_subagent(
                 )
             })?
         }
-        _ = abort_rx.changed() => {
-            if *abort_rx.borrow() {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    dispatcher.cancel(&peer.node_urn, &call_id),
-                )
-                .await
-                .ok();
-                return Err(TeamError::with_agent(
-                    "aborted",
-                    &agent.id,
-                    format!("Sub-agent '{}' execution aborted while running on remote peer '{}'; cancellation forwarded", agent.id, peer.alias)
-                ));
+        _ = async {
+            loop {
+                match abort_rx.changed().await {
+                    Ok(()) => {
+                        if *abort_rx.borrow_and_update() {
+                            break;
+                        }
+                    }
+                    Err(_) => std::future::pending::<()>().await,
+                }
             }
-            return Err(TeamError::with_agent("aborted", &agent.id, "Aborted"));
+        } => {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                dispatcher.cancel(&peer.node_urn, &call_id),
+            )
+            .await
+            .ok();
+            return Err(TeamError::with_agent(
+                "aborted",
+                &agent.id,
+                format!("Sub-agent '{}' execution aborted while running on remote peer '{}'; cancellation forwarded", agent.id, peer.alias)
+            ));
         }
     };
 
@@ -530,5 +550,79 @@ mod tests {
             .clone()
             .expect("request captured");
         assert_eq!(input["deliverables"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_aborts_immediately_when_already_aborted() {
+        let identity = NodeIdentity::generate(Some("abort-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher: Arc<dyn RemoteToolDispatcher> = Arc::new(SignedUsageDispatcher {
+            identity,
+            data: serde_json::json!({ "output": "should not run" }),
+        });
+        let agent = SubAgent::new("a1", "pre-aborted");
+        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(true);
+
+        let err = execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher,
+            peer: &peer,
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: None,
+            deliverables: Vec::new(),
+            catalog: None,
+            abort_rx,
+        })
+        .await
+        .expect_err("already-aborted channel must fail immediately");
+        assert_eq!(err.code, "aborted");
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_ignores_dropped_abort_sender() {
+        let identity = NodeIdentity::generate(Some("drop-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
+        let dispatcher: Arc<dyn RemoteToolDispatcher> = Arc::new(SignedUsageDispatcher {
+            identity,
+            data: serde_json::json!({ "output": "healthy ok" }),
+        });
+        let agent = SubAgent::new("a2", "dropped sender");
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        drop(abort_tx);
+
+        let res = execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher,
+            peer: &peer,
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: None,
+            deliverables: Vec::new(),
+            catalog: None,
+            abort_rx,
+        })
+        .await
+        .expect("dropped abort sender must not spuriously abort");
+        assert!(res.success);
+        assert_eq!(res.text.as_deref(), Some("healthy ok"));
     }
 }

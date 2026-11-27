@@ -45,10 +45,15 @@ impl TelemetryCollector {
     /// Create a new collector with a custom database path.
     /// Initializes the schema if needed.
     pub fn with_path(path: &PathBuf) -> Result<Self, String> {
+        if path.as_os_str().is_empty() {
+            return Err("Telemetry database path is empty (no state root)".to_string());
+        }
         // Ensure parent directory exists
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create telemetry directory: {}", e))?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create telemetry directory: {}", e))?;
+            }
         }
 
         let conn = Connection::open(path)
@@ -648,5 +653,13 @@ mod tests {
         // FileRead appears 3 times total (2+1), Bash appears 1 time
         assert_eq!(stats.most_used_tool, Some("FileRead".to_string()));
         assert_eq!(stats.total_tools_called, 4);
+    }
+
+    #[test]
+    fn test_with_path_rejects_empty_sentinel() {
+        let err = TelemetryCollector::with_path(&PathBuf::new())
+            .err()
+            .expect("empty path must fail closed");
+        assert!(err.contains("empty"), "got: {err}");
     }
 }
