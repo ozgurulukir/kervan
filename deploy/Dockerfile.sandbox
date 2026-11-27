@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Node.js — 用预编译二进制，比 nodesource 快 10 倍
+# Note: the sha256 digests below are coupled to NODE_VERSION and must be updated together when bumping Node.js.
 ARG NODE_VERSION=24.20.0
 RUN arch=$(uname -m) && \
     case "$arch" in \

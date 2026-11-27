@@ -250,6 +250,9 @@ if ($RunAs -eq 'CurrentUser') {
         if ($bstr -ne [IntPtr]::Zero) {
             [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
         }
+        if ($sec) {
+            $sec.Dispose()
+        }
     }
     if ($res.ReturnValue -ne 0) {
         Fail "Win32_Service.Change failed (code $($res.ReturnValue)). The service is still registered as LocalSystem - run uninstall.ps1 to clean up."

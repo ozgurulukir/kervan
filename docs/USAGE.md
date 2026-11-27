@@ -593,7 +593,7 @@ ls -la /run/user/$(id -u)/kervan.sock
 # 3. Check the logs
 journalctl --user -u kervan -f             # Linux: unit + SOCKET line
 tail -f /run/user/$(id -u)/kervan.log      # Linux: daemon stdout/stderr
-tail -f /tmp/kervan-daemon.stderr.log      # macOS
+tail -f ~/Library/Logs/kervan-daemon.err.log  # macOS
 Get-EventLog -LogName Application -Source KervanDaemon  # Windows
 ```
 

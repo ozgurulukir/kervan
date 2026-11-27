@@ -45,7 +45,7 @@ docker rm -f kervan-builder 2>/dev/null || true
 docker run --name kervan-builder "$BASE_IMAGE" /bin/sh -c \
     'apt-get update && apt-get install -y --no-install-recommends \
      ca-certificates curl git wget xz-utils jq gawk sed findutils procps python3 python3-pip python3-venv && \
-     pip3 install --break-system-packages uv && \
+     pip3 install --no-cache-dir --break-system-packages "uv==0.13.10" && \
      rm -rf /var/lib/apt/lists/* && echo L1_OK'
 docker commit kervan-builder kervan-sandbox:step1
 docker rm kervan-builder

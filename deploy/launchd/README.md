@@ -2,11 +2,12 @@
 
 ## 安装步骤
 
-1. 编译 daemon：
+1. 编译并安装 daemon 到 `~/.kervan/bin/kervan-core`：
 
    ```bash
    cd ~/Kervan
    cargo build --release --bin kervan-core
+   bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core
    ```
 
 2. 复制 plist：
@@ -31,7 +32,7 @@
 5. 验证：
    ```bash
    ls -la /tmp/kervan-sockets/kervan.sock
-   tail -f /tmp/kervan-daemon.stderr.log
+   tail -f ~/Library/Logs/kervan-daemon.err.log
    ```
 
 ## 卸载
