@@ -55,6 +55,50 @@ pub fn adjust_compact_split(messages: &[Message], split: usize) -> usize {
             }
         }
     }
+
+    // Ensure no User `tool_result` in `messages[split..]` references a
+    // `tool_use` ID in `messages[..split]` — even when a non-assistant message
+    // sits between the Assistant `ToolUse` and the User `tool_result` (#750).
+    while split > 0 && split < messages.len() {
+        let orphan = messages[split..]
+            .iter()
+            .enumerate()
+            .find_map(|(offset, msg)| {
+                let MessageContent::User { message, .. } = &msg.content else {
+                    return None;
+                };
+                let result_ids = extract_tool_result_ids(message);
+                if result_ids.is_empty() {
+                    return None;
+                }
+                let assistant_idx = messages[..split].iter().enumerate().find_map(|(i, m)| {
+                    if let MessageContent::Assistant { message, .. } = &m.content {
+                        let has_match = message.content.iter().any(|block| match block {
+                            ContentBlock::ToolUse { id, .. } => {
+                                result_ids.iter().any(|rid| rid == id)
+                            }
+                            _ => false,
+                        });
+                        if has_match {
+                            return Some(i);
+                        }
+                    }
+                    None
+                })?;
+                Some((split + offset, assistant_idx))
+            });
+
+        let Some((result_idx, assistant_idx)) = orphan else {
+            break;
+        };
+
+        if result_idx + 1 < messages.len() {
+            split = result_idx + 1;
+        } else {
+            split = assistant_idx;
+            break;
+        }
+    }
     split
 }
 
@@ -286,4 +330,226 @@ pub fn tail_chars(text: &str, max_chars: usize) -> String {
         start += 1;
     }
     format!("[...earlier conversation omitted...]\n{}", &text[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::message::{ApiAssistantMessage, ApiUserMessage, SystemSubtype};
+
+    #[test]
+    fn adjust_compact_split_handles_intervening_system_message_before_tool_result() {
+        let messages = vec![
+            Message {
+                uuid: "1".into(),
+                timestamp: "2026-01-01T00:00:00Z".into(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".into(),
+                        content: serde_json::json!("run tool"),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            },
+            Message {
+                uuid: "2".into(),
+                timestamp: "2026-01-01T00:00:01Z".into(),
+                content: MessageContent::Assistant {
+                    message: ApiAssistantMessage {
+                        role: "assistant".into(),
+                        content: vec![ContentBlock::ToolUse {
+                            id: "tool-1".into(),
+                            name: "Bash".into(),
+                            input: serde_json::json!({}),
+                        }],
+                        stop_reason: None,
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            },
+            Message {
+                uuid: "3".into(),
+                timestamp: "2026-01-01T00:00:02Z".into(),
+                content: MessageContent::System {
+                    subtype: SystemSubtype::CompactBoundary,
+                    content: "intervening system note".into(),
+                },
+            },
+            Message {
+                uuid: "4".into(),
+                timestamp: "2026-01-01T00:00:03Z".into(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".into(),
+                        content: serde_json::json!([
+                            {"type": "tool_result", "tool_use_id": "tool-1", "content": "ok"}
+                        ]),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            },
+            Message {
+                uuid: "5".into(),
+                timestamp: "2026-01-01T00:00:04Z".into(),
+                content: MessageContent::Assistant {
+                    message: ApiAssistantMessage {
+                        role: "assistant".into(),
+                        content: vec![ContentBlock::Text {
+                            text: "done".into(),
+                        }],
+                        stop_reason: None,
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            },
+        ];
+
+        // Splitting at index 3 puts the System message at split-1 and the
+        // tool_result for tool-1 at split; adjust_compact_split must advance
+        // past the tool_result so messages[split..] does not start with an
+        // orphaned tool_result.
+        let adjusted = adjust_compact_split(&messages, 3);
+        assert_eq!(adjusted, 4);
+    }
+
+    #[test]
+    fn adjust_compact_split_rewinds_to_assistant_at_zero_when_tool_result_is_last() {
+        let messages = vec![
+            Message {
+                uuid: "1".into(),
+                timestamp: "2026-01-01T00:00:00Z".into(),
+                content: MessageContent::Assistant {
+                    message: ApiAssistantMessage {
+                        role: "assistant".into(),
+                        content: vec![ContentBlock::ToolUse {
+                            id: "tool-1".into(),
+                            name: "Bash".into(),
+                            input: serde_json::json!({}),
+                        }],
+                        stop_reason: None,
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            },
+            Message {
+                uuid: "2".into(),
+                timestamp: "2026-01-01T00:00:01Z".into(),
+                content: MessageContent::System {
+                    subtype: SystemSubtype::CompactBoundary,
+                    content: "intervening system note".into(),
+                },
+            },
+            Message {
+                uuid: "3".into(),
+                timestamp: "2026-01-01T00:00:02Z".into(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".into(),
+                        content: serde_json::json!([
+                            {"type": "tool_result", "tool_use_id": "tool-1", "content": "ok"}
+                        ]),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            },
+        ];
+
+        let adjusted = adjust_compact_split(&messages, 2);
+        assert_eq!(adjusted, 0);
+    }
+
+    #[test]
+    fn adjust_compact_split_handles_non_assistant_between_tool_results() {
+        let messages = vec![
+            Message {
+                uuid: "1".into(),
+                timestamp: "2026-01-01T00:00:00Z".into(),
+                content: MessageContent::Assistant {
+                    message: ApiAssistantMessage {
+                        role: "assistant".into(),
+                        content: vec![
+                            ContentBlock::ToolUse {
+                                id: "tool-1".into(),
+                                name: "Bash".into(),
+                                input: serde_json::json!({}),
+                            },
+                            ContentBlock::ToolUse {
+                                id: "tool-2".into(),
+                                name: "Read".into(),
+                                input: serde_json::json!({}),
+                            },
+                        ],
+                        stop_reason: None,
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            },
+            Message {
+                uuid: "2".into(),
+                timestamp: "2026-01-01T00:00:01Z".into(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".into(),
+                        content: serde_json::json!([
+                            {"type": "tool_result", "tool_use_id": "tool-1", "content": "ok1"}
+                        ]),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            },
+            Message {
+                uuid: "3".into(),
+                timestamp: "2026-01-01T00:00:02Z".into(),
+                content: MessageContent::System {
+                    subtype: SystemSubtype::CompactBoundary,
+                    content: "intervening system note".into(),
+                },
+            },
+            Message {
+                uuid: "4".into(),
+                timestamp: "2026-01-01T00:00:03Z".into(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".into(),
+                        content: serde_json::json!([
+                            {"type": "tool_result", "tool_use_id": "tool-2", "content": "ok2"}
+                        ]),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            },
+            Message {
+                uuid: "5".into(),
+                timestamp: "2026-01-01T00:00:04Z".into(),
+                content: MessageContent::Assistant {
+                    message: ApiAssistantMessage {
+                        role: "assistant".into(),
+                        content: vec![ContentBlock::Text {
+                            text: "done".into(),
+                        }],
+                        stop_reason: None,
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            },
+        ];
+
+        let adjusted = adjust_compact_split(&messages, 1);
+        assert_eq!(adjusted, 4);
+    }
 }

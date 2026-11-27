@@ -31,6 +31,10 @@ pub struct MemoryArchive {
     entries: Mutex<Vec<MemoryEntry>>,
     /// Path to the archive file.
     file_path: Mutex<PathBuf>,
+    /// Serializes disk mutations (appends, whole-file rewrites, rollbacks)
+    /// against each other so concurrent callers cannot race on `.tmp` /
+    /// `rename` or clobber mutations on rollback (#750).
+    persist: Mutex<()>,
     /// Maximum number of entries before cleanup.
     max_entries: std::sync::atomic::AtomicUsize,
 }
@@ -67,6 +71,7 @@ impl MemoryArchive {
         Self {
             entries: Mutex::new(Vec::new()),
             file_path: Mutex::new(PathBuf::new()),
+            persist: Mutex::new(()),
             max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
@@ -82,6 +87,7 @@ impl MemoryArchive {
         Self {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
+            persist: Mutex::new(()),
             max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
@@ -161,6 +167,7 @@ impl MemoryArchive {
     /// Moves the memory to the archive storage and marks it as archived.
     /// Returns the archived memory entry with `archived` flag set to true.
     pub async fn archive_memory(&self, mut memory: MemoryEntry) -> MemoryEntry {
+        let _persist = self.persist.lock().await;
         memory.archived = true;
 
         let line = match serde_json::to_string(&memory) {
@@ -239,6 +246,7 @@ impl MemoryArchive {
             });
         }
 
+        let _persist = self.persist.lock().await;
         let mut archived_ids = Vec::with_capacity(memories.len());
         let (pre_write, entries_snapshot, deleted_count) = {
             let mut entries = self.entries.lock().await;
@@ -289,6 +297,7 @@ impl MemoryArchive {
     ///
     /// Returns `None` if no memory matches the ID prefix.
     pub async fn restore_memory(&self, id_prefix: &str) -> Option<MemoryEntry> {
+        let _persist = self.persist.lock().await;
         let (mut memory, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
 
@@ -329,6 +338,7 @@ impl MemoryArchive {
     ///
     /// Returns `true` if a memory was deleted.
     pub async fn delete_archived(&self, id_prefix: &str) -> bool {
+        let _persist = self.persist.lock().await;
         let (deleted, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
             let before = entries.len();
@@ -354,6 +364,7 @@ impl MemoryArchive {
     ///
     /// Returns the number of memories cleared.
     pub async fn clear(&self) -> usize {
+        let _persist = self.persist.lock().await;
         let count = {
             let mut entries = self.entries.lock().await;
             let count = entries.len();
@@ -390,6 +401,7 @@ impl MemoryArchive {
     /// Removes oldest entries if the archive exceeds the size limit.
     /// Returns the number of entries removed.
     pub async fn cleanup(&self) -> usize {
+        let _persist = self.persist.lock().await;
         let (delete_count, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
 

@@ -29,18 +29,26 @@ pub fn mark_budget_exhausted(agent: &mut SubAgent, error: &TeamError) {
     }
 }
 
+/// Microdollars per USD (`1_000_000` units = $1.00) so sub-cent spend is never
+/// rounded to zero (#749).
+const MICROS_PER_USD: f64 = 1_000_000.0;
+
+fn usd_to_micros(usd: f64) -> u64 {
+    (usd * MICROS_PER_USD).round().max(0.0) as u64
+}
+
 /// Live team-spend ledger for one team run, shared by every agent of the run
-/// through `Arc` counters (issue #162 item 6). Cents keep the cost
-/// accumulator integral across threads. Each agent folds its spend in
-/// exactly once — at the authoritative `EngineEvent::Result`, or as the
-/// partial recorded by its abort/timeout/budget-trip path — so the ledger
-/// is never double-counted. Checked before every spawn and at each turn
-/// boundary of every agent pump.
+/// through `Arc` counters (issue #162 item 6). Microdollars keep the cost
+/// accumulator integral across threads without rounding sub-$0.005 spend to
+/// zero (#749). Each agent folds its spend in exactly once — at the
+/// authoritative `EngineEvent::Result`, or as the partial recorded by its
+/// abort/timeout/budget-trip path — so the ledger is never double-counted.
+/// Checked before every spawn and at each turn boundary of every agent pump.
 #[derive(Clone)]
 pub struct TeamBudgetGuard {
-    pub(crate) max_cost_cents: Option<u64>,
+    pub(crate) max_cost_micros: Option<u64>,
     pub(crate) max_tokens: Option<u64>,
-    pub(crate) spend_cents: Arc<AtomicU64>,
+    pub(crate) spend_micros: Arc<AtomicU64>,
     pub(crate) spend_tokens: Arc<AtomicU64>,
 }
 
@@ -48,9 +56,9 @@ impl TeamBudgetGuard {
     /// Create a new budget guard with atomic counters initialized to zero.
     pub fn new(budget: &TeamBudget) -> Self {
         Self {
-            max_cost_cents: budget.max_cost_usd.map(|usd| (usd * 100.0).round() as u64),
+            max_cost_micros: budget.max_cost_usd.map(usd_to_micros),
             max_tokens: budget.max_tokens,
-            spend_cents: Arc::new(AtomicU64::new(0)),
+            spend_micros: Arc::new(AtomicU64::new(0)),
             spend_tokens: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -58,10 +66,8 @@ impl TeamBudgetGuard {
     /// Fold one agent's spend into the shared ledger.
     pub fn record(&self, tokens: u64, cost_usd: f64) {
         self.spend_tokens.fetch_add(tokens, Ordering::Relaxed);
-        self.spend_cents.fetch_add(
-            (cost_usd * 100.0).round().max(0.0) as u64,
-            Ordering::Relaxed,
-        );
+        self.spend_micros
+            .fetch_add(usd_to_micros(cost_usd), Ordering::Relaxed);
     }
 
     /// Breach reason when the shared spend (+ `pending_tokens` not yet folded
@@ -85,17 +91,17 @@ impl TeamBudgetGuard {
                 ));
             }
         }
-        let pending_cents = (pending_cost_usd * 100.0).round().max(0.0) as u64;
-        let cents = self
-            .spend_cents
+        let pending_micros = usd_to_micros(pending_cost_usd);
+        let micros = self
+            .spend_micros
             .load(Ordering::Relaxed)
-            .saturating_add(pending_cents);
-        if let Some(max_cents) = self.max_cost_cents {
-            if cents >= max_cents {
+            .saturating_add(pending_micros);
+        if let Some(max_micros) = self.max_cost_micros {
+            if micros >= max_micros {
                 return Some(format!(
-                    "team cost budget reached: ${:.2} >= ${:.2}",
-                    cents as f64 / 100.0,
-                    max_cents as f64 / 100.0
+                    "team cost budget reached: ${:.4} >= ${:.4}",
+                    micros as f64 / MICROS_PER_USD,
+                    max_micros as f64 / MICROS_PER_USD
                 ));
             }
         }
@@ -308,7 +314,7 @@ mod tests {
         guard.record(400, 0.10);
         guard.record(600, 0.20);
         assert_eq!(guard.spend_tokens.load(Ordering::Relaxed), 1_000);
-        assert_eq!(guard.spend_cents.load(Ordering::Relaxed), 30);
+        assert_eq!(guard.spend_micros.load(Ordering::Relaxed), 300_000);
 
         // Caps bind at meet-or-exceed, matching the deleted snapshot check.
         let reason = guard.breach_reason(0).expect("token cap met");
@@ -405,12 +411,12 @@ mod tests {
             .with_cost(0.25));
         record_agent_spend(&guard, &ok);
         assert_eq!(guard.spend_tokens.load(Ordering::Relaxed), 500);
-        assert_eq!(guard.spend_cents.load(Ordering::Relaxed), 25);
+        assert_eq!(guard.spend_micros.load(Ordering::Relaxed), 250_000);
 
         let err = Err(TeamError::with_agent("aborted", "remote-2", "boom").with_spend(700, 0.5));
         record_agent_spend(&guard, &err);
         assert_eq!(guard.spend_tokens.load(Ordering::Relaxed), 1_200);
-        assert_eq!(guard.spend_cents.load(Ordering::Relaxed), 75);
+        assert_eq!(guard.spend_micros.load(Ordering::Relaxed), 750_000);
         assert!(guard.breach_reason(0).is_some(), "cap now breached");
     }
 
@@ -611,5 +617,27 @@ mod tests {
         });
         assert!(guard.breach_reason(100).is_some());
         assert!(guard.breach_reason(50).is_none());
+    }
+
+    /// #749: sub-$0.005 spend must accumulate in microdollars instead of
+    /// rounding to zero cents.
+    #[test]
+    fn guard_tracks_sub_cent_spend_in_microdollars() {
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: Some(0.01),
+            max_tokens: None,
+            max_time_secs: None,
+        });
+        for _ in 0..9 {
+            guard.record(10, 0.001);
+        }
+        assert_eq!(guard.spend_micros.load(Ordering::Relaxed), 9_000);
+        assert!(guard.breach_reason(0).is_none());
+        guard.record(10, 0.001);
+        assert_eq!(guard.spend_micros.load(Ordering::Relaxed), 10_000);
+        let reason = guard
+            .breach_reason(0)
+            .expect("10 x $0.001 must trip $0.01 cap");
+        assert!(reason.contains("cost budget reached"), "got: {reason}");
     }
 }

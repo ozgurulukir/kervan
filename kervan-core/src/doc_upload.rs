@@ -76,9 +76,23 @@ pub fn build_attachment_from_file(path: &Path) -> Result<Value, DocError> {
     // Validate format
     validate_format(path)?;
 
+    // Pre-open check: reject non-regular files (e.g. Unix FIFOs, which block
+    // indefinitely on `File::open` without O_NONBLOCK). Keep `file.metadata()?.is_file()`
+    // inside `read_capped_regular_file` to prevent TOCTOU.
+    ensure_regular_file(&std::fs::metadata(path)?)?;
+
     // Single open handle for the stat+read pair (#460 finding 4): the old
     // separate metadata() -> read() let the size limit be raced by a
     // concurrent grow between the two calls.
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     validate_file_size(metadata.len())?;
@@ -96,14 +110,36 @@ pub fn build_attachment_from_file(path: &Path) -> Result<Value, DocError> {
     }
 }
 
+fn ensure_regular_file(metadata: &std::fs::Metadata) -> Result<(), DocError> {
+    if !metadata.is_file() {
+        return Err(DocError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "document path is not a regular file",
+        )));
+    }
+    Ok(())
+}
+
+/// Reads a regular file handle up to `MAX_FILE_SIZE`, rejecting non-regular
+/// files (FIFOs, directories, device nodes) and files that grow past the cap
+/// between `metadata()` and reading (#751).
+fn read_capped_regular_file(file: &mut std::fs::File) -> Result<Vec<u8>, DocError> {
+    ensure_regular_file(&file.metadata()?)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_SIZE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_SIZE {
+        return Err(DocError::FileTooLarge);
+    }
+    Ok(bytes)
+}
+
 /// Builds a PDF document attachment block.
 ///
 /// Reads the file bytes and base64 encodes them into the Anthropic document block format.
 /// Reads through the already-open handle: stat and read observe the same
 /// file (#460 finding 4).
 fn build_pdf_attachment_from_handle(file: &mut std::fs::File) -> Result<Value, DocError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_capped_regular_file(file)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
 
     Ok(json!({
@@ -130,8 +166,7 @@ fn build_docx_attachment_from_handle(
     path: &Path,
     file: &mut std::fs::File,
 ) -> Result<Value, DocError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_capped_regular_file(file)?;
     let text = docx_extract::extract_text(&bytes, docx_extract::MAX_DOCUMENT_XML_BYTES)
         .map_err(|e| DocError::ParseError(e.to_string()))?;
 
@@ -213,5 +248,36 @@ mod tests {
         let result = build_attachment_from_file(tmp.path()).unwrap();
         let text = result["text"].as_str().unwrap();
         assert!(text.contains("[document truncated at 400000 bytes]"));
+    }
+
+    #[test]
+    fn test_rejects_non_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_pdf_dir = dir.path().join("not_a_file.pdf");
+        std::fs::create_dir(&fake_pdf_dir).unwrap();
+        let err = build_attachment_from_file(&fake_pdf_dir)
+            .expect_err("directory with .pdf extension must be rejected");
+        assert!(matches!(err, DocError::Io(_)), "got: {err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_rejects_fifo_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo_path = dir.path().join("pipe.pdf");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo should execute");
+        assert!(status.success(), "mkfifo failed with {status}");
+
+        let err = build_attachment_from_file(&fifo_path)
+            .expect_err("FIFO with .pdf extension must be rejected without hanging");
+        match err {
+            DocError::Io(io_err) => {
+                assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidInput);
+            }
+            other => panic!("expected DocError::Io(InvalidInput), got {other:?}"),
+        }
     }
 }

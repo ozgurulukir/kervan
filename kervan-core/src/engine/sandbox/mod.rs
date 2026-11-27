@@ -163,10 +163,13 @@ impl SandboxConfig {
             args.push(format!("--memory={}m", self.memory_limit_mb));
         }
 
-        // CPU limit (only if non-default to avoid overly restrictive quotas)
-        if self.cpu_time_limit_secs > 0 && self.cpu_time_limit_secs < 300 {
-            args.push(format!("--cpu-quota={}", self.cpu_time_limit_secs * 100000));
-            args.push("--cpu-period=100000".into());
+        // CPU time limit via RLIMIT_CPU (#749)
+        if self.cpu_time_limit_secs > 0 {
+            args.push("--ulimit".into());
+            args.push(format!(
+                "cpu={}:{}",
+                self.cpu_time_limit_secs, self.cpu_time_limit_secs
+            ));
         }
 
         // Network
@@ -193,6 +196,14 @@ impl SandboxConfig {
                     args.push("-v".into());
                     args.push(format!("{}:{}", mount, mount));
                 }
+            }
+        }
+
+        // Additional RO mounts (deduplicated against CWD and RW mounts)
+        for mount in &self.ro_mounts {
+            if mounted.insert(mount.clone()) && Path::new(mount).exists() {
+                args.push("-v".into());
+                args.push(format!("{}:{}:ro", mount, mount));
             }
         }
 
@@ -425,5 +436,49 @@ mod tests {
         assert!(cmd[0] == "docker");
         assert!(cmd.contains(&"--network=none".to_string()));
         assert!(cmd.contains(&"kervan:latest".to_string()));
+    }
+
+    #[test]
+    fn test_docker_ro_mounts_and_ulimit_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let ro_dir = dir.path().join("ro");
+        let rw_dir = dir.path().join("rw");
+        std::fs::create_dir(&ro_dir).unwrap();
+        std::fs::create_dir(&rw_dir).unwrap();
+        let ro_str = ro_dir.to_string_lossy().to_string();
+        let rw_str = rw_dir.to_string_lossy().to_string();
+
+        let config = SandboxConfig {
+            backend: SandboxBackend::Docker {
+                image: "kervan:latest".into(),
+            },
+            rw_mounts: vec![rw_str.clone()],
+            ro_mounts: vec![ro_str.clone(), rw_str.clone(), ro_str.clone()],
+            cpu_time_limit_secs: 45,
+            allow_network: false,
+            workdir: None,
+            ..SandboxConfig::default()
+        };
+        let cmd = config.build_command_args("true", dir.path());
+        assert!(
+            cmd.windows(2)
+                .any(|w| w[0] == "--ulimit" && w[1] == "cpu=45:45"),
+            "expected --ulimit cpu=45:45 in {cmd:?}"
+        );
+        assert!(
+            !cmd.iter().any(|a| a.starts_with("--cpu-quota")),
+            "must not emit --cpu-quota: {cmd:?}"
+        );
+        let ro_spec = format!("{ro_str}:{ro_str}:ro");
+        assert_eq!(
+            cmd.iter().filter(|a| *a == &ro_spec).count(),
+            1,
+            "ro_mount must be mounted once as :ro: {cmd:?}"
+        );
+        let rw_as_ro = format!("{rw_str}:{rw_str}:ro");
+        assert!(
+            !cmd.contains(&rw_as_ro),
+            "ro_mount duplicating rw_mount must be deduplicated: {cmd:?}"
+        );
     }
 }

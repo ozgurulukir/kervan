@@ -181,20 +181,34 @@ fn apply_memory_config(
 /// the #329 skill-trust snapshot — never a workspace file.
 pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Value, String> {
     let config_path = kervan_core::config::config_path();
-    let (reload_result, updated_cfg) = {
-        let mut cfg_guard = shared.kervan_config.write().unwrap();
+    let workspace_cwd = shared.workspace_cwd.clone();
+    let mut candidate_cfg = {
+        let cfg_guard = shared.kervan_config.read().unwrap();
+        cfg_guard.clone()
+    };
+
+    // Perform blocking config file I/O off the async runtime without holding
+    // `shared.kervan_config` write lock (#751).
+    let (reload_result, updated_cfg) = tokio::task::spawn_blocking(move || {
         let res = kervan_core::config::reload_config_from_path_with_cwd(
-            &mut cfg_guard,
+            &mut candidate_cfg,
             &config_path,
-            Some(std::path::Path::new(&shared.workspace_cwd)),
+            Some(std::path::Path::new(&workspace_cwd)),
         );
         let cfg = if res.is_ok() {
-            Some(cfg_guard.clone())
+            Some(candidate_cfg)
         } else {
             None
         };
         (res, cfg)
-    };
+    })
+    .await
+    .map_err(|e| format!("Config reload task failed: {}", e))?;
+
+    if let Some(ref new_cfg) = updated_cfg {
+        let mut cfg_guard = shared.kervan_config.write().unwrap();
+        *cfg_guard = new_cfg.clone();
+    }
 
     match reload_result {
         Ok(outcome) => {

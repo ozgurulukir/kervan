@@ -10,7 +10,7 @@ use super::UserHomes;
 /// `env` values are SECRETS: the field is `skip_serializing` because this
 /// struct is embedded in the `listMcpServers` RPC response, and no log
 /// statement may format it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct McpServerInfo {
     pub name: String,
     pub command: Option<String>,
@@ -32,6 +32,34 @@ pub struct McpServerInfo {
     /// unchanged; the flag gates boot-time startup only.
     #[serde(default, skip_serializing)]
     pub project_scope: bool,
+}
+
+impl std::fmt::Debug for McpServerInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_env: std::collections::BTreeMap<&str, &str> = self
+            .env
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        let redacted_headers: std::collections::BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("McpServerInfo")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("server_type", &self.server_type)
+            .field("url", &self.url)
+            .field("disabled", &self.disabled)
+            .field("source", &self.source)
+            .field("config_path", &self.config_path)
+            .field("env", &redacted_env)
+            .field("headers", &redacted_headers)
+            .field("project_scope", &self.project_scope)
+            .finish()
+    }
 }
 
 /// MCP config file format (mcp.json)
@@ -285,5 +313,35 @@ mod project_scope_tests {
             "project plugins are project-gated"
         );
         assert!(scope_of("local-srv"), "local mcp.json is project-gated");
+    }
+
+    #[test]
+    fn test_mcp_server_info_debug_redacts_env_and_headers() {
+        let mut env = HashMap::new();
+        env.insert("API_KEY".to_string(), "sk-super-secret-123".to_string());
+        let mut headers = HashMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            "Bearer top-secret-token".to_string(),
+        );
+        let info = McpServerInfo {
+            name: "demo".to_string(),
+            command: Some("node".to_string()),
+            args: vec![],
+            server_type: "http".to_string(),
+            url: Some("https://example.com".to_string()),
+            disabled: false,
+            source: "user".to_string(),
+            config_path: "/tmp/mcp.json".to_string(),
+            env,
+            headers,
+            project_scope: false,
+        };
+        let dbg = format!("{info:?}");
+        assert!(dbg.contains("API_KEY"));
+        assert!(dbg.contains("Authorization"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("sk-super-secret-123"));
+        assert!(!dbg.contains("top-secret-token"));
     }
 }
