@@ -107,12 +107,23 @@ describe("historyTailAction (#662: no history dump on reconnect)", () => {
 });
 
 describe("app.js talkTail wiring (#662)", () => {
-  test("init fetches the tail only when the tab's own container is empty", () => {
+  test("the tail is fetched only when the tab's own container is empty", () => {
+    // #736 hoisted the #662 guard into one helper, so the init that finds an empty
+    // transcript and the activation that finds one still empty cannot drift apart.
+    const helper = code.slice(code.indexOf("function askForTail"));
     assert.match(
-      code,
-      /s\.autoTailPending = s\.msgCount > 0 && !tab\.msgEl\.querySelector\("\.msg"\);/,
+      helper,
+      /if \(!\(s\.msgCount > 0\) \|\| tab\.msgEl\.querySelector\("\.msg"\)\) return false;/,
     );
-    assert.match(code, /if \(s\.autoTailPending\)/);
+    assert.match(helper, /s\.autoTailPending = true;/);
+    // Both call sites go through it rather than spelling the RPC twice.
+    const init = code.slice(code.indexOf("function handleTabInitMessage"));
+    assert.match(init.slice(0, init.indexOf("\n}\n")), /askForTail\(tab\);/);
+    const activate = code.slice(code.indexOf("function activateTab"));
+    assert.match(
+      activate.slice(0, activate.indexOf("\n}\n")),
+      /else if \(st\.tailFetchedFor !== st\.msgCount\) askForTail\(tab\);/,
+    );
     // The unconditional refetch is gone.
     assert.doesNotMatch(code, /if \(s\.msgCount > 0\)\n\s*tab\.ws\.send/);
   });

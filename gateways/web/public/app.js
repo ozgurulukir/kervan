@@ -395,6 +395,8 @@ function createTab(cwd, label) {
     queryStartTime: 0,
     currentAssistantEl: null,
     pendingTools: new Map(),
+    pendingTail: null,
+    tailFetchedFor: -1,
     sessionId: "",
     msgCount: 0,
     contextTokens: 0,
@@ -467,6 +469,21 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  // This tab's own history (#736): write the tail parked while it was in the
+  // background, or ask for one it never got — a restored tab's reply used to be
+  // dropped, which is why selecting it showed an empty transcript until a reload.
+  const st = tab.state;
+  if (st.pendingTail) {
+    handleTabTalkTail(
+      { data: st.pendingTail },
+      tab,
+      cwd,
+      st,
+      () => true,
+      "auto",
+    );
+    st.pendingTail = null;
+  } else if (st.tailFetchedFor !== st.msgCount) askForTail(tab);
   // A refusal parked while this tab was in the background: the row belongs to it.
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
@@ -1592,6 +1609,26 @@ function historyTailAction(purpose, containerEmpty) {
   return containerEmpty ? "replay" : purpose === "auto" ? "drop" : "inline";
 }
 
+/**
+ * Ask the gateway for this tab's history tail. Two callers need it — the init that
+ * finds an empty transcript (#662) and the activation that finds one still empty
+ * (#736) — and two spellings of the same RPC is two chances to drift.
+ */
+function askForTail(tab) {
+  const s = tab.state;
+  if (!(s.msgCount > 0) || tab.msgEl.querySelector(".msg")) return false;
+  if (tab.ws?.readyState !== 1) return false;
+  s.autoTailPending = true;
+  tab.ws.send(
+    JSON.stringify({
+      action: "rpc",
+      method: "talkTail",
+      params: { count: 100 },
+    }),
+  );
+  return true;
+}
+
 function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   s.sessionId = msg.data.session_id || "";
   s.msgCount = msg.data.message_count || 0;
@@ -1632,18 +1669,9 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   loadProjects();
   if (tab.ws?.readyState === 1) {
     tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
-    // #662: only an empty transcript is restored from the tail (fresh page
-    // load / Clear). A populated tab reconnecting mid-conversation must not
-    // refetch — that dumped 100 replayed messages into the live chat.
-    s.autoTailPending = s.msgCount > 0 && !tab.msgEl.querySelector(".msg");
-    if (s.autoTailPending)
-      tab.ws.send(
-        JSON.stringify({
-          action: "rpc",
-          method: "talkTail",
-          params: { count: 100 },
-        }),
-      );
+    // #662: only an empty transcript is restored from the tail (fresh page load /
+    // Clear); a populated tab reconnecting mid-conversation must not refetch.
+    askForTail(tab);
   }
 }
 
@@ -1963,7 +1991,12 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
     // this tab is inactive — so a stale tag can never silence a later /history.
     const purpose = s.autoTailPending ? "auto" : "explicit";
     s.autoTailPending = false;
+    s.tailFetchedFor = s.msgCount;
     if (isActive()) handleTabTalkTail(msg, tab, cwd, s, isActive, purpose);
+    // Every renderer writes through the ACTIVE transcript, so a background tab's
+    // replay has nowhere to land: park the payload and let `activateTab` write it
+    // (#736). Dropping it left the tab empty until a full reload.
+    else if (purpose === "auto") s.pendingTail = msg.data;
   } else if (msg.method === "searchHistory" && isActive()) {
     handleTabSearchHistory(msg);
   }

@@ -130,6 +130,8 @@
       s._thinkingEl = null;
       s._streamCache = null;
       s._pendingUserEl = null;
+      // A tail parked for a background tab describes the transcript just wiped.
+      s.pendingTail = null;
       getActiveMsgEl().innerHTML = "";
     }
 
