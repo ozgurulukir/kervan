@@ -13,7 +13,7 @@
  * `index.html` declares them, and answers the socket with captured frames. Nothing
  * here is a source assertion: the transcript either has rows or it does not.
  */
-import { before, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
@@ -21,8 +21,9 @@ import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
 const PUB = new URL("../public/", import.meta.url);
 const read = (name: string) => fs.readFileSync(new URL(name, PUB), "utf8");
 
-const KERVAN = "/home/aristo/Projects/kervan";
-const HOME = "/home/aristo";
+/** Two tabs, and deliberately not real directories: nothing here resolves a cwd. */
+const ALPHA = "/projects/alpha";
+const BETA = "/projects/beta";
 
 /** Vendor bundles are not what this test is about; three tiny stubs are enough. */
 const VENDOR: Record<string, string> = {
@@ -50,13 +51,6 @@ const initFrame = (cwd: string, count: number) => ({
   daemon: { pid: 1 },
 });
 
-/** `connectTab` puts the tab's cwd on the socket URL; that is our routing key. */
-const socketCwd = (url: string) => {
-  const q = new URL(url).searchParams;
-  if (q.get("session") === "home") return "__home__";
-  return q.get("cwd") || "__default__";
-};
-
 const tailFrame = (n: number) => ({
   type: "rpcResult",
   method: "talkTail",
@@ -70,15 +64,25 @@ const tailFrame = (n: number) => ({
   },
 });
 
+/** `connectTab` puts the tab's cwd on the socket URL; that is our routing key. */
+const socketCwd = (url: string) => {
+  const q = new URL(url).searchParams;
+  if (q.get("session") === "home") return "__home__";
+  return q.get("cwd") || "__default__";
+};
+
 type FakeWindow = DOMWindow & {
-  WebSocket: unknown;
   openProject: (p: { cwd: string; description?: string }) => void;
   eval: (code: string) => unknown;
 };
 
-/** The page, booted with a socket that never touches the network. */
-function boot(opts: { deliverTail: boolean }) {
-  const sockets: { url: string; sent: string[]; deliver: () => void }[] = [];
+/**
+ * The page, booted with sockets that never touch the network. `autoTail: false`
+ * withholds every `talkTail` reply until the test asks for one, so a scenario can
+ * put two requests in flight before either is answered.
+ */
+function boot(opts: { autoTail: boolean }) {
+  const sockets: { cwd: string; sent: string[]; deliver: () => void }[] = [];
   class FakeSocket {
     static readonly CONNECTING = 0;
     static readonly OPEN = 1;
@@ -90,64 +94,52 @@ function boot(opts: { deliverTail: boolean }) {
     onclose: ((e: unknown) => void) | null = null;
     onerror: ((e: unknown) => void) | null = null;
     readonly sent: string[] = [];
+    /** Answer this socket's `talkTail` — per socket, or the reply lands on another tab. */
+    deliver() {
+      this.onmessage?.({ data: JSON.stringify(tailFrame(4)) });
+    }
     constructor(readonly url: string) {
-      sockets.push({ url, sent: this.sent, deliver: () => this.deliver() });
       const cwd = socketCwd(url);
+      sockets.push({ cwd, sent: this.sent, deliver: () => this.deliver() });
       setTimeout(() => {
-        this.readyState = 1;
+        this.readyState = FakeSocket.OPEN;
         this.onopen?.({});
         this.onmessage?.({ data: JSON.stringify(initFrame(cwd, 4)) });
       }, 1);
     }
-    /** Answer this socket's `talkTail` — per socket, or the reply lands on another tab. */
-    deliver() {
-      if (opts.deliverTail)
-        this.onmessage?.({ data: JSON.stringify(tailFrame(4)) });
-    }
     send(raw: string) {
       const msg = JSON.parse(raw) as { method?: string; action?: string };
       this.sent.push(msg.method || msg.action || "?");
-      if (msg.method === "talkTail") setTimeout(() => this.deliver(), 1);
-      else if (msg.method === "session.tokens")
+      const reply = (data: unknown, method: string) =>
         setTimeout(
           () =>
             this.onmessage?.({
-              data: JSON.stringify({
-                type: "rpcResult",
-                method: "session.tokens",
-                data: { current_tokens: 1 },
-              }),
+              data: JSON.stringify({ type: "rpcResult", method, data }),
             }),
           1,
         );
+      if (msg.method === "talkTail") {
+        if (opts.autoTail) setTimeout(() => this.deliver(), 1);
+      } else if (msg.method === "session.tokens")
+        reply({ current_tokens: 1 }, "session.tokens");
       else if (msg.method === "projectsList")
-        setTimeout(
-          () =>
-            this.onmessage?.({
-              data: JSON.stringify({
-                type: "rpcResult",
-                method: "projectsList",
-                data: { projects: [] },
-              }),
-            }),
-          1,
-        );
+        reply({ projects: [] }, "projectsList");
     }
     close() {
-      this.readyState = 3;
+      this.readyState = FakeSocket.CLOSED;
     }
   }
 
   // Every script inlined, so each is a CLASSIC script sharing one global lexical
   // scope — `window.eval` per file cannot reproduce that (its `const` bindings die
   // with the eval, which put the whole app in a TDZ).
-  let html = read("index.html").replace(
+  const html = read("index.html").replace(
     /<script src="([^"]+)"><\/script>/g,
     (_m, src: string) =>
       "<script>\n" + (VENDOR[src] ?? read(src)) + "\n</script>",
   );
-  const vc = new VirtualConsole();
   const errors: string[] = [];
+  const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
   const dom = new JSDOM(html, {
     url: "http://127.0.0.1:8080/",
@@ -169,61 +161,104 @@ function boot(opts: { deliverTail: boolean }) {
         "kervan-tabs",
         JSON.stringify({
           tabs: [
-            { cwd: KERVAN, label: "kervan" },
-            { cwd: HOME, label: "home" },
+            { cwd: ALPHA, label: "alpha" },
+            { cwd: BETA, label: "beta" },
           ],
-          active: KERVAN,
+          active: ALPHA,
         }),
       );
     },
-  }) as unknown as { window: FakeWindow };
-  return { window: dom.window, sockets, errors };
+  });
+  const window = dom.window as FakeWindow;
+  return {
+    window,
+    errors,
+    /** Deliver a `talkTail` reply to whichever socket the cwd's tab opened. */
+    tail(cwd: string) {
+      const s = sockets.filter((s) => s.cwd === cwd).at(-1);
+      assert.ok(s, `no socket for ${cwd}`);
+      s.deliver();
+    },
+    /** Slice of the transcript frames sent on this tab's socket. */
+    asks(cwd: string) {
+      return sockets
+        .filter((s) => s.cwd === cwd)
+        .flatMap((s) => s.sent)
+        .filter((m) => m === "talkTail");
+    },
+    close: () => dom.window.close(),
+  };
 }
 
-const rows = (w: FakeWindow, cwd: string) =>
-  w.eval(
-    `tabs.get(${JSON.stringify(cwd)}).msgEl.querySelectorAll(".msg").length`,
+/** Rows in a tab's own transcript (not the active one — that is the whole point). */
+const rows = (page: { window: FakeWindow }, cwd: string) =>
+  page.window.eval(
+    `tabs.get(${JSON.stringify(cwd)})?.msgEl.querySelectorAll(".msg").length ?? 0`,
   ) as number;
 
+const hasHistoryBlock = (page: { window: FakeWindow }, cwd: string) =>
+  page.window.eval(
+    `!!tabs.get(${JSON.stringify(cwd)})?.msgEl.textContent.match(/\\u{1F4DC} History/)`,
+  ) as boolean;
+
+/** Condition poll, so a busy machine slows the test instead of failing it. */
+async function waitFor(
+  page: { window: FakeWindow },
+  what: string,
+  pred: () => boolean,
+  ms = 4000,
+) {
+  const deadline = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 describe("history replay lands in the tab that asked (#736)", () => {
-  let page: ReturnType<typeof boot>;
+  const page = boot({ autoTail: true });
+  after(() => page.close());
 
-  before(async () => {
-    page = boot({ deliverTail: true });
-    await new Promise((r) => setTimeout(r, 400));
-  });
-
-  test("a restored background tab parks its tail instead of dropping it", () => {
-    // The active tab renders its own replay…
-    assert.ok(rows(page.window, KERVAN) > 0, "the active tab replayed");
-    // …the background one cannot (every renderer targets the active transcript),
-    // so the payload is parked for `activateTab`.
-    assert.equal(
-      rows(page.window, HOME),
-      0,
-      "the background tab renders nothing",
-    );
+  test("a restored background tab parks its tail instead of dropping it", async () => {
+    await waitFor(page, "the active tab's replay", () => rows(page, ALPHA) > 0);
+    // …the background one cannot render (every renderer targets the active
+    // transcript), so the payload is parked for `activateTab`.
+    assert.equal(rows(page, BETA), 0, "the background tab renders nothing");
     assert.equal(
       page.window.eval(
-        `tabs.get(${JSON.stringify(HOME)}).state.pendingTail ? "parked" : "lost"`,
+        `tabs.get(${JSON.stringify(BETA)}).state.pendingTail ? "parked" : "lost"`,
       ),
       "parked",
     );
   });
 
   test("selecting that tab in the sidebar writes the parked tail", async () => {
-    page.window.eval(`openProject({ cwd: ${JSON.stringify(HOME)} })`);
-    await new Promise((r) => setTimeout(r, 100));
-    assert.ok(
-      rows(page.window, HOME) > 0,
-      "the transcript is not empty any more",
+    page.window.eval(`openProject({ cwd: ${JSON.stringify(BETA)} })`);
+    await waitFor(
+      page,
+      "the parked tail to be written",
+      () => rows(page, BETA) > 0,
     );
     assert.equal(
       page.window.eval(
-        `tabs.get(${JSON.stringify(HOME)}).state.pendingTail === null`,
+        `tabs.get(${JSON.stringify(BETA)}).state.pendingTail === null`,
       ),
       true,
-      "the parked payload is consumed once, not replayed on every activation",
+      "the parked payload is consumed",
+    );
+  });
+
+  test("coming back to the tab does not replay it again", async () => {
+    const landed = rows(page, BETA);
+    const asks = page.asks(BETA).length;
+    page.window.eval(`openProject({ cwd: ${JSON.stringify(ALPHA)} })`);
+    page.window.eval(`openProject({ cwd: ${JSON.stringify(BETA)} })`);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(rows(page, BETA), landed, "the transcript did not grow");
+    assert.equal(
+      page.asks(BETA).length,
+      asks,
+      "and no second request was sent",
     );
   });
 
@@ -233,22 +268,41 @@ describe("history replay lands in the tab that asked (#736)", () => {
 });
 
 describe("a tab whose reply never arrived asks on activation (#736)", () => {
-  test("activation asks for the tail when the transcript is still empty", async () => {
-    const page = boot({ deliverTail: false });
-    await new Promise((r) => setTimeout(r, 400));
-    // Every reply was withheld: the boot-time ask for the background tab is gone,
-    // and no tail is parked. Selecting it must ask again rather than show nothing.
-    const before = page.sockets
-      .flatMap((s) => s.sent)
-      .filter((m) => m === "talkTail");
-    page.window.eval(`openProject({ cwd: ${JSON.stringify(HOME)} })`);
-    await new Promise((r) => setTimeout(r, 100));
-    const after = page.sockets
-      .flatMap((s) => s.sent)
-      .filter((m) => m === "talkTail");
-    assert.ok(
-      after.length > before.length,
-      "activation asked for the missing tail",
-    );
+  test("activation asks for the tail, and twin replies render it once", async () => {
+    const page = boot({ autoTail: false });
+    try {
+      // Both inits processed (`msgCount` comes from the frame), and no tail replied.
+      await waitFor(
+        page,
+        "two restored tabs to see their init",
+        () =>
+          page.window.eval(
+            `tabs.size === 2 && tabs.get(${JSON.stringify(ALPHA)}).state.msgCount === 4`,
+          ) === true,
+      );
+      const askedAtBoot = page.asks(BETA).length;
+      assert.ok(askedAtBoot > 0, "the restored tab asked for its tail at boot");
+      // No reply ever came, so nothing is parked. Selecting it must ask again…
+      page.window.eval(`openProject({ cwd: ${JSON.stringify(BETA)} })`);
+      assert.ok(
+        page.asks(BETA).length > askedAtBoot,
+        "activation asked for the missing tail",
+      );
+      // …and two requests are now in flight, the second reply must not be mistaken
+      // for an explicit `/history` and appended as a second copy of the same rows.
+      page.tail(BETA);
+      const landed = rows(page, BETA);
+      assert.ok(landed > 0, "the first reply landed");
+      page.tail(BETA);
+      assert.equal(
+        rows(page, BETA),
+        landed,
+        "the duplicate reply rendered nothing",
+      );
+      assert.equal(hasHistoryBlock(page, BETA), false, "and no History block");
+      assert.deepEqual(page.errors, []);
+    } finally {
+      page.close();
+    }
   });
 });

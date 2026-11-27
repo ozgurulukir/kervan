@@ -106,44 +106,55 @@ describe("historyTailAction (#662: no history dump on reconnect)", () => {
   });
 });
 
+/** One function's source, bounded by the next top-level `function` (never `-1`). */
+function functionBody(name: string) {
+  const start = code.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `app.js has no function ${name}()`);
+  const next = code.indexOf("\nfunction ", start + 1);
+  const body = code.slice(start, next < 0 ? code.length : next);
+  assert.ok(body.startsWith(`function ${name}(`), `sliced ${name} correctly`);
+  assert.ok(body.includes("\n}"), `${name}() has a body`);
+  return body;
+}
+
 describe("app.js talkTail wiring (#662)", () => {
   test("the tail is fetched only when the tab's own container is empty", () => {
     // #736 hoisted the #662 guard into one helper, so the init that finds an empty
     // transcript and the activation that finds one still empty cannot drift apart.
-    const helper = code.slice(code.indexOf("function askForTail"));
-    assert.match(
-      helper,
-      /if \(!\(s\.msgCount > 0\) \|\| tab\.msgEl\.querySelector\("\.msg"\)\) return false;/,
-    );
-    assert.match(helper, /s\.autoTailPending = true;/);
+    const helper = functionBody("askForTail");
+    assert.match(helper, /msgCount > 0/);
+    assert.match(helper, /tab\.msgEl\.querySelector\("\.msg"\)/);
     // Both call sites go through it rather than spelling the RPC twice.
-    const init = code.slice(code.indexOf("function handleTabInitMessage"));
-    assert.match(init.slice(0, init.indexOf("\n}\n")), /askForTail\(tab\);/);
-    const activate = code.slice(code.indexOf("function activateTab"));
-    assert.match(
-      activate.slice(0, activate.indexOf("\n}\n")),
-      /else if \(st\.tailFetchedFor !== st\.msgCount\) askForTail\(tab\);/,
-    );
+    assert.match(functionBody("handleTabInitMessage"), /askForTail\(tab/);
+    assert.match(functionBody("activateTab"), /askForTail\(tab/);
     // The unconditional refetch is gone.
     assert.doesNotMatch(code, /if \(s\.msgCount > 0\)\n\s*tab\.ws\.send/);
   });
 
-  test("the auto tag is consumed on every talkTail reply", () => {
-    const dispatch = code.slice(code.indexOf("function handleTabRpcResult"));
-    assert.match(dispatch, /const purpose = s\.autoTailPending \? "auto"/);
-    assert.match(dispatch, /s\.autoTailPending = false;/);
+  test("the request's purpose rides on the request, not on one shared flag", () => {
+    // A single "pending" boolean cannot describe two in-flight asks: the second
+    // reply would read as explicit and append a 📜 History block over the replay.
+    const dispatch = functionBody("handleTabRpcResult");
+    assert.match(dispatch, /s\.tailQueue\.shift\(\)/);
+    assert.match(functionBody("askForTail"), /s\.tailQueue\.push\(/);
+    assert.doesNotMatch(code, /autoTailPending/);
+    assert.match(dispatch, /handleTabTalkTail\(msg, tab, purpose\)/);
+  });
+
+  test("history this tab already has is not recorded as history it dropped", () => {
+    const dispatch = functionBody("handleTabRpcResult");
+    // `tailFetchedFor` gates the activation ask, so it may only advance when the
+    // reply actually rendered (or was parked) — never on a duplicate drop.
     assert.match(
       dispatch,
-      /if \(isActive\(\)\) handleTabTalkTail\(msg, tab, cwd, s, isActive, purpose\);/,
+      /if \(handleTabTalkTail\([^)]*\) !== "drop"\)\s*s\.tailFetchedFor = s\.msgCount;/,
     );
   });
 
   test("the tail handler decides through historyTailAction", () => {
-    assert.match(
-      code,
-      /const action = historyTailAction\(\s*purpose,\s*getActiveMsgEl\(\)\.querySelectorAll\("\.msg"\)\.length === 0,\s*\);/,
-    );
-    assert.match(code, /if \(action === "drop"\) return;/);
+    const tail = functionBody("handleTabTalkTail");
+    assert.match(tail, /const action = historyTailAction\(/);
+    assert.match(tail, /if \(action === "drop"\) return "drop";/);
   });
 
   test("explicit history entry points still request the tail", () => {

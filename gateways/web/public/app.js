@@ -397,6 +397,7 @@ function createTab(cwd, label) {
     pendingTools: new Map(),
     pendingTail: null,
     tailFetchedFor: -1,
+    tailQueue: [],
     sessionId: "",
     msgCount: 0,
     contextTokens: 0,
@@ -470,20 +471,12 @@ function activateTab(cwd) {
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
   // This tab's own history (#736): write the tail parked while it was in the
-  // background, or ask for one it never got — a restored tab's reply used to be
-  // dropped, which is why selecting it showed an empty transcript until a reload.
+  // background, or ask for one it never got. Dropped tails left it empty until reload.
   const st = tab.state;
   if (st.pendingTail) {
-    handleTabTalkTail(
-      { data: st.pendingTail },
-      tab,
-      cwd,
-      st,
-      () => true,
-      "auto",
-    );
+    handleTabTalkTail({ data: st.pendingTail }, tab, "auto");
     st.pendingTail = null;
-  } else if (st.tailFetchedFor !== st.msgCount) askForTail(tab);
+  } else if (st.tailFetchedFor !== st.msgCount) askForTail(tab, "auto");
   // A refusal parked while this tab was in the background: the row belongs to it.
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
@@ -1610,15 +1603,15 @@ function historyTailAction(purpose, containerEmpty) {
 }
 
 /**
- * Ask the gateway for this tab's history tail. Two callers need it — the init that
- * finds an empty transcript (#662) and the activation that finds one still empty
- * (#736) — and two spellings of the same RPC is two chances to drift.
+ * Ask for this tab's history tail; one helper for both callers (the `#662` init and
+ * the `#736` activation). The purpose rides on the REQUEST in `tailQueue`: two asks
+ * can be in flight at once, and one flag could only describe the newest.
  */
-function askForTail(tab) {
+function askForTail(tab, purpose) {
   const s = tab.state;
   if (!(s.msgCount > 0) || tab.msgEl.querySelector(".msg")) return false;
   if (tab.ws?.readyState !== 1) return false;
-  s.autoTailPending = true;
+  s.tailQueue.push(purpose);
   tab.ws.send(
     JSON.stringify({
       action: "rpc",
@@ -1671,7 +1664,7 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
     // #662: only an empty transcript is restored from the tail (fresh page load /
     // Clear); a populated tab reconnecting mid-conversation must not refetch.
-    askForTail(tab);
+    askForTail(tab, "auto");
   }
 }
 
@@ -1832,14 +1825,16 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
   }
 }
 
-function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
+/** Replay / inline / drop a `talkTail` reply into `tab` — the tab that asked (#736). */
+function handleTabTalkTail(msg, tab, purpose) {
+  const s = tab.state;
   const ms = msg.data.messages || [];
-  if (!ms.length) return;
+  if (!ms.length) return "none";
   const action = historyTailAction(
     purpose,
     getActiveMsgEl().querySelectorAll(".msg").length === 0,
   );
-  if (action === "drop") return;
+  if (action === "drop") return "drop";
   if (action === "replay") {
     // The earlier messages are back in this window: the note cannot stay above them.
     getActiveMsgEl().querySelector(".transcript-trimmed")?.remove();
@@ -1910,7 +1905,7 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
         s._currentTextEl = null;
       }
     }
-    return;
+    return "replay";
   }
   let h =
     '<div style="font-size:13px">\u{1F4DC} <b>History</b> (' +
@@ -1950,6 +1945,7 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
   }
   h += "</div>";
   addSystemMessage(h);
+  return "inline";
 }
 
 function handleTabSearchHistory(msg) {
@@ -1987,16 +1983,20 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
   } else if (msg.method === "projectsList" && isActive()) {
     renderProjects(msg.data.projects || []);
   } else if (msg.method === "talkTail") {
-    // #662: the tag is consumed on every reply — including one dropped because
-    // this tab is inactive — so a stale tag can never silence a later /history.
-    const purpose = s.autoTailPending ? "auto" : "explicit";
-    s.autoTailPending = false;
-    s.tailFetchedFor = s.msgCount;
-    if (isActive()) handleTabTalkTail(msg, tab, cwd, s, isActive, purpose);
-    // Every renderer writes through the ACTIVE transcript, so a background tab's
-    // replay has nowhere to land: park the payload and let `activateTab` write it
-    // (#736). Dropping it left the tab empty until a full reload.
-    else if (purpose === "auto") s.pendingTail = msg.data;
+    // #662: every reply consumes its own request, so no stale purpose survives.
+    const purpose = s.tailQueue.shift() ?? "explicit";
+    if (isActive()) {
+      // `tailFetchedFor` records history this tab HAS, not what it asked for: a
+      // duplicate this tab drops must not stop `activateTab` from asking later.
+      if (handleTabTalkTail(msg, tab, purpose) !== "drop")
+        s.tailFetchedFor = s.msgCount;
+    } else if (purpose === "auto") {
+      // Every renderer writes through the ACTIVE transcript, so a background tab's
+      // replay has nowhere to land: park the payload and let `activateTab` write it
+      // (#736). Dropping it left the tab empty until a full reload.
+      s.pendingTail = msg.data;
+      s.tailFetchedFor = s.msgCount;
+    }
   } else if (msg.method === "searchHistory" && isActive()) {
     handleTabSearchHistory(msg);
   }
