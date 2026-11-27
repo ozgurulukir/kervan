@@ -1239,11 +1239,14 @@ function connectTab(cwd) {
       if (unauth) {
         // Re-authenticating navigates to /?token=<entered> so the entry
         // document sets the HttpOnly cookie and reloads.
-        if (activeTab === tab.cwd)
-          RC?.offerManualReconnect(
-            () => RC?.promptAndReauthenticate(),
-            "Auth failed",
-          );
+        if (activeTab === tab.cwd) {
+          const onAuthRetry = () => {
+            if (!RC?.promptAndReauthenticate()) armAuthRetry();
+          };
+          const armAuthRetry = () =>
+            RC?.offerManualReconnect(onAuthRetry, "Auth failed");
+          armAuthRetry();
+        }
         return;
       }
     }

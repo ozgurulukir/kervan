@@ -11,7 +11,8 @@ const publicDir = path.resolve(here, "../public");
 function loadReconnect(
   opts: {
     href?: string;
-    promptReturn?: string | null;
+    promptReturn?: string | null | (() => string | null);
+    withStatusBar?: boolean;
   } = {},
 ) {
   const assigned: string[] = [];
@@ -42,14 +43,65 @@ function loadReconnect(
     },
   };
 
+  const listeners = new Map<string, Set<(evt?: unknown) => void>>();
+  const attrs = new Map<string, string>();
+  const classes = new Set<string>();
+  const statusText = { textContent: "", className: "" };
+  const statusBar = {
+    classList: {
+      add(c: string) {
+        classes.add(c);
+      },
+      remove(c: string) {
+        classes.delete(c);
+      },
+      contains(c: string) {
+        return classes.has(c);
+      },
+    },
+    setAttribute(k: string, v: string) {
+      attrs.set(k, v);
+    },
+    removeAttribute(k: string) {
+      attrs.delete(k);
+    },
+    getAttribute(k: string) {
+      return attrs.get(k) ?? null;
+    },
+    addEventListener(type: string, fn: (evt?: unknown) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (evt?: unknown) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+    click() {
+      for (const fn of [...(listeners.get("click") ?? [])]) fn({});
+    },
+  };
+
   const sandbox: Record<string, unknown> = {
     URL,
     URLSearchParams,
-    document: { getElementById: () => null },
+    document: {
+      getElementById: (id: string) => {
+        if (!opts.withStatusBar) return null;
+        if (id === "status-bar") return statusBar;
+        if (id === "status-text") return statusText;
+        return null;
+      },
+    },
     location,
     history,
     sessionStorage,
-    prompt: () => opts.promptReturn ?? null,
+    prompt: () =>
+      typeof opts.promptReturn === "function"
+        ? opts.promptReturn()
+        : (opts.promptReturn ?? null),
     addEventListener: () => {},
     removeEventListener: () => {},
   };
@@ -62,9 +114,16 @@ function loadReconnect(
     rc: sandbox.KervanReconnect as {
       stripTokenFromAddressBar: () => boolean;
       promptAndReauthenticate: () => boolean;
+      offerManualReconnect: (
+        onRetry: () => void,
+        statusText?: string,
+      ) => () => void;
     },
     assigned,
     replaced,
+    statusBar,
+    statusText,
+    listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
     get storageTouches() {
       return storageTouches;
     },
@@ -111,5 +170,46 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
     assert.doesNotMatch(app, /\bsessionStorage\b/);
     assert.doesNotMatch(rc, /\bsessionStorage\b/);
     assert.doesNotMatch(app, /wsParams\.set\(\s*["']token["']/);
+  });
+
+  test("offerManualReconnect re-arms auth retry when prompt is cancelled", () => {
+    const responses: Array<string | null> = [null, "   ", "fresh-token"];
+    const env = loadReconnect({
+      href: "http://127.0.0.1:4200/",
+      withStatusBar: true,
+      promptReturn: () => responses.shift() ?? null,
+    });
+    const armAuthRetry = () =>
+      env.rc.offerManualReconnect(() => {
+        if (!env.rc.promptAndReauthenticate()) armAuthRetry();
+      }, "Auth failed");
+
+    armAuthRetry();
+    assert.equal(env.statusText.textContent, "Auth failed — click to retry");
+    assert.equal(env.listenerCount("click"), 1);
+    assert.equal(env.listenerCount("keydown"), 1);
+    assert.equal(env.statusBar.getAttribute("role"), "button");
+
+    // First click: user cancels prompt -> stays armed.
+    env.statusBar.click();
+    assert.deepEqual(env.assigned, []);
+    assert.equal(env.statusText.textContent, "Auth failed — click to retry");
+    assert.equal(env.listenerCount("click"), 1);
+    assert.equal(env.listenerCount("keydown"), 1);
+    assert.equal(env.statusBar.getAttribute("role"), "button");
+    assert.equal(env.statusBar.classList.contains("status-retry"), true);
+
+    // Second click: user enters whitespace -> stays armed.
+    env.statusBar.click();
+    assert.deepEqual(env.assigned, []);
+    assert.equal(env.listenerCount("click"), 1);
+
+    // Third click: user enters a token -> navigates and stays released.
+    env.statusBar.click();
+    assert.deepEqual(env.assigned, ["/?token=fresh-token"]);
+    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.listenerCount("keydown"), 0);
+    assert.equal(env.statusBar.getAttribute("role"), null);
+    assert.equal(env.statusBar.classList.contains("status-retry"), false);
   });
 });

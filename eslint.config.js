@@ -36,7 +36,6 @@ const browserGlobals = {
   self: "readonly",
   globalThis: "readonly",
   localStorage: "readonly",
-  sessionStorage: "readonly",
   console: "readonly",
   WebSocket: "readonly",
   fetch: "readonly",
