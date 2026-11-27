@@ -111,6 +111,9 @@
      * refused is exactly the "stuck page" the operator reported), and the typed
      * prompt goes back into the composer: a refusal that swallows what the
      * operator wrote is a lost prompt, not a message they can resend.
+     *
+     * Attachments are the exception and are named as such: they were handed to
+     * the browser's file list and dropped, and nothing here can rebuild them.
      */
     function releaseUnstartedTurn(s, isActive, message, turnStillRunning) {
       const reason = message || "Submit refused";
@@ -119,24 +122,47 @@
       s.queryStartTime = turnStillRunning ? Date.now() : 0;
       s.currentText = "";
       s._streamCache = null;
-      if (refused && typeof restoreComposerText === "function") {
-        restoreComposerText(refused);
-      }
       if (s._pendingUserEl) {
         markUserRowUnsent(s._pendingUserEl, reason);
         s._pendingUserEl = null;
       }
-      if (isActive) {
-        setBusy(!!turnStillRunning);
-        addSystemMessage(
-          "\u26A0 Not sent \u2014 " +
-            esc(reason) +
-            (turnStillRunning ? " \u2014 abort it to send this" : ""),
-        );
-        setStatus(reason, "error");
-      } else {
-        s.submitNotice = reason;
+      const lost = s.attachmentsRefused
+        ? " \u2014 attachments were not kept"
+        : "";
+      s.attachmentsRefused = false;
+      if (!isActive) {
+        // The composer is ONE element for the whole page, so writing it from a
+        // background tab would replace the draft the operator is looking at —
+        // and pressing Enter there would send it into the wrong session. Park
+        // the prompt; `activateTab` hands it back with the notice.
+        s.refusedText = refused;
+        s.submitNotice = reason + lost;
+        return;
       }
+      if (refused && typeof restoreComposerText === "function") {
+        restoreComposerText(refused);
+      }
+      setBusy(!!turnStillRunning);
+      addSystemMessage(
+        "\u26A0 Not sent \u2014 " +
+          esc(reason) +
+          (turnStillRunning ? " \u2014 abort it to send this" : "") +
+          lost,
+      );
+      setStatus(reason, "error");
+    }
+
+    /**
+     * Hand back a prompt a background tab's refusal parked (#741). Called from
+     * `activateTab`, the only place that may touch the shared composer on
+     * another tab's behalf.
+     */
+    function restoreParkedRefusal(s) {
+      if (!s || !s.refusedText) return;
+      const parked = s.refusedText;
+      s.refusedText = "";
+      if (typeof restoreComposerText === "function")
+        restoreComposerText(parked);
     }
 
     function clearTranscript() {
@@ -162,6 +188,7 @@
       retirePendingTools,
       resetTurnState,
       releaseUnstartedTurn,
+      restoreParkedRefusal,
       clearTranscript,
     };
   }

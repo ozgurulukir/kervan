@@ -37,6 +37,7 @@
       retirePendingTools: () => {},
       resetTurnState: () => {},
       releaseUnstartedTurn: () => {},
+      restoreParkedRefusal: () => {},
       clearTranscript: () => 0,
     },
     "toolCards.js": {

@@ -44,8 +44,12 @@ export interface TurnInit {
 
 export function resolveTurnInit(deps: TurnInitDeps): TurnInit {
   const view = deps.turns.attachView(deps.sessionId);
-  // A record this process made wins (it saw the run); otherwise the daemon is
-  // the only authority there is.
+  // `known` means "this process has served the session", so its dispatch
+  // bookkeeping is the freshest thing available and wins. It is not a claim
+  // about runs it never dispatched — a busy turn started by another surface on
+  // the same session is the client's `-32001` path to discover, not an
+  // init-time guess. No record at all means there is nothing to go on, and the
+  // daemon answers.
   const active = view.known ? view.active : (deps.daemonBusy ?? undefined);
   let stop = () => {};
   if (view.known && view.active) {

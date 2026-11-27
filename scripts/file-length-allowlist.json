@@ -556,8 +556,8 @@
     "reason": "unified search resolves the session store (#588)"
   },
   "kervan-core/src/shared_client/history.rs": {
-    "max": 384,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 356,
+    "reason": "scm_session_info moved to session_info.rs; the freed 28 lines come off the cap, not into the next change (#741)"
   },
   "kervan-core/src/shared_client/mesh.rs": {
     "max": 1357,

@@ -37,7 +37,40 @@ export async function daemonTurnBusy(
   }
 }
 
-export interface OrphanTurnWatchDeps {
+/**
+ * Is this error the daemon's one-submitter refusal? The code is the protocol
+ * (`-32001`); the prose is only a fallback for a reworded upstream, because a
+ * refusal misread as a failure would leave the tab unlocked and be eaten again.
+ */
+export function isBusyRefusal(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  const detail = err instanceof Error ? err.message : String(err);
+  return code === -32001 || /session busy/i.test(detail);
+}
+
+/** The frames a settle watch sends; the wording belongs to the caller's case. */
+export interface SettleMessages {
+  lostCode: string;
+  lostMessage: string;
+  capCode: string;
+  capMessage: string;
+}
+
+/**
+ * A turned-away tab believes a turn is running and nothing on its own socket
+ * will ever tell it otherwise (#741 review): its refusal carried no stream of
+ * its own. Same watch, different words.
+ */
+export const BUSY_SETTLE_MESSAGES: SettleMessages = {
+  lostCode: "turn_over",
+  lostMessage:
+    "The turn that was blocking this session is over \u2014 your prompt is back in the composer.",
+  capCode: "turn_over_cap",
+  capMessage:
+    "The gateway stopped watching the turn that was blocking this session; send again to retry.",
+};
+
+export interface OrphanTurnWatchDeps extends Partial<SettleMessages> {
   /** Ask the daemon whether a turn is in flight; `null` when it cannot be asked. */
   poll: () => Promise<boolean | null>;
   /** Deliver the synthesized terminal frame (already JSON). */
@@ -82,6 +115,17 @@ export function watchOrphanTurn(deps: OrphanTurnWatchDeps): () => void {
     timer = null;
   }
 
+  const lost: SettleMessages = {
+    lostCode: deps.lostCode ?? "orphan_turn_lost",
+    lostMessage:
+      deps.lostMessage ??
+      "The turn finished while the gateway was restarting; its output was not observed.",
+    capCode: deps.capCode ?? "orphan_turn_cap",
+    capMessage:
+      deps.capMessage ??
+      "The gateway lost this turn when it restarted and has stopped watching it.",
+  };
+
   function settle(code: string, message: string): void {
     if (stopped) return;
     stop();
@@ -92,10 +136,7 @@ export function watchOrphanTurn(deps: OrphanTurnWatchDeps): () => void {
     if (stopped) return;
     if (!deps.isLive()) return stop();
     if (now() - startedAt >= capMs) {
-      return settle(
-        "orphan_turn_cap",
-        "The gateway lost this turn when it restarted and has stopped watching it.",
-      );
+      return settle(lost.capCode, lost.capMessage);
     }
     let busy: boolean | null = null;
     try {
@@ -105,10 +146,7 @@ export function watchOrphanTurn(deps: OrphanTurnWatchDeps): () => void {
     }
     if (stopped) return;
     if (busy === false) {
-      return settle(
-        "orphan_turn_lost",
-        "The turn finished while the gateway was restarting; its output was not observed.",
-      );
+      return settle(lost.lostCode, lost.lostMessage);
     }
     timer = setTimeout(() => void tick(), intervalMs);
     timer.unref?.();

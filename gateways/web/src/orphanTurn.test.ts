@@ -1,7 +1,9 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BUSY_SETTLE_MESSAGES,
   daemonTurnBusy,
+  isBusyRefusal,
   orphanTerminal,
   watchOrphanTurn,
 } from "./orphanTurn.js";
@@ -41,6 +43,23 @@ describe("daemonTurnBusy (#741)", () => {
         },
       }),
       null,
+    );
+  });
+});
+
+describe("isBusyRefusal (#741)", () => {
+  test("the daemon's code is the protocol", () => {
+    assert.equal(isBusyRefusal({ code: -32001 }), true);
+    assert.equal(isBusyRefusal({ code: -32002 }), false);
+    assert.equal(isBusyRefusal(new Error("boom")), false);
+  });
+
+  test("prose is only a fallback for a reworded upstream", () => {
+    // A refusal misread as a plain failure leaves the tab unlocked and its next
+    // message eaten, so the fallback stays.
+    assert.equal(
+      isBusyRefusal(new Error("session busy: another client is submitting")),
+      true,
     );
   });
 });
@@ -133,6 +152,37 @@ describe("watchOrphanTurn (#741)", () => {
     stop();
     assert.ok(polls <= 1, "no polling after the tab went away");
     assert.deepEqual(sent, [], "and nothing is sent to it");
+  });
+
+  test("the words belong to the case that armed it", async () => {
+    // The same watch settles a reattached orphan and a turned-away tab; only the
+    // message differs, and the second must not claim a restart happened.
+    const { frame, stop } = await firstFrame((send) =>
+      watchOrphanTurn({
+        poll: async () => false,
+        send,
+        isLive: () => true,
+        intervalMs: 1,
+        ...BUSY_SETTLE_MESSAGES,
+      }),
+    );
+    stop();
+    assert.match(frame, /turn_over/);
+    assert.match(frame, /blocking this session is over/);
+    assert.doesNotMatch(frame, /restarting/);
+  });
+
+  test("stop() before the first tick sends nothing", async () => {
+    const sent: string[] = [];
+    const stop = watchOrphanTurn({
+      poll: async () => false,
+      send: (f) => sent.push(f),
+      isLive: () => true,
+      intervalMs: 1,
+    });
+    stop();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent, []);
   });
 
   test("the frame is the one the client's error handler already settles on", () => {

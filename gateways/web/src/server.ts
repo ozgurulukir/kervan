@@ -37,7 +37,12 @@ import {
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
 import { SessionTurnRegistry, terminalStreamType } from "./sessionTurns.js";
-import { daemonTurnBusy } from "./orphanTurn.js";
+import {
+  BUSY_SETTLE_MESSAGES,
+  daemonTurnBusy,
+  isBusyRefusal,
+  watchOrphanTurn,
+} from "./orphanTurn.js";
 import { resolveTurnInit } from "./turnInit.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
@@ -322,20 +327,49 @@ function rejectSubmit(ws: WebSocket, err: unknown): void {
   // protocol — -32001 is the one-submitter refusal — with the prose a fallback, and
   // a failure with no code named as never having reached the daemon at all.
   const code = (err as { code?: unknown } | null)?.code;
-  const detail = err instanceof Error ? err.message : String(err);
-  const message =
-    code === -32001 || /session busy/i.test(detail)
-      ? "Another turn is already running in this session"
-      : code === undefined
-        ? "The gateway could not reach the daemon, so the submit never arrived"
-        : "The submit was refused by the daemon";
+  // `busy` is the CLIENT's predicate: the prose above is a fallback for a
+  // daemon that answered without a code, and the browser must not have to
+  // re-derive the classification from a string.
+  const busy = isBusyRefusal(err);
+  const message = busy
+    ? "Another turn is already running in this session"
+    : code === undefined
+      ? "The gateway could not reach the daemon, so the submit never arrived"
+      : "The submit was refused by the daemon";
   const payload: Record<string, unknown> = {
     type: "submitRejected",
     message,
     action: "submit",
+    busy,
   };
   if (typeof code === "number") payload.code = code;
   ws.send(JSON.stringify(payload));
+}
+
+/**
+ * Every pre-init refusal looks the same to the browser: one error frame naming
+ * the reason, then the socket goes away.
+ */
+function failInit(ws: WebSocket, message: string): void {
+  ws.send(JSON.stringify({ type: "error", message }));
+  ws.close();
+}
+
+/**
+ * A refused tab is told "a turn is running" and is then on its own: the run
+ * belongs to another socket (or died with the previous gateway process), so no
+ * terminal frame will reach it and the composer would stay locked until the
+ * page reconnects (#741 review). Watch the daemon and settle it.
+ */
+function watchBusySettle(ipc: IpcClient, ws: WebSocket): () => void {
+  return watchOrphanTurn({
+    poll: () => daemonTurnBusy(ipc),
+    send: (frame) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(frame);
+    },
+    isLive: () => ws.readyState === WebSocket.OPEN,
+    ...BUSY_SETTLE_MESSAGES,
+  });
 }
 
 async function main() {
@@ -543,12 +577,6 @@ async function main() {
     // invalid UTF-8, protocol violation) must not reach uncaughtException —
     // log and let the close handler clean up the IPC connection.
     hardenSocket(ws, { warn: (m) => logger.warn(m) });
-    // Every pre-init refusal looks the same to the browser: one error frame
-    // naming the reason, then the socket goes away.
-    const failInit = (message: string) => {
-      ws.send(JSON.stringify({ type: "error", message }));
-      ws.close();
-    };
     ws.on("error", (err: Error) =>
       logger.warn(`[web] client websocket error: ${err.message}`),
     );
@@ -645,6 +673,7 @@ async function main() {
             "[web-auth] refused trust card for an unvalidated workspace",
           );
           failInit(
+            ws,
             "Workspace is not in the gateway's allowed roots; no trust grant offered.",
           );
           return;
@@ -672,7 +701,7 @@ async function main() {
         return;
       }
       logger.error(`IPC init failed: ${err.message}`);
-      failInit("Failed to connect to daemon; see gateway log.");
+      failInit(ws, "Failed to connect to daemon; see gateway log.");
       return;
     }
 
@@ -683,7 +712,7 @@ async function main() {
       logger.warn(
         "[web-auth] daemon initialize omitted client_id — refusing connection",
       );
-      failInit("Daemon did not issue a client id; connection refused.");
+      failInit(ws, "Daemon did not issue a client id; connection refused.");
       return;
     }
     let ownClientId: number = initResult.client_id;
@@ -708,6 +737,7 @@ async function main() {
     // Stream tap unsubscribe for a tab that attached while a run streams on
     // another connection (#651) — assigned with the init reply.
     let unsubscribeTurnStream: () => void = () => {};
+    let stopBusyWatch: () => void = () => {};
 
     const notifyDaemonDown = (err: Error) => {
       // Daemon loss also ends the detached-observer wait (#651): nothing
@@ -887,6 +917,10 @@ async function main() {
             // A submit spans a whole agent turn — no timeout (0 disables).
             pendingTurns.begin();
             sessionTurns.begin(sharedSessionId);
+            // This tab's own submit supersedes any settle watch: its terminal
+            // would otherwise reset a turn that is now live here.
+            stopBusyWatch();
+            stopBusyWatch = () => {};
             try {
               const result = await ipc.request(
                 "submitMessage",
@@ -898,6 +932,7 @@ async function main() {
               }
             } catch (err) {
               rejectSubmit(ws, err);
+              if (isBusyRefusal(err)) stopBusyWatch = watchBusySettle(ipc, ws);
             } finally {
               pendingTurns.end();
               sessionTurns.end(sharedSessionId);
@@ -1081,7 +1116,7 @@ async function main() {
     ws.on("close", () => {
       logger.info("WebSocket client disconnected");
       closeDataWatchers(ws);
-      unsubscribeTurnStream();
+      [unsubscribeTurnStream, stopBusyWatch].forEach((stop) => stop());
       // Only an in-flight dispatch of THIS connection justifies staying
       // attached: another tab's run on the shared session is observed by
       // that tab's own connection, and a socket-less observer for it would

@@ -404,7 +404,10 @@ const turnState = moduleGuard.loadModule(
     clearStreamAffordances,
     esc,
     restoreComposerText: (text) => {
-      inputEl.value = text;
+      // Never clobber a draft started while the refusal was in flight (#741).
+      const draft = inputEl.value.trim();
+      inputEl.value = draft ? draft + "\n\n" + text : text;
+      inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
     },
     streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
     onOpenHistory: () => $("btn-history")?.click(),
@@ -415,6 +418,7 @@ const {
   retirePendingTools,
   resetTurnState,
   releaseUnstartedTurn,
+  restoreParkedRefusal,
   clearTranscript,
 } = turnState;
 
@@ -491,10 +495,8 @@ function activateTab(cwd) {
   updateSessionInfo(tab, cwd);
   document.title =
     "Kervan - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
-  setStatus(
-    tab.ws?.readyState === 1 ? "Connected" : "Connecting…",
-    tab.ws?.readyState === 1 ? "connected" : "",
-  );
+  const live = tab.ws?.readyState === 1;
+  setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
   RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
   persistTabs();
@@ -522,6 +524,8 @@ function activateTab(cwd) {
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
     tab.state.submitNotice = null;
+    // The refusal was carrying this tab's unsent prompt (#741).
+    restoreParkedRefusal(tab.state);
   }
   // A tab chosen from the narrow-screen drawer must dismiss it, or the drawer
   // covers the transcript it just opened.
@@ -1493,6 +1497,7 @@ function sendMessage() {
   clearPendingDocuments();
   s.currentText = "";
   s.submitText = t || "";
+  s.attachmentsRefused = !!attachments;
   s.isStreaming = false;
   s.toolCount = 0;
   s.currentAssistantEl = null;
@@ -1954,7 +1959,7 @@ function handleTabMessage(tab, msg) {
       }
       break;
     case "submitRejected":
-      releaseUnstartedTurn(s, isActive(), msg.message, msg.code === -32001);
+      releaseUnstartedTurn(s, isActive(), msg.message, msg.busy === true);
       break;
     case "submitDone":
       // A resolved submit can still be a failed turn: the daemon answers
