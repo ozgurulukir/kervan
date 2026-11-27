@@ -744,17 +744,6 @@ export class WhatsAppGateway {
             });
           } catch {}
         }
-        // Detect file paths in tool output and send them
-        if (!tr.is_error && typeof tr.output === "string" && jid) {
-          const filePaths = this.mediaHandler.detectFilePaths(tr.output);
-          for (const fp of filePaths) {
-            try {
-              await this.mediaHandler.sendFile(sock, jid, fp);
-            } catch (err) {
-              logger.error(`Failed to send file ${fp}: ${err}`);
-            }
-          }
-        }
         break;
       }
 
@@ -877,17 +866,6 @@ export class WhatsAppGateway {
               logger.error(
                 `Failed to deliver chunk-loss sentinel: ${err?.message ?? err}`,
               );
-            }
-          }
-        }
-        // Check for file paths in the result
-        if (jid) {
-          const filePaths = this.mediaHandler.detectFilePaths(accumulated);
-          for (const fp of filePaths) {
-            try {
-              await this.mediaHandler.sendFile(sock, jid, fp);
-            } catch (err) {
-              logger.error(`Failed to send result file ${fp}: ${err}`);
             }
           }
         }

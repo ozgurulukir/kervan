@@ -331,6 +331,7 @@ describe("makeFeedTailReader", () => {
       assert.deepEqual(await reader.readNew(feedPath, firstLine.length), {
         text: "",
         size: firstLine.length,
+        bytesRead: 0,
       });
       assert.equal(await reader.readNew(path.join(dir, "nope.jsonl"), 0), null);
       const secondLine = '{"kind":"mailbox.escalation"}\n';
@@ -581,6 +582,41 @@ describe("startEscalationPush with no state root", () => {
       }
     } finally {
       process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("makeFeedTailReader & pump UTF-8 byte offset (#753)", () => {
+  test("advances offset by bytesRead when a multi-byte UTF-8 sequence is split across polls", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-utf8-"));
+    const feed = path.join(dir, "live.jsonl");
+    const pushed: string[] = [];
+    const pump = createEscalationPump({
+      feedPath: feed,
+      reader: makeFeedTailReader(),
+      push: async (msg) => {
+        pushed.push(msg);
+      },
+    });
+    try {
+      const fullLine = Buffer.from(
+        JSON.stringify(
+          escalationRow({ node: "节点-🚀", correlation_id: "u1" }),
+        ) + "\n",
+        "utf8",
+      );
+      // Split right inside the 4-byte 🚀 emoji sequence.
+      const emojiIdx = fullLine.indexOf(Buffer.from("🚀", "utf8"));
+      assert.ok(emojiIdx > 0);
+      fs.writeFileSync(feed, fullLine.subarray(0, emojiIdx + 2));
+      assert.equal(await pump.poll(), 0);
+
+      fs.appendFileSync(feed, fullLine.subarray(emojiIdx + 2));
+      assert.equal(await pump.poll(), 1);
+      assert.equal(pushed.length, 1);
+      assert.match(pushed[0]!, /Node: 节点-🚀/);
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -17,12 +17,93 @@ export interface MediaFile {
 
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
 
+export type MediaStreamDownloader = (
+  msg: any,
+) => Promise<AsyncIterable<Uint8Array> & { destroy?: (err?: Error) => void }>;
+
+/** Parse a Baileys/protobuf `fileLength` value (number, bigint, string, or Long) safely. */
+export function parseMediaFileLength(raw: unknown): number | null {
+  if (raw == null) return null;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === "bigint") {
+    if (raw < 0n) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof raw === "string") {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  if (typeof raw === "object") {
+    const obj = raw as {
+      toNumber?: () => number;
+      low?: number;
+      high?: number;
+      unsigned?: boolean;
+    };
+    if (typeof obj.toNumber === "function") {
+      const n = obj.toNumber();
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    }
+    if (typeof obj.low === "number" && typeof obj.high === "number") {
+      const high = obj.unsigned ? obj.high >>> 0 : obj.high;
+      const low = obj.low >>> 0;
+      const n = high * 0x1_0000_0000 + low;
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    }
+  }
+  return null;
+}
+
+/** Extract declared `fileLength` from a Baileys message payload, if present. */
+export function extractMediaFileLength(msg: any): number | null {
+  const m = msg?.message;
+  if (!m || typeof m !== "object") return null;
+  const media =
+    m.documentMessage ??
+    m.documentWithCaptionMessage?.message?.documentMessage ??
+    m.imageMessage ??
+    m.videoMessage ??
+    m.audioMessage ??
+    m.stickerMessage;
+  return parseMediaFileLength(media?.fileLength);
+}
+
+/** Read a byte stream up to `maxBytes`, destroying it immediately on overflow. */
+export async function readStreamWithLimit(
+  stream: AsyncIterable<Uint8Array> & { destroy?: (err?: Error) => void },
+  maxBytes: number,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      const err = new Error(
+        `Media file too large: exceeded max ${maxBytes} bytes`,
+      );
+      stream.destroy?.(err);
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export class MediaHandler {
   private maxMediaSizeBytes: number;
   private tmpDir: string | null = null;
+  private downloadStreamFn?: MediaStreamDownloader;
 
-  constructor(mediaMaxSizeMb: number = DEFAULT_WHATSAPP_CONFIG.mediaMaxSizeMb) {
+  constructor(
+    mediaMaxSizeMb: number = DEFAULT_WHATSAPP_CONFIG.mediaMaxSizeMb,
+    options?: { downloadStream?: MediaStreamDownloader },
+  ) {
     this.maxMediaSizeBytes = mediaMaxSizeMb * 1024 * 1024;
+    this.downloadStreamFn = options?.downloadStream;
   }
 
   private ensureTmpDir(): string {
@@ -42,25 +123,37 @@ export class MediaHandler {
 
   /** 下载 WhatsApp 媒体文件到临时目录（使用 Baileys 的 downloadMediaMessage）。 */
   async downloadMedia(sock: any, msg: any): Promise<MediaFile | null> {
+    const declaredLength = extractMediaFileLength(msg);
+    if (declaredLength !== null && declaredLength > this.maxMediaSizeBytes) {
+      logger.error(
+        `Media file too large (declared): ${declaredLength} bytes (max ${this.maxMediaSizeBytes} bytes)`,
+      );
+      return null;
+    }
+
     const tmpDir = this.ensureTmpDir();
 
-    // 2. 使用 Baileys 的 downloadMediaMessage（从 @whiskeysockets/baileys 动态 import）
+    // 2. 使用 Baileys 的 downloadMediaMessage（流式下载并实时限制大小）
     let buffer: Buffer;
     try {
-      const { downloadMediaMessage } = await import("@whiskeysockets/baileys");
-      buffer = await downloadMediaMessage(msg, "buffer", {});
+      const stream = this.downloadStreamFn
+        ? await this.downloadStreamFn(msg)
+        : ((await (
+            await import("@whiskeysockets/baileys")
+          ).downloadMediaMessage(
+            msg,
+            "stream",
+            {},
+          )) as AsyncIterable<Uint8Array> & {
+            destroy?: (err?: Error) => void;
+          });
+      buffer = await readStreamWithLimit(stream, this.maxMediaSizeBytes);
     } catch (err) {
       logger.error(`Failed to download media: ${err}`);
       return null;
     }
 
     if (!buffer || buffer.length === 0) return null;
-    if (buffer.length > this.maxMediaSizeBytes) {
-      logger.error(
-        `Media file too large: ${buffer.length} bytes (max ${this.maxMediaSizeBytes} bytes)`,
-      );
-      return null;
-    }
     const message = msg.message ?? {};
     let mimeType = "application/octet-stream";
     let fileName = "file";
@@ -90,7 +183,7 @@ export class MediaHandler {
     const tmpPath = path.join(tmpDir, `${uuid}${ext}`);
 
     try {
-      fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
+      await fs.promises.writeFile(tmpPath, buffer, { mode: 0o600 });
     } catch (err) {
       logger.error(`Failed to write media temp file: ${err}`);
       return null;
@@ -160,18 +253,33 @@ export class MediaHandler {
     filePath: string,
     caption?: string,
   ): Promise<void> {
-    // 1. 检查文件是否存在
-    if (!fs.existsSync(filePath)) {
+    // 1. Validate regular file, resolve symlinks, and enforce size limit
+    let realPath: string;
+    let stat: fs.Stats;
+    try {
+      realPath = await fs.promises.realpath(filePath);
+      stat = await fs.promises.stat(realPath);
+    } catch {
       throw new Error(`File not found: ${filePath}`);
+    }
+    if (!stat.isFile()) {
+      throw new Error(
+        `Cannot send file because target is not a regular file: ${filePath}`,
+      );
+    }
+    if (stat.size > this.maxMediaSizeBytes) {
+      throw new Error(
+        `File too large: ${stat.size} bytes (max ${this.maxMediaSizeBytes} bytes)`,
+      );
     }
 
     // 2. 读取文件为 Buffer
-    const buffer = fs.readFileSync(filePath);
-    const ext = path.extname(filePath).toLowerCase();
-    const basename = path.basename(filePath);
+    const buffer = await fs.promises.readFile(realPath);
+    const ext = path.extname(realPath).toLowerCase();
+    const basename = path.basename(realPath);
 
     // 3. 根据 extension 判断是图片还是文档
-    if (isImageFile(filePath)) {
+    if (isImageFile(realPath)) {
       // 4. 图片：sock.sendMessage(jid, { image: buffer, caption })
       await sock.sendMessage(jid, {
         image: buffer,
@@ -187,41 +295,6 @@ export class MediaHandler {
         caption: caption ?? undefined,
       });
     }
-  }
-
-  /** 从 tool_result 输出中检测文件路径，返回确实存在的路径列表。 */
-  detectFilePaths(output: string): string[] {
-    const paths: string[] = [];
-
-    // 匹配模式 1: "bytes_written:123,file_path:/path/to/file"
-    const kvPattern = /file_path:([^\s,;]+)/g;
-    let match: RegExpExecArray | null;
-    while ((match = kvPattern.exec(output)) !== null) {
-      paths.push(match[1]);
-    }
-
-    // 匹配模式 2: "Saved to: /path/to/file"  或  "Saved to:/path/to/file"
-    const savedPattern = /Saved to:\s*([^\s]+)/g;
-    while ((match = savedPattern.exec(output)) !== null) {
-      paths.push(match[1]);
-    }
-
-    // 匹配模式 3: 绝对路径 (以 / 开头，后跟至少一个 / 或带扩展名)
-    const absPattern =
-      /(?<![a-zA-Z0-9])(\/(?:home|tmp|var|etc|usr|opt|root|mnt|dev|srv)\/[^\s"'`<>,;|&()\[\]{}]+)/g;
-    while ((match = absPattern.exec(output)) !== null) {
-      paths.push(match[1]);
-    }
-
-    // 去重并只返回确实存在的文件
-    const unique = [...new Set(paths)];
-    return unique.filter((p) => {
-      try {
-        return fs.existsSync(p);
-      } catch {
-        return false;
-      }
-    });
   }
 
   /** 清理临时文件（仅限本实例创建的 tmpDir 内）。 */

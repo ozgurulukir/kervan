@@ -2,11 +2,15 @@
  * against the daemon's current RPC response shapes. */
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   dispatchCommand,
   formatHelp,
   COMMAND_REGISTRY,
   parseCommand,
+  setGatewayInfo,
   type CommandContext,
 } from "./commands.js";
 
@@ -284,4 +288,35 @@ test("Feishu COMMAND_REGISTRY includes every canonical command and gates privile
   );
   assert.match(out ?? "", /only available in a direct message/);
   assert.equal(ipc.calls.length, 0);
+});
+
+test("/gateway logs clamps negative/zero/NaN counts and reads bounded tail asynchronously (#754)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-feishu-logs-"));
+  const logFile = path.join(dir, "feishu.log");
+  const lines = Array.from({ length: 20 }, (_, i) => `line-${i + 1}`);
+  fs.writeFileSync(logFile, lines.join("\n") + "\n");
+  setGatewayInfo({
+    pid: process.pid,
+    startTime: Date.now(),
+    logFile,
+    name: "Feishu",
+  });
+  const ipc = mockIpcClient(() => ({}));
+  try {
+    const negOut = await dispatch("/gateway logs -5", ipc);
+    assert.match(negOut!, /Last 1 log lines/);
+    assert.match(negOut!, /line-20/);
+    assert.doesNotMatch(negOut!, /line-19/);
+
+    const zeroOut = await dispatch("/gateway logs 0", ipc);
+    assert.match(zeroOut!, /Last 1 log lines/);
+    assert.match(zeroOut!, /line-20/);
+
+    const nanOut = await dispatch("/gateway logs abc", ipc);
+    assert.match(nanOut!, /Last 10 log lines/);
+    assert.match(nanOut!, /line-11/);
+    assert.match(nanOut!, /line-20/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

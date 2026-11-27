@@ -91,7 +91,7 @@ export interface FeedTailReader {
   readNew(
     path: string,
     offset: number,
-  ): Promise<{ text: string; size: number } | null>;
+  ): Promise<{ text: string; size: number; bytesRead?: number } | null>;
   reset?(): void;
 }
 
@@ -110,11 +110,17 @@ export function makeFeedTailReader(): FeedTailReader {
       }
       try {
         const stat = await fh.stat();
-        if (stat.size <= offset) return { text: "", size: stat.size };
+        if (stat.size <= offset) {
+          return { text: "", size: stat.size, bytesRead: 0 };
+        }
         const len = stat.size - offset;
         const buf = Buffer.alloc(len);
-        await fh.read(buf, 0, len, offset);
-        return { text: decoder.decode(buf, { stream: true }), size: stat.size };
+        const { bytesRead } = await fh.read(buf, 0, len, offset);
+        return {
+          text: decoder.decode(buf.subarray(0, bytesRead), { stream: true }),
+          size: stat.size,
+          bytesRead,
+        };
       } finally {
         await fh.close().catch(() => {});
       }
@@ -236,7 +242,7 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
         appended = await read();
         if (appended === null) return 0;
       }
-      offset += Buffer.byteLength(appended.text, "utf8");
+      offset += appended.bytesRead ?? Buffer.byteLength(appended.text, "utf8");
       return ingestText(appended.text);
     },
   };

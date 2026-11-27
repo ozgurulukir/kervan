@@ -469,3 +469,32 @@ describe("DaemonBridge daemon-loss detection", () => {
     assert.equal(kicks, 1);
   });
 });
+
+describe("runLarkCliSend subprocess hardening (#754)", () => {
+  test("ignores stdout and kills + rejects on timeout", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { runLarkCliSend } = await import("./gateway.js");
+    let capturedStdio: unknown;
+    let killedWith: string | undefined;
+    const fakeSpawn = ((_cmd: string, _args: string[], opts: any) => {
+      capturedStdio = opts?.stdio;
+      const proc: any = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = (sig: string) => {
+        killedWith = sig;
+      };
+      return proc;
+    }) as any;
+
+    await assert.rejects(
+      () =>
+        runLarkCliSend(["im", "+messages-send"], "messages-send", {
+          timeoutMs: 25,
+          spawnFn: fakeSpawn,
+        }),
+      /timed out after 25ms/,
+    );
+    assert.deepEqual(capturedStdio, ["ignore", "ignore", "pipe"]);
+    assert.equal(killedWith, "SIGKILL");
+  });
+});
