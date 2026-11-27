@@ -12,8 +12,16 @@
   }
 
   function create(deps) {
-    const { $, panelOverlay, panelBody, openPanel, panelRpc, panelError, esc } =
-      deps;
+    const {
+      $,
+      panelOverlay,
+      panelBody,
+      openPanel,
+      panelRpc,
+      panelTail,
+      panelError,
+      esc,
+    } = deps;
     let mcpRelistTimer = null;
     let mcpPanelServers = [];
 
@@ -59,10 +67,6 @@
       if (!el) return;
       const st = $("panel-mcp-status");
       if (st) st.textContent = "";
-      if (data.error) {
-        el.innerHTML = panelError(data.error);
-        return;
-      }
       mcpPanelServers = data.servers || [];
       const rows = mcpPanelServers
         .map((s, i) => {
@@ -199,12 +203,12 @@
         '<div class="panel-empty">Loading...</div>' +
           '<div style="margin-top:12px"><label>Count:</label> <input id="panel-hist-count" type="number" value="50" style="width:60px;display:inline-block"> <button id="panel-hist-load">Load</button></div>',
       );
-      panelRpc("talkTail", { count: 50 });
+      panelTail(50);
       const loadBtn = $("panel-hist-load");
       if (loadBtn)
         loadBtn.onclick = () => {
           const c = parseInt($("panel-hist-count").value) || 50;
-          panelRpc("talkTail", { count: c });
+          panelTail(c);
           panelBody.innerHTML = '<div class="panel-empty">Loading...</div>';
         };
     };

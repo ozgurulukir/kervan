@@ -256,7 +256,9 @@ describe("app.js talkTail wiring (#662)", () => {
       code.indexOf("handleTabMessage(tab, msg);"),
     );
     assert.match(errorGuard, /forgetTailRequest\(tab, msg\);\s*showRpcError/);
-    assert.match(code, /forgetTailRequest\(tab, msg\);\s*return;/);
+    // The panel retires its own "panel" purpose, so an older in-flight "auto"
+    // ask keeps its reply purpose (#765).
+    assert.match(code, /retireTailRequest\(tab, "panel"\);\s*return;/);
   });
 
   test("the renderer decides through historyTailAction and honours `drop`", () => {
@@ -281,18 +283,46 @@ describe("app.js talkTail wiring (#662)", () => {
     );
   });
 
-  test("explicit history entry points still request the tail", () => {
-    // /history slash command.
+  test("every explicit history entry point records its purpose", () => {
+    // #765: an unrecorded purpose makes the next reply consume someone else's
+    // queue entry and dump an inline History block into the transcript.
     assert.match(
       code,
-      /if \(t === "\/history"\) \{\s*w\.send\(\s*JSON\.stringify\(\{\s*action: "rpc",\s*method: "talkTail",/,
+      /if \(t === "\/history"\) \{\s*tabHistory\.requestTail\(tabs\.get\(activeTab\), "explicit", 100\)/,
     );
     // History panel button and its Load control (extracted to panels.js, #726).
     const panelsCode = fs.readFileSync(
       new URL("../public/panels.js", import.meta.url),
       "utf8",
     );
-    assert.match(panelsCode, /panelRpc\("talkTail", \{ count: 50 \}\);/);
-    assert.match(panelsCode, /panelRpc\("talkTail", \{ count: c \}\);/);
+    assert.match(panelsCode, /panelTail\(50\);/);
+    assert.match(panelsCode, /panelTail\(c\);/);
+  });
+});
+
+describe("explicit talkTail purposes (#765)", () => {
+  test("requestTail always queues a purpose, even for a populated transcript", () => {
+    const { requestTail } = loadTabHistory();
+    const { tab, sent } = fakeTab({ rows: 3 });
+    assert.equal(requestTail(tab, "explicit", 100), true);
+    assert.deepEqual(tab.state.tailQueue, ["explicit"]);
+    assert.equal(JSON.parse(sent[0]).method, "talkTail");
+    assert.equal(JSON.parse(sent[0]).params.count, 100);
+  });
+
+  test("a panel reply retires its own purpose, not an older auto ask", () => {
+    const { requestTail, retireTailRequest } = loadTabHistory();
+    const { tab } = fakeTab();
+    requestTail(tab, "auto", 100);
+    requestTail(tab, "panel", 50);
+    retireTailRequest(tab, "panel");
+    assert.deepEqual(tab.state.tailQueue, ["auto"]);
+  });
+
+  test("askForTail still refuses to re-fetch a populated transcript", () => {
+    const { askForTail } = loadTabHistory();
+    const { tab } = fakeTab({ rows: 1 });
+    assert.equal(askForTail(tab, "auto"), false);
+    assert.deepEqual(tab.state.tailQueue, []);
   });
 });

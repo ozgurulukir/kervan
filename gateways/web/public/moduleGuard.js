@@ -29,7 +29,9 @@
     "tabHistory.js": {
       historyTailAction: () => "drop",
       askForTail: () => false,
+      requestTail: () => false,
       forgetTailRequest: () => {},
+      retireTailRequest: () => {},
       handleTabTalkTail: () => "drop",
     },
     "turnState.js": {

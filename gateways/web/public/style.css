@@ -810,6 +810,20 @@ body {
   max-height: 95vh;
   border-radius: 8px;
 }
+.image-modal-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-secondary);
+  color: var(--text-bright);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
 
 /* ── Stats bar ── */
 .stats-bar {

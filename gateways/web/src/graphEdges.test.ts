@@ -41,6 +41,9 @@ const MERMAID_FNS = [
   "shortLabel",
   "normalizeWhyToGraph",
   "generateCausalMermaid",
+  "generateTeamMermaid",
+  "nodeIdMatches",
+  "escapeRegExp",
 ];
 
 /** `generateCausalMermaid` in a window, with only the helpers it needs. */
@@ -87,5 +90,65 @@ describe("lineage graph edge labels (#734)", () => {
 
   test("an empty graph still renders the empty-state note", () => {
     assert.match(renderer()({ nodes: [], edges: [] }), /No graph data/);
+  });
+
+  test("a pipe in an edge label cannot close the Mermaid delimiter (#768)", () => {
+    const out = renderer()(edge("WasGeneratedBy", "a|b"));
+    assert.match(out, /==>\|a#124;b\|/, "the pipe must be entity-escaped");
+    assert.equal(
+      (out.match(/\|/g) || []).length,
+      2,
+      "exactly one edge-label pair survives",
+    );
+  });
+});
+
+describe("team graph status and inspector matching (#768)", () => {
+  function teamRenderer(): (def: unknown, statuses: unknown) => string {
+    const dom = new JSDOM("<div id='graph'></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(
+      MERMAID_FNS.map(sliceFn).join("\n") +
+        "\n;window.__team = generateTeamMermaid;",
+    );
+    return (
+      dom.window as unknown as { __team: (d: unknown, s: unknown) => string }
+    ).__team;
+  }
+
+  test("an unknown agent status falls back to a declared class", () => {
+    const out = teamRenderer()(
+      { agents: [{ id: "a1", name: "A", status: "running|x" }] },
+      {},
+    );
+    assert.match(out, /:::status_pending/);
+    assert.doesNotMatch(out, /status_running\|x/);
+  });
+
+  test("a known status keeps its class", () => {
+    const out = teamRenderer()(
+      { agents: [{ id: "a1", name: "A", status: "running" }] },
+      {},
+    );
+    assert.match(out, /:::status_running/);
+  });
+
+  test("the inspector matches whole node tokens, not prefixes", () => {
+    const dom = new JSDOM("<div/>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(
+      MERMAID_FNS.map(sliceFn).join("\n") +
+        "\n;window.__match = nodeIdMatches;",
+    );
+    const match = (
+      dom.window as unknown as { __match: (raw: string, id: string) => boolean }
+    ).__match;
+    assert.equal(match("flowchart-agent_10-0", "agent_10"), true);
+    assert.equal(match("flowchart-agent_10-0", "agent_1"), false);
+    assert.equal(match("flowchart-agent_1-0", "agent_1"), true);
   });
 });
