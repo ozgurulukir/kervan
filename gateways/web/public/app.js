@@ -1,4 +1,14 @@
 /** Kervan Web Frontend — with tab support */
+const tabHistory = window.KervanTabHistory.create({
+  getActiveMsgEl,
+  addUserMessage,
+  addSystemMessage,
+  ensureAssistantMessage,
+  ensureTextSegment,
+  renderAssistantText,
+  esc,
+  toolLabel,
+});
 const $ = (id) => document.getElementById(id);
 
 // ── Narrow-screen sidebar drawer (#719) ──
@@ -395,6 +405,9 @@ function createTab(cwd, label) {
     queryStartTime: 0,
     currentAssistantEl: null,
     pendingTools: new Map(),
+    pendingTail: null,
+    tailFetchedFor: -1,
+    tailQueue: [],
     sessionId: "",
     msgCount: 0,
     contextTokens: 0,
@@ -467,6 +480,16 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  // This tab's own history (#736): write the tail parked while it was in the
+  // background, or ask for one it never got. Dropped tails left it empty until reload.
+  const st = tab.state;
+  if (st.pendingTail) {
+    // Written once; if it filled up meanwhile, the replay is dropped rather than
+    // appended under newer rows - and the tab is no longer empty, which was the point.
+    tabHistory.handleTabTalkTail({ data: st.pendingTail }, tab, "auto");
+    st.pendingTail = null;
+  } else if (st.tailFetchedFor !== st.msgCount)
+    tabHistory.askForTail(tab, "auto");
   // A refusal parked while this tab was in the background: the row belongs to it.
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
@@ -1145,6 +1168,7 @@ function connectTab(cwd) {
     }
     const rpcErr = window.KervanRpcErrorGuard?.rpcResultError(msg);
     if (rpcErr) {
+      tabHistory.forgetTailRequest(tab, msg);
       showRpcError(rpcErr);
       return;
     }
@@ -1585,14 +1609,9 @@ function toolLabel(t) {
   return typeof t === "string" ? t : (t && t.name) || "?";
 }
 
-// #662: the init-time auto-fetch only replays an empty transcript; with the
-// container already populated the tail is dropped instead of appended
-// mid-conversation. Explicit /history and the panel keep the inline block.
-function historyTailAction(purpose, containerEmpty) {
-  return containerEmpty ? "replay" : purpose === "auto" ? "drop" : "inline";
-}
-
 function handleTabInitMessage(tab, msg, cwd, s, isActive) {
+  // A new socket voids the requests the old one carried (#736): no orphan purposes.
+  s.tailQueue.length = 0;
   s.sessionId = msg.data.session_id || "";
   s.msgCount = msg.data.message_count || 0;
   // #651: reconcile busy against the gateway's server-side turn record.
@@ -1632,18 +1651,9 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
   loadProjects();
   if (tab.ws?.readyState === 1) {
     tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
-    // #662: only an empty transcript is restored from the tail (fresh page
-    // load / Clear). A populated tab reconnecting mid-conversation must not
-    // refetch — that dumped 100 replayed messages into the live chat.
-    s.autoTailPending = s.msgCount > 0 && !tab.msgEl.querySelector(".msg");
-    if (s.autoTailPending)
-      tab.ws.send(
-        JSON.stringify({
-          action: "rpc",
-          method: "talkTail",
-          params: { count: 100 },
-        }),
-      );
+    // #662: only an empty transcript is restored from the tail (fresh page load /
+    // Clear); a populated tab reconnecting mid-conversation must not refetch.
+    tabHistory.askForTail(tab, "auto");
   }
 }
 
@@ -1804,126 +1814,6 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
   }
 }
 
-function handleTabTalkTail(msg, tab, cwd, s, isActive, purpose) {
-  const ms = msg.data.messages || [];
-  if (!ms.length) return;
-  const action = historyTailAction(
-    purpose,
-    getActiveMsgEl().querySelectorAll(".msg").length === 0,
-  );
-  if (action === "drop") return;
-  if (action === "replay") {
-    // The earlier messages are back in this window: the note cannot stay above them.
-    getActiveMsgEl().querySelector(".transcript-trimmed")?.remove();
-    let loopNum = 0;
-    for (const m of ms) {
-      const txt = (m.text || "").trim();
-      const tools = m.tools || [];
-      if (m.role === "user") {
-        // Skip tool-result-only messages (they are part of the loop, not user input)
-        if (!txt) continue;
-        loopNum = 0;
-        addUserMessage(txt);
-      } else if (m.role === "assistant") {
-        s.currentAssistantEl = null;
-        s._currentTextEl = null;
-        const hasTools = tools.length > 0;
-        // If this assistant message has tools, it is a loop iteration
-        if (hasTools) {
-          loopNum++;
-          // Add loop header
-          const container = ensureAssistantMessage();
-          const hdr = document.createElement("div");
-          hdr.style.cssText =
-            "font-size:11px;color:var(--text-dim);margin:4px 0;";
-          hdr.textContent =
-            "\u{1F504} loop " +
-            loopNum +
-            " (" +
-            tools.length +
-            " tool" +
-            (tools.length > 1 ? "s" : "") +
-            ")";
-          container.appendChild(hdr);
-          for (const t of tools) {
-            const tn = toolLabel(t);
-            const detail = typeof t === "object" && t.detail ? t.detail : "";
-            const d = document.createElement("details");
-            d.className = "tool-call";
-            const label =
-              tn === "Bash" && detail
-                ? "$ " + esc(detail)
-                : [
-                      "FileRead",
-                      "Read",
-                      "FileWrite",
-                      "Write",
-                      "FileEdit",
-                      "Edit",
-                    ].includes(tn) && detail
-                  ? esc(tn) + " " + esc(detail)
-                  : esc(tn) + (detail ? " " + esc(detail) : "");
-            d.innerHTML =
-              "<summary>\u26A1 " +
-              label +
-              '</summary><div class="tool-body" style="color:var(--text-dim)">' +
-              (detail ? esc(detail) : "(no detail)") +
-              "</div>";
-            container.appendChild(d);
-          }
-        }
-        if (txt) {
-          s.currentText = txt;
-          ensureTextSegment();
-          renderAssistantText();
-          s.currentText = "";
-        }
-        s.currentAssistantEl = null;
-        s._currentTextEl = null;
-      }
-    }
-    return;
-  }
-  let h =
-    '<div style="font-size:13px">\u{1F4DC} <b>History</b> (' +
-    msg.data.count +
-    "/" +
-    msg.data.total +
-    ')</div><div style="margin-top:8px;border-left:2px solid var(--border);padding-left:10px">';
-  for (const m of ms) {
-    const ts = esc(m.timestamp ? m.timestamp.slice(11, 19) : "");
-    const txt = (m.text || "").trim();
-    if (m.role === "user")
-      h +=
-        '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
-        ts +
-        '</span> <b style="color:var(--text-bright)">You</b><div style="margin-top:2px;color:var(--text)">' +
-        (txt
-          ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
-          : "(attachment)") +
-        "</div></div>";
-    else if (m.role === "assistant")
-      h +=
-        '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
-        ts +
-        '</span> <b style="color:var(--accent)">BC</b>' +
-        (m.tools && m.tools.length
-          ? ' <span style="color:var(--cyan);font-size:11px">\u26A1' +
-            m.tools.length +
-            "</span>"
-          : "") +
-        '<div style="margin-top:2px;color:var(--text-dim)">' +
-        (txt
-          ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
-          : m.tools && m.tools.length
-            ? esc(m.tools.map(toolLabel).join(", "))
-            : "...") +
-        "</div></div>";
-  }
-  h += "</div>";
-  addSystemMessage(h);
-}
-
 function handleTabSearchHistory(msg) {
   const sr = msg.data.results || [];
   if (!sr.length) return;
@@ -1959,11 +1849,20 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
   } else if (msg.method === "projectsList" && isActive()) {
     renderProjects(msg.data.projects || []);
   } else if (msg.method === "talkTail") {
-    // #662: the tag is consumed on every reply — including one dropped because
-    // this tab is inactive — so a stale tag can never silence a later /history.
-    const purpose = s.autoTailPending ? "auto" : "explicit";
-    s.autoTailPending = false;
-    if (isActive()) handleTabTalkTail(msg, tab, cwd, s, isActive, purpose);
+    // #662: every reply consumes its own request, so no stale purpose survives.
+    const purpose = s.tailQueue.shift() ?? "explicit";
+    if (isActive()) {
+      // `tailFetchedFor` records history this tab HAS, not what it asked for: a
+      // duplicate it drops, or an empty tail it cannot draw, must not retire the ask.
+      const action = tabHistory.handleTabTalkTail(msg, tab, purpose);
+      if (action === "replay" || action === "inline")
+        s.tailFetchedFor = s.msgCount;
+    } else if (purpose === "auto") {
+      // Renderers write through the ACTIVE transcript, so a background tab's replay
+      // has nowhere to land: park it for `activateTab` (#736) instead of dropping it.
+      s.pendingTail = msg.data;
+      s.tailFetchedFor = s.msgCount;
+    }
   } else if (msg.method === "searchHistory" && isActive()) {
     handleTabSearchHistory(msg);
   }
@@ -2465,6 +2364,8 @@ handleTabMessage = function (tab, msg) {
     !panelOverlay.classList.contains("hidden") &&
     panelTitle.textContent.includes("History")
   ) {
+    // The panel drew this reply, so it still retires its request (#736).
+    tabHistory.forgetTailRequest(tab, msg);
     return;
   }
   // Call original handler for normal message processing

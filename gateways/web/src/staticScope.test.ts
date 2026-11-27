@@ -36,6 +36,7 @@ describe("static client scope gate (#734)", () => {
       "public/rpcErrorGuard.js",
       "public/smartui.js",
       "public/stream-ux.js",
+      "public/tabHistory.js",
       "public/tabStore.js",
       "public/themes.js",
       "public/toolCards.js",
