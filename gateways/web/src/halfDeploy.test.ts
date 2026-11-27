@@ -1,7 +1,7 @@
 /**
  * A half-deploy boots and says what is missing (#739).
  *
- * `index.html` loads eight sibling bundles before `app.js`, and `app.js` reads five
+ * `index.html` loads its sibling bundles before `app.js`, and `app.js` reads five
  * of them at top level. Before this, a deploy that landed `app.js` without (or
  * before) one of those files threw on the first read, so every statement below it —
  * the listeners, the tab restore, `connectTab` itself — never ran: the page showed

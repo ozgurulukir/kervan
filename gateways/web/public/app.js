@@ -14,7 +14,6 @@ const moduleGuard = window.KervanModuleGuard?.create({
 }) ?? {
   loadModule: (file, module, deps) => module?.create?.(deps),
   moduleMember: (file, module, name) => module?.[name],
-  announceMissingModules: () => {},
 };
 
 const tabHistory = moduleGuard.loadModule(

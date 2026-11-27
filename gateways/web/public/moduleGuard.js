@@ -1,7 +1,7 @@
 /**
  * Client module guard (#739).
  *
- * `index.html` loads `app.js` behind eight sibling bundles, and `app.js` reads five
+ * `index.html` loads `app.js` behind its sibling bundles, and `app.js` reads five
  * of them at top level (`create(...)`) plus one static member. A half-deploy — a new
  * `app.js` against a sibling that has not landed yet, which is what a tree served
  * mid-copy or a stale browser cache produces — threw on the first such read, so
@@ -72,7 +72,8 @@
    * @param {(text: string, cls?: string) => void} deps.setStatus
    * @param {(html: string) => void} deps.addSystemMessage
    * @param {(s: string) => string} deps.esc
-   * @param {() => boolean} deps.isBooted  false until a transcript exists to write to
+   * @param {() => boolean} deps.isBooted  false until a transcript exists to write to;
+   *   a one-shot gate — a page that cannot create one has a louder problem than this
    */
   function create(deps) {
     const { setStatus, addSystemMessage, esc, isBooted } = deps;
