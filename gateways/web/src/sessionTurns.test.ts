@@ -234,14 +234,19 @@ describe("server init payload and detached-observer wiring (#651)", () => {
     assert.match(code, /if \(probe\.sessionId\) turnKey = probe\.sessionId;/);
     assert.match(code, /let runKey = turnKey;/);
     assert.match(code, /sessionTurns\.begin\(\(runKey = turnKey\)\)/);
-    assert.match(code, /sessionTurns\.end\(runKey\)/);
+    // Each dispatch settles the key IT began under: reading the shared `runKey`
+    // in `endRun` drained a live run and stranded the other (#741 review).
+    assert.match(code, /const runId = beginRun\(\);/);
+    assert.match(code, /endRun\(runId\);/);
+    assert.match(code, /sessionTurns\.end\(key\);/);
     assert.match(
       code,
       /recordTerminal\(\s*runKey,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
     );
-    // The detached cap settles the run it was watching, under the same key.
-    assert.match(code, /sessionTurns\.broadcast\(\s*runKey,/);
-    assert.match(code, /sessionTurns\.releaseSinks\(runKey\)/);
+    // The detached cap settles the run it was watching, under the same key —
+    // it lives in detachedObserver.ts, and its own test drives that path.
+    assert.match(code, /key: \(\) => runKey,/);
+    assert.match(code, /armDetachedCap\(/);
   });
 
   test("ws close defers the IPC teardown while a turn is active", () => {

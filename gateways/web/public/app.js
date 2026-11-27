@@ -405,7 +405,7 @@ const turnState = moduleGuard.loadModule(
     esc,
     restoreComposerText: (text) => {
       inputEl.value = mergeComposer(inputEl.value, text);
-      inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
+      fitComposerHeight();
     },
     streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
     onOpenHistory: () => $("btn-history")?.click(),
@@ -418,6 +418,8 @@ const {
   releaseUnstartedTurn,
   restoreParkedRefusal,
   mergeComposer,
+  switchDraft,
+  inheritDraft,
   clearTranscript,
 } = turnState;
 
@@ -477,27 +479,30 @@ function updateSessionInfo(tab, cwd) {
         "</span>"
       : "");
 }
-/** Park the composer into a tab, so switching never costs the operator text. */
-function parkDraft(tab) {
-  if (tab && inputEl.value) tab.state.draft = inputEl.value;
+/** Fit the composer to its content; one owner, so no path leaves it stale. */
+function fitComposerHeight() {
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
 }
 
 function activateTab(cwd) {
   const tab = tabs.get(cwd);
   if (!tab) return;
-  // One composer for every tab: park the outgoing draft (#741 review), or a
-  // parked refusal merges into it and one Enter sends both.
-  const prev = tabs.get(activeTab);
-  if (prev !== tab) {
-    parkDraft(prev);
-    inputEl.value = tab.state.draft || "";
-  }
+  // One composer for every tab: park the outgoing draft (#741 review). Captured
+  // before the switch and moved after it, so a half-deploy's announcement lands
+  // in the transcript of the tab being shown.
+  const outgoing = tabs.get(activeTab)?.state;
   // Hide all tab message containers, show the active one
   tabs.forEach((t) => {
     t.msgEl.style.display = "none";
   });
   tab.msgEl.style.display = "block";
   activeTab = cwd;
+  const shown = switchDraft(outgoing, tab.state, inputEl.value);
+  if (shown !== null) {
+    inputEl.value = shown;
+    fitComposerHeight();
+  }
   const isHome =
     cwd === "__home__" ||
     cwd === "__default__" ||
@@ -554,14 +559,12 @@ function closeTab(cwd) {
       tab.ws.close();
     } catch {}
   tab.msgEl.remove();
-  // The composer holds the operator's unsent text, not the tab's: closing the
-  // tab on screen hands it to the one that takes over (#741 review).
-  if (activeTab === cwd)
-    parkDraft(tabs.get([...tabs.keys()].filter((k) => k !== cwd).pop()));
   tabs.delete(cwd);
   if (activeTab === cwd) {
-    const remaining = [...tabs.keys()];
-    if (remaining.length) activateTab(remaining[remaining.length - 1]);
+    // The composer's text joins the next tab's draft rather than replacing it.
+    const next = [...tabs.keys()].at(-1);
+    if (next) inheritDraft(tabs.get(next).state, inputEl.value);
+    if (next) activateTab(next);
   }
   renderTabBar();
   persistTabs();
@@ -1533,10 +1536,7 @@ inputEl.addEventListener("keydown", (e) => {
     sendMessage();
   }
 });
-inputEl.addEventListener("input", () => {
-  inputEl.style.height = "auto";
-  inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
-});
+inputEl.addEventListener("input", fitComposerHeight);
 btnSend.onclick = sendMessage;
 
 // resetTurnState, retirePendingTools, clearTranscript moved to turnState.js (#726).

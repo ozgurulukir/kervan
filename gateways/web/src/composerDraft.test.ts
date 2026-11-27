@@ -1,15 +1,16 @@
 /**
  * The prompt a refused submit must not eat (#741).
  *
- * These boot the real page and read the one composer every tab shares, because the
- * two bugs this file exists for both survived a source-text suite: `mergeComposer`
- * was destructured off the factory's *result* while the module published it as a
- * static, so the restore threw `TypeError` on every page and the prompt was lost;
- * and `activateTab` restored a tab's draft unconditionally while parking only when
- * the tab actually changed, so clicking the tab you were already on wiped it.
+ * These boot the real page and read the one composer every tab shares. Two bugs
+ * this file exists for both survived a source-text suite: `mergeComposer` was
+ * destructured off the factory's *result* while the module published it as a
+ * static, so the restore threw `TypeError` on every page; and `activateTab`
+ * restored a tab's draft unconditionally while parking only when the tab
+ * actually changed, so clicking the tab already open wiped what was typed.
  *
- * Rows and composer text are read back from the live document. Nothing here
- * matches source text.
+ * The draft lifecycle is covered from the other side too: a prompt that was SENT,
+ * or deliberately deleted, must not come back on the next tab round-trip. That
+ * needs the composer's emptiness to be a draft like any other.
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -43,17 +44,16 @@ describe("a refused prompt comes back to the composer (#741)", () => {
   const page = bootPage({ autoTail: true });
   after(() => page.close());
 
-  /** One submit that the daemon refuses, in the tab named `cwd`. */
-  async function refuse(cwd: string, prompt: string, draft = "") {
-    open(page, cwd);
+  /** One submit that the daemon refuses, in the tab on screen. */
+  function refuse(prompt: string, draft = "") {
     page.type(prompt);
     page.window.eval(`sendMessage()`);
     page.type(draft);
-    page.deliver(cwd, busyRefusal());
+    page.deliver(ALPHA, busyRefusal());
   }
 
   /** The turn's terminal, so the next scenario starts from an idle tab. */
-  const settle = (cwd: string) => page.deliver(cwd, resultFrame);
+  const settle = () => page.deliver(ALPHA, resultFrame);
 
   test("the prompt is restored, and the tab is left usable", async () => {
     await waitFor(
@@ -64,7 +64,7 @@ describe("a refused prompt comes back to the composer (#741)", () => {
           `tabs.get(${JSON.stringify(ALPHA)})?.ws?.readyState === 1`,
         ) === true,
     );
-    await refuse(ALPHA, "deploy the fix");
+    refuse("deploy the fix");
     assert.equal(page.composer(), "deploy the fix", "the prompt is back");
     assert.equal(
       state(page, ALPHA, "s.queryStartTime > 0"),
@@ -72,34 +72,60 @@ describe("a refused prompt comes back to the composer (#741)", () => {
       "a -32001 IS proof of a live turn: the tab goes busy instead of arguing",
     );
     assert.match(notice(page), /already running/);
-    settle(ALPHA);
+    settle();
   });
 
   test("text typed after the refusal stays first, the prompt below it", async () => {
-    await refuse(ALPHA, "deploy the fix", "and the tests");
+    refuse("deploy the fix", "and the tests");
     assert.equal(
       page.composer(),
       "and the tests\n\ndeploy the fix",
       "the draft is not destroyed to restore the refusal",
     );
-    settle(ALPHA);
+    settle();
   });
 
-  test("clicking the tab that is already open keeps the composer", async () => {
-    // `activateTab` is re-entrant onto the current tab (a tab click, the active
-    // project in the sidebar, openHome). It must not restore a stale draft over
-    // what the operator is typing.
-    page.type("half-written");
+  test("a prompt that was sent does not come back on a tab round-trip", async () => {
+    // The draft is what the tab holds NOW. Keeping an old non-empty one after
+    // the composer emptied resurrected a prompt the daemon already accepted, and
+    // one Enter sent it twice.
+    page.type("sent once");
+    page.window.eval(`sendMessage()`);
+    settle();
+    open(page, BETA);
     open(page, ALPHA);
-    assert.equal(page.composer(), "half-written");
+    assert.equal(page.composer(), "");
+  });
+
+  test("a deliberately emptied composer stays empty", async () => {
+    page.type("keep me");
+    open(page, BETA);
+    open(page, ALPHA);
+    assert.equal(page.composer(), "keep me");
+    page.type("");
+    open(page, BETA);
+    open(page, ALPHA);
+    assert.equal(page.composer(), "", "an emptied box is not a lost draft");
+  });
+
+  test("clicking the tab that is already open keeps what was typed", async () => {
+    // `activateTab` is re-entrant onto the current tab (a tab click, the active
+    // project in the sidebar, openHome). It must not restore the tab's own draft
+    // over a live edit.
+    page.type("one");
+    open(page, BETA);
+    open(page, ALPHA);
+    page.type("one edited");
+    open(page, ALPHA);
+    assert.equal(page.composer(), "one edited");
   });
 
   test("each tab keeps its own draft", async () => {
     open(page, BETA);
-    assert.equal(page.composer(), "", "a fresh tab starts empty");
+    assert.equal(page.composer(), "", "a tab that holds nothing shows nothing");
     page.type("beta work");
     open(page, ALPHA);
-    assert.equal(page.composer(), "half-written", "alpha's draft is back");
+    assert.equal(page.composer(), "one edited", "alpha's draft is back");
     open(page, BETA);
     assert.equal(page.composer(), "beta work");
   });
@@ -124,10 +150,10 @@ describe("a refused prompt comes back to the composer (#741)", () => {
     open(page, ALPHA);
     assert.equal(
       page.composer(),
-      "half-written\n\nalpha prompt",
-      "activation hands it back, below anything typed meanwhile",
+      "alpha prompt",
+      "activation hands it back below the (empty) draft it is joining",
     );
-    settle(ALPHA);
+    settle();
   });
 
   test("a non-busy refusal still restores the prompt and re-enables sending", async () => {
@@ -142,12 +168,16 @@ describe("a refused prompt comes back to the composer (#741)", () => {
       true,
       "the composer is usable again: #725 was the stuck page",
     );
-    settle(ALPHA);
+    settle();
   });
 
-  test("closing the tab on screen moves its text to the one that takes over", async () => {
-    page.type("unsent");
+  test("closing the tab on screen merges its text into the next one's draft", async () => {
+    page.type("unsent alpha");
     page.window.eval(`closeTab(${JSON.stringify(ALPHA)})`);
-    assert.equal(page.composer(), "unsent", "the text is the operator's");
+    assert.equal(
+      page.composer(),
+      "beta work\n\nunsent alpha",
+      "the successor's own draft survives, with the unsent text below it",
+    );
   });
 });

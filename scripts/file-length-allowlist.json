@@ -13,7 +13,7 @@
   },
   "gateways/web/public/app.js": {
     "max": 3913,
-    "reason": "per-tab composer drafts: park on leave, restore on activate (never onto itself), and hand a closed tab's text to the next one — three data-loss paths a round-1 review found; the draft policy lives in turnState.js already (#741)"
+    "reason": "per-tab composer drafts (#741): the switch, the hand-over and the merge policy live in public/turnState.js, and app.js keeps only the composer handoff"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
@@ -25,7 +25,7 @@
   },
   "gateways/web/src/server.ts": {
     "max": 1268,
-    "reason": "the daemon's session_id is adopted as the turn key at init and re-read on a /projects switch, the init probe is bounded, and one beginRun/endRun pair owns the per-socket hooks (#741)"
+    "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1069,

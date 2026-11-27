@@ -39,6 +39,34 @@
   }
 
   /**
+   * The composer is ONE element for the whole page, so the text has to be moved
+   * between tabs by hand (#741). The outgoing tab keeps exactly what the box
+   * holds — including nothing, because an emptied box is what the operator has
+   * now, and keeping the old draft resurrects an already-sent prompt.
+   *
+   * @param {object|null} from the tab being left
+   * @param {object} to the tab being shown
+   * @param {string} text what the composer holds
+   * @returns {string|null} the text to show, or null when nothing changes
+   */
+  function switchDraft(from, to, text) {
+    if (from === to) return null;
+    if (from) from.draft = text;
+    return to.draft || "";
+  }
+
+  /**
+   * A closed tab's unsent text joins the draft of the tab that takes over,
+   * rather than replacing it. `activateTab` then restores the result.
+   *
+   * @param {object|null} to the tab taking over
+   * @param {string} text what the composer held
+   */
+  function inheritDraft(to, text) {
+    if (to) to.draft = mergeComposer(to.draft, text);
+  }
+
+  /**
    * @param {object} deps
    * @param {() => object} deps.getActiveState
    * @param {() => Element} deps.getActiveMsgEl
@@ -203,6 +231,8 @@
       releaseUnstartedTurn,
       restoreParkedRefusal,
       mergeComposer,
+      switchDraft,
+      inheritDraft,
       clearTranscript,
     };
   }

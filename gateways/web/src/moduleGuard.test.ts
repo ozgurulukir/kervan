@@ -166,43 +166,81 @@ describe("loadModule (#739)", () => {
   });
 });
 
-describe("app.js cannot destructure a method that is not there (#741)", () => {
-  // The guard's vocabulary test above compares a module's *own* API with the stub.
-  // It cannot see the other half of the same mistake: `app.js` reading a name off
-  // the factory's RESULT when the module publishes it as a static. That shipped —
-  // `const { mergeComposer } = turnState` was `undefined` on every page, and the
-  // only assertions on it were source-text regexes that a dead read satisfies.
+describe("app.js cannot read a method that is not there (#741)", () => {
+  // The guard's vocabulary test below compares a module's *own* API with the stub.
+  // It cannot see the other half of the same mistake: `app.js` reading a name the
+  // module never publishes. That shipped — `const { mergeComposer } = turnState`
+  // was `undefined` on every page, and the only assertions on it were source-text
+  // regexes that a dead read satisfies.
   const app = fs.readFileSync(new URL("app.js", PUBLIC), "utf8");
 
-  /** Every `const {...} = <module>;` in app.js, keyed by the file it came from. */
-  function destructures(): [string, string[]][] {
-    const found: [string, string[]][] = [];
-    for (const m of app.matchAll(/const \{([^}]+)\} =\s*(\w+);/g)) {
-      const names = m[1]
-        .split(",")
-        .map((n) => n.trim())
-        .filter(Boolean);
-      // Which loadModule() call produced this variable? Its name is the binding.
-      const bind = app.match(
-        new RegExp(`const ${m[2]} = moduleGuard\\.loadModule\\(\\s*"([^"]+)"`),
-      );
-      if (bind) found.push([bind[1], names]);
+  /** Source with comments removed: prose names things that are not code. */
+  const code = (source: string) =>
+    source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "$1");
+
+  /**
+   * Every name `app.js` reads off a client module — destructured (`const { a } =
+   * turnState`), dotted (`panels.render()`), and through an alias (`const api =
+   * turnState; const { b } = api`) — with the file it came from.
+   */
+  function scan(source: string): Map<string, string> {
+    const text = code(source);
+    const bound = new Map<string, string>();
+    const load =
+      /(?:const|let|var)\s+(\w+)\s*=\s*moduleGuard\.loadModule\(\s*"([^"]+)"/g;
+    for (const m of text.matchAll(load)) bound.set(m[1], m[2]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const m of text.matchAll(
+        /(?:const|let|var)\s+(\w+)\s*=\s*(\w+)\s*;/g,
+      )) {
+        const file = bound.get(m[2]);
+        if (file && !bound.has(m[1])) {
+          bound.set(m[1], file);
+          grew = true;
+        }
+      }
     }
-    return found;
+    const reads = new Map<string, string>();
+    for (const m of text.matchAll(/const\s*\{([^}]+)\}\s*=\s*(\w+)\s*;/g)) {
+      const file = bound.get(m[2]);
+      if (!file) continue;
+      for (const raw of m[1].split(",")) {
+        const name = raw.split(":")[0].split("=")[0].trim();
+        if (name) reads.set(name, file);
+      }
+    }
+    for (const [local, file] of bound)
+      for (const m of text.matchAll(new RegExp(`\\b${local}\\.(\\w+)\\(`, "g")))
+        reads.set(m[1], file);
+    return reads;
   }
 
-  test("every destructured name is a method the module returns", () => {
-    const seen = destructures();
-    assert.ok(seen.length >= 4, "the scan found app.js's module bindings");
-    for (const [file, names] of seen) {
-      const api = realApi(file);
-      for (const name of names)
-        assert.equal(
-          typeof api[name],
-          "function",
-          `app.js destructures ${name} from ${file}, which does not return it`,
-        );
-    }
+  test("every name app.js reads off a module is one the module returns", () => {
+    const reads = scan(app);
+    assert.ok(reads.size >= 20, `the scan found the reads (${reads.size})`);
+    for (const [name, file] of reads)
+      assert.equal(
+        typeof realApi(file)[name],
+        "function",
+        `app.js reads ${name} from ${file}, which does not return it`,
+      );
+  });
+
+  test("an aliased or dotted read is followed, not skipped", () => {
+    // The shapes the first version of this scan skipped silently, i.e. a real
+    // `undefined` going green.
+    const aliased = scan(
+      `const turnState = moduleGuard.loadModule("turnState.js", w, x);
+       const api = turnState;
+       const { ghost } = api;`,
+    );
+    assert.equal(aliased.get("ghost"), "turnState.js");
+    const dotted = scan(
+      `const panels = moduleGuard.loadModule("panels.js", w, x);
+       panels.ghostMethod();`,
+    );
+    assert.equal(dotted.get("ghostMethod"), "panels.js");
   });
 });
 

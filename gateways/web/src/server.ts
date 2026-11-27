@@ -44,6 +44,7 @@ import {
   watchOrphanTurn,
 } from "./orphanTurn.js";
 import { resolveTurnInit } from "./turnInit.js";
+import { armDetachedCap } from "./detachedObserver.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import {
@@ -411,7 +412,7 @@ export function watchBusySettle(
   intervalMs?: number,
 ): () => void {
   return watchOrphanTurn({
-    poll: async () => (await daemonTurnState(ipc)).busy,
+    poll: async () => (await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS)).busy,
     send: (frame) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(frame);
     },
@@ -757,6 +758,12 @@ async function main() {
       return;
     }
     let ownClientId: number = initResult.client_id;
+    // The daemon names this session; a cwd is only a guess at it. Asked BEFORE
+    // the message handler is wired below, or a dispatch arriving during the probe
+    // would file its record under the guess and read as an orphan of the session
+    // this very socket streams (#741 review). Bounded, and `busy` is reused.
+    const probe = await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS);
+    if (probe.sessionId) turnKey = probe.sessionId;
     logger.info(
       `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`,
     );
@@ -775,8 +782,6 @@ async function main() {
     // Assigned once the control channel exists (below); until then a daemon
     // drop during the attach await has nothing extra to tear down.
     let teardownIpc = () => {};
-    // Stream tap unsubscribe for a tab that attached while a run streams on
-    // another connection (#651) — assigned with the init reply.
     // Every hook this socket armed against a turn: the stream tap of a run it
     // reattached onto, and the settle watch a refusal armed. One set, because
     // a new submit on this socket owns the turn now and both would otherwise
@@ -865,8 +870,12 @@ async function main() {
         // A switch moves this connection to another SESSION, not just another
         // client id (#741 review): the record has to move with it, or a live run
         // this gateway dispatched reads as one it never saw.
-        void daemonTurnState(ipc).then((p) => {
+        void daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS).then((p) => {
           if (p.sessionId) turnKey = p.sessionId;
+          else
+            logger.warn(
+              "[web] could not re-key this connection after a project switch; its turn record stays on the previous session",
+            );
         });
       }
     });
@@ -916,14 +925,20 @@ async function main() {
     };
     // One way to start and finish a dispatch (#741 review), so a call site
     // cannot forget that its own run supersedes the last one's hooks.
+    /** The key the form channel's dispatch began under (it reports no id). */
+    let formRunId = turnKey;
     const beginRun = () => {
       stopTurnHooks(turnStops);
       pendingTurns.begin();
       sessionTurns.begin((runKey = turnKey));
+      return runKey;
     };
-    const endRun = () => {
+    // Settles the key its OWN dispatch began under (#741 review): dispatches can
+    // overlap on one socket and the key can be re-adopted between them, so
+    // reading `runKey` here would drain a live run and strand the other.
+    const endRun = (key: string) => {
       pendingTurns.end();
-      sessionTurns.end(runKey);
+      sessionTurns.end(key);
       maybeReleaseDetached();
     };
 
@@ -958,7 +973,7 @@ async function main() {
             const attachments = sanitizeAttachments(msg.attachments);
             if (attachments) submitParams.attachments = attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
-            beginRun();
+            const runId = beginRun();
             try {
               const result = await ipc.request(
                 "submitMessage",
@@ -972,7 +987,7 @@ async function main() {
               rejectSubmit(ws, err);
               if (isBusyRefusal(err)) turnStops.add(watchBusySettle(ipc, ws));
             } finally {
-              endRun();
+              endRun(runId);
             }
             break;
           }
@@ -988,14 +1003,14 @@ async function main() {
             // Compaction summarizes the whole context with an LLM call —
             // no timeout (0 disables). It can emit stream events of its own,
             // so it counts as a pending turn for the response guard.
-            beginRun();
+            const runId = beginRun();
             try {
               const result = await ipc.request("compact", undefined, 0);
               if (ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "compactDone", data: result }));
               }
             } finally {
-              endRun();
+              endRun(runId);
             }
             break;
           }
@@ -1068,8 +1083,10 @@ async function main() {
             void handleFormAction(
               {
                 ipc,
-                beginTurn: beginRun,
-                endTurn: endRun,
+                beginTurn: () => {
+                  formRunId = beginRun();
+                },
+                endTurn: () => endRun(formRunId),
               },
               ws,
               msg as FormMsg,
@@ -1154,34 +1171,19 @@ async function main() {
         return;
       }
       // Detached observer (#651): a run is still streaming on this IPC
-      // connection. The daemon drops a run whose writer is gone, so tearing
-      // down now would kill it mid-flight AND leave no terminal outcome for
-      // the next init — the exact stale-busy-on-reconnect shape. Keep the
-      // connection attached so the run finishes and `recordTerminal` caps
-      // the session record; the settle path or daemon loss releases it. The
-      // cap bounds a wedged daemon.
-      detachedCapTimer = setTimeout(() => {
-        logger.warn(
-          `[web] detached turn cap elapsed (session=${sharedSessionId}); releasing IPC`,
-        );
-        // A tab that reattached onto this run must not stay busy on an
-        // outcome the gateway can no longer observe — settle it with a
-        // synthetic terminal error (its stream handler clears the flag).
-        sessionTurns.broadcast(
-          runKey,
-          JSON.stringify({
-            type: "stream",
-            data: {
-              type: "error",
-              code: "detached_turn_cap",
-              message:
-                "The gateway stopped observing this turn (10m cap); its final state is unknown.",
-            },
-          }),
-        );
-        sessionTurns.releaseSinks(runKey);
-        teardownIpc();
-      }, DETACHED_TURN_CAP_MS);
+      // connection, and the daemon drops a run whose writer is gone, so tearing
+      // down now would kill it mid-flight and leave no terminal outcome for the
+      // next init. Keep it attached (capped) and let the cap settle it.
+      detachedCapTimer = armDetachedCap(
+        {
+          key: () => runKey,
+          turns: sessionTurns,
+          release: teardownIpc,
+          session: sharedSessionId,
+          warn: (m) => logger.warn(m),
+        },
+        DETACHED_TURN_CAP_MS,
+      );
       detachedCapTimer.unref();
     });
 
@@ -1196,13 +1198,10 @@ async function main() {
     // authoritative per-session turn state; the client reconciles its busy
     // flag from them instead of trusting its in-memory queryStartTime.
     // #741: a gateway that restarted mid-turn has no record for this session,
-    // and an empty registry would report the run as finished. The probe is
-    // awaited HERE, before the attach block below, so that attach/tap/init-send
-    // stay one synchronous run (see turnInit.ts). It is BOUNDED: `session.info`
-    // can park behind a compaction, and the whole init frame waits on it.
-    const probe = await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS);
-    // The daemon names this connection's session; a cwd is only a guess at it.
-    if (probe.sessionId) turnKey = probe.sessionId;
+    // and an empty registry would report the run as finished — the daemon's own
+    // answer (asked above, before any dispatch could arrive) is what
+    // `resolveTurnInit` falls back to. Attach/tap/init-send stay one synchronous
+    // block (see turnInit.ts); this line only reads what was already awaited.
     const daemonBusy = sessionTurns.isActive(turnKey) ? null : probe.busy;
     const turnInit = resolveTurnInit({
       turns: sessionTurns,
@@ -1212,7 +1211,8 @@ async function main() {
         if (ws.readyState === WebSocket.OPEN) ws.send(frame);
       },
       isLive: () => ws.readyState === WebSocket.OPEN,
-      probe: async () => (await daemonTurnState(ipc)).busy,
+      probe: async () =>
+        (await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS)).busy,
       warn: (m) => logger.warn(m),
     });
     turnStops.add(turnInit.stop);
