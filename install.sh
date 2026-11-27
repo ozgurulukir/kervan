@@ -158,34 +158,24 @@ copy_workspace_pkg "gateways/feishu"
 copy_workspace_pkg "gateways/whatsapp"
 
 # 6. Turn the destination into a mini workspace root and install its
-# dependencies. cp -RP preserves relative workspace symlinks inside
-# node_modules (node_modules/kervan-web -> ../gateways/web, etc.), which
-# resolve directly against the matching layout in INSTALL_DIR.
-DEST_DEPS_STALE=0
-if [ ! -d "$INSTALL_DIR/node_modules" ]; then
-  DEST_DEPS_STALE=1
-elif ! cmp -s "$SCRIPT_DIR/package-lock.json" "$INSTALL_DIR/package-lock.json"; then
-  DEST_DEPS_STALE=1
-fi
-[ "$FORCE_DEPS" -eq 1 ] && DEST_DEPS_STALE=1
-cp "$SCRIPT_DIR/package.json" "$INSTALL_DIR/package.json"
-cp "$SCRIPT_DIR/package-lock.json" "$INSTALL_DIR/package-lock.json"
-[ -f "$SCRIPT_DIR/tsconfig.base.json" ] && cp "$SCRIPT_DIR/tsconfig.base.json" "$INSTALL_DIR/tsconfig.base.json"
-if [ "$DEST_DEPS_STALE" -eq 1 ]; then
-  echo "📦 Installing destination workspace dependencies..."
-  rm -rf "$INSTALL_DIR/node_modules"
-  cp -RP "$SCRIPT_DIR/node_modules" "$INSTALL_DIR/node_modules" 2>/dev/null \
-    || (cd "$INSTALL_DIR" && npm ci --include=dev --prefer-offline --no-audit --no-fund --silent)
-fi
-
-# Ensure node_modules workspace symlinks point to relative sibling paths
-if [ -d "$INSTALL_DIR/node_modules" ]; then
-  ln -sfn "../ts-ipc" "$INSTALL_DIR/node_modules/kervan-ipc"
-  ln -sfn "../gateways/telegram" "$INSTALL_DIR/node_modules/kervan-telegram"
-  ln -sfn "../gateways/web" "$INSTALL_DIR/node_modules/kervan-web"
-  ln -sfn "../gateways/feishu" "$INSTALL_DIR/node_modules/kervan-feishu"
-  ln -sfn "../gateways/whatsapp" "$INSTALL_DIR/node_modules/kervan-whatsapp"
-fi
+# dependencies. Delegated to scripts/install-ts-deps.sh, which mirrors both the
+# hoisted tree and the per-workspace trees npm refuses to hoist, then fails
+# loudly if a launcher entry cannot resolve a package it imports (#743).
+# "<entry subpath>|<launcher name>|<help text>" — one list drives both the
+# dependency check here and the launchers generated in step 8.
+LAUNCHERS=(
+  "ts-ipc/tui/index.tsx|kervan-tui|Rich terminal UI (ink)"
+  "gateways/web/src/server.ts|kervan-web|Web browser chat"
+  "gateways/telegram/src/gateway.ts|kervan-telegram|Telegram bot gateway"
+  "gateways/feishu/src/gateway.ts|kervan-feishu|Feishu bot gateway"
+  "gateways/whatsapp/src/gateway.ts|kervan-whatsapp|WhatsApp gateway"
+)
+DEPS_ENTRIES=("ts-ipc/cli.ts")
+for spec in "${LAUNCHERS[@]}"; do
+  DEPS_ENTRIES+=("${spec%%|*}")
+done
+bash "$SCRIPT_DIR/scripts/install-ts-deps.sh" \
+  "$SCRIPT_DIR" "$INSTALL_DIR" "$FORCE_DEPS" "${DEPS_ENTRIES[@]}"
 
 # Lifecycle scripts did not run during the copy — probe the destination's
 # native AES and apply the Baileys/libsignal patches there if needed.
@@ -276,11 +266,10 @@ chmod 0755 "$BIN_DIR/kervan"
 echo "✓ kervan → $BIN_DIR/kervan"
 
 # Other gateway launchers
-make_launcher "kervan-tui"       "ts-ipc/tui/index.tsx"             "Rich terminal UI (ink)"
-make_launcher "kervan-web"       "gateways/web/src/server.ts"       "Web browser chat"
-make_launcher "kervan-telegram"  "gateways/telegram/src/gateway.ts" "Telegram bot gateway"
-make_launcher "kervan-feishu"    "gateways/feishu/src/gateway.ts"   "Feishu bot gateway"
-make_launcher "kervan-whatsapp"  "gateways/whatsapp/src/gateway.ts" "WhatsApp gateway"
+for spec in "${LAUNCHERS[@]}"; do
+  IFS='|' read -r entry name help <<< "$spec"
+  make_launcher "$name" "$entry" "$help"
+done
 
 # 9. Docs
 mkdir -p "$INSTALL_DIR/docs"

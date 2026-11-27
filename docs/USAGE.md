@@ -487,8 +487,9 @@ ls $env:TEMP\kervan-sockets\kervan.sock
 ├── package.json                  # mini npm workspace root
 ├── package-lock.json
 ├── tsconfig.base.json
-├── node_modules/                 # single hoisted dependency tree
+├── node_modules/                 # hoisted dependency tree (shared by all workspaces)
 ├── ts-ipc/                       # CLI + TUI source
+│   └── node_modules/             # deps npm does not hoist (ink/react, for the TUI)
 ├── gateways/                     # Gateway surfaces
 │   ├── web/                      # Web gateway
 │   ├── telegram/                 # Telegram gateway
