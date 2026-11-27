@@ -219,9 +219,13 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             std::path::Component::ParentDir => {
-                // Only pop if we have a normal component to pop
+                // Pop a preceding normal component; preserve leading `..` on relative paths.
                 if matches!(components.last(), Some(std::path::Component::Normal(_))) {
                     components.pop();
+                } else if components.is_empty()
+                    || components.last() == Some(&std::path::Component::ParentDir)
+                {
+                    components.push(std::path::Component::ParentDir);
                 }
             }
             std::path::Component::CurDir => {
@@ -462,5 +466,16 @@ mod pointer_containment_probes {
         symlink("a.v1.md", root.join("docs/a.md")).unwrap();
         let resolved = resolve_and_validate_pointer("docs/a.md", &root, &[]).unwrap();
         assert_eq!(resolved, root.join("docs/a.md"));
+    }
+
+    #[test]
+    fn normalize_path_preserves_leading_parent_dir() {
+        assert_eq!(normalize_path(Path::new("../foo")), PathBuf::from("../foo"));
+        assert_eq!(
+            normalize_path(Path::new("../../foo/bar")),
+            PathBuf::from("../../foo/bar")
+        );
+        assert_eq!(normalize_path(Path::new("a/../b")), PathBuf::from("b"));
+        assert_eq!(normalize_path(Path::new("/../foo")), PathBuf::from("/foo"));
     }
 }

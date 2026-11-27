@@ -191,7 +191,7 @@ pub fn skill_script_dir_allowed(
 
     // Verify the target script token itself resolves inside an activated dir.
     let script_canonical = skill_script_canonical(std::path::Path::new(script_token))?;
-    let mut matched = activated
+    let matched = activated
         .iter()
         .find(|dir| script_canonical.starts_with(dir))
         .cloned()?;
@@ -203,11 +203,9 @@ pub fn skill_script_dir_allowed(
             return None;
         }
         let canonical = skill_script_canonical(raw)?;
-        let dir = activated
-            .iter()
-            .find(|dir| canonical.starts_with(dir))
-            .cloned()?;
-        matched = dir;
+        if !activated.iter().any(|dir| canonical.starts_with(dir)) {
+            return None;
+        }
     }
     Some(matched)
 }

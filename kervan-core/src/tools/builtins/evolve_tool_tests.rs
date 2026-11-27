@@ -156,4 +156,69 @@ mod tests {
         assert!(written.contains("version: 4"), "written skill: {written}");
         assert!(written.contains("# New body"), "written skill: {written}");
     }
+
+    #[test]
+    fn evolve_tool_read_only_only_for_list_candidates() {
+        let tmp = tempdir().unwrap();
+        let engine =
+            std::sync::Arc::new(crate::engine::evolution::EvolutionEngine::new(tmp.path()));
+        let tool = EvolveTool::new(engine);
+
+        let list = json!({ "operation": "list_candidates" });
+        assert!(tool.is_read_only(&list));
+        assert!(tool.is_concurrency_safe(&list));
+
+        for op in [
+            "export_training",
+            "create_skill",
+            "improve_skill",
+            "promote",
+            "run_improvement_cycle",
+        ] {
+            let input = json!({ "operation": op });
+            assert!(
+                !tool.is_read_only(&input),
+                "operation '{op}' must not be read-only"
+            );
+            assert!(
+                !tool.is_concurrency_safe(&input),
+                "operation '{op}' must not be concurrency-safe"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn export_training_writes_atomically_without_leaving_temp_files() {
+        let tmp = tempdir().unwrap();
+        let engine =
+            std::sync::Arc::new(crate::engine::evolution::EvolutionEngine::new(tmp.path()));
+        let tool = EvolveTool::new(engine);
+        let ctx = ToolContext {
+            cwd: tmp.path().to_path_buf(),
+            ..ToolContext::default()
+        };
+
+        let res = tool
+            .call(
+                json!({ "operation": "export_training" }),
+                &ctx,
+                &crate::engine::query_engine::NoopProgressSender,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+
+        let evo_dir = tmp.path().join(".kervan").join("evolution");
+        assert!(evo_dir.join("training_export.jsonl").exists());
+
+        let leftovers: Vec<_> = std::fs::read_dir(&evo_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files must not remain after export"
+        );
+    }
 }
