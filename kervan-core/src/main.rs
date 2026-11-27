@@ -1630,6 +1630,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // pass is a no-op for healthy traffic and a fail-closed net
                 // for everything else.
                 router.set_wire_scrubber(Arc::clone(&scrubber)).await;
+                bridge.set_wire_scrubber(Arc::clone(&scrubber)).await;
                 // Cross-node Consent Gate (#636): elevated inbound tool
                 // executions suspend until the operator approves or the
                 // 120s ceiling elapses; pending requests are listed via

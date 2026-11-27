@@ -2,8 +2,7 @@ use super::cas::{
     encode_chunk, peer_allows_all_projects, peer_allows_urn, ArtifactChunkFrame,
     FetchArtifactRequest, CAS_CHUNK_SIZE,
 };
-use super::framing::{MeshFrame, MeshFrameType, CAS_STREAM_ID};
-use super::noise::NoiseSession;
+use super::framing::{MeshFrameType, CAS_STREAM_ID};
 use super::router::MeshStreamRouter;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -11,19 +10,14 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 impl MeshStreamRouter {
     /// Serves an inbound `CasFetchRequest` (#447, #448): verifies peer pinning,
     /// project authorization, and attribution, then streams chunks from disk.
-    pub(super) async fn handle_cas_fetch(
-        self: &Arc<Self>,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
+    /// Expects plaintext already decrypted inline on the reader task (#746).
+    pub(super) async fn handle_cas_fetch(self: &Arc<Self>, node_id: &str, plaintext: Vec<u8>) {
         let Some(serve) = self.cas_serve.read().await.clone() else {
             return;
         };
         let max_bytes = *self.cas_max_bytes.read().await;
-        let Some(req) = Self::decrypt_and_parse::<FetchArtifactRequest>(
-            session,
-            &frame.payload,
+        let Some(req) = Self::parse_plaintext::<FetchArtifactRequest>(
+            &plaintext,
             node_id,
             "FetchArtifactRequest",
         ) else {
@@ -170,9 +164,8 @@ mod tests {
         let sha = h.publish("proj-a", b"secret").await;
 
         let frame = h.fetch_frame(&urn("proj-a"), &sha, 0);
-        h.router
-            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
-            .await;
+        let plain = h.local.decrypt(&frame.payload).expect("decrypt");
+        h.router.handle_cas_fetch(&h.peer_id.node_id, plain).await;
 
         let ack = h.next_ack().await;
         assert!(!ack.ok);
@@ -195,9 +188,8 @@ mod tests {
         let sha = h.publish("proj-b", b"other project bytes").await;
 
         let frame = h.fetch_frame(&urn("proj-b"), &sha, 0);
-        h.router
-            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
-            .await;
+        let plain = h.local.decrypt(&frame.payload).expect("decrypt");
+        h.router.handle_cas_fetch(&h.peer_id.node_id, plain).await;
 
         let ack = h.next_ack().await;
         assert!(!ack.ok);
@@ -217,9 +209,8 @@ mod tests {
         let sha = h.publish("proj-a", &payload).await;
 
         let frame = h.fetch_frame(&urn("proj-a"), &sha, 0);
-        h.router
-            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
-            .await;
+        let plain = h.local.decrypt(&frame.payload).expect("decrypt");
+        h.router.handle_cas_fetch(&h.peer_id.node_id, plain).await;
 
         let first = h.next_chunk().await;
         assert_eq!(first.offset, 0);
@@ -239,9 +230,8 @@ mod tests {
         let sha = h.publish("proj-a", &payload).await;
 
         let frame = h.fetch_frame(&urn("proj-a"), &sha, 5);
-        h.router
-            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
-            .await;
+        let plain = h.local.decrypt(&frame.payload).expect("decrypt");
+        h.router.handle_cas_fetch(&h.peer_id.node_id, plain).await;
 
         let chunk = h.next_chunk().await;
         assert_eq!(chunk.offset, 5);
@@ -261,9 +251,8 @@ mod tests {
         let sha = h.publish("proj-a", &[7u8; 64]).await;
 
         let frame = h.fetch_frame(&urn("proj-a"), &sha, 0);
-        h.router
-            .handle_cas_fetch(&h.peer_id.node_id, &h.local, frame)
-            .await;
+        let plain = h.local.decrypt(&frame.payload).expect("decrypt");
+        h.router.handle_cas_fetch(&h.peer_id.node_id, plain).await;
 
         let ack = h.next_ack().await;
         assert!(!ack.ok);

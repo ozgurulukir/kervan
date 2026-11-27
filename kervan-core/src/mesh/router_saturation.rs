@@ -3,11 +3,9 @@ use super::framing::{
     MeshFrame, MeshFrameType, AGENT_MAILBOX_STREAM_ID, CAS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID,
 };
 use super::mailbox::{MailboxAck, MailboxEnvelope};
-use super::noise::NoiseSession;
 use super::router::MeshStreamRouter;
 use super::search::{FederatedSearchRequest, FederatedSearchResponse};
 use crate::mesh::cas::FetchArtifactRequest;
-use std::sync::Arc;
 
 /// NACK builders for inbound frames refused at the concurrency cap (#448).
 /// Kept pure so the refusal shape is directly testable without a live Noise
@@ -42,21 +40,14 @@ fn saturated_cas_ack(transfer_id: &str, urn: &str) -> CasAck {
 
 impl MeshStreamRouter {
     /// Negative acks for inbound frames refused at the concurrency cap (#448).
-    pub(super) fn refuse_saturated_mailbox(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
+    /// Expects plaintext already decrypted inline on the reader task (#746).
+    pub(super) fn refuse_saturated_mailbox(&self, node_id: &str, plaintext: &[u8]) {
         eprintln!(
             "[mesh-router] [warn] mailbox envelope from peer '{node_id}' refused: inbound handler cap saturated"
         );
-        if let Some(envelope) = Self::decrypt_and_parse::<MailboxEnvelope>(
-            session,
-            &frame.payload,
-            node_id,
-            "MailboxEnvelope",
-        ) {
+        if let Some(envelope) =
+            Self::parse_plaintext::<MailboxEnvelope>(plaintext, node_id, "MailboxEnvelope")
+        {
             let ack = saturated_mailbox_ack(&envelope.message_id);
             if let Ok(bytes) = serde_json::to_vec(&ack) {
                 self.send_frame_encrypted(
@@ -69,18 +60,12 @@ impl MeshStreamRouter {
         }
     }
 
-    pub(super) fn refuse_saturated_search(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
+    pub(super) fn refuse_saturated_search(&self, node_id: &str, plaintext: &[u8]) {
         eprintln!(
             "[mesh-router] [warn] federated search from peer '{node_id}' refused: inbound handler cap saturated"
         );
-        if let Some(request) = Self::decrypt_and_parse::<FederatedSearchRequest>(
-            session,
-            &frame.payload,
+        if let Some(request) = Self::parse_plaintext::<FederatedSearchRequest>(
+            plaintext,
             node_id,
             "FederatedSearchRequest",
         ) {
@@ -96,18 +81,12 @@ impl MeshStreamRouter {
         }
     }
 
-    pub(super) fn refuse_saturated_cas_fetch(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
+    pub(super) fn refuse_saturated_cas_fetch(&self, node_id: &str, plaintext: &[u8]) {
         eprintln!(
             "[mesh-router] [warn] CAS fetch from peer '{node_id}' refused: inbound handler cap saturated"
         );
-        if let Some(req) = Self::decrypt_and_parse::<FetchArtifactRequest>(
-            session,
-            &frame.payload,
+        if let Some(req) = Self::parse_plaintext::<FetchArtifactRequest>(
+            plaintext,
             node_id,
             "FetchArtifactRequest",
         ) {
@@ -128,14 +107,16 @@ impl MeshStreamRouter {
     ) {
         let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(conn) = conns.get(node_id) {
-            // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+            // Serialize reserve+encrypt+enqueue under the session's shared send_lock (#521, #746)
             let _send_guard = conn
                 .session
                 .send_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Ok(c) = conn.session.encrypt(plaintext) {
-                let _ = conn.tx.try_send(MeshFrame::new(stream_id, frame_type, c));
+            if let Ok(permit) = conn.tx.try_reserve() {
+                if let Ok(c) = conn.session.encrypt(plaintext) {
+                    permit.send(MeshFrame::new(stream_id, frame_type, c));
+                }
             }
         }
     }
@@ -188,9 +169,10 @@ mod saturation_wire_tests {
         let mut h = CasTestHarness::new(&["proj-a"], true, 1024).await;
         let sha = "ab".repeat(32);
         let frame = h.fetch_frame("urn:kervan:artifact:proj-a:blob", &sha, 0);
+        let plain = h.local.decrypt(&frame.payload).expect("decrypt");
 
         h.router
-            .refuse_saturated_cas_fetch(&h.peer_id.node_id, &h.local, frame);
+            .refuse_saturated_cas_fetch(&h.peer_id.node_id, &plain);
 
         let ack_frame = h.next_frame().await;
         assert_eq!(ack_frame.frame_type, MeshFrameType::CasAck);

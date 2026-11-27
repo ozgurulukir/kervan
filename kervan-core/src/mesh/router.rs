@@ -197,6 +197,9 @@ pub struct MeshStreamRouter {
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
     pub(super) pending_cas: Mutex<HashMap<String, PendingCas>>,
     pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
+    /// Per-peer cancellation signals so `disconnect_peer` immediately terminates
+    /// live reader/writer tasks for a revoked or removed peer (#746).
+    conn_cancels: Mutex<HashMap<String, Arc<Notify>>>,
     /// Monotonic source of per-connection epochs (issue #567).
     next_epoch: AtomicU64,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -236,6 +239,7 @@ impl MeshStreamRouter {
             pending_searches: Arc::new(Mutex::new(HashMap::new())),
             pending_cas: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
+            conn_cancels: Mutex::new(HashMap::new()),
             next_epoch: AtomicU64::new(0),
             dial_locks: Mutex::new(HashMap::new()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -245,6 +249,9 @@ impl MeshStreamRouter {
     /// Binds the Fleet Event Bus bridge whose Stream 0x03 frames this router
     /// ingests and whose outbound events share the per-peer channel.
     pub async fn set_bridge(&self, bridge: Arc<MeshEventBridge>) {
+        if let Some(scrubber) = self.wire_scrubber.read().await.clone() {
+            bridge.set_wire_scrubber(scrubber).await;
+        }
         *self.bridge.write().await = Some(bridge);
     }
 
@@ -256,6 +263,9 @@ impl MeshStreamRouter {
     /// Installs the egress wire scrubber applied inside `send_encrypted`
     /// before encryption (#643). One shared instance with the mesh server.
     pub async fn set_wire_scrubber(&self, scrubber: Arc<WireScrubber>) {
+        if let Some(bridge) = self.bridge.read().await.clone() {
+            bridge.set_wire_scrubber(Arc::clone(&scrubber)).await;
+        }
         *self.wire_scrubber.write().await = Some(scrubber);
     }
 
@@ -581,13 +591,24 @@ impl MeshStreamRouter {
     ) {
         let framed = Framed::new(stream, MeshFrameCodec::established());
         let (mut sink, mut reader) = framed.split();
+        let peer_cancel = Arc::new(Notify::new());
+        if let Some(prev) = self
+            .conn_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(node_id.to_string(), peer_cancel.clone())
+        {
+            prev.notify_waiters();
+        }
 
         let w_notify = self.shutdown_notify.clone();
+        let w_cancel = peer_cancel.clone();
         tokio::spawn(async move {
             let mut rx = rx;
             loop {
                 tokio::select! {
                     _ = w_notify.notified() => break,
+                    _ = w_cancel.notified() => break,
                     frame = rx.recv() => {
                         match frame {
                             Some(f) => {
@@ -607,10 +628,12 @@ impl MeshStreamRouter {
         let r_session = session.clone();
         let r_epoch = epoch;
         let r_notify = self.shutdown_notify.clone();
+        let r_cancel = peer_cancel;
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = r_notify.notified() => break,
+                    _ = r_cancel.notified() => break,
                     frame = reader.next() => {
                         match frame {
                             Some(Ok(f)) => r_self.route_frame(&r_id, &r_session, f).await,
@@ -621,6 +644,28 @@ impl MeshStreamRouter {
             }
             r_self.handle_disconnect(&r_id, r_epoch).await;
         });
+    }
+
+    /// Actively severs a live peer connection and unregisters it from the
+    /// event bridge and federated search scatter (e.g. on `block_peer` or
+    /// `remove_peer`, #746). Returns `true` if an active connection was removed.
+    pub async fn disconnect_peer(&self, node_id: &str) -> bool {
+        let removed = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(node_id)
+            .is_some();
+        if let Some(cancel) = self
+            .conn_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(node_id)
+        {
+            cancel.notify_waiters();
+        }
+        self.cleanup_peer_state(node_id).await;
+        removed
     }
 
     async fn handle_disconnect(self: Arc<Self>, node_id: &str, epoch: u64) {
@@ -637,6 +682,18 @@ impl MeshStreamRouter {
                 _ => return,
             }
         }
+        if let Some(cancel) = self
+            .conn_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(node_id)
+        {
+            cancel.notify_waiters();
+        }
+        self.cleanup_peer_state(node_id).await;
+    }
+
+    async fn cleanup_peer_state(&self, node_id: &str) {
         // Keep the per-peer dial lock for the daemon's lifetime. Removing it
         // here lets an in-flight dial on the old Arc race a fresh dial under a
         // new lock, producing duplicate connections for one node (#521).
@@ -738,6 +795,10 @@ impl MeshStreamRouter {
                 if frame.stream_id == EVENT_BUS_STREAM_ID {
                     if let Some(ref bridge) = self.bridge.read().await.clone() {
                         let _ = bridge.handle_inbound_frame(node_id, session, frame).await;
+                    } else {
+                        // Advance the Noise receive nonce in strict wire order even when
+                        // no event bridge is installed (#746).
+                        let _ = session.decrypt(&frame.payload);
                     }
                 }
             }
@@ -750,16 +811,24 @@ impl MeshStreamRouter {
                 self.handle_meta_tool_frame(node_id, session, frame).await;
             }
             MeshFrameType::MailboxEnvelope if frame.stream_id == AGENT_MAILBOX_STREAM_ID => {
+                // Decrypt inline on the reader task BEFORE spawning so the Noise
+                // receive nonce advances in strict wire order (#746).
+                let plaintext = match session.decrypt(&frame.payload) {
+                    Ok(pt) => pt,
+                    Err(e) => {
+                        warn!("[mesh-router] MailboxEnvelope decrypt failed from peer '{node_id}': {e}");
+                        return;
+                    }
+                };
                 let Some(permit) = self.claim_inbound_permit().await else {
-                    self.refuse_saturated_mailbox(node_id, session, frame);
+                    self.refuse_saturated_mailbox(node_id, &plaintext);
                     return;
                 };
                 let n = node_id.to_string();
-                let s = session.clone();
                 let r_self = self.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    r_self.handle_mailbox_envelope(&n, &s, frame).await;
+                    r_self.handle_mailbox_envelope(&n, plaintext).await;
                 });
             }
             MeshFrameType::MailboxAck if frame.stream_id == AGENT_MAILBOX_STREAM_ID => {
@@ -768,16 +837,25 @@ impl MeshStreamRouter {
             MeshFrameType::FederatedSearchRequest
                 if frame.stream_id == FEDERATED_SEARCH_STREAM_ID =>
             {
+                // Decrypt inline on the reader task BEFORE spawning (#746).
+                let plaintext = match session.decrypt(&frame.payload) {
+                    Ok(pt) => pt,
+                    Err(e) => {
+                        warn!(
+                            "[mesh-router] FederatedSearchRequest decrypt failed from peer '{node_id}': {e}"
+                        );
+                        return;
+                    }
+                };
                 let Some(permit) = self.claim_inbound_permit().await else {
-                    self.refuse_saturated_search(node_id, session, frame);
+                    self.refuse_saturated_search(node_id, &plaintext);
                     return;
                 };
                 let n = node_id.to_string();
-                let s = session.clone();
                 let r_self = self.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    r_self.handle_search_request(&n, &s, frame).await;
+                    r_self.handle_search_request(&n, plaintext).await;
                 });
             }
             MeshFrameType::FederatedSearchResponse
@@ -786,16 +864,25 @@ impl MeshStreamRouter {
                 self.resolve_search_response(node_id, session, frame);
             }
             MeshFrameType::CasFetchRequest if frame.stream_id == CAS_STREAM_ID => {
+                // Decrypt inline on the reader task BEFORE spawning (#746).
+                let plaintext = match session.decrypt(&frame.payload) {
+                    Ok(pt) => pt,
+                    Err(e) => {
+                        warn!(
+                            "[mesh-router] FetchArtifactRequest decrypt failed from peer '{node_id}': {e}"
+                        );
+                        return;
+                    }
+                };
                 let Some(permit) = self.claim_inbound_permit().await else {
-                    self.refuse_saturated_cas_fetch(node_id, session, frame);
+                    self.refuse_saturated_cas_fetch(node_id, &plaintext);
                     return;
                 };
                 let n = node_id.to_string();
-                let s = session.clone();
                 let r_self = self.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    r_self.handle_cas_fetch(&n, &s, frame).await;
+                    r_self.handle_cas_fetch(&n, plaintext).await;
                 });
             }
             MeshFrameType::CasChunk if frame.stream_id == CAS_STREAM_ID => {
@@ -805,6 +892,20 @@ impl MeshStreamRouter {
                 self.resolve_cas_ack(node_id, session, frame).await;
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn parse_plaintext<T: serde::de::DeserializeOwned>(
+        plaintext: &[u8],
+        node_id: &str,
+        stream_label: &str,
+    ) -> Option<T> {
+        match serde_json::from_slice::<T>(plaintext) {
+            Ok(val) => Some(val),
+            Err(e) => {
+                warn!("[mesh-router] {stream_label} parse failed from peer '{node_id}': {e}");
+                None
+            }
         }
     }
 
@@ -821,13 +922,7 @@ impl MeshStreamRouter {
                 return None;
             }
         };
-        match serde_json::from_slice::<T>(&plaintext) {
-            Ok(val) => Some(val),
-            Err(e) => {
-                warn!("[mesh-router] {stream_label} parse failed from peer '{node_id}': {e}");
-                None
-            }
-        }
+        Self::parse_plaintext(&plaintext, node_id, stream_label)
     }
 
     /// Inbound Stream 0x07 abort (issue #448): the authenticated requesting
@@ -898,21 +993,13 @@ impl MeshStreamRouter {
     /// and attestation gates and answers with an ack so the at-least-once
     /// sender can retire its entry. A delivered envelope drains into a wake
     /// session on this node.
-    async fn handle_mailbox_envelope(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
+    async fn handle_mailbox_envelope(&self, node_id: &str, plaintext: Vec<u8>) {
         let Some(mailbox) = self.mailbox.read().await.clone() else {
             return;
         };
-        let Some(envelope) = Self::decrypt_and_parse::<MailboxEnvelope>(
-            session,
-            &frame.payload,
-            node_id,
-            "MailboxEnvelope",
-        ) else {
+        let Some(envelope) =
+            Self::parse_plaintext::<MailboxEnvelope>(&plaintext, node_id, "MailboxEnvelope")
+        else {
             return;
         };
         let Some(peer) = self.registry.read().await.get_peer(node_id).cloned() else {
@@ -939,12 +1026,14 @@ impl MeshStreamRouter {
         session: &Arc<NoiseSession>,
         frame: MeshFrame,
     ) {
-        let Some(mailbox) = self.mailbox.read().await.clone() else {
-            return;
-        };
+        // Always decrypt before checking whether the mailbox leg is installed
+        // so the Noise receive nonce stays synchronized (#746).
         let Some(ack) =
             Self::decrypt_and_parse::<MailboxAck>(session, &frame.payload, node_id, "MailboxAck")
         else {
+            return;
+        };
+        let Some(mailbox) = self.mailbox.read().await.clone() else {
             return;
         };
         mailbox.handle_ack(node_id, &ack).await;
@@ -956,21 +1045,15 @@ impl MeshStreamRouter {
     /// project filter BEFORE the local scan runs, clamps the requested
     /// result count server-side, and answers with tenant-filtered,
     /// secret-scrubbed results.
-    async fn handle_search_request(
-        self: &Arc<Self>,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
+    async fn handle_search_request(self: &Arc<Self>, node_id: &str, plaintext: Vec<u8>) {
         let Some(local_search) = self.search_local.read().await.clone() else {
             return;
         };
         let Some(handler) = self.search_handler.read().await.clone() else {
             return;
         };
-        let Some(request) = Self::decrypt_and_parse::<FederatedSearchRequest>(
-            session,
-            &frame.payload,
+        let Some(request) = Self::parse_plaintext::<FederatedSearchRequest>(
+            &plaintext,
             node_id,
             "FederatedSearchRequest",
         ) else {
@@ -1907,19 +1990,22 @@ impl MeshStreamRouter {
         let conn = conns.get(node_id).ok_or_else(|| {
             ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
         })?;
-        // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+        // Serialize reserve+encrypt+enqueue under the session's shared send_lock (#521, #746).
+        // Reserving the channel permit before encrypt() ensures a full/closed channel
+        // never advances the Noise send nonce without enqueuing the frame.
         let _send_guard = conn
             .session
             .send_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let permit = conn.tx.try_reserve().map_err(|e| {
+            ToolError::ExecutionFailed(format!("mesh send channel to '{node_id}' unavailable: {e}"))
+        })?;
         let cipher = conn
             .session
             .encrypt(scrubbed)
             .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?;
-        let _ = conn
-            .tx
-            .try_send(MeshFrame::new(stream_id, frame_type, cipher));
+        permit.send(MeshFrame::new(stream_id, frame_type, cipher));
         Ok(())
     }
 
@@ -3172,5 +3258,203 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("matches 2 pending"), "ambiguity named: {err}");
+    }
+
+    #[tokio::test]
+    async fn route_frame_decrypts_inline_preserving_noise_nonce_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let id_local = NodeIdentity::generate(Some("local".to_string()));
+        let id_remote = NodeIdentity::generate(Some("remote".to_string()));
+        let reg = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+        ));
+        let router = MeshStreamRouter::new(id_local.clone(), reg, None, None);
+        let (local_sess, remote_sess) =
+            crate::mesh::establish_in_memory_session_pair(&id_local, &id_remote);
+        let local_sess = Arc::new(local_sess);
+
+        // Encrypt 3 frames whose handlers are all None (mailbox, search, cas),
+        // followed by a 4th FederatedSearchResponse that resolves a pending search.
+        let f1 = MeshFrame::new(
+            AGENT_MAILBOX_STREAM_ID,
+            MeshFrameType::MailboxEnvelope,
+            remote_sess.encrypt(b"{}").unwrap(),
+        );
+        let f2 = MeshFrame::new(
+            FEDERATED_SEARCH_STREAM_ID,
+            MeshFrameType::FederatedSearchRequest,
+            remote_sess.encrypt(b"{}").unwrap(),
+        );
+        let f3 = MeshFrame::new(
+            CAS_STREAM_ID,
+            MeshFrameType::CasFetchRequest,
+            remote_sess.encrypt(b"{}").unwrap(),
+        );
+        let resp = FederatedSearchResponse {
+            request_id: "req-nonce-order".to_string(),
+            peer_node_id: id_remote.node_id.clone(),
+            peer_alias: "remote".to_string(),
+            results: Vec::new(),
+            execution_ms: 1,
+        };
+        let f4 = MeshFrame::new(
+            FEDERATED_SEARCH_STREAM_ID,
+            MeshFrameType::FederatedSearchResponse,
+            remote_sess
+                .encrypt(&serde_json::to_vec(&resp).unwrap())
+                .unwrap(),
+        );
+
+        let (otx, orx) = oneshot::channel();
+        router.pending_searches.lock().unwrap().insert(
+            "req-nonce-order".to_string(),
+            PendingSearch {
+                tx: otx,
+                node_id: id_remote.node_id.clone(),
+            },
+        );
+
+        // Route all 4 frames in wire order. Every frame must advance the Noise
+        // receive nonce inline even when handlers are None or spawned.
+        router
+            .route_frame(&id_remote.node_id, &local_sess, f1)
+            .await;
+        router
+            .route_frame(&id_remote.node_id, &local_sess, f2)
+            .await;
+        router
+            .route_frame(&id_remote.node_id, &local_sess, f3)
+            .await;
+        router
+            .route_frame(&id_remote.node_id, &local_sess, f4)
+            .await;
+
+        let resolved = orx
+            .await
+            .expect("4th frame must decrypt cleanly without nonce desync");
+        assert_eq!(resolved.request_id, "req-nonce-order");
+    }
+
+    #[tokio::test]
+    async fn send_encrypted_reserves_channel_before_encrypt_preserving_nonce() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let id_local = NodeIdentity::generate(Some("local".to_string()));
+        let id_remote = NodeIdentity::generate(Some("remote".to_string()));
+        let reg = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+        ));
+        let router = MeshStreamRouter::new(id_local.clone(), reg, None, None);
+        let (local_sess, remote_sess) =
+            crate::mesh::establish_in_memory_session_pair(&id_local, &id_remote);
+
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(1);
+        router.connections.lock().unwrap().insert(
+            id_remote.node_id.clone(),
+            PeerConnection {
+                session: Arc::new(local_sess),
+                tx,
+                epoch: 1,
+            },
+        );
+
+        // 1st send fills the capacity-1 channel.
+        router
+            .send_encrypted(
+                &id_remote.node_id,
+                META_TOOL_STREAM_ID,
+                MeshFrameType::MetaToolRpc,
+                b"frame-1",
+            )
+            .await
+            .expect("first send succeeds");
+
+        // 2nd send must fail BEFORE calling session.encrypt().
+        let err = router
+            .send_encrypted(
+                &id_remote.node_id,
+                META_TOOL_STREAM_ID,
+                MeshFrameType::MetaToolRpc,
+                b"frame-2-dropped",
+            )
+            .await
+            .expect_err("full channel must return error");
+        assert!(err.to_string().contains("unavailable"), "{err}");
+
+        // Drain 1st frame and verify decryption.
+        let first = rx.recv().await.unwrap();
+        assert_eq!(remote_sess.decrypt(&first.payload).unwrap(), b"frame-1");
+
+        // 3rd send must succeed AND decrypt cleanly (proving nonce did not advance on 2nd).
+        router
+            .send_encrypted(
+                &id_remote.node_id,
+                META_TOOL_STREAM_ID,
+                MeshFrameType::MetaToolRpc,
+                b"frame-3",
+            )
+            .await
+            .expect("third send succeeds");
+        let third = rx.recv().await.unwrap();
+        assert_eq!(remote_sess.decrypt(&third.payload).unwrap(), b"frame-3");
+    }
+
+    #[tokio::test]
+    async fn disconnect_peer_severs_connection_and_unregisters_bridge_and_scatter() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let id_local = NodeIdentity::generate(Some("local".to_string()));
+        let id_remote = NodeIdentity::generate(Some("remote".to_string()));
+        let reg = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+        ));
+        let router = MeshStreamRouter::new(id_local.clone(), reg.clone(), None, None);
+        let bus = Arc::new(crate::engine::catalog::event_bus::FleetEventBus::new(16));
+        let bridge = MeshEventBridge::start(id_local.clone(), bus, reg);
+        router.set_bridge(bridge.clone()).await;
+
+        let scatter = Arc::new(FederatedSearchScatter::new(id_local.clone()));
+        let handler = Arc::new(FederatedSearchHandler::new(id_local.clone()));
+        let local_search: LocalFederatedSearch = Arc::new(|_| Box::pin(async { Vec::new() }));
+        router
+            .set_search_leg(handler, scatter.clone(), local_search)
+            .await;
+
+        let (local_sess, _remote_sess) =
+            crate::mesh::establish_in_memory_session_pair(&id_local, &id_remote);
+        let local_sess = Arc::new(local_sess);
+        let (tx, _rx) = mpsc::channel::<MeshFrame>(16);
+
+        router.connections.lock().unwrap().insert(
+            id_remote.node_id.clone(),
+            PeerConnection {
+                session: local_sess.clone(),
+                tx: tx.clone(),
+                epoch: 1,
+            },
+        );
+        bridge
+            .register_peer_channel(
+                id_remote.node_id.clone(),
+                local_sess,
+                tx,
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+        scatter
+            .register_peer(
+                &id_remote.node_id,
+                Arc::new(MeshSearchDispatcher::new(router.clone())),
+            )
+            .await;
+
+        assert!(router.is_connected(&id_remote.node_id).await);
+        assert_eq!(bridge.stats().await.0, 1);
+
+        assert!(router.disconnect_peer(&id_remote.node_id).await);
+        assert!(!router.is_connected(&id_remote.node_id).await);
+        assert_eq!(bridge.stats().await.0, 0);
+        // Second call is idempotent and returns false.
+        assert!(!router.disconnect_peer(&id_remote.node_id).await);
+
+        bridge.shutdown();
     }
 }
