@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 3913,
-    "reason": "per-tab composer drafts (#741): the switch, the hand-over and the merge policy live in public/turnState.js, and app.js keeps only the composer handoff"
+    "max": 4084,
+    "reason": "tab-scoped stream/gate rendering, purpose-aware tail queue, scoped RPC errors and graph fixes (#764, #765, #766, #767, #768, #769)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
