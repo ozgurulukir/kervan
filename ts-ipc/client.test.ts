@@ -491,4 +491,153 @@ describe("IpcClient connection hardening (#463)", () => {
       );
     },
   );
+
+  unixSocketTest(
+    "ignores valid non-object JSON frames without crashing (#752)",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          socket.write('null\ntrue\n123\n"hello"\n[1,2,3]\n');
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              result: { ok: true },
+            }) + "\n",
+          );
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 500 });
+          await client.connect(socketPath);
+          const result = await client.request("ping");
+          assert.deepStrictEqual(result, { ok: true });
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "connect() rejects pending requests on replaced socket and skips disconnectHandlers on failed initial connect (#752)",
+    async () => {
+      const client = new IpcClient({ requestTimeoutMs: 5_000 });
+      let disconnectCalls = 0;
+      client.onDisconnect(() => {
+        disconnectCalls++;
+      });
+
+      const missingPath = path.join(
+        os.tmpdir(),
+        `kervan-nonexistent-${process.pid}-${Date.now()}.sock`,
+      );
+      await assert.rejects(client.connect(missingPath));
+      // Allow any close event from the failed socket to fire.
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(
+        disconnectCalls,
+        0,
+        "failed initial connect must not fire disconnectHandlers",
+      );
+
+      await withServer(
+        (_socket, _request) => {
+          // Intentionally never reply to the first request.
+        },
+        async (socketPath) => {
+          await client.connect(socketPath);
+          const pending = client.request("hang", undefined, 30_000);
+          const pendingRejected = assert.rejects(
+            pending,
+            /Connection replaced/,
+          );
+          // Replace the socket by reconnecting before the request settles.
+          await client.connect(socketPath);
+          await pendingRejected;
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "request() cleans up pendingRequests and timer if serialization or write throws (#752)",
+    async () => {
+      await withServer(
+        () => {},
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 30_000 });
+          await client.connect(socketPath);
+
+          // Circular structure causes JSON.stringify to throw before registering.
+          const circular: Record<string, unknown> = {};
+          circular.self = circular;
+          await assert.rejects(client.request("bad", circular), TypeError);
+          assert.equal(
+            (client as unknown as { pendingRequests: Map<unknown, unknown> })
+              .pendingRequests.size,
+            0,
+          );
+
+          // Simulate socket.write throwing synchronously.
+          const sock = (
+            client as unknown as { socket: { write: () => boolean } }
+          ).socket;
+          const origWrite = sock.write;
+          sock.write = () => {
+            throw new Error("write boom");
+          };
+          try {
+            await assert.rejects(client.request("failWrite"), /write boom/);
+            assert.equal(
+              (client as unknown as { pendingRequests: Map<unknown, unknown> })
+                .pendingRequests.size,
+              0,
+            );
+          } finally {
+            sock.write = origWrite;
+          }
+
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "flushNotifications() awaits queued async notification handlers (#752)",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "stream/event",
+              params: { type: "result" },
+            }) + "\n",
+          );
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              result: { ok: true },
+            }) + "\n",
+          );
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 500 });
+          let handlerCompleted = false;
+          client.onNotification("stream/event", async () => {
+            await new Promise((r) => setTimeout(r, 25));
+            handlerCompleted = true;
+          });
+          await client.connect(socketPath);
+          await client.request("submitMessage");
+          assert.equal(handlerCompleted, false);
+          await client.flushNotifications("stream/event");
+          assert.equal(handlerCompleted, true);
+          await client.disconnect();
+        },
+      );
+    },
+  );
 });

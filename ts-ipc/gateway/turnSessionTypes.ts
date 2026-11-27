@@ -65,5 +65,10 @@ export interface TurnSessionOptions<TKey> {
    * reject into. Defaults to logging the error so it is never swallowed.
    */
   onTurnError?: (key: TKey, error: Error) => void;
+  /**
+   * Await any queued `stream/event` notifications before the RPC-response
+   * backstop declares the turn lost (e.g. `client.flushNotifications("stream/event")`).
+   */
+  flushNotifications?: () => Promise<void>;
   timers?: TurnSessionTimers;
 }

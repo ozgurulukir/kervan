@@ -404,6 +404,8 @@ export class DaemonBridge {
         prompt: text,
         uuid: randomUUID(),
       }),
+    flushNotifications: () =>
+      this.client?.flushNotifications("stream/event") ?? Promise.resolve(),
     watchdogMs: 10 * 60 * 1000,
     onEvent: (chatId, event) => this.handleGatewayEvent(chatId, event),
     onWatchdog: (chatId) => {

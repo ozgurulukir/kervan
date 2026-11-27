@@ -32,6 +32,13 @@ describe("Gateway CommandBridge", () => {
     assert.equal(isRegisteredCommand("/unknown_foo"), false);
   });
 
+  it("isRegisteredCommand rejects Object.prototype keys (#752)", () => {
+    assert.equal(isRegisteredCommand("toString"), false);
+    assert.equal(isRegisteredCommand("constructor"), false);
+    assert.equal(isRegisteredCommand("__proto__"), false);
+    assert.equal(isRegisteredCommand("hasOwnProperty"), false);
+  });
+
   it("dispatches compact command and formats result", async () => {
     const mockClient = {
       async request(method: string) {

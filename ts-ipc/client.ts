@@ -70,6 +70,9 @@ export class IpcClient {
     const myGeneration = ++this.generation;
     const prevSocket = this.socket;
     this.socket = null;
+    this.disconnectHandled = true;
+    this.rejectPendingRequests(new Error("Connection replaced"));
+    this.notificationQueues.clear();
     prevSocket?.destroy();
     this.buffer = "";
     this.decoder = new StringDecoder("utf-8");
@@ -77,6 +80,7 @@ export class IpcClient {
       const socket = net.createConnection(connectPath, () => {
         if (this.generation !== myGeneration) return;
         this.socket = socket;
+        this.disconnectHandled = false;
         resolve();
       });
 
@@ -99,7 +103,6 @@ export class IpcClient {
         this.socket = null;
         this.handleDisconnect(new Error("Connection closed"));
       });
-      this.disconnectHandled = false;
     });
   }
 
@@ -139,6 +142,8 @@ export class IpcClient {
       id,
     };
 
+    const line = JSON.stringify(request) + "\n";
+
     return new Promise<T>((resolve, reject) => {
       const timer =
         timeoutMs > 0
@@ -158,8 +163,13 @@ export class IpcClient {
         timer,
       });
 
-      const line = JSON.stringify(request) + "\n";
-      this.socket!.write(line);
+      try {
+        this.socket!.write(line);
+      } catch (err) {
+        this.pendingRequests.delete(id);
+        if (timer) clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -224,6 +234,19 @@ export class IpcClient {
         }
       }
     };
+  }
+
+  /**
+   * Wait for queued notification handlers to finish running.
+   * When `method` is provided, awaits only that method's queue; otherwise
+   * awaits all active notification queues.
+   */
+  async flushNotifications(method?: string): Promise<void> {
+    if (method !== undefined) {
+      await (this.notificationQueues.get(method) ?? Promise.resolve());
+      return;
+    }
+    await Promise.all(this.notificationQueues.values());
   }
 
   /**
@@ -304,13 +327,17 @@ export class IpcClient {
    * - If it has a 'method' field (no 'id'), it's a notification
    */
   private handleMessage(json: string): void {
-    let parsed: Record<string, unknown>;
+    let raw: unknown;
     try {
-      parsed = JSON.parse(json);
+      raw = JSON.parse(json);
     } catch {
       // Ignore malformed JSON lines
       return;
     }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return;
+    }
+    const parsed = raw as Record<string, unknown>;
 
     // A frame carrying BOTH `id` and `method` is a server→client request, not
     // a response. We expose no callable methods, so answer -32601 instead of
@@ -381,16 +408,23 @@ export class IpcClient {
   }
 
   /**
-   * Clean up all pending requests on disconnect and notify handlers.
+   * Reject and clear all pending requests and their timers.
    */
-  private handleDisconnect(error: Error): void {
-    if (this.disconnectHandled) return;
-    this.disconnectHandled = true;
+  private rejectPendingRequests(error: Error): void {
     for (const [, pending] of this.pendingRequests) {
       if (pending.timer) clearTimeout(pending.timer);
       pending.reject(error);
     }
     this.pendingRequests.clear();
+  }
+
+  /**
+   * Clean up all pending requests on disconnect and notify handlers.
+   */
+  private handleDisconnect(error: Error): void {
+    if (this.disconnectHandled) return;
+    this.disconnectHandled = true;
+    this.rejectPendingRequests(error);
 
     for (const handler of this.disconnectHandlers) {
       try {

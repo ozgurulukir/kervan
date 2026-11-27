@@ -294,4 +294,17 @@ describe("tui/ipc", () => {
     ]);
     assert.ok(ONE_SHOT_TURN_TIMEOUT_MS > 30_000);
   });
+
+  test("subscribeToEvents clears pending flushTimer on unsubscribe (#752)", async () => {
+    const { client } = createFakeClient();
+    const actions: Action[] = [];
+    const unsub = subscribeToEvents(client, (a) => actions.push(a));
+
+    client.emit("stream/event", { type: "assistant_chunk", content: "hello" });
+    unsub();
+
+    // Wait longer than FLUSH_INTERVAL_MS (70ms) and verify no stale dispatch fires.
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(actions, []);
+  });
 });

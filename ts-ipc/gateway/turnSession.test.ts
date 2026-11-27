@@ -322,4 +322,28 @@ describe("TurnSession concurrency protocol", () => {
     assert.equal((await turn).text, "hello");
     assert.equal(hookCalls, 2);
   });
+
+  test("backstop awaits flushNotifications so a queued terminal event settles normally (#752)", async () => {
+    let resolveFlush!: () => void;
+    const flushPromise = new Promise<void>((resolve) => {
+      resolveFlush = resolve;
+    });
+    const { gates, session } = harness({
+      flushNotifications: () => flushPromise,
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    // RPC response arrives before the queued async stream/event handler runs.
+    gates[0].resolve();
+    await tick();
+
+    // The queued terminal notification runs during flushNotifications.
+    session.handleStreamEvent(terminal());
+    resolveFlush();
+
+    const result = await turn;
+    assert.equal(result.reason, "terminal");
+    assert.equal(result.text, "answer");
+  });
 });
