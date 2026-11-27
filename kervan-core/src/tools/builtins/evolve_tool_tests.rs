@@ -104,8 +104,8 @@ mod tests {
         assert!(tool.is_read_only(&json!({ "operation": "list_candidates" })));
         assert!(tool.is_concurrency_safe(&json!({ "operation": "list_candidates" })));
 
-        assert!(tool.is_read_only(&json!({ "operation": "export_training" })));
-        assert!(tool.is_concurrency_safe(&json!({ "operation": "export_training" })));
+        assert!(!tool.is_read_only(&json!({ "operation": "export_training" })));
+        assert!(!tool.is_concurrency_safe(&json!({ "operation": "export_training" })));
 
         assert!(!tool.is_read_only(&json!({ "operation": "create_skill" })));
         assert!(!tool.is_concurrency_safe(&json!({ "operation": "create_skill" })));

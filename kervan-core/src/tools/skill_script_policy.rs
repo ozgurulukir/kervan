@@ -30,17 +30,25 @@ pub(crate) fn contains_shell_control(command: &str) -> bool {
         .any(|needle| command.contains(needle))
 }
 
-/// `-c` is refused outright: `bash -c '<anything>'` hands an arbitrary program
-/// to a shell, which no path-prefix check can constrain. Shells accept CLUSTERED
+/// Allowlisted script interpreters permitted as token 0 when invoking a bundled
+/// skill script by absolute path as token 1.
+const ALLOWED_INTERPRETERS: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "python", "python3", "node", "bun", "deno", "ruby", "perl",
+];
+
+/// Inline-eval flags (`-c`, `-e`, `-E`, `-m`, `--command`, `--eval`) are refused
+/// outright: they hand an arbitrary program or module to an interpreter, which no
+/// path-prefix check can constrain. Shells and interpreters accept CLUSTERED
 /// short flags, so the check must be by shape, not by exact token: `bash -xc
-/// '<program>'` and `sh -lc '<program>'` are the same escape as `-c`, and
-/// `--command` is the long spelling of it.
+/// '<program>'` and `sh -lc '<program>'` are the same escape as `-c`.
 pub fn skill_script_forbidden_flag(token: &str) -> bool {
-    if token.starts_with("--command") {
+    if token.starts_with("--command") || token.starts_with("--eval") {
         return true;
     }
     token.strip_prefix('-').is_some_and(|rest| {
-        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphabetic()) && rest.contains('c')
+        !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_alphabetic())
+            && rest.chars().any(|c| matches!(c, 'c' | 'e' | 'E' | 'm'))
     })
 }
 
@@ -127,12 +135,14 @@ pub(crate) fn skill_script_canonical(path: &std::path::Path) -> Option<std::path
 /// 3. the tool is exactly `Bash`;
 /// 4. `input.command` carries none of [`SKILL_SCRIPT_FORBIDDEN`] — no `;`,
 ///    `|`, `&`, `&&`, `||`, `$`, `$(`, backtick, `>`, `<`, `{`, `}`, `(`,
-///    `)`, `\` or newline — and no `-c`-family / `--command` flag;
-/// 5. at least one path-shaped token exists and EVERY such token is
-///    ABSOLUTE (the `<skill_content>` wrapper hands the model the absolute
-///    `Skill directory:` line, so relative paths are a contract violation);
-/// 6. every path token canonicalizes to a location under one of the
-///    canonicalized activated skill directories (symlink escapes fail here).
+///    `)`, `\` or newline — and no inline-eval flag (`-c`, `-e`, `-E`, `-m`,
+///    `--command`, `--eval`);
+/// 5. invocation shape is restricted to either:
+///    - token 0 is an absolute path inside an activated skill directory, OR
+///    - token 0 is an allowlisted interpreter (`sh`, `bash`, `python3`, etc.)
+///      and token 1 is an absolute path inside an activated skill directory;
+/// 6. every path-shaped token is ABSOLUTE and canonicalizes to a location under
+///    one of the canonicalized activated skill directories (symlink escapes fail).
 pub fn skill_script_dir_allowed(
     allow_skill_scripts: bool,
     dirs: Option<&crate::tools::builtins::SkillScriptDirs>,
@@ -148,6 +158,22 @@ pub fn skill_script_dir_allowed(
     }
     let command = input.get("command").and_then(|v| v.as_str())?;
     let path_tokens = skill_script_path_tokens(command)?;
+    let tokens = skill_script_tokens(command);
+    let first = tokens.first()?;
+
+    // Enforce invocation shape: either direct absolute executable in the skill
+    // directory, or an allowlisted interpreter with the script as token 1.
+    let script_token = if std::path::Path::new(first).is_absolute() {
+        first
+    } else if ALLOWED_INTERPRETERS.contains(&first.as_str()) {
+        let second = tokens.get(1)?;
+        if !std::path::Path::new(second).is_absolute() {
+            return None;
+        }
+        second
+    } else {
+        return None;
+    };
 
     // Snapshot + canonicalize the activated directories (insertion already
     // canonicalizes; re-canonicalizing keeps the check correct even if a
@@ -163,7 +189,13 @@ pub fn skill_script_dir_allowed(
         return None;
     }
 
-    let mut matched: Option<std::path::PathBuf> = None;
+    // Verify the target script token itself resolves inside an activated dir.
+    let script_canonical = skill_script_canonical(std::path::Path::new(script_token))?;
+    let mut matched = activated
+        .iter()
+        .find(|dir| script_canonical.starts_with(dir))
+        .cloned()?;
+
     for token in path_tokens {
         let raw = std::path::Path::new(&token);
         if !raw.is_absolute() {
@@ -175,9 +207,9 @@ pub fn skill_script_dir_allowed(
             .iter()
             .find(|dir| canonical.starts_with(dir))
             .cloned()?;
-        matched = Some(dir);
+        matched = dir;
     }
-    matched
+    Some(matched)
 }
 
 /// Emit the #334 `skill.script_allowed` audit record for a call that is
@@ -195,6 +227,65 @@ pub(crate) fn emit_skill_script_allowed(audit: Option<(std::path::PathBuf, Strin
         trust::emit_to(
             None,
             trust::skill_script_allowed_event(&dir.to_string_lossy(), &command),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashSet;
+    use std::sync::{Arc, RwLock};
+    use tempfile::tempdir;
+
+    fn bash_input(cmd: &str) -> Value {
+        json!({ "command": cmd })
+    }
+
+    #[test]
+    fn rejects_arbitrary_commands_and_inline_eval_flags() {
+        let tmp = tempdir().unwrap();
+        let skill_dir = tmp.path().join("my-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let script = skill_dir.join("script.sh");
+        std::fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
+        let script_str = script.display().to_string();
+
+        let cell = Arc::new(RwLock::new(HashSet::from([skill_dir.clone()])));
+        let dirs = Some(&cell);
+
+        // Must reject inline-eval flags and arbitrary commands
+        for cmd in [
+            format!("ruby -e 'system \"id\"' {script_str}"),
+            format!("perl -E 'say 1' {script_str}"),
+            format!("node --eval 'process.exit()' {script_str}"),
+            format!("python3 -m http.server {script_str}"),
+            format!("rm -rf {script_str}"),
+            format!("cat {script_str}"),
+            format!("env sh {script_str}"),
+        ] {
+            assert_eq!(
+                skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&cmd)),
+                None,
+                "must reject command: {cmd}"
+            );
+        }
+
+        // Must allow direct absolute executable or allowlisted interpreter with script as token 1
+        assert!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&script_str)).is_some(),
+            "direct absolute script must be allowed"
+        );
+        assert!(
+            skill_script_dir_allowed(
+                true,
+                dirs,
+                "Bash",
+                &bash_input(&format!("python3 {script_str} --flag"))
+            )
+            .is_some(),
+            "allowlisted interpreter with script as token 1 must be allowed"
         );
     }
 }

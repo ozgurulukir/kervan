@@ -112,7 +112,7 @@ Guidelines for skill creation:
             .get("operation")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        matches!(op, "list_candidates" | "export_training")
+        matches!(op, "list_candidates")
     }
 
     fn is_concurrency_safe(&self, input: &Value) -> bool {
@@ -272,7 +272,7 @@ Guidelines for skill creation:
                     );
                 }
 
-                // Also write to a file for easy access
+                // Also write to a file atomically for easy access
                 let dir = context.cwd.join(".kervan").join(EVOLUTION_DIR);
                 let _ = tokio::fs::create_dir_all(&dir).await;
                 let export_path = dir.join("training_export.jsonl");
@@ -283,7 +283,21 @@ Guidelines for skill creation:
                         let _ = writeln!(buf, "{}", line);
                     }
                 }
-                let _ = tokio::fs::write(&export_path, buf).await;
+                let tmp_path = dir.join(format!(".training_export.{}.tmp", uuid::Uuid::new_v4()));
+                if let Err(e) = tokio::fs::write(&tmp_path, &buf).await {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Failed to write training export: {}",
+                        e
+                    )));
+                }
+                if let Err(e) = tokio::fs::rename(&tmp_path, &export_path).await {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Failed to finalize training export: {}",
+                        e
+                    )));
+                }
 
                 Ok(ToolResult {
                     data: json!({
@@ -338,4 +352,75 @@ fn skill_target_dir(input: &Value, cwd: &Path) -> Result<PathBuf, ToolError> {
                     .to_string(),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::evolution::EvolutionEngine;
+    use crate::engine::query_engine::NoopProgressSender;
+    use tempfile::tempdir;
+
+    #[test]
+    fn evolve_tool_read_only_only_for_list_candidates() {
+        let tmp = tempdir().unwrap();
+        let engine = Arc::new(EvolutionEngine::new(tmp.path()));
+        let tool = EvolveTool::new(engine);
+
+        let list = json!({ "operation": "list_candidates" });
+        assert!(tool.is_read_only(&list));
+        assert!(tool.is_concurrency_safe(&list));
+
+        for op in [
+            "export_training",
+            "create_skill",
+            "improve_skill",
+            "promote",
+            "run_improvement_cycle",
+        ] {
+            let input = json!({ "operation": op });
+            assert!(
+                !tool.is_read_only(&input),
+                "operation '{op}' must not be read-only"
+            );
+            assert!(
+                !tool.is_concurrency_safe(&input),
+                "operation '{op}' must not be concurrency-safe"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn export_training_writes_atomically_without_leaving_temp_files() {
+        let tmp = tempdir().unwrap();
+        let engine = Arc::new(EvolutionEngine::new(tmp.path()));
+        let tool = EvolveTool::new(engine);
+        let ctx = ToolContext {
+            cwd: tmp.path().to_path_buf(),
+            ..ToolContext::default()
+        };
+
+        let res = tool
+            .call(
+                json!({ "operation": "export_training" }),
+                &ctx,
+                &NoopProgressSender,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+
+        let evo_dir = tmp.path().join(".kervan").join(EVOLUTION_DIR);
+        assert!(evo_dir.join("training_export.jsonl").exists());
+
+        let leftovers: Vec<_> = std::fs::read_dir(&evo_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files must not remain after export"
+        );
+    }
 }
