@@ -17,6 +17,7 @@ import { isWorkspaceUntrustedError } from "kervan-ipc/trust";
 
 export { isWorkspaceUntrustedError };
 export type { WorkspaceUntrustedData } from "kervan-ipc/trust";
+import type { WorkspaceUntrustedData } from "kervan-ipc/trust";
 
 export interface TrustCardData {
   canonical_path?: string;
@@ -26,6 +27,31 @@ export interface TrustCardData {
   message?: string;
   cwd?: string;
   session?: string;
+}
+
+/**
+ * The frame that asks the operator to grant trust for a workspace, built from
+ * the daemon's structured deny. Extracted from the connection handler (#741) so
+ * the card's wire shape has one home.
+ */
+export function trustCardFrame(
+  card: WorkspaceUntrustedData,
+  canonicalPath: string,
+  cwd: string,
+  session: string,
+): string {
+  return JSON.stringify({
+    type: "trustCard",
+    data: {
+      canonical_path: canonicalPath,
+      path_sha256: card.path_sha256,
+      reason: card.reason,
+      remediation: card.remediation,
+      message: `Workspace trust is required for ${canonicalPath}.`,
+      cwd,
+      session,
+    } satisfies TrustCardData,
+  });
 }
 
 /** Operator choice on the trust card. */

@@ -1006,9 +1006,12 @@ describe("the app wiring behind the module (#721)", () => {
 
   test("a refused submit gives this tab its composer back", () => {
     const turnStateSrc = read("turnState.js");
+    // The refusal frame carries the daemon's code straight into the release: a
+    // -32001 IS the proof a turn is running (#741), and the tab must not answer
+    // it by pretending nothing is (#725's opposite half).
     assert.match(
       code,
-      /case "submitRejected":\s*\n\s*releaseUnstartedTurn\(s, isActive\(\), msg\.message\);/,
+      /case "submitRejected":\s*\n\s*releaseUnstartedTurn\(\s*s,\s*isActive\(\),\s*msg\.message,\s*msg\.busy === true,?\s*\);/,
     );
     assert.match(code, /msg\.action === "submit" \|\| msg\.code === -32001/);
     const at = turnStateSrc.indexOf("function releaseUnstartedTurn(");
@@ -1017,14 +1020,190 @@ describe("the app wiring behind the module (#721)", () => {
       at,
       turnStateSrc.indexOf("\n    }\n", at),
     );
-    assert.ok(fnBody.indexOf("s.queryStartTime = 0;") > 0);
-    assert.ok(
-      fnBody.indexOf("s.queryStartTime = 0;") <
-        fnBody.indexOf("setBusy(false);"),
+    // The refused prompt goes back into the composer — but never from a
+    // background tab, where the composer belongs to the tab on screen.
+    assert.match(fnBody, /restoreComposerText\(refused\)/);
+    assert.match(fnBody, /if \(!isActive\) \{/);
+    // A replay's empty prompt must not erase the one already parked.
+    assert.match(
+      fnBody,
+      /s\.refusedText = refused \|\| s\.refusedText \|\| "";/,
     );
+    assert.match(fnBody, /s\.submitText = ""/);
+    // And a refusal that proves a live turn leaves the tab busy, not idle.
+    assert.match(
+      fnBody,
+      /s\.queryStartTime = turnStillRunning \? Date\.now\(\) : 0;/,
+    );
+    assert.match(fnBody, /setBusy\(!!turnStillRunning\)/);
     assert.match(fnBody, /markUserRowUnsent\(/);
-    assert.match(fnBody, /if \(isActive\) \{/);
-    assert.match(fnBody, /s\.submitNotice = /);
+    assert.match(fnBody, /if \(!isActive\) \{/);
+    assert.match(fnBody, /s\.submitNotice = reason \+ lost \+ hint/);
+  });
+
+  test("a -32001 refusal restores the prompt and keeps the tab busy", () => {
+    // Behavioural, in jsdom: the module is the only place that can be run
+    // without a socket, and the two things it must do are both visible here.
+    const dom = new JSDOM("<!doctype html><div id='msgs'></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("turnState.js"));
+    const doc = dom.window.document;
+    const userRow = doc.createElement("div");
+    let busy: boolean | null = null;
+    const restored: string[] = [];
+    const ts = (
+      dom.window as unknown as {
+        KervanTurnState: {
+          create: (d: Record<string, unknown>) => {
+            releaseUnstartedTurn: (
+              s: Record<string, unknown>,
+              active: boolean,
+              msg: string,
+              running: boolean,
+            ) => void;
+          };
+        };
+      }
+    ).KervanTurnState.create({
+      getActiveState: () => ({}),
+      getActiveMsgEl: () => doc.getElementById("msgs"),
+      setBusy: (b: boolean) => {
+        busy = b;
+      },
+      addSystemMessage: () => {},
+      setStatus: () => {},
+      clearStreamAffordances: () => {},
+      esc: (s: string) => s,
+      restoreComposerText: (t: string) => {
+        restored.push(t);
+      },
+    });
+
+    const state: Record<string, unknown> = {
+      queryStartTime: 0,
+      currentText: "",
+      _streamCache: {},
+      _pendingUserEl: userRow,
+      submitText: "ne oldu",
+    };
+    ts.releaseUnstartedTurn(
+      state,
+      true,
+      "Another turn is already running in this session",
+      true,
+    );
+    assert.deepEqual(restored, ["ne oldu"], "the prompt came back");
+    assert.equal(state.submitText, "", "and is not restored twice");
+    assert.ok(
+      typeof state.queryStartTime === "number" &&
+        (state.queryStartTime as number) > 0,
+      "the tab adopts the busy state the daemon proved",
+    );
+    assert.equal(busy, true);
+  });
+
+  test("a background tab's refusal parks the prompt instead of stealing the composer", () => {
+    // The composer is one element for the whole page: writing it from a
+    // background tab would replace the draft on screen and could send it into
+    // the wrong session (#741 review, BLOCKING).
+    const dom = new JSDOM("<!doctype html><div id='msgs'></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("turnState.js"));
+    const doc = dom.window.document;
+    const restored: string[] = [];
+    const ts = (
+      dom.window as unknown as {
+        KervanTurnState: {
+          create: (d: Record<string, unknown>) => {
+            releaseUnstartedTurn: (
+              s: Record<string, unknown>,
+              active: boolean,
+              msg: string,
+              running: boolean,
+            ) => void;
+            restoreParkedRefusal: (s: Record<string, unknown>) => void;
+          };
+        };
+      }
+    ).KervanTurnState.create({
+      getActiveState: () => ({}),
+      getActiveMsgEl: () => doc.getElementById("msgs"),
+      setBusy: () => {},
+      addSystemMessage: () => {},
+      setStatus: () => {},
+      clearStreamAffordances: () => {},
+      esc: (s: string) => s,
+      restoreComposerText: (t: string) => {
+        restored.push(t);
+      },
+    });
+
+    const state: Record<string, unknown> = {
+      queryStartTime: 0,
+      currentText: "",
+      _streamCache: {},
+      _pendingUserEl: null,
+      submitText: "deploy the fix",
+    };
+    ts.releaseUnstartedTurn(
+      state,
+      false,
+      "Another turn is already running",
+      true,
+    );
+    assert.deepEqual(restored, [], "nothing is written to the shared composer");
+    assert.equal(state.refusedText, "deploy the fix", "the prompt is parked");
+    assert.match(String(state.submitNotice), /Another turn is already running/);
+
+    // Coming back to that tab hands it over (activateTab's call).
+    ts.restoreParkedRefusal(state);
+    assert.deepEqual(restored, ["deploy the fix"]);
+    assert.equal(state.refusedText, "", "and only once");
+    ts.restoreParkedRefusal(state);
+    assert.deepEqual(restored, ["deploy the fix"]);
+  });
+
+  test("mergeComposer keeps the draft and puts the refused prompt below it", () => {
+    // The one policy the composer restore has, run directly: a draft typed
+    // while the refusal was in flight is never destroyed (#741 review).
+    const dom = new JSDOM("<!doctype html><div></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("turnState.js"));
+    // Read it the way app.js does — off the factory's result. Publishing it as a
+    // window static was the shape that made `const { mergeComposer }` undefined.
+    const { mergeComposer } = (
+      dom.window as unknown as {
+        KervanTurnState: {
+          create: (deps: object) => {
+            mergeComposer: (draft: string, refused: string) => string;
+          };
+        };
+      }
+    ).KervanTurnState.create({});
+    assert.equal(mergeComposer("", "deploy the fix"), "deploy the fix");
+    assert.equal(mergeComposer("   ", "x"), "x", "whitespace is not a draft");
+    assert.equal(
+      mergeComposer("and the tests", "deploy the fix"),
+      "and the tests\n\ndeploy the fix",
+      "the draft stays first",
+    );
+    assert.equal(mergeComposer("kept\n", ""), "kept\n", "no empty tail");
+  });
+
+  test("the parked prompt is handed back by activateTab, and the dep is wired", () => {
+    const turnStateSrc = read("turnState.js");
+    assert.match(turnStateSrc, /function restoreParkedRefusal\(s\) \{/);
+    assert.match(code, /^ {2}restoreParkedRefusal,$/m);
+    assert.match(code, /^ {4}restoreParkedRefusal\(tab\.state\);$/m);
+    // A refusal that carries attachments says so instead of silently dropping them.
+    assert.match(code, /^ {2}s\.attachmentsRefused = !!attachments;$/m);
+    assert.match(turnStateSrc, /attachments were not kept/);
   });
 
   test("a resolved submit with no terminal frame settles the tab", () => {
@@ -1110,10 +1289,12 @@ describe("the app wiring behind the module (#721)", () => {
       "retires after the turn is marked over",
     );
 
-    // Four callers in app.js: the three terminals and the reconnect reconcile.
+    // Five callers in app.js: the three terminals, the reconnect reconcile, and
+    // the abort control (#741) — the abort used to clear the same fields by hand,
+    // a second copy of the list that could fall behind it.
     assert.equal(
       code.match(/resetTurnState\(/g)!.length,
-      4,
+      5,
       "the shared reset is called from every path that ends a turn",
     );
     const resultAt = code.indexOf('case "result":');

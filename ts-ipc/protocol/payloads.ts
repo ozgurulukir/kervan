@@ -151,6 +151,8 @@ export interface SessionInfoResult {
   model: string;
   created_at: string;
   last_active: string;
+  /** A turn holds the daemon's submitter lock (#741); absent = unknown, not idle. */
+  turn_busy?: boolean;
 }
 
 export interface SubmitMessageParams {

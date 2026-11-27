@@ -385,6 +385,17 @@ async fn mid_turn_abort_on_same_connection_and_busy_submit() {
         .await;
     let busy_err = busy.expect_err("second submit must fail busy");
     assert_eq!(busy_err["code"], -32001);
+    // #741: the web gateway learns "the turn I was watching is still running"
+    // from `session.info`, not from a refusal — so the field has to agree with
+    // the guard that just answered -32001, on the same session.
+    let info = main
+        .request("session.info", Value::Null)
+        .await
+        .expect("session.info ok");
+    assert_eq!(
+        info["turn_busy"], true,
+        "a held submitter lock must report turn_busy"
+    );
 
     main.request("abort", Value::Null).await.expect("abort ok");
     let r2 = main
@@ -399,6 +410,17 @@ async fn mid_turn_abort_on_same_connection_and_busy_submit() {
         return;
     }
     first_submit.expect("first submit resolves");
+
+    // ...and releases once the run is really over (after its terminal), which is
+    // what lets a reattached tab settle instead of staying busy forever.
+    let info_idle = main
+        .request("session.info", Value::Null)
+        .await
+        .expect("session.info ok");
+    assert_eq!(
+        info_idle["turn_busy"], false,
+        "released after the turn ended"
+    );
 }
 
 #[tokio::test]

@@ -158,10 +158,12 @@ describe("startup log redaction (#555)", () => {
     const endAt = code.indexOf('case "abort":', submitAt);
     assert.ok(endAt > submitAt, "the submit block is bounded");
     const block = code.slice(submitAt, endAt);
-    // The submit call has its own catch, and it names the refusal.
+    // The submit call has its own catch, and it names the refusal. Prettier owns
+    // the line breaks here; the ORDER is what matters — the frame goes out first,
+    // the watch is armed after it, and only a busy refusal arms one at all.
     assert.match(
       block,
-      /catch \(err\) \{\s*\n\s*rejectSubmit\(ws, err\);\s*\n\s*\}/,
+      /catch \(err\) \{\s*rejectSubmit\(ws, err\);\s*if \(isBusyRefusal\(err\)\)\s*turnStops\.add\(watchBusySettle\(ipc, ws\)\);/,
     );
     // …via one helper, so the frame's shape is asserted where it lives.
     const helperAt = code.indexOf("function rejectSubmit(");
@@ -177,11 +179,10 @@ describe("startup log redaction (#555)", () => {
     );
     // Fixed literals, chosen off the daemon's CODE: appending its text would ride
     // into the transcript and the markdown export, and matching on prose alone
-    // breaks the day upstream rewords the refusal.
-    assert.match(
-      helper,
-      /^ {4}code === -32001 \|\| \/session busy\/i\.test\(detail\)$/m,
-    );
+    // breaks the day upstream rewords the refusal. The classification rides out
+    // as `busy` — the client must not have to re-derive it from a string (#741).
+    assert.match(helper, /^ {2}const busy = isBusyRefusal\(err\);$/m);
+    assert.match(helper, /^ {4}busy,$/m);
     assert.match(helper, /"Another turn is already running in this session"/);
     // …and a submit that never reached the daemon is not called a refusal.
     assert.match(helper, /"The gateway could not reach the daemon/);

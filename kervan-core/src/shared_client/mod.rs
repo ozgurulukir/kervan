@@ -14,6 +14,7 @@ pub(crate) mod permissions;
 pub(crate) mod permissions_mode;
 pub(crate) mod projects;
 pub(crate) mod session;
+pub(crate) mod session_info;
 pub(crate) mod spec;
 pub(crate) mod system;
 pub(crate) mod tasks;
@@ -774,7 +775,7 @@ pub(super) async fn handle_shared_client(
                             scm_session_cost(&session, &shared, &writer, id).await;
                         }
                         ClientMethod::SessionInfo => {
-                            scm_session_info(
+                            session_info::scm_session_info(
                                 &session,
                                 &shared,
                                 &session_id,

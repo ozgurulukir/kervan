@@ -30,7 +30,13 @@ export function terminalStreamType(type: unknown): TurnOutcome | null {
 
 /** Server view handed to a tab attaching to a session. */
 export interface TurnAttachView {
-  /** A run is in flight on the shared session. */
+  /**
+   * A run THIS gateway dispatched is in flight. It is the only claim the
+   * registry can make without help: a record that exists but has nothing
+   * pending — because the submit was refused, or because the run was someone
+   * else's — says nothing about the daemon's submitter lock, which is why the
+   * caller asks the daemon in that case (#741).
+   */
   active: boolean;
   /**
    * How the last run ended while no tab was attached. Consumed by the
@@ -52,6 +58,12 @@ interface TurnRecord {
 }
 
 export class SessionTurnRegistry {
+  /**
+   * Keyed by the daemon's `session_id` (see `server.ts`). Bounded, not leaked:
+   * the daemon only mints a session per cwd within the gateway's allowed roots
+   * (or the single `home`), so the map grows with the operator's project count,
+   * never with requests.
+   */
   private records = new Map<string, TurnRecord>();
 
   private record(sessionId: string): TurnRecord {
@@ -109,10 +121,22 @@ export class SessionTurnRegistry {
    * detached run ended.
    */
   attachView(sessionId: string): TurnAttachView {
-    const r = this.record(sessionId);
+    // Never create the record here: creating it would invent an "idle" answer
+    // for a session this process has never served.
+    const r = this.records.get(sessionId);
+    if (!r) return { active: false, outcome: null };
     const view = { active: r.pending > 0, outcome: r.outcome };
     r.outcome = null;
     return view;
+  }
+
+  /**
+   * Is a run this gateway dispatched in flight? A non-consuming read, for the
+   * caller that must decide *before* attaching whether the daemon has to be
+   * asked (#741).
+   */
+  isActive(sessionId: string): boolean {
+    return (this.records.get(sessionId)?.pending ?? 0) > 0;
   }
 
   /**

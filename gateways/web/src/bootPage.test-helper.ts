@@ -89,6 +89,7 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
     sent: string[];
     deliver: () => void;
     init: () => void;
+    raw: (frame: unknown) => void;
   }[] = [];
   class FakeSocket {
     static readonly CONNECTING = 0;
@@ -117,6 +118,7 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
         sent: this.sent,
         deliver: () => this.deliver(),
         init: () => this.deliverInit(),
+        raw: (frame) => this.onmessage?.({ data: JSON.stringify(frame) }),
       });
       setTimeout(() => {
         this.readyState = FakeSocket.OPEN;
@@ -198,6 +200,24 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
       const s = sockets.filter((s) => s.cwd === cwd).at(-1);
       assert.ok(s, `no socket for ${cwd}`);
       s.deliver();
+    },
+    /** Deliver any frame to this cwd's tab, as the gateway would on its socket. */
+    deliver(cwd: string, frame: unknown) {
+      const s = sockets.filter((s) => s.cwd === cwd).at(-1);
+      assert.ok(s, `no socket for ${cwd}`);
+      s.raw(frame);
+    },
+    /** The composer's text — one element for the whole page (#741). */
+    composer() {
+      return (
+        window.document.getElementById("input") as HTMLTextAreaElement | null
+      )?.value;
+    },
+    /** Type into that one composer. */
+    type(text: string) {
+      const el = window.document.getElementById("input") as HTMLTextAreaElement;
+      el.value = text;
+      el.dispatchEvent(new window.Event("input", { bubbles: true }));
     },
     /** Reconnect: a fresh `init` on the same socket (what a resubscribe looks like). */
     reconnect(cwd: string) {

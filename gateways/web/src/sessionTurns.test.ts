@@ -25,8 +25,21 @@ describe("terminalStreamType", () => {
 });
 
 describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
-  test("an idle session reports no active turn and no outcome", () => {
+  test("a read never invents a record, and a drained one is not active (#741)", () => {
     const t = new SessionTurnRegistry();
+    assert.deepEqual(t.attachView("home"), { active: false, outcome: null });
+    assert.equal(
+      t.isActive("home"),
+      false,
+      "the registry has no run to report",
+    );
+    // A REFUSED submit still leaves a record (`begin` then `end`), which is
+    // exactly why `active` — not "a record exists" — is what the caller may
+    // trust: the daemon has to be asked in this state.
+    t.begin("home");
+    assert.equal(t.isActive("home"), true);
+    t.end("home");
+    assert.equal(t.isActive("home"), false);
     assert.deepEqual(t.attachView("home"), { active: false, outcome: null });
   });
 
@@ -208,18 +221,41 @@ describe("server init payload and detached-observer wiring (#651)", () => {
   const code = fs.readFileSync(serverPath, "utf-8");
 
   test("the init reply carries the authoritative turn state", () => {
-    assert.match(code, /turn_active: turnView\.active/);
-    assert.match(code, /turn_outcome: turnView\.outcome/);
-    assert.match(code, /sessionTurns\.attachView\(sharedSessionId\)/);
+    assert.match(code, /turn_active: turnInit\.active/);
+    assert.match(code, /turn_outcome: turnInit\.outcome/);
+    assert.match(code, /resolveTurnInit\(\{/);
   });
 
   test("a turn is marked at dispatch and settled at the terminal event", () => {
-    assert.match(code, /sessionTurns\.begin\(sharedSessionId\)/);
+    // One key for the whole run: the daemon names the session at init, and a
+    // dispatch files its record under whatever the connection is keyed by THEN
+    // — captured in `runKey`, so a `/projects` switch mid-flight still ends the
+    // record it began (#741 review).
+    // The daemon names the session in its initialize reply; that is adopted
+    // synchronously, before the message handler is wired.
     assert.match(
       code,
-      /recordTerminal\(\s*sharedSessionId,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
+      /if \(initResult\.session_id\) turnKey = initResult\.session_id;/,
     );
-    assert.match(code, /sessionTurns\.end\(sharedSessionId\)/);
+    assert.match(
+      code,
+      /if \(!initResult\.session_id && probe\.sessionId\) turnKey = probe\.sessionId;/,
+    );
+    assert.match(code, /let runKey = turnKey;/);
+    assert.match(code, /sessionTurns\.begin\(\(runKey = turnKey\)\)/);
+    // Each dispatch settles the key IT began under: reading the shared `runKey`
+    // in `endRun` drained a live run and stranded the other (#741 review).
+    assert.match(code, /const runId = beginRun\(\);/);
+    assert.match(code, /endRun\(runId\);/);
+    assert.match(code, /sessionTurns\.end\(key\);/);
+    assert.match(
+      code,
+      /recordTerminal\(\s*runKey,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
+    );
+    // The detached cap settles the run it was watching, under the same key —
+    // it lives in detachedObserver.ts, and its own test drives that path.
+    assert.match(code, /key: runKey,/, "captured, not a live read");
+    assert.match(code, /armDetachedCap\(/);
   });
 
   test("ws close defers the IPC teardown while a turn is active", () => {
@@ -238,6 +274,20 @@ describe("server init payload and detached-observer wiring (#651)", () => {
     assert.doesNotMatch(closeBody, /sessionTurns\.hasActive/);
     assert.match(closeBody, /detachedCapTimer/);
     assert.match(code, /DETACHED_TURN_CAP_MS/);
-    assert.match(code, /sessionTurns\.broadcast\(sharedSessionId, frame\)/);
+    assert.match(code, /sessionTurns\.broadcast\(runKey, frame\)/);
+  });
+  test("a frame broadcast under another key reaches nobody (#741 review)", () => {
+    // Why the gateway captures the key its run BEGAN under and reuses it for the
+    // detached cap's broadcast: the record only exists under that key, so a
+    // broadcast under any other (the shared session id, a cwd) is silently
+    // dropped, and the reattached tab stays busy forever.
+    const turns = new SessionTurnRegistry();
+    const got: string[] = [];
+    turns.begin("/tmp/proj\0web");
+    turns.subscribe("/tmp/proj\0web", (f) => got.push(f));
+    turns.broadcast("web", "cap");
+    assert.deepEqual(got, [], "no record under the bare session id");
+    turns.broadcast("/tmp/proj\0web", "cap");
+    assert.deepEqual(got, ["cap"]);
   });
 });

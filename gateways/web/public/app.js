@@ -403,6 +403,10 @@ const turnState = moduleGuard.loadModule(
     setStatus,
     clearStreamAffordances,
     esc,
+    restoreComposerText: (text) => {
+      inputEl.value = mergeComposer(inputEl.value, text);
+      fitComposerHeight();
+    },
     streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
     onOpenHistory: () => $("btn-history")?.click(),
   },
@@ -412,6 +416,10 @@ const {
   retirePendingTools,
   resetTurnState,
   releaseUnstartedTurn,
+  restoreParkedRefusal,
+  mergeComposer,
+  switchDraft,
+  inheritDraft,
   clearTranscript,
 } = turnState;
 
@@ -471,15 +479,28 @@ function updateSessionInfo(tab, cwd) {
         "</span>"
       : "");
 }
+/** Fit the composer to its content; one owner, so no path leaves it stale. */
+function fitComposerHeight() {
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
+}
+
 function activateTab(cwd) {
   const tab = tabs.get(cwd);
   if (!tab) return;
+  // One composer for every tab: park the outgoing draft (#741 review).
+  const outgoing = tabs.get(activeTab)?.state;
   // Hide all tab message containers, show the active one
   tabs.forEach((t) => {
     t.msgEl.style.display = "none";
   });
   tab.msgEl.style.display = "block";
   activeTab = cwd;
+  const shown = switchDraft(outgoing, tab.state, inputEl.value);
+  if (shown !== null) {
+    inputEl.value = shown;
+    fitComposerHeight();
+  }
   const isHome =
     cwd === "__home__" ||
     cwd === "__default__" ||
@@ -488,10 +509,8 @@ function activateTab(cwd) {
   updateSessionInfo(tab, cwd);
   document.title =
     "Kervan - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
-  setStatus(
-    tab.ws?.readyState === 1 ? "Connected" : "Connecting…",
-    tab.ws?.readyState === 1 ? "connected" : "",
-  );
+  const live = tab.ws?.readyState === 1;
+  setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
   RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
   persistTabs();
@@ -503,7 +522,6 @@ function activateTab(cwd) {
       el.classList.toggle("active", !isHome && el.dataset.cwd === cwd);
     }
   });
-  // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
   // This tab's own history (#736): write the tail parked while it was in the
   // background, or ask for one it never got. Dropped tails left it empty until reload.
@@ -519,6 +537,8 @@ function activateTab(cwd) {
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
     tab.state.submitNotice = null;
+    // The refusal was carrying this tab's unsent prompt (#741).
+    restoreParkedRefusal(tab.state);
   }
   // A tab chosen from the narrow-screen drawer must dismiss it, or the drawer
   // covers the transcript it just opened.
@@ -539,8 +559,10 @@ function closeTab(cwd) {
   tab.msgEl.remove();
   tabs.delete(cwd);
   if (activeTab === cwd) {
-    const remaining = [...tabs.keys()];
-    if (remaining.length) activateTab(remaining[remaining.length - 1]);
+    // The composer's text joins the next tab's draft rather than replacing it.
+    const next = [...tabs.keys()].at(-1);
+    if (next) inheritDraft(tabs.get(next).state, inputEl.value);
+    if (next) activateTab(next);
   }
   renderTabBar();
   persistTabs();
@@ -1489,6 +1511,8 @@ function sendMessage() {
   clearPendingImages();
   clearPendingDocuments();
   s.currentText = "";
+  s.submitText = t || "";
+  s.attachmentsRefused = !!attachments;
   s.isStreaming = false;
   s.toolCount = 0;
   s.currentAssistantEl = null;
@@ -1510,10 +1534,7 @@ inputEl.addEventListener("keydown", (e) => {
     sendMessage();
   }
 });
-inputEl.addEventListener("input", () => {
-  inputEl.style.height = "auto";
-  inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
-});
+inputEl.addEventListener("input", fitComposerHeight);
 btnSend.onclick = sendMessage;
 
 // resetTurnState, retirePendingTools, clearTranscript moved to turnState.js (#726).
@@ -1528,17 +1549,9 @@ function doAbort() {
   addSystemMessage("\u26A0 Aborted");
   endStreamAffordance(s);
   s._streamCache = null;
-  s.currentText = "";
-  s.thinkingText = "";
-  s._thinkingEl = null;
-  s.isStreaming = false;
-  s.toolCount = 0;
-  s.currentAssistantEl = null;
-  s._currentTextEl = null;
-  s.queryStartTime = 0;
-  s.loopNum = 0;
-  s.loopToolCount = 0;
-  s.lastStreamType = "";
+  // One place owns "this turn is over": the abort path and the terminal-frame
+  // path must not disagree about which fields a dead turn leaves behind.
+  resetTurnState(s);
   setBusy(false);
 }
 btnAbort.addEventListener("mousedown", (e) => {
@@ -1952,13 +1965,13 @@ function handleTabMessage(tab, msg) {
         s.queryStartTime > 0 &&
         !s.isStreaming
       ) {
-        releaseUnstartedTurn(s, isActive(), msg.message);
+        releaseUnstartedTurn(s, isActive(), msg.message, msg.code === -32001);
       } else if (isActive()) {
         setStatus(msg.message, "error");
       }
       break;
     case "submitRejected":
-      releaseUnstartedTurn(s, isActive(), msg.message);
+      releaseUnstartedTurn(s, isActive(), msg.message, msg.busy === true);
       break;
     case "submitDone":
       // A resolved submit can still be a failed turn: the daemon answers

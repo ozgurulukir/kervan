@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 3900,
-    "reason": "was 3960; #737 extracted the tab-history replay into public/tabHistory.js"
+    "max": 3913,
+    "reason": "per-tab composer drafts (#741): the switch, the hand-over and the merge policy live in public/turnState.js, and app.js keeps only the composer handoff"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
@@ -24,8 +24,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1251,
-    "reason": "include action and numeric RPC code on submitRejected frame (#725)"
+    "max": 1268,
+    "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1069,
@@ -556,16 +556,16 @@
     "reason": "unified search resolves the session store (#588)"
   },
   "kervan-core/src/shared_client/history.rs": {
-    "max": 384,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 356,
+    "reason": "scm_session_info moved to session_info.rs; the freed 28 lines come off the cap, not into the next change (#741)"
   },
   "kervan-core/src/shared_client/mesh.rs": {
     "max": 1357,
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 978,
-    "reason": "lifecycle hardening added shutdown-path wiring (#588)"
+    "max": 979,
+    "reason": "register the session_info module extracted from the capped history.rs (#741)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 318,
@@ -776,8 +776,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1072,
-    "reason": "TeamSpawnAndRunResult (#398) and MeshToolConsentRequest payload (#636)"
+    "max": 1074,
+    "reason": "SessionInfoResult.turn_busy field + its one-line doc (the daemon's turn authority for a reconnecting tab, #741)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,
