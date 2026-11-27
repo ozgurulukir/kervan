@@ -15,6 +15,14 @@
     "max": 2628,
     "reason": "graph and mailbox modules wired through typed dependency getters (#770)"
   },
+  "gateways/web/public/graphVisualizer.js": {
+    "max": 1031,
+    "reason": "self-contained graph/DAG subsystem moved verbatim out of app.js (#770)"
+  },
+  "gateways/web/public/mailboxPanel.js": {
+    "max": 543,
+    "reason": "self-contained mailbox oversight panel moved verbatim out of app.js (#770)"
+  },
   "gateways/web/public/smartui.js": {
     "max": 2441,
     "reason": "teleRunCount helper so the runs-chip claim is assertable, plus the fold it counts (#708)"
