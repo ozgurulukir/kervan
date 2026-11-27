@@ -62,13 +62,20 @@ function makeFixture({ unitExecStart = null } = {}) {
   });
   fs.mkdirSync(path.join(repo, "node_modules"), { recursive: true });
   fs.copyFileSync(INSTALLER, path.join(repo, "install.sh"));
-  // install.sh delegates the binary copy to this script (#712), so the fixture
-  // repo needs it too — otherwise the installer cannot install its binaries.
+  // install.sh delegates the binary copy to this script (#712) and the
+  // dependency install to install-ts-deps.sh / check-installed-imports.mjs
+  // (#743), so the fixture repo needs them too.
   fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
-  fs.copyFileSync(
-    path.join(REAL_ROOT, "scripts", "install-binary.sh"),
-    path.join(repo, "scripts", "install-binary.sh"),
-  );
+  for (const helper of [
+    "install-binary.sh",
+    "install-ts-deps.sh",
+    "check-installed-imports.mjs",
+  ]) {
+    fs.copyFileSync(
+      path.join(REAL_ROOT, "scripts", helper),
+      path.join(repo, "scripts", helper),
+    );
+  }
   for (const bin of ["kervan-core", "kervan-team"]) {
     fs.writeFileSync(
       path.join(repo, `kervan-core/target/release/${bin}`),
@@ -82,12 +89,52 @@ function makeFixture({ unitExecStart = null } = {}) {
   const lock = `${JSON.stringify({ name: "fake", version: "1.2.3", lockfileVersion: 3, packages: {} })}\n`;
   fs.writeFileSync(path.join(repo, "package-lock.json"), lock);
 
+  // Launcher entries, and the TUI's own dependency tree (#743). npm does not
+  // hoist react/ink — the lockfile pins them under ts-ipc/node_modules — so a
+  // destination that only mirrors the root tree cannot run the TUI.
+  const entries = {
+    "ts-ipc/cli.ts": 'import fs from "node:fs";\nexport default fs;\n',
+    "ts-ipc/tui/index.tsx":
+      'import React from "react";\nexport const App = () => React;\n',
+    "gateways/web/src/server.ts": "export const port = 0;\n",
+    "gateways/telegram/src/gateway.ts": "export const bot = 0;\n",
+    "gateways/feishu/src/gateway.ts": "export const bot = 0;\n",
+    "gateways/whatsapp/src/gateway.ts": "export const bot = 0;\n",
+  };
+  for (const [rel, body] of Object.entries(entries)) {
+    fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    fs.writeFileSync(path.join(repo, rel), body);
+  }
+  const nestedReact = path.join(repo, "ts-ipc/node_modules/react");
+  fs.mkdirSync(nestedReact, { recursive: true });
+  fs.writeFileSync(
+    path.join(nestedReact, "package.json"),
+    `${JSON.stringify({ name: "react", version: "19.3.1", main: "index.js" })}\n`,
+  );
+  fs.writeFileSync(
+    path.join(nestedReact, "index.js"),
+    "module.exports = {};\n",
+  );
+  fs.mkdirSync(path.join(repo, "gateways/whatsapp/scripts"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(repo, "gateways/whatsapp/scripts/apply-crypto-patch.cjs"),
+    "process.exit(0);\n",
+  );
+
   // Pre-populate the destination so the installer skips its npm/copy path.
   fs.mkdirSync(path.join(installDir, "node_modules"), { recursive: true });
   fs.writeFileSync(path.join(installDir, "package-lock.json"), lock);
 
   fs.mkdirSync(stubs, { recursive: true });
   fs.writeFileSync(path.join(stubs, "cargo"), "#!/bin/sh\nexit 0\n", {
+    mode: 0o755,
+  });
+  // The fixture repo carries a ts-ipc workspace, so install.sh would run the
+  // real esbuild bundle (`npm run build -w kervan-ipc`). Stub npm: no network,
+  // no build, no lockfile drift.
+  fs.writeFileSync(path.join(stubs, "npm"), "#!/bin/sh\nexit 0\n", {
     mode: 0o755,
   });
 
@@ -102,7 +149,7 @@ function makeFixture({ unitExecStart = null } = {}) {
   return { root, repo, home, installDir, binDir, stubs, unit };
 }
 
-function runInstaller(fixture, { umask = null } = {}) {
+function runInstaller(fixture, { umask = null, expectFailure = false } = {}) {
   const installer = path.join(fixture.repo, "install.sh");
   // `umask` reproduces the desktop default that exposed the 0775 install (#712).
   const [command, args] = umask
@@ -112,6 +159,14 @@ function runInstaller(fixture, { umask = null } = {}) {
     encoding: "utf8",
     env: makeEnv(fixture),
   });
+  if (expectFailure) {
+    assert.notEqual(
+      result.status,
+      0,
+      `installer should have refused:\n${result.stdout}\n${result.stderr}`,
+    );
+    return result;
+  }
   assert.equal(
     result.status,
     0,
@@ -197,6 +252,48 @@ describe("install.sh launchers and systemd guard", () => {
       "the install unit's ExecStartPre was kept",
     );
   });
+});
+
+test("mirrors a workspace's own node_modules into the destination (#743)", () => {
+  const fixture = makeFixture();
+  runInstaller(fixture);
+
+  // `import React from "react"` resolves only through ts-ipc/node_modules;
+  // the hoisted root tree has no react at all, which is why kervan-tui died
+  // with ERR_MODULE_NOT_FOUND after a fresh install.
+  const installedReact = path.join(
+    fixture.installDir,
+    "ts-ipc/node_modules/react/index.js",
+  );
+  assert.ok(
+    fs.existsSync(installedReact),
+    "the TUI's nested dependency tree was not installed",
+  );
+  assert.equal(
+    fs.readFileSync(installedReact, "utf8"),
+    fs.readFileSync(
+      path.join(fixture.repo, "ts-ipc/node_modules/react/index.js"),
+      "utf8",
+    ),
+  );
+});
+
+test("refuses to finish when a launcher entry cannot resolve its imports (#743)", () => {
+  const fixture = makeFixture();
+  // The repo npm would hand the TUI its react tree; the destination must not
+  // be reported as successfully installed without it.
+  fs.rmSync(path.join(fixture.repo, "ts-ipc/node_modules"), {
+    recursive: true,
+    force: true,
+  });
+  const result = runInstaller(fixture, { expectFailure: true });
+
+  assert.match(
+    result.stderr,
+    /ts-ipc\/tui\/index\.tsx: cannot resolve 'react'/,
+    `the failure did not name the entry and package:\n${result.stderr}`,
+  );
+  assert.match(result.stderr, /ERR_MODULE_NOT_FOUND/);
 });
 
 test("installs both Rust binaries 0755 even under umask 002 (#712)", () => {
