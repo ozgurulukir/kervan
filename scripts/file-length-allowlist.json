@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 3993,
-    "reason": "parked-tail replay for a background tab plus one shared askForTail helper for the two talkTail call sites (#736); extraction tracked in #737"
+    "max": 3900,
+    "reason": "was 3960; #737 extracted the tab-history replay into public/tabHistory.js"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

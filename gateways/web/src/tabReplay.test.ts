@@ -82,7 +82,12 @@ type FakeWindow = DOMWindow & {
  * put two requests in flight before either is answered.
  */
 function boot(opts: { autoTail: boolean }) {
-  const sockets: { cwd: string; sent: string[]; deliver: () => void }[] = [];
+  const sockets: {
+    cwd: string;
+    sent: string[];
+    deliver: () => void;
+    init: () => void;
+  }[] = [];
   class FakeSocket {
     static readonly CONNECTING = 0;
     static readonly OPEN = 1;
@@ -98,9 +103,19 @@ function boot(opts: { autoTail: boolean }) {
     deliver() {
       this.onmessage?.({ data: JSON.stringify(tailFrame(4)) });
     }
+    deliverInit() {
+      this.onmessage?.({
+        data: JSON.stringify(initFrame(socketCwd(this.url), 4)),
+      });
+    }
     constructor(readonly url: string) {
       const cwd = socketCwd(url);
-      sockets.push({ cwd, sent: this.sent, deliver: () => this.deliver() });
+      sockets.push({
+        cwd,
+        sent: this.sent,
+        deliver: () => this.deliver(),
+        init: () => this.deliverInit(),
+      });
       setTimeout(() => {
         this.readyState = FakeSocket.OPEN;
         this.onopen?.({});
@@ -179,6 +194,12 @@ function boot(opts: { autoTail: boolean }) {
       assert.ok(s, `no socket for ${cwd}`);
       s.deliver();
     },
+    /** Reconnect: a fresh `init` on the same socket (what a resubscribe looks like). */
+    reconnect(cwd: string) {
+      const s = sockets.filter((s) => s.cwd === cwd).at(-1);
+      assert.ok(s, `no socket for ${cwd}`);
+      s.init();
+    },
     /** Slice of the transcript frames sent on this tab's socket. */
     asks(cwd: string) {
       return sockets
@@ -198,7 +219,7 @@ const rows = (page: { window: FakeWindow }, cwd: string) =>
 
 const hasHistoryBlock = (page: { window: FakeWindow }, cwd: string) =>
   page.window.eval(
-    `!!tabs.get(${JSON.stringify(cwd)})?.msgEl.textContent.match(/\\u{1F4DC} History/)`,
+    `!!tabs.get(${JSON.stringify(cwd)})?.msgEl.textContent.includes("\u{1F4DC} History")`,
   ) as boolean;
 
 /** Condition poll, so a busy machine slows the test instead of failing it. */
@@ -300,6 +321,47 @@ describe("a tab whose reply never arrived asks on activation (#736)", () => {
         "the duplicate reply rendered nothing",
       );
       assert.equal(hasHistoryBlock(page, BETA), false, "and no History block");
+      assert.deepEqual(page.errors, []);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a reconnect voids the asks the old socket never answered", async () => {
+    const page = boot({ autoTail: false });
+    try {
+      await waitFor(
+        page,
+        "two restored tabs to see their init",
+        () =>
+          page.window.eval(
+            `tabs.get(${JSON.stringify(ALPHA)}).state.msgCount === 4`,
+          ) === true,
+      );
+      // Two unanswered asks: the init's and the one activation added.
+      page.window.eval(`openProject({ cwd: ${JSON.stringify(BETA)} })`);
+      const queued = () =>
+        page.window.eval(
+          `tabs.get(${JSON.stringify(BETA)}).state.tailQueue.length`,
+        ) as number;
+      assert.equal(queued(), 2, "both asks are outstanding");
+
+      // The socket resubscribes: the old requests are gone with it, so only the new
+      // init's ask remains. A survivor would make the NEXT reply - an explicit
+      // /history - look `auto`, and an `auto` reply into a populated tab is dropped.
+      page.reconnect(BETA);
+      assert.equal(queued(), 1, "the reconnect dropped the orphaned purposes");
+
+      page.tail(BETA);
+      const landed = rows(page, BETA);
+      assert.ok(landed > 0, "the post-reconnect reply replayed");
+      // With the queue drained, the next reply is an explicit one: the inline block.
+      page.tail(BETA);
+      assert.equal(
+        hasHistoryBlock(page, BETA),
+        true,
+        "the explicit path still works",
+      );
       assert.deepEqual(page.errors, []);
     } finally {
       page.close();
