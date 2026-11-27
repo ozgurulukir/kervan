@@ -252,7 +252,14 @@ export class TurnSession<TKey> {
       submitPromise = Promise.reject(err);
     }
     void submitPromise
-      .then(() => {
+      .then(async () => {
+        if (this.opts.flushNotifications) {
+          try {
+            await this.opts.flushNotifications();
+          } catch {
+            // Ignore flush errors; fall through to the backstop check.
+          }
+        }
         // The daemon writes the terminal event before the RPC response on the
         // ordered socket, so a still-pending turn here lost its terminal event.
         this.settle(seq, {

@@ -379,3 +379,94 @@ unixSocketTest(
     }
   },
 );
+
+unixSocketTest(
+  "DaemonConnector.connect times out hung initialize and disconnects the socket (#752)",
+  async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-test-"));
+    const socketPath = path.join(tempDir, "daemon.sock");
+    let serverSocketClosed = false;
+    const server = net.createServer((socket) => {
+      socket.resume();
+      socket.on("close", () => {
+        serverSocketClosed = true;
+      });
+      // Intentionally never respond to initialize.
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      const connector = new DaemonConnector({ initTimeoutMs: 50 });
+      const info: DaemonInfo = {
+        pid: process.pid,
+        cwd: tempDir,
+        session_id: "s1",
+        socket: socketPath,
+        started_at: new Date().toISOString(),
+      };
+      await assert.rejects(
+        connector.connect(info),
+        /Request initialize .* timed out after 50ms/,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(
+        serverSocketClosed,
+        true,
+        "uninitialized socket must be disconnected on timeout",
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);
+
+unixSocketTest(
+  "DaemonConnector.connect disconnects the socket when initialize returns an error (#752)",
+  async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-test-"));
+    const socketPath = path.join(tempDir, "daemon.sock");
+    let serverSocketClosed = false;
+    const server = net.createServer((socket) => {
+      socket.on("close", () => {
+        serverSocketClosed = true;
+      });
+      let buffer = "";
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const newline = buffer.indexOf("\n");
+        if (newline === -1) return;
+        const request = JSON.parse(buffer.slice(0, newline));
+        socket.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            error: { code: -32000, message: "init rejected" },
+          }) + "\n",
+        );
+      });
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      const connector = new DaemonConnector({ initTimeoutMs: 500 });
+      const info: DaemonInfo = {
+        pid: process.pid,
+        cwd: tempDir,
+        session_id: "s1",
+        socket: socketPath,
+        started_at: new Date().toISOString(),
+      };
+      await assert.rejects(connector.connect(info), /init rejected/);
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(
+        serverSocketClosed,
+        true,
+        "uninitialized socket must be disconnected on error",
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);

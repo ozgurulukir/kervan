@@ -141,10 +141,10 @@ export function isRegisteredCommand(
   commandOrText: string,
   registry: Record<string, CommandDefinition> = CANONICAL_COMMAND_REGISTRY,
 ): boolean {
-  if (commandOrText in registry) return true;
+  if (Object.hasOwn(registry, commandOrText)) return true;
   const parsed = parseCommand(commandOrText);
   if (!parsed) return false;
-  return parsed.command in registry;
+  return Object.hasOwn(registry, parsed.command);
 }
 
 /**

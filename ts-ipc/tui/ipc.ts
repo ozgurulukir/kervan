@@ -252,6 +252,10 @@ export function subscribeToEvents(
 
   // Return unsubscribe all
   return () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
     for (const unsub of handlers) {
       unsub();
     }

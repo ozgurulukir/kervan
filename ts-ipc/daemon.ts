@@ -58,6 +58,11 @@ export interface DaemonConnectorOptions {
     params: Record<string, unknown>,
     info: DaemonInfo,
   ) => Record<string, unknown>;
+  /**
+   * Timeout in milliseconds for the `initialize` handshake RPC.
+   * Defaults to 10_000 ms.
+   */
+  initTimeoutMs?: number;
 }
 
 // Back-compat re-export — the platform module is the single source.
@@ -245,6 +250,7 @@ export async function probeDaemonSocket(
 export class DaemonConnector {
   private readonly sessionTag: string;
   private readonly initParamsOverride?: DaemonConnectorOptions["initParamsOverride"];
+  private readonly initTimeoutMs: number;
   private reconnectCountValue = 0;
   private lastDisconnectErrorValue: Error | null = null;
   private lastConnectAtValue: Date | null = null;
@@ -280,6 +286,7 @@ export class DaemonConnector {
   constructor(options: DaemonConnectorOptions = {}) {
     this.sessionTag = options.sessionTag ?? "home";
     this.initParamsOverride = options.initParamsOverride;
+    this.initTimeoutMs = options.initTimeoutMs ?? 10_000;
   }
 
   /**
@@ -312,10 +319,17 @@ export class DaemonConnector {
       ? this.initParamsOverride(initParams, info)
       : initParams;
     this.lastInitParamsValue = effectiveParams;
-    const initResult = await client.request<Record<string, unknown>>(
-      "initialize",
-      effectiveParams,
-    );
+    let initResult: Record<string, unknown>;
+    try {
+      initResult = await client.request<Record<string, unknown>>(
+        "initialize",
+        effectiveParams,
+        this.initTimeoutMs,
+      );
+    } catch (err) {
+      await client.disconnect().catch(() => {});
+      throw err;
+    }
     this.lastInitResultValue = initResult ?? {};
     this.lastClientIdValue =
       typeof initResult?.client_id === "number" ? initResult.client_id : null;
