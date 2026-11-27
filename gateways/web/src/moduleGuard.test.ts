@@ -57,11 +57,14 @@ const MODULES = [
   "toolCards.js",
   "attachments.js",
   "panels.js",
+  "graphVisualizer.js",
+  "mailboxPanel.js",
 ];
 
 /** Load a real bundle the way the browser does, and build its API. */
 function realApi(file: string): Record<string, unknown> {
-  const window: Record<string, unknown> = {};
+  // #770: graphVisualizer.js registers pan/zoom listeners at create time.
+  const window: Record<string, unknown> = { addEventListener: () => {} };
   const source = fs.readFileSync(new URL(file, PUBLIC), "utf8");
   new Function("window", "document", source)(window, deep);
   const registered = Object.values(window).find(

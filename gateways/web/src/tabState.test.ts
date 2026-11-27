@@ -704,11 +704,13 @@ describe("the app wiring behind the module (#721)", () => {
   });
 
   test("the graph chip is a renderer, not a wrapper", () => {
-    assert.match(app, /tabBarExtras\.includes\(renderGraphTabChip\)/);
+    // #770: the chip's renderer moved with graphVisualizer.js.
+    const graph = read("graphVisualizer.js");
+    assert.match(graph, /tabBarExtras\.includes\(renderGraphTabChip\)/);
     // …and it is actually registered: the `includes` guard alone matches forever
     // after the push is deleted, and the chip silently disappears.
-    assert.match(app, /tabBarExtras\.push\(renderGraphTabChip\)/);
-    assert.match(app, /function renderGraphTabChip\(bar\)/);
+    assert.match(graph, /tabBarExtras\.push\(renderGraphTabChip\)/);
+    assert.match(graph, /function renderGraphTabChip\(bar\)/);
   });
 
   test("every message row goes through the bounded choke point", () => {

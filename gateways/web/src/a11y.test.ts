@@ -274,8 +274,15 @@ describe("keyboard access (#717)", () => {
     // preventDefaults and stops propagation, so clicking an unbound button
     // swallows the key and closes nothing.
     const a11y = publicFile("a11y.js");
-    const app =
-      code(publicFile("app.js")) + "\n" + code(publicFile("toolCards.js"));
+    const app = [
+      "app.js",
+      "toolCards.js",
+      // #770: the graph and mailbox close controls moved with their bundles.
+      "graphVisualizer.js",
+      "mailboxPanel.js",
+    ]
+      .map((f) => code(publicFile(f)))
+      .join("\n");
     const table = a11y.slice(
       a11y.indexOf("const DISMISSABLE"),
       a11y.indexOf("];"),

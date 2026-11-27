@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 4100,
-    "reason": "tab-scoped stream/gate rendering, purpose-aware tail queue, scoped RPC errors, duplicate-init guard and graph fixes (#764, #765, #766, #767, #768, #769)"
+    "max": 2628,
+    "reason": "graph and mailbox modules wired through typed dependency getters (#770)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,

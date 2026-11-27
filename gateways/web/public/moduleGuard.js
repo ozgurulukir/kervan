@@ -68,6 +68,10 @@
       requestMcpRefresh: () => {},
       renderTasksPanel: () => {},
     },
+    // Panel bundles (#770) wire themselves through the injected setter; their
+    // factory still returns an object because loadModule needs a truthy API.
+    "graphVisualizer.js": {},
+    "mailboxPanel.js": {},
   };
 
   /** Static members `app.js` reads off a module object, and their absent-file values. */

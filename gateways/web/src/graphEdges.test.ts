@@ -17,6 +17,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { JSDOM } from "jsdom";
 
+// #770 moved the graph helpers into their own bundle; `escapeRegExp` is still
+// an app.js utility injected as a dependency.
+const GRAPH = fs.readFileSync(
+  new URL("../public/graphVisualizer.js", import.meta.url),
+  "utf8",
+);
 const APP = fs.readFileSync(
   new URL("../public/app.js", import.meta.url),
   "utf8",
@@ -24,13 +30,14 @@ const APP = fs.readFileSync(
 
 /** The source of one `function name(…) {…}` declaration, brace-matched. */
 function sliceFn(name: string): string {
-  const at = APP.indexOf("function " + name + "(");
-  assert.ok(at > 0, name + " still exists in app.js");
-  const start = APP.lastIndexOf("\n", at) + 1;
+  const src = [GRAPH, APP].find((s) => s.includes("function " + name + "("));
+  assert.ok(src, name + " still exists in the graph bundle or app.js");
+  const at = src.indexOf("function " + name + "(");
+  const start = src.lastIndexOf("\n", at) + 1;
   let depth = 0;
-  for (let i = APP.indexOf("{", at); i < APP.length; i++) {
-    if (APP[i] === "{") depth++;
-    else if (APP[i] === "}" && --depth === 0) return APP.slice(start, i + 1);
+  for (let i = src.indexOf("{", at); i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(start, i + 1);
   }
   throw new assert.AssertionError({ message: name + " is not brace-balanced" });
 }

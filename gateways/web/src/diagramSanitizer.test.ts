@@ -121,7 +121,12 @@ describe("mermaid security level is strict at both init sites (#468)", () => {
   });
 
   test("every mermaid SVG innerHTML sink is sanitized", () => {
-    const code = fs.readFileSync(appPath, "utf-8");
+    // #770 moved the graph panel sink into its own bundle.
+    const graphPath = appPath.replace(/app\.js$/, "graphVisualizer.js");
+    const code =
+      fs.readFileSync(appPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(graphPath, "utf-8");
     // The two diagram sinks (markdown code blocks + graph panel).
     assert.match(code, /wrapper\.innerHTML\s*=\s*sanitizeDiagramSvg\(svg\)/);
     assert.match(
