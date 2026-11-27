@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, test } from "node:test";
+import {
+  MediaHandler,
+  extractMediaFileLength,
+  parseMediaFileLength,
+  readStreamWithLimit,
+} from "./media.js";
+
+describe("parseMediaFileLength & extractMediaFileLength (#745)", () => {
+  test("parses number, bigint, string, and protobuf Long-like shapes", () => {
+    assert.equal(parseMediaFileLength(1024), 1024);
+    assert.equal(parseMediaFileLength(2048n), 2048);
+    assert.equal(parseMediaFileLength("4096"), 4096);
+    assert.equal(parseMediaFileLength({ toNumber: () => 8192 }), 8192);
+    assert.equal(
+      parseMediaFileLength({ low: 100, high: 1, unsigned: true }),
+      0x1_0000_0000 + 100,
+    );
+    assert.equal(parseMediaFileLength(-1), null);
+    assert.equal(parseMediaFileLength(null), null);
+    assert.equal(parseMediaFileLength("not-a-number"), null);
+  });
+
+  test("extracts fileLength from document and image messages", () => {
+    assert.equal(
+      extractMediaFileLength({
+        message: { documentMessage: { fileLength: 12345 } },
+      }),
+      12345,
+    );
+    assert.equal(
+      extractMediaFileLength({
+        message: { imageMessage: { fileLength: { toNumber: () => 999 } } },
+      }),
+      999,
+    );
+    assert.equal(extractMediaFileLength({ message: {} }), null);
+  });
+});
+
+describe("readStreamWithLimit (#745)", () => {
+  test("concatenates chunks within the byte limit", async () => {
+    async function* gen() {
+      yield Buffer.from("hello ");
+      yield Buffer.from("world");
+    }
+    const buf = await readStreamWithLimit(gen(), 11);
+    assert.equal(buf.toString("utf8"), "hello world");
+  });
+
+  test("destroys the stream and rejects as soon as bytes exceed limit", async () => {
+    let destroyed = false;
+    let yieldedThird = false;
+    const stream = {
+      destroy() {
+        destroyed = true;
+      },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.alloc(6, 0x61);
+        yield Buffer.alloc(6, 0x62);
+        yieldedThird = true;
+        yield Buffer.alloc(6, 0x63);
+      },
+    };
+    await assert.rejects(() => readStreamWithLimit(stream, 10), /too large/i);
+    assert.equal(destroyed, true);
+    assert.equal(yieldedThird, false);
+  });
+});
+
+describe("MediaHandler downloadMedia & sendFile (#745)", () => {
+  test("downloadMedia pre-checks declared fileLength before invoking downloader", async () => {
+    let called = false;
+    const handler = new MediaHandler(1, {
+      downloadStream: async () => {
+        called = true;
+        async function* empty() {}
+        return empty();
+      },
+    });
+    const res = await handler.downloadMedia(
+      {},
+      { message: { documentMessage: { fileLength: 2 * 1024 * 1024 } } },
+    );
+    assert.equal(res, null);
+    assert.equal(called, false);
+  });
+
+  test("downloadMedia aborts streaming download when actual bytes exceed limit", async () => {
+    let destroyed = false;
+    const handler = new MediaHandler(0.001, {
+      downloadStream: async () => ({
+        destroy() {
+          destroyed = true;
+        },
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.alloc(2048, 0x41);
+        },
+      }),
+    });
+    const res = await handler.downloadMedia(
+      {},
+      { message: { documentMessage: { fileName: "big.bin" } } },
+    );
+    assert.equal(res, null);
+    assert.equal(destroyed, true);
+    handler.cleanupAll();
+  });
+
+  test("sendFile rejects directories and oversized files, and sends regular files", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-wa-send-"));
+    const smallFile = path.join(dir, "ok.txt");
+    const bigFile = path.join(dir, "big.txt");
+    fs.writeFileSync(smallFile, "hello");
+    fs.writeFileSync(bigFile, Buffer.alloc(2048, 0x78));
+
+    const sent: any[] = [];
+    const sock = {
+      sendMessage: async (jid: string, payload: any) => {
+        sent.push({ jid, payload });
+      },
+    };
+    const handler = new MediaHandler(0.001); // ~1048 bytes
+    try {
+      await assert.rejects(
+        () => handler.sendFile(sock, "123@s.whatsapp.net", dir),
+        /not a regular file/i,
+      );
+      await assert.rejects(
+        () => handler.sendFile(sock, "123@s.whatsapp.net", bigFile),
+        /too large/i,
+      );
+      await handler.sendFile(sock, "123@s.whatsapp.net", smallFile, "cap");
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].payload.document.toString("utf8"), "hello");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

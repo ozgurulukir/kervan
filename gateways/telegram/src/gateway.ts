@@ -86,6 +86,90 @@ const PREVIEW_CHARS = 200;
 const MAX_QUEUE_LENGTH = 5;
 /** Characters of tool output kept in error notifications. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
+/** Telegram Bot API file download cap (20 MiB). */
+export const DEFAULT_TELEGRAM_MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+/** Bounded timeout for Telegram file downloads. */
+export const DEFAULT_TELEGRAM_DOWNLOAD_TIMEOUT_MS = 30_000;
+
+/** Replace all occurrences of the bot token in an error/log string. */
+export function redactTelegramToken(text: string, token: string): string {
+  if (!token) return text;
+  return text.split(token).join("[REDACTED]");
+}
+
+/**
+ * Download a Telegram file with a timeout and streaming byte cap so an
+ * oversized or stalled response cannot exhaust memory or hang the gateway.
+ */
+export async function downloadTelegramFile(
+  url: string,
+  options: {
+    fetchFn: typeof fetch;
+    maxBytes?: number;
+    timeoutMs?: number;
+    declaredSize?: number;
+    token?: string;
+  },
+): Promise<Buffer> {
+  const maxBytes = options.maxBytes ?? DEFAULT_TELEGRAM_MAX_MEDIA_BYTES;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TELEGRAM_DOWNLOAD_TIMEOUT_MS;
+  if (
+    typeof options.declaredSize === "number" &&
+    options.declaredSize > maxBytes
+  ) {
+    throw new Error(
+      `File too large: ${options.declaredSize} bytes (max ${maxBytes} bytes)`,
+    );
+  }
+
+  const resp = await options.fetchFn(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) {
+    throw new Error(`Download failed (HTTP ${resp.status} ${resp.statusText})`);
+  }
+  const contentLengthHeader = resp.headers?.get?.("content-length");
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await resp.body?.cancel?.().catch(() => {});
+      throw new Error(
+        `File too large: ${contentLength} bytes (max ${maxBytes} bytes)`,
+      );
+    }
+  }
+
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const buf = Buffer.from(value);
+        total += buf.length;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`File too large: exceeded max ${maxBytes} bytes`);
+        }
+        chunks.push(buf);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  const buffer = Buffer.from(await resp.arrayBuffer());
+  if (buffer.length > maxBytes) {
+    throw new Error(
+      `File too large: ${buffer.length} bytes (max ${maxBytes} bytes)`,
+    );
+  }
+  return buffer;
+}
 
 /** How 💭 Thought previews are emitted across thinking→assistant transitions. */
 export type ThinkingPreviewMode = "off" | "capped" | "all";
@@ -993,13 +1077,11 @@ async function main() {
       try {
         await sendMessage(chatId, `📄 Processing file: ${fileName}...`);
         const fileLink = await getFileLink(doc.file_id);
-        const resp = await telegramFetch(fileLink);
-        if (!resp.ok) {
-          throw new Error(
-            `Download failed (HTTP ${resp.status} ${resp.statusText})`,
-          );
-        }
-        const buffer = Buffer.from(await resp.arrayBuffer());
+        const buffer = await downloadTelegramFile(fileLink, {
+          fetchFn: telegramFetch,
+          declaredSize: doc.file_size,
+          token: config.token,
+        });
 
         // Route B: try native document block (PDF only)
         const docBlock = buildDocumentBlock(buffer, mimeType);
@@ -1041,12 +1123,13 @@ async function main() {
           processQueue(chatId);
         }
       } catch (err: any) {
-        logger.error(`Document processing error: ${err.message}`);
+        const safeMsg = redactTelegramToken(
+          err?.message ?? String(err),
+          config.token,
+        );
+        logger.error(`Document processing error: ${safeMsg}`);
         try {
-          await sendMessage(
-            chatId,
-            `❌ File processing failed: ${err.message}`,
-          );
+          await sendMessage(chatId, `❌ File processing failed: ${safeMsg}`);
         } catch {}
       }
       return;
@@ -1060,13 +1143,11 @@ async function main() {
       try {
         await sendMessage(chatId, "🖼️ Processing image...");
         const fileLink = await getFileLink(photo.file_id);
-        const resp = await telegramFetch(fileLink);
-        if (!resp.ok) {
-          throw new Error(
-            `Download failed (HTTP ${resp.status} ${resp.statusText})`,
-          );
-        }
-        const buffer = Buffer.from(await resp.arrayBuffer());
+        const buffer = await downloadTelegramFile(fileLink, {
+          fetchFn: telegramFetch,
+          declaredSize: photo.file_size,
+          token: config.token,
+        });
 
         // Detect mime type from file extension
         const ext = fileLink.split(".").pop()?.toLowerCase() || "jpg";
@@ -1085,12 +1166,13 @@ async function main() {
           processQueue(chatId);
         }
       } catch (err: any) {
-        logger.error(`Photo processing error: ${err.message}`);
+        const safeMsg = redactTelegramToken(
+          err?.message ?? String(err),
+          config.token,
+        );
+        logger.error(`Photo processing error: ${safeMsg}`);
         try {
-          await sendMessage(
-            chatId,
-            `❌ Image processing failed: ${err.message}`,
-          );
+          await sendMessage(chatId, `❌ Image processing failed: ${safeMsg}`);
         } catch {}
       }
       return;

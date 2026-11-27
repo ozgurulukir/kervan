@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   createThinkingPreviewFlusher,
+  downloadTelegramFile,
+  redactTelegramToken,
   resolveThinkingPreviewMode,
   type ThinkingPreviewMode,
 } from "./gateway.js";
@@ -171,7 +173,7 @@ describe("egress proxy wiring (static)", () => {
 
   test("both file downloads ride the wrapper; no bare fetch call remains", () => {
     assert.equal(
-      GATEWAY_SRC.match(/await telegramFetch\(fileLink\)/g)?.length,
+      GATEWAY_SRC.match(/fetchFn: telegramFetch/g)?.length,
       2,
       "document and photo downloads must both use the proxied fetch",
     );
@@ -228,5 +230,62 @@ describe("escalation push wiring (static)", () => {
       stopIdx > shutdownIdx,
       "escalationPush?.stop() must live inside the shutdown handler",
     );
+  });
+});
+
+describe("downloadTelegramFile & redactTelegramToken (#753)", () => {
+  test("redactTelegramToken replaces all occurrences of the bot token", () => {
+    const token = "123456:ABC-DEF_secret";
+    const err = `request to https://api.telegram.org/file/bot${token}/doc.pdf failed (${token})`;
+    const safe = redactTelegramToken(err, token);
+    assert.equal(safe.includes(token), false);
+    assert.equal(
+      safe,
+      "request to https://api.telegram.org/file/bot[REDACTED]/doc.pdf failed ([REDACTED])",
+    );
+  });
+
+  test("rejects before fetching when declaredSize exceeds maxBytes", async () => {
+    let called = false;
+    const fetchFn = (async () => {
+      called = true;
+      return new Response("ok");
+    }) as unknown as typeof fetch;
+    await assert.rejects(
+      () =>
+        downloadTelegramFile("https://example.test/file", {
+          fetchFn,
+          maxBytes: 100,
+          declaredSize: 200,
+        }),
+      /too large/i,
+    );
+    assert.equal(called, false);
+  });
+
+  test("aborts streaming download when body exceeds maxBytes and passes AbortSignal", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(60));
+        controller.enqueue(new Uint8Array(60));
+        controller.close();
+      },
+    });
+    const fetchFn = (async (_url: string, init?: RequestInit) => {
+      receivedSignal = init?.signal ?? undefined;
+      return new Response(stream, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        downloadTelegramFile("https://example.test/file", {
+          fetchFn,
+          maxBytes: 100,
+          timeoutMs: 5_000,
+        }),
+      /too large/i,
+    );
+    assert.ok(receivedSignal instanceof AbortSignal);
   });
 });

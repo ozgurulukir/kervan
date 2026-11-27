@@ -154,34 +154,64 @@ function removePidFile(): void {
 
 // ── Subprocess: lark-cli message sender ───────────────────────────────────
 
+export const LARK_CLI_SEND_TIMEOUT_MS = 30_000;
+
+export function runLarkCliSend(
+  args: string[],
+  label: string,
+  options?: { timeoutMs?: number; spawnFn?: typeof spawn },
+): Promise<void> {
+  const timeoutMs = options?.timeoutMs ?? LARK_CLI_SEND_TIMEOUT_MS;
+  const spawnFn = options?.spawnFn ?? spawn;
+  return new Promise((resolve, reject) => {
+    const proc = spawnFn("lark-cli", args, {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {}
+      finish(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+
+    proc.stderr?.on("data", (d: Buffer) => {
+      stderr += d.toString();
+    });
+    proc.on("close", (code) => {
+      if (code === 0) finish();
+      else
+        finish(
+          new Error(
+            `${label} exited ${code}: ${stderr.slice(0, PREVIEW_CHARS)}`,
+          ),
+        );
+    });
+    proc.on("error", (err) => finish(err));
+  });
+}
+
 function sendFeishuMessage(
   chatId: string,
   text: string,
   useMarkdown: boolean = false,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const args = ["im", "+messages-send", "--as", "bot", "--chat-id", chatId];
-    if (useMarkdown) {
-      args.push("--markdown", text);
-    } else {
-      args.push("--text", text);
-    }
-    const proc = spawn("lark-cli", args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stderr = "";
-    proc.stderr.on("data", (d: Buffer) => {
-      stderr += d.toString();
-    });
-    proc.on("close", (code) => {
-      if (code === 0) resolve();
-      else
-        reject(
-          new Error(
-            `messages-send exited ${code}: ${stderr.slice(0, PREVIEW_CHARS)}`,
-          ),
-        );
-    });
-    proc.on("error", reject);
-  });
+  const args = ["im", "+messages-send", "--as", "bot", "--chat-id", chatId];
+  if (useMarkdown) {
+    args.push("--markdown", text);
+  } else {
+    args.push("--text", text);
+  }
+  return runLarkCliSend(args, "messages-send");
 }
 
 /** Send an interactive card (permission prompts) as raw card JSON. */
@@ -189,35 +219,19 @@ function sendFeishuCard(
   chatId: string,
   card: Record<string, unknown>,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const args = [
-      "im",
-      "+messages-send",
-      "--as",
-      "bot",
-      "--chat-id",
-      chatId,
-      "--msg-type",
-      "interactive",
-      "--content",
-      JSON.stringify(card),
-    ];
-    const proc = spawn("lark-cli", args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stderr = "";
-    proc.stderr.on("data", (d: Buffer) => {
-      stderr += d.toString();
-    });
-    proc.on("close", (code) => {
-      if (code === 0) resolve();
-      else
-        reject(
-          new Error(
-            `card send exited ${code}: ${stderr.slice(0, PREVIEW_CHARS)}`,
-          ),
-        );
-    });
-    proc.on("error", reject);
-  });
+  const args = [
+    "im",
+    "+messages-send",
+    "--as",
+    "bot",
+    "--chat-id",
+    chatId,
+    "--msg-type",
+    "interactive",
+    "--content",
+    JSON.stringify(card),
+  ];
+  return runLarkCliSend(args, "card send");
 }
 
 /**
