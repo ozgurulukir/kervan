@@ -18,8 +18,12 @@ import type { SessionTurnRegistry } from "./sessionTurns.js";
 export const DETACHED_CAP_CODE = "detached_turn_cap";
 
 export interface DetachedCapDeps {
-  /** The key the run in flight here BEGAN under. */
-  key: () => string;
+  /**
+   * The key the run in flight here BEGAN under, captured when the cap is armed.
+   * A getter would read whatever `runKey` holds when the timer fires, which is
+   * only accidentally the same thing (#741 review).
+   */
+  key: string;
   /** Where a reattached tab is listening. */
   turns: Pick<SessionTurnRegistry, "broadcast" | "releaseSinks">;
   /** Stop observing: this connection is no longer needed. */
@@ -38,12 +42,11 @@ export function armDetachedCap(
   capMs: number,
 ): ReturnType<typeof setTimeout> {
   return setTimeout(() => {
-    const key = deps.key();
     deps.warn(
       `[web] detached turn cap elapsed (session=${deps.session}); releasing IPC`,
     );
     deps.turns.broadcast(
-      key,
+      deps.key,
       JSON.stringify({
         type: "stream",
         data: {
@@ -54,7 +57,7 @@ export function armDetachedCap(
         },
       }),
     );
-    deps.turns.releaseSinks(key);
+    deps.turns.releaseSinks(deps.key);
     deps.release();
   }, capMs);
 }

@@ -63,7 +63,9 @@
    * @param {string} text what the composer held
    */
   function inheritDraft(to, text) {
-    if (to) to.draft = mergeComposer(to.draft, text);
+    if (!to || !text) return;
+    if (to.draft && to.draft.trim() === text.trim()) return;
+    to.draft = mergeComposer(to.draft, text);
   }
 
   /**

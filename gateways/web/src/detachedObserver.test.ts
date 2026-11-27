@@ -3,7 +3,7 @@
  *
  * A socket that closes mid-turn keeps its IPC connection attached so the run can
  * finish, and a tab that reattached onto that run listens on the session record's
- * sinks. The cap has to settle it there — under the key the RUN began with. The
+ * sinks. The cap has to settle it THERE — under the key the RUN began with. The
  * first cut of #741 broadcast under the shared session id instead, which reaches
  * no record at all, so the tab stayed busy forever and nothing failed.
  */
@@ -14,20 +14,28 @@ import { SessionTurnRegistry } from "./sessionTurns.js";
 
 const KEY = "/home/op/proj\u0000web";
 
+/** A registry with one live run on `key`, and a sink tapping it. */
+function running(key: string) {
+  const turns = new SessionTurnRegistry();
+  const got: string[] = [];
+  turns.begin(key);
+  turns.subscribe(key, (frame) => got.push(frame));
+  return { turns, got };
+}
+
+const warn = () => {};
+
 describe("armDetachedCap (#651, #741)", () => {
   test("settles the reattached tab under the key its run began with", async () => {
-    const turns = new SessionTurnRegistry();
-    const got: string[] = [];
-    turns.begin(KEY);
-    turns.subscribe(KEY, (frame) => got.push(frame));
+    const { turns, got } = running(KEY);
     const released: string[] = [];
     armDetachedCap(
       {
-        key: () => KEY,
+        key: KEY,
         turns,
-        release: () => released.push("released"),
+        release: () => released.push("yes"),
         session: "web",
-        warn: () => {},
+        warn,
       },
       5,
     ).unref();
@@ -39,45 +47,46 @@ describe("armDetachedCap (#651, #741)", () => {
     };
     assert.equal(frame.type, "stream");
     assert.equal(frame.data.code, DETACHED_CAP_CODE);
-    assert.deepEqual(released, ["released"], "the observer lets the IPC go");
+    assert.deepEqual(released, ["yes"], "the observer lets the IPC go");
+    assert.equal(
+      turns.isActive(KEY),
+      true,
+      "the cap settles the tab, it does not pretend the run ended",
+    );
   });
 
-  test("a key that moved still settles the run, and only that run", async () => {
-    // A `/projects` switch re-keys the connection mid-life; the cap must settle
-    // the record the run actually began under, not whatever is current now.
-    const turns = new SessionTurnRegistry();
-    const got: string[] = [];
-    turns.begin(KEY);
-    turns.subscribe(KEY, (frame) => got.push(frame));
-    let current = "switched-to-another-session";
+  test("the key is the one captured at arm time, not whatever is current later", async () => {
+    // A `/projects` switch re-keys the connection mid-life. A getter would read
+    // the NEW key when the timer fires and settle a record it never watched,
+    // stranding the tab that is actually tapped on this run.
+    const { turns, got } = running(KEY);
+    const armed = { key: KEY };
     armDetachedCap(
-      {
-        key: () => current,
-        turns,
-        release: () => {},
-        session: "web",
-        warn: () => {},
-      },
+      { key: armed.key, turns, release: () => {}, session: "web", warn },
       5,
     ).unref();
-    current = "switched-again";
+    armed.key = "switched-to-another-session";
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(got, [], "the current key's sinks are not this run's");
+    assert.equal(got.length, 1, "the tapped run was settled");
+    assert.match(got[0], /detached_turn_cap/);
+  });
+
+  test("a sink on another session hears nothing", async () => {
+    const mine = running(KEY);
+    const other = running("home");
+    armDetachedCap(
+      { key: KEY, turns: mine.turns, release: () => {}, session: "web", warn },
+      5,
+    ).unref();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(mine.got.length, 1);
+    assert.deepEqual(other.got, [], "another session's tab is not settled");
   });
 
   test("the cap does not fire before it elapses", async () => {
-    const turns = new SessionTurnRegistry();
-    const got: string[] = [];
-    turns.begin(KEY);
-    turns.subscribe(KEY, (frame) => got.push(frame));
+    const { turns, got } = running(KEY);
     const timer = armDetachedCap(
-      {
-        key: () => KEY,
-        turns,
-        release: () => {},
-        session: "web",
-        warn: () => {},
-      },
+      { key: KEY, turns, release: () => {}, session: "web", warn },
       60_000,
     );
     timer.unref();

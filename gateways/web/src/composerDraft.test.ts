@@ -124,8 +124,16 @@ describe("a refused prompt comes back to the composer (#741)", () => {
     open(page, BETA);
     assert.equal(page.composer(), "", "a tab that holds nothing shows nothing");
     page.type("beta work");
+    // A programmatic `value` fires no `input` event, so the box has to be
+    // re-fitted on the way in or a multi-line draft keeps the old height.
+    page.window.eval('document.getElementById("input").style.height = ""');
     open(page, ALPHA);
     assert.equal(page.composer(), "one edited", "alpha's draft is back");
+    assert.notEqual(
+      page.window.eval('document.getElementById("input").style.height'),
+      "",
+      "the composer was re-fitted",
+    );
     open(page, BETA);
     assert.equal(page.composer(), "beta work");
   });

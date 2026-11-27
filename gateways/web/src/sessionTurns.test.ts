@@ -231,7 +231,16 @@ describe("server init payload and detached-observer wiring (#651)", () => {
     // dispatch files its record under whatever the connection is keyed by THEN
     // — captured in `runKey`, so a `/projects` switch mid-flight still ends the
     // record it began (#741 review).
-    assert.match(code, /if \(probe\.sessionId\) turnKey = probe\.sessionId;/);
+    // The daemon names the session in its initialize reply; that is adopted
+    // synchronously, before the message handler is wired.
+    assert.match(
+      code,
+      /if \(initResult\.session_id\) turnKey = initResult\.session_id;/,
+    );
+    assert.match(
+      code,
+      /if \(!initResult\.session_id && probe\.sessionId\) turnKey = probe\.sessionId;/,
+    );
     assert.match(code, /let runKey = turnKey;/);
     assert.match(code, /sessionTurns\.begin\(\(runKey = turnKey\)\)/);
     // Each dispatch settles the key IT began under: reading the shared `runKey`
@@ -245,7 +254,7 @@ describe("server init payload and detached-observer wiring (#651)", () => {
     );
     // The detached cap settles the run it was watching, under the same key —
     // it lives in detachedObserver.ts, and its own test drives that path.
-    assert.match(code, /key: \(\) => runKey,/);
+    assert.match(code, /key: runKey,/, "captured, not a live read");
     assert.match(code, /armDetachedCap\(/);
   });
 

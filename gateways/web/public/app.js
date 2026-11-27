@@ -488,9 +488,7 @@ function fitComposerHeight() {
 function activateTab(cwd) {
   const tab = tabs.get(cwd);
   if (!tab) return;
-  // One composer for every tab: park the outgoing draft (#741 review). Captured
-  // before the switch and moved after it, so a half-deploy's announcement lands
-  // in the transcript of the tab being shown.
+  // One composer for every tab: park the outgoing draft (#741 review).
   const outgoing = tabs.get(activeTab)?.state;
   // Hide all tab message containers, show the active one
   tabs.forEach((t) => {

@@ -361,11 +361,9 @@ function failInit(ws: WebSocket, message: string): void {
 }
 
 /**
- * How long the `init` frame may wait on the daemon's turn probe. It is a hint,
- * not the answer the page is built from: `session.info` can park behind a
- * compaction, and a tab that never receives `init` shows its shell and no
- * session at all. Past this the probe is "unknown" and the browser keeps its
- * own guess (#741 review).
+ * How long the `init` frame may wait on the daemon's turn probe. It is a hint, not
+ * the answer the page is built from: `session.info` can park behind a compaction,
+ * and past this the probe is "unknown" and the browser keeps its own guess.
  */
 const TURN_PROBE_TIMEOUT_MS = 3_000;
 
@@ -758,12 +756,14 @@ async function main() {
       return;
     }
     let ownClientId: number = initResult.client_id;
-    // The daemon names this session; a cwd is only a guess at it. Asked BEFORE
-    // the message handler is wired below, or a dispatch arriving during the probe
-    // would file its record under the guess and read as an orphan of the session
-    // this very socket streams (#741 review). Bounded, and `busy` is reused.
+    // The daemon NAMES the session in its initialize reply, so the turn record is
+    // filed under the truth rather than a cwd guess `/projects` invalidates
+    // (#741 review) — adopted before the message handler is wired below.
+    if (initResult.session_id) turnKey = initResult.session_id;
+    // `busy` for the init frame is bounded, and a daemon too old to name itself
+    // in initialize still gets one chance to name it here.
     const probe = await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS);
-    if (probe.sessionId) turnKey = probe.sessionId;
+    if (!initResult.session_id && probe.sessionId) turnKey = probe.sessionId;
     logger.info(
       `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`,
     );
@@ -923,8 +923,8 @@ async function main() {
         teardownIpc();
       }
     };
-    // One way to start and finish a dispatch (#741 review), so a call site
-    // cannot forget that its own run supersedes the last one's hooks.
+    // One way to start and finish a dispatch (#741 review): its own run
+    // supersedes the last one's hooks.
     /** The key the form channel's dispatch began under (it reports no id). */
     let formRunId = turnKey;
     const beginRun = () => {
@@ -934,8 +934,7 @@ async function main() {
       return runKey;
     };
     // Settles the key its OWN dispatch began under (#741 review): dispatches can
-    // overlap on one socket and the key can be re-adopted between them, so
-    // reading `runKey` here would drain a live run and strand the other.
+    // overlap, so reading `runKey` here would drain a live run and strand the other.
     const endRun = (key: string) => {
       pendingTurns.end();
       sessionTurns.end(key);
@@ -1176,7 +1175,7 @@ async function main() {
       // next init. Keep it attached (capped) and let the cap settle it.
       detachedCapTimer = armDetachedCap(
         {
-          key: () => runKey,
+          key: runKey,
           turns: sessionTurns,
           release: teardownIpc,
           session: sharedSessionId,
