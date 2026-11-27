@@ -327,7 +327,7 @@ describe("a tab whose reply never arrived asks on activation (#736)", () => {
     }
   });
 
-  test("a reconnect voids the asks the old socket never answered", async () => {
+  test("a fresh init voids the asks the previous connection never answered", async () => {
     const page = boot({ autoTail: false });
     try {
       await waitFor(
@@ -355,12 +355,16 @@ describe("a tab whose reply never arrived asks on activation (#736)", () => {
       page.tail(BETA);
       const landed = rows(page, BETA);
       assert.ok(landed > 0, "the post-reconnect reply replayed");
-      // With the queue drained, the next reply is an explicit one: the inline block.
+      // With the queue drained, the next reply is an explicit one: it appends the
+      // inline block as its own row, on top of the replayed messages.
       page.tail(BETA);
+      assert.equal(rows(page, BETA), landed + 1, "one block row was appended");
       assert.equal(
-        hasHistoryBlock(page, BETA),
+        page.window.eval(
+          `tabs.get(${JSON.stringify(BETA)}).msgEl.textContent.includes("\u{1F4DC} History (4/4)")`,
+        ),
         true,
-        "the explicit path still works",
+        "and it is the History block for this tail",
       );
       assert.deepEqual(page.errors, []);
     } finally {

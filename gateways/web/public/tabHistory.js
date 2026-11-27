@@ -1,18 +1,13 @@
 /**
  * Tab history replay (#736, #662, #737).
  *
- * `talkTail` replies carry a tab's earlier conversation back into its transcript.
- * Three rules live here because nothing else can own them:
- *
- *   - a reply is routed by the tab that ASKED, not by which tab is on screen —
- *     every renderer writes through the active transcript, so a background tab's
- *     reply has nowhere to land and is parked until that tab comes forward (#736);
- *   - the purpose belongs to the REQUEST (`tailQueue`, FIFO): two asks can be in
- *     flight at once, and one flag could only describe the newest;
- *   - an `auto` reply never re-dumps into a populated transcript (#662), which is
- *     also the arm that makes a duplicate ask harmless.
- *
- * Self-contained so it can be tested without booting `app.js`.
+ * `talkTail` replies carry a tab's earlier conversation back into its transcript,
+ * under three rules nothing else can own: a reply is held for the tab that ASKED
+ * rather than the tab on screen (every renderer writes the active transcript, so a
+ * background tab's reply is parked until it comes forward, #736); the purpose
+ * belongs to the REQUEST (`tailQueue`, FIFO), since two asks can be in flight; and
+ * an `auto` reply never re-dumps into a populated transcript (#662). Self-contained
+ * so it can be tested without booting `app.js`.
  */
 (function () {
   "use strict";

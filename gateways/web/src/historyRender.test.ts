@@ -146,6 +146,16 @@ function functionBody(name: string) {
   return body;
 }
 
+/** One function's source inside `tabHistory.js`, same bounding rule as `functionBody`. */
+function moduleBody(name: string) {
+  const start = moduleCode.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `tabHistory.js has no function ${name}()`);
+  const next = moduleCode.indexOf("\n    function ", start + 1);
+  const body = moduleCode.slice(start, next < 0 ? moduleCode.length : next);
+  assert.ok(body.includes("\n    }"), `${name}() has a body`);
+  return body;
+}
+
 /** A tab whose transcript holds nothing and whose socket is open. */
 function fakeTab(
   overrides: { rows?: number; msgCount?: number; open?: boolean } = {},
@@ -157,7 +167,6 @@ function fakeTab(
       state: {
         msgCount: overrides.msgCount ?? 12,
         tailQueue: [] as string[],
-        autoTailPending: undefined,
       },
       msgEl: {
         querySelector: () => (overrides.rows ? { rows: overrides.rows } : null),
@@ -222,7 +231,7 @@ describe("app.js talkTail wiring (#662)", () => {
   test("a reply is classified by the request it answers", () => {
     const dispatch = functionBody("handleTabRpcResult");
     assert.match(dispatch, /s\.tailQueue\.shift\(\)/);
-    assert.doesNotMatch(code, /autoTailPending/);
+    assert.doesNotMatch(code + moduleCode, /autoTailPending/);
     assert.match(
       dispatch,
       /tabHistory\.handleTabTalkTail\(msg, tab, purpose\)/,
@@ -232,20 +241,30 @@ describe("app.js talkTail wiring (#662)", () => {
   test("a new socket voids the requests the old one was carrying", () => {
     // Otherwise an orphan purpose makes the next reply - an explicit /history -
     // look `auto`, and an `auto` reply into a populated container is dropped.
-    assert.match(
-      functionBody("handleTabInitMessage"),
-      /s\.tailQueue\.length = 0/,
+    const init = functionBody("handleTabInitMessage");
+    const reset = init.indexOf("s.tailQueue.length = 0");
+    const ask = init.indexOf("tabHistory.askForTail(tab");
+    assert.ok(reset > 0, "init must clear the queue");
+    assert.ok(
+      ask > reset,
+      "and clear it before it queues this connection's ask",
     );
-    assert.match(
-      functionBody("connectTab") + code,
-      /tabHistory\.forgetTailRequest/,
-    );
+    // …and a reply read elsewhere retires its own request at both interception
+    // points, so no orphan is left behind there either.
     const errorGuard = code.slice(
       0,
       code.indexOf("handleTabMessage(tab, msg);"),
     );
     assert.match(errorGuard, /forgetTailRequest\(tab, msg\);\s*showRpcError/);
     assert.match(code, /forgetTailRequest\(tab, msg\);\s*return;/);
+  });
+
+  test("the renderer decides through historyTailAction and honours `drop`", () => {
+    const tail = moduleBody("handleTabTalkTail");
+    assert.match(tail, /const action = historyTailAction\(/);
+    assert.match(tail, /if \(action === "drop"\) return "drop";/);
+    assert.match(tail, /return "replay";/);
+    assert.match(tail, /return "inline";/);
   });
 
   test("history this tab already has is not recorded as history it dropped", () => {
