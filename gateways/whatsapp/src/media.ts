@@ -28,7 +28,9 @@ export function parseMediaFileLength(raw: unknown): number | null {
     return Number.isFinite(raw) && raw >= 0 ? raw : null;
   }
   if (typeof raw === "bigint") {
-    return raw >= 0n ? Number(raw) : null;
+    if (raw < 0n) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
   }
   if (typeof raw === "string") {
     const n = Number(raw);
@@ -255,7 +257,6 @@ export class MediaHandler {
     let realPath: string;
     let stat: fs.Stats;
     try {
-      await fs.promises.lstat(filePath);
       realPath = await fs.promises.realpath(filePath);
       stat = await fs.promises.stat(realPath);
     } catch {

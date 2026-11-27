@@ -108,7 +108,6 @@ export async function downloadTelegramFile(
     maxBytes?: number;
     timeoutMs?: number;
     declaredSize?: number;
-    token?: string;
   },
 ): Promise<Buffer> {
   const maxBytes = options.maxBytes ?? DEFAULT_TELEGRAM_MAX_MEDIA_BYTES;
@@ -1080,7 +1079,6 @@ async function main() {
         const buffer = await downloadTelegramFile(fileLink, {
           fetchFn: telegramFetch,
           declaredSize: doc.file_size,
-          token: config.token,
         });
 
         // Route B: try native document block (PDF only)
@@ -1146,7 +1144,6 @@ async function main() {
         const buffer = await downloadTelegramFile(fileLink, {
           fetchFn: telegramFetch,
           declaredSize: photo.file_size,
-          token: config.token,
         });
 
         // Detect mime type from file extension

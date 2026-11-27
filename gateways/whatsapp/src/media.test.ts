@@ -21,6 +21,8 @@ describe("parseMediaFileLength & extractMediaFileLength (#745)", () => {
       0x1_0000_0000 + 100,
     );
     assert.equal(parseMediaFileLength(-1), null);
+    assert.equal(parseMediaFileLength(-1n), null);
+    assert.equal(parseMediaFileLength(10n ** 400n), null);
     assert.equal(parseMediaFileLength(null), null);
     assert.equal(parseMediaFileLength("not-a-number"), null);
   });

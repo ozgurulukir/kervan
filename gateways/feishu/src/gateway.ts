@@ -185,7 +185,9 @@ export function runLarkCliSend(
     timer.unref?.();
 
     proc.stderr?.on("data", (d: Buffer) => {
-      stderr += d.toString();
+      if (stderr.length < PREVIEW_CHARS) {
+        stderr += d.toString().slice(0, PREVIEW_CHARS - stderr.length);
+      }
     });
     proc.on("close", (code) => {
       if (code === 0) finish();
