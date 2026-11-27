@@ -630,7 +630,10 @@ impl MemoryStore {
             Err(e) => {
                 // Roll back the in-memory push while still holding `_persist`
                 // so a failed disk append never leaves a ghost entry (#750).
-                self.entries.lock().await.retain(|x| x.id != entry.id);
+                let mut entries = self.entries.lock().await;
+                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
+                    entries.remove(pos);
+                }
                 error!("ERROR: memory write failed for entry {}: {}", entry.id, e);
                 Err(e)
             }
@@ -740,7 +743,10 @@ impl MemoryStore {
             }),
             Err(e) => {
                 // Roll back the in-memory push while still holding `_persist` (#750).
-                self.entries.lock().await.retain(|x| x.id != entry.id);
+                let mut entries = self.entries.lock().await;
+                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
+                    entries.remove(pos);
+                }
                 error!(
                     "ERROR: memory decision append failed for entry {}: {}",
                     entry.id, e
