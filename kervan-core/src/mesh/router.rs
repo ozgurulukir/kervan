@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Notify, RwLock, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Notify, RwLock, Semaphore};
 use tokio_util::codec::Framed;
 use tracing::{debug, info, warn};
 
@@ -199,7 +199,7 @@ pub struct MeshStreamRouter {
     pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
     /// Per-peer cancellation signals so `disconnect_peer` immediately terminates
     /// live reader/writer tasks for a revoked or removed peer (#746).
-    conn_cancels: Mutex<HashMap<String, Arc<Notify>>>,
+    conn_cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Monotonic source of per-connection epochs (issue #567).
     next_epoch: AtomicU64,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -591,24 +591,31 @@ impl MeshStreamRouter {
     ) {
         let framed = Framed::new(stream, MeshFrameCodec::established());
         let (mut sink, mut reader) = framed.split();
-        let peer_cancel = Arc::new(Notify::new());
+        let (cancel_tx, mut w_cancel) = watch::channel(false);
+        let mut r_cancel = cancel_tx.subscribe();
         if let Some(prev) = self
             .conn_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(node_id.to_string(), peer_cancel.clone())
+            .insert(node_id.to_string(), cancel_tx)
         {
-            prev.notify_waiters();
+            let _ = prev.send(true);
         }
 
         let w_notify = self.shutdown_notify.clone();
-        let w_cancel = peer_cancel.clone();
         tokio::spawn(async move {
             let mut rx = rx;
             loop {
+                if *w_cancel.borrow() {
+                    break;
+                }
                 tokio::select! {
                     _ = w_notify.notified() => break,
-                    _ = w_cancel.notified() => break,
+                    res = w_cancel.changed() => {
+                        if res.is_err() || *w_cancel.borrow() {
+                            break;
+                        }
+                    }
                     frame = rx.recv() => {
                         match frame {
                             Some(f) => {
@@ -628,12 +635,18 @@ impl MeshStreamRouter {
         let r_session = session.clone();
         let r_epoch = epoch;
         let r_notify = self.shutdown_notify.clone();
-        let r_cancel = peer_cancel;
         tokio::spawn(async move {
             loop {
+                if *r_cancel.borrow() {
+                    break;
+                }
                 tokio::select! {
                     _ = r_notify.notified() => break,
-                    _ = r_cancel.notified() => break,
+                    res = r_cancel.changed() => {
+                        if res.is_err() || *r_cancel.borrow() {
+                            break;
+                        }
+                    }
                     frame = reader.next() => {
                         match frame {
                             Some(Ok(f)) => r_self.route_frame(&r_id, &r_session, f).await,
@@ -662,7 +675,7 @@ impl MeshStreamRouter {
             .unwrap_or_else(|e| e.into_inner())
             .remove(node_id)
         {
-            cancel.notify_waiters();
+            let _ = cancel.send(true);
         }
         self.cleanup_peer_state(node_id).await;
         removed
@@ -688,7 +701,7 @@ impl MeshStreamRouter {
             .unwrap_or_else(|e| e.into_inner())
             .remove(node_id)
         {
-            cancel.notify_waiters();
+            let _ = cancel.send(true);
         }
         self.cleanup_peer_state(node_id).await;
     }
@@ -1917,6 +1930,19 @@ impl MeshStreamRouter {
             ToolError::ExecutionFailed("quarantined handshake returned no stream".to_string())
         })?;
 
+        // Re-verify peer trust after the async handshake in case the peer was
+        // blocked or removed concurrently while connect_stream was in flight.
+        let still_trusted = {
+            let reg = self.registry.read().await;
+            reg.get_peer(&node_id)
+                .is_some_and(|p| p.trust_tier != TrustTier::Untrusted)
+        };
+        if !still_trusted {
+            return Err(ToolError::ExecutionFailed(format!(
+                "peer '{node_id}' was removed or untrusted during handshake"
+            )));
+        }
+
         let (tx, rx) = mpsc::channel::<MeshFrame>(1024);
         let epoch = self.next_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.connections
@@ -1973,18 +1999,12 @@ impl MeshStreamRouter {
         // transfer (a deliverable that carries a secret fails the hash
         // check on the receiver, which is the correct fail-closed outcome,
         // not something to paper over here).
-        let owned;
-        let scrubbed: &[u8] = if frame_type == MeshFrameType::CasChunk {
-            plaintext
+        let scrubbed: std::borrow::Cow<'_, [u8]> = if frame_type == MeshFrameType::CasChunk {
+            std::borrow::Cow::Borrowed(plaintext)
         } else if let Some(ref scrubber) = *self.wire_scrubber.read().await {
-            if let Ok(text) = std::str::from_utf8(plaintext) {
-                owned = scrubber.scrub_text(text).into_bytes();
-                &owned
-            } else {
-                plaintext
-            }
+            scrubber.scrub_bytes(plaintext)
         } else {
-            plaintext
+            std::borrow::Cow::Borrowed(plaintext)
         };
         let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         let conn = conns.get(node_id).ok_or_else(|| {
@@ -2003,7 +2023,7 @@ impl MeshStreamRouter {
         })?;
         let cipher = conn
             .session
-            .encrypt(scrubbed)
+            .encrypt(&scrubbed)
             .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?;
         permit.send(MeshFrame::new(stream_id, frame_type, cipher));
         Ok(())
@@ -3456,5 +3476,71 @@ mod tests {
         assert!(!router.disconnect_peer(&id_remote.node_id).await);
 
         bridge.shutdown();
+    }
+
+    #[tokio::test]
+    async fn disconnect_peer_while_route_frame_in_flight_terminates_conn_tasks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let id_local = NodeIdentity::generate(Some("local".to_string()));
+        let id_remote = NodeIdentity::generate(Some("remote".to_string()));
+        let reg = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap(),
+        ));
+        let router = MeshStreamRouter::new(id_local.clone(), reg, None, None);
+
+        let (local_sess, remote_sess) =
+            crate::mesh::establish_in_memory_session_pair(&id_local, &id_remote);
+        let local_sess = Arc::new(local_sess);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_stream = TcpStream::connect(addr).await.unwrap();
+        let (server_stream, _) = listener.accept().await.unwrap();
+
+        let (tx, rx) = mpsc::channel::<MeshFrame>(16);
+        router.connections.lock().unwrap().insert(
+            id_remote.node_id.clone(),
+            PeerConnection {
+                session: local_sess.clone(),
+                tx,
+                epoch: 1,
+            },
+        );
+        router.spawn_conn_tasks(&id_remote.node_id, &local_sess, rx, server_stream, 1);
+
+        // Hold router.bridge write lock so route_frame parks on self.bridge.read().await.
+        let bridge_guard = router.bridge.write().await;
+
+        let framed = Framed::new(client_stream, MeshFrameCodec::established());
+        let (mut client_sink, mut client_reader) = framed.split();
+        let cipher = remote_sess.encrypt(b"{}").unwrap();
+        client_sink
+            .send(MeshFrame::new(
+                EVENT_BUS_STREAM_ID,
+                MeshFrameType::EventBroadcast,
+                cipher,
+            ))
+            .await
+            .unwrap();
+
+        // Let the reader task pull the frame and suspend inside route_frame.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Spawn disconnect_peer while route_frame is parked on bridge.read()
+        // (cleanup_peer_state also awaits bridge.read(), after sending cancel).
+        let router_disc = router.clone();
+        let peer_id = id_remote.node_id.clone();
+        let disc_handle = tokio::spawn(async move { router_disc.disconnect_peer(&peer_id).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(bridge_guard);
+        assert!(disc_handle.await.unwrap());
+
+        let next = tokio::time::timeout(Duration::from_secs(2), client_reader.next())
+            .await
+            .expect("reader/writer tasks must exit after in-flight disconnect_peer");
+        assert!(
+            next.is_none(),
+            "expected EOF on peer TcpStream after disconnect_peer"
+        );
     }
 }

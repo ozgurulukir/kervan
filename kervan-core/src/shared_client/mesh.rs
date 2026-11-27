@@ -460,12 +460,6 @@ pub(super) async fn scm_mesh_block(
     if let Some(ref srv) = shared.mesh_server {
         match srv.block_peer(&identifier).await {
             Ok(Some(peer)) => {
-                if let Some(ref router) = shared.mesh_router {
-                    router.disconnect_peer(&peer.node_id).await;
-                }
-                if let Some(ref bridge) = shared.mesh_bridge {
-                    bridge.unregister_peer(&peer.node_id).await;
-                }
                 let mut guard = writer.lock().await;
                 let _ = guard
                     .send_response(id, json!({ "status": "blocked", "peer": peer }))
@@ -594,12 +588,6 @@ pub(super) async fn scm_mesh_remove_peer(
     if let Some(ref srv) = shared.mesh_server {
         match srv.remove_peer(&identifier).await {
             Ok(Some(peer)) => {
-                if let Some(ref router) = shared.mesh_router {
-                    router.disconnect_peer(&peer.node_id).await;
-                }
-                if let Some(ref bridge) = shared.mesh_bridge {
-                    bridge.unregister_peer(&peer.node_id).await;
-                }
                 let mut guard = writer.lock().await;
                 let _ = guard
                     .send_response(id, json!({ "status": "removed", "peer": peer }))

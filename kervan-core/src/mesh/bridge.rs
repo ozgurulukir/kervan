@@ -178,22 +178,15 @@ impl MeshEventBridge {
     /// channel permit BEFORE advancing the Noise AEAD send nonce, encrypts,
     /// and enqueues one Stream 0x03 frame (#746).
     async fn send_encrypted_frame(
-        &self,
+        scrubber: Option<&WireScrubber>,
         session: &NoiseSession,
         tx: &mpsc::Sender<MeshFrame>,
         frame_type: MeshFrameType,
         plaintext: &[u8],
     ) -> Result<bool, io::Error> {
-        let owned;
-        let scrubbed: &[u8] = if let Some(ref scrubber) = *self.wire_scrubber.read().await {
-            if let Ok(text) = std::str::from_utf8(plaintext) {
-                owned = scrubber.scrub_text(text).into_bytes();
-                &owned
-            } else {
-                plaintext
-            }
-        } else {
-            plaintext
+        let scrubbed = match scrubber {
+            Some(s) => s.scrub_bytes(plaintext),
+            None => std::borrow::Cow::Borrowed(plaintext),
         };
 
         // Hold the session's shared send_lock across reserve+encrypt+enqueue (#521, #746).
@@ -204,7 +197,7 @@ impl MeshEventBridge {
             return Ok(false);
         };
         let ciphertext = session
-            .encrypt(scrubbed)
+            .encrypt(&scrubbed)
             .map_err(|e| io::Error::other(e.to_string()))?;
         permit.send(MeshFrame::new(EVENT_BUS_STREAM_ID, frame_type, ciphertext));
         Ok(true)
@@ -231,6 +224,7 @@ impl MeshEventBridge {
             hist.push_back(envelope.clone());
         }
 
+        let scrubber = self.wire_scrubber.read().await.clone();
         let peers_guard = self.peers.read().await;
         if peers_guard.is_empty() {
             return;
@@ -260,14 +254,14 @@ impl MeshEventBridge {
             outbound.hop_count += 1;
 
             if let Ok(json_bytes) = serde_json::to_vec(&outbound) {
-                if let Ok(true) = self
-                    .send_encrypted_frame(
-                        &peer.session,
-                        &peer.tx,
-                        MeshFrameType::EventBroadcast,
-                        &json_bytes,
-                    )
-                    .await
+                if let Ok(true) = Self::send_encrypted_frame(
+                    scrubber.as_deref(),
+                    &peer.session,
+                    &peer.tx,
+                    MeshFrameType::EventBroadcast,
+                    &json_bytes,
+                )
+                .await
                 {
                     self.forwarded_count.fetch_add(1, Ordering::Relaxed);
                 }
@@ -374,9 +368,11 @@ impl MeshEventBridge {
                 let resp_bytes = serde_json::to_vec(&response)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
+                let scrubber = self.wire_scrubber.read().await.clone();
                 let peers_guard = self.peers.read().await;
                 if let Some(peer) = peers_guard.get(peer_node_id) {
-                    self.send_encrypted_frame(
+                    Self::send_encrypted_frame(
+                        scrubber.as_deref(),
                         &peer.session,
                         &peer.tx,
                         MeshFrameType::EventSyncResponse,
@@ -451,16 +447,18 @@ impl MeshEventBridge {
             .await
             .insert(peer_node_id.clone(), handle);
 
+        let scrubber = self.wire_scrubber.read().await.clone();
+
         // Transmit local subscription filter frame to peer
         if let Ok(filter_bytes) = serde_json::to_vec(&local_filter) {
-            let _ = self
-                .send_encrypted_frame(
-                    &session,
-                    &tx,
-                    MeshFrameType::SubscriptionFilter,
-                    &filter_bytes,
-                )
-                .await;
+            let _ = Self::send_encrypted_frame(
+                scrubber.as_deref(),
+                &session,
+                &tx,
+                MeshFrameType::SubscriptionFilter,
+                &filter_bytes,
+            )
+            .await;
         }
 
         // Request catch-up against the peer's known prior high-water mark
@@ -470,9 +468,14 @@ impl MeshEventBridge {
             local_filter,
         );
         if let Ok(req_bytes) = serde_json::to_vec(&sync_req) {
-            let _ = self
-                .send_encrypted_frame(&session, &tx, MeshFrameType::EventSyncRequest, &req_bytes)
-                .await;
+            let _ = Self::send_encrypted_frame(
+                scrubber.as_deref(),
+                &session,
+                &tx,
+                MeshFrameType::EventSyncRequest,
+                &req_bytes,
+            )
+            .await;
         }
     }
 
