@@ -1,14 +1,36 @@
 /** Kervan Web Frontend — with tab support */
-const tabHistory = window.KervanTabHistory.create({
-  getActiveMsgEl,
-  addUserMessage,
+
+// Client modules (#739): `index.html` loads them ahead of this file, and a half-deploy
+// used to throw on the first read, killing everything below. `loadModule` makes that a
+// named, announced loss. If `moduleGuard.js` itself is what did not land, we are back to
+// pre-#739 behaviour and a missing sibling is fatal again — no guard can guard itself.
+const moduleGuard = window.KervanModuleGuard?.create({
+  setStatus,
   addSystemMessage,
-  ensureAssistantMessage,
-  ensureTextSegment,
-  renderAssistantText,
   esc,
-  toolLabel,
-});
+  // Not `tabs.size`: `tabs` is a `const` declared 350 lines below, and a guard that
+  // reads it from a timer can meet its TDZ if anything above throws first.
+  isBooted: () => !!document.querySelector(".tab-messages"),
+}) ?? {
+  loadModule: (file, module, deps) => module?.create?.(deps),
+  moduleMember: (file, module, name) => module?.[name],
+  announceMissingModules: () => {},
+};
+
+const tabHistory = moduleGuard.loadModule(
+  "tabHistory.js",
+  window.KervanTabHistory,
+  {
+    getActiveMsgEl,
+    addUserMessage,
+    addSystemMessage,
+    ensureAssistantMessage,
+    ensureTextSegment,
+    renderAssistantText,
+    esc,
+    toolLabel,
+  },
+);
 const $ = (id) => document.getElementById(id);
 
 // ── Narrow-screen sidebar drawer (#719) ──
@@ -371,17 +393,21 @@ function persistTabs() {
   );
 }
 
-const turnState = window.KervanTurnState.create({
-  getActiveState,
-  getActiveMsgEl,
-  setBusy,
-  addSystemMessage,
-  setStatus,
-  clearStreamAffordances,
-  esc,
-  streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
-  onOpenHistory: () => $("btn-history")?.click(),
-});
+const turnState = moduleGuard.loadModule(
+  "turnState.js",
+  window.KervanTurnState,
+  {
+    getActiveState,
+    getActiveMsgEl,
+    setBusy,
+    addSystemMessage,
+    setStatus,
+    clearStreamAffordances,
+    esc,
+    streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
+    onOpenHistory: () => $("btn-history")?.click(),
+  },
+);
 const {
   capTranscriptFor,
   retirePendingTools,
@@ -796,15 +822,19 @@ function renderAssistantStreaming() {
   }
 }
 
-const toolCards = window.KervanToolCards.create({
-  getActiveTab: () => tabs.get(activeTab),
-  ensureAssistantMessageFor,
-  beginStick,
-  endStick,
-  esc,
-  showImageModal,
-  $,
-});
+const toolCards = moduleGuard.loadModule(
+  "toolCards.js",
+  window.KervanToolCards,
+  {
+    getActiveTab: () => tabs.get(activeTab),
+    ensureAssistantMessageFor,
+    beginStick,
+    endStick,
+    esc,
+    showImageModal,
+    $,
+  },
+);
 const { addToolCall, addToolResult, showDiffPreview } = toolCards;
 
 function addStatsBar(result) {
@@ -1296,17 +1326,25 @@ $("search-close").onclick = () => {
 // ═══════════════════════════════════════════════════════════════
 // Image & Document attachments (extracted to attachments.js, #726)
 // ═══════════════════════════════════════════════════════════════
-const attachmentsUi = window.KervanAttachments.create({
-  uploadBtn,
-  imageInput,
-  imagePreviewEl,
-  docUploadBtn,
-  docInput,
-  docPreviewEl,
-});
+const attachmentsUi = moduleGuard.loadModule(
+  "attachments.js",
+  window.KervanAttachments,
+  {
+    uploadBtn,
+    imageInput,
+    imagePreviewEl,
+    docUploadBtn,
+    docInput,
+    docPreviewEl,
+  },
+);
 const { buildAttachments, clearPendingImages, clearPendingDocuments } =
   attachmentsUi;
-const { formatFileSize } = window.KervanAttachments;
+const formatFileSize = moduleGuard.moduleMember(
+  "attachments.js",
+  window.KervanAttachments,
+  "formatFileSize",
+);
 
 // ═══════════════════════════════════════════════════════════════
 // UI controls
@@ -2148,7 +2186,7 @@ $("btn-memory").onclick = () => {
 };
 
 // Memory, Cron, MCP, Background Tasks & History panels moved to panels.js (#726).
-const panels = window.KervanPanels.create({
+const panels = moduleGuard.loadModule("panels.js", window.KervanPanels, {
   $,
   panelOverlay,
   panelBody,
