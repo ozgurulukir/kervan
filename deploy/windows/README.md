@@ -89,7 +89,7 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 
 |                     | `-RunAs LocalSystem`（默认）                                                                         | `-RunAs CurrentUser`                                                                                                               |
 | ------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 密码                | 不需要                                                                                               | 必需（`Read-Host` 输入；传给 `sc.exe` 的命令行，短暂可见；含双引号的密码 PS 5.1 无法安全传递 —— 脚本会拒绝并提示改用 LocalSystem） |
+| 密码                | 不需要                                                                                               | 必需（`Read-Host -AsSecureString` 输入；通过 `Win32_Service.Change`（`Invoke-CimMethod`）传递，避免密码暴露在 `sc.exe` 命令行中） |
 | 服务配置/trust 位置 | `C:\ProgramData\kervan\home\.kervan`（服务级 `HOME` + `KERVAN_HOME` 固定）                           | `%USERPROFILE%\.kervan`（与 CLI 天然共享）                                                                                         |
 | 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                             |
 | 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                            |

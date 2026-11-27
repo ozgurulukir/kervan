@@ -229,20 +229,33 @@ if ($LASTEXITCODE -ne 0) {
 # ── 5. CurrentUser: reconfigure the logon account ───────────────────────
 if ($RunAs -eq 'CurrentUser') {
     Write-Warn 'CurrentUser mode needs your account password for the service logon.'
-    Write-Warn 'It is passed to sc.exe on its command line (briefly visible in the process list).'
     if ($NonInteractive) {
         Fail 'CurrentUser + NonInteractive cannot prompt for a password. Use -RunAs LocalSystem (default) or run interactively.'
     }
-    $sec   = Read-Host "Password for '$env:USERDOMAIN\$env:USERNAME'" -AsSecureString
-    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
-    if ($plain.Contains('"')) {
-        Fail 'the password contains a double quote, which PowerShell 5.1 cannot pass to sc.exe uncorrupted. Change the password, or use -RunAs LocalSystem (default).'
-    }
-    sc.exe config $serviceName obj= "$env:USERDOMAIN\$env:USERNAME" password= "$plain"
+    $sec  = Read-Host "Password for '$env:USERDOMAIN\$env:USERNAME'" -AsSecureString
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
     $plain = $null
-    if ($LASTEXITCODE -ne 0) {
-        Fail "sc config failed (exit $LASTEXITCODE). The service is still registered as LocalSystem - run uninstall.ps1 to clean up."
+    try {
+        $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+        $cimSvc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'"
+        if (-not $cimSvc) {
+            Fail "could not locate Win32_Service '$serviceName' to configure logon account."
+        }
+        $res = Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{
+            StartName     = "$env:USERDOMAIN\$env:USERNAME"
+            StartPassword = $plain
+        }
+    } finally {
+        $plain = $null
+        if ($bstr -ne [IntPtr]::Zero) {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+        if ($sec) {
+            $sec.Dispose()
+        }
+    }
+    if ($res.ReturnValue -ne 0) {
+        Fail "Win32_Service.Change failed (code $($res.ReturnValue)). The service is still registered as LocalSystem - run uninstall.ps1 to clean up."
     }
 }
 

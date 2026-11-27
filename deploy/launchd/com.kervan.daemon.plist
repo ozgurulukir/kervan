@@ -7,7 +7,7 @@
     
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/YOUR_USERNAME/Kervan/target/release/kervan-core</string>
+        <string>/Users/YOUR_USERNAME/.kervan/bin/kervan-core</string>
         <string>--daemon</string>
     </array>
     
@@ -32,9 +32,9 @@
     </dict>
     
     <key>StandardOutPath</key>
-    <string>/tmp/kervan-daemon.stdout.log</string>
+    <string>/Users/YOUR_USERNAME/Library/Logs/kervan-daemon.out.log</string>
     
     <key>StandardErrorPath</key>
-    <string>/tmp/kervan-daemon.stderr.log</string>
+    <string>/Users/YOUR_USERNAME/Library/Logs/kervan-daemon.err.log</string>
 </dict>
 </plist>
