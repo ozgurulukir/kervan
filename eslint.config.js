@@ -106,7 +106,23 @@ const browserGlobals = {
 
 export default [
   {
-    ignores: ["node_modules/", ".husky/", "target/", "dist/"],
+    // `public/vendor/` is third-party and minified (mermaid alone is 3.3 MB): a
+    // directory-wide lint parses it and dies on the default node heap. A block-scoped
+    // `ignores` does NOT exempt a file from parsing — it only filters that block — so
+    // the exclusion has to be here, where it means "not our code".
+    ignores: [
+      "node_modules/",
+      ".husky/",
+      "target/",
+      "dist/",
+      "gateways/web/public/vendor/",
+    ],
+  },
+  // JS-family tooling scripts are linted too when lint-staged passes them
+  // explicitly (#577); no extra rules are imposed on them yet.
+  {
+    files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
+    languageOptions: { ecmaVersion: "latest", sourceType: "module" },
   },
   // The hand-written client bundle: classic scripts served as-is, so `no-undef`
   // is the only thing standing between a typo'd or mis-scoped identifier and a
@@ -116,17 +132,15 @@ export default [
     files: ["gateways/web/public/**/*.js"],
     ignores: ["gateways/web/public/vendor/**"],
     languageOptions: {
+      // LAST block wins for `sourceType` in flat-config order, which is why this
+      // block sits after the generic `**/*.js` one: those files are classic scripts,
+      // and linting them as modules would accept an `import` that the browser
+      // rejects (adversarial review of #734).
       ecmaVersion: "latest",
       sourceType: "script",
       globals: browserGlobals,
     },
     rules: { "no-undef": "error" },
-  },
-  // JS-family tooling scripts are linted too when lint-staged passes them
-  // explicitly (#577); no extra rules are imposed on them yet.
-  {
-    files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
-    languageOptions: { ecmaVersion: "latest", sourceType: "module" },
   },
   {
     files: ["**/*.ts", "**/*.tsx"],

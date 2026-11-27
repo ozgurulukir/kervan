@@ -1606,7 +1606,7 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     s.queryStartTime > 0,
     msg.data.turn_outcome,
   );
-  // Read before the reset below zeroes it (#734: inside the branch it threw).
+  // Outside the branch, before it zeroes the value: inside, the busy path threw (#734).
   const wasRunning = s.queryStartTime;
   if (reconcile.reset) {
     resetTurnState(s, "Turn ended while reconnecting");

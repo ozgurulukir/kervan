@@ -61,29 +61,55 @@ describe("static client scope gate (#734)", () => {
   });
 
   test("eslint reports no undefined identifier in the client bundle", () => {
-    // The real check: run the gate. `execFileSync` throws on a non-zero exit, and
-    // its stderr is the diagnostic, so a failure here reads like the lint output
-    // rather than like an assertion.
-    let out = "";
-    try {
-      out = execFileSync(
-        process.execPath,
-        [
-          join(repoRoot, "node_modules", "eslint", "bin", "eslint.js"),
-          ...clientFiles.map((f) => join(webRoot, f)),
-        ],
-        { cwd: repoRoot, encoding: "utf-8", stdio: "pipe" },
-      );
-    } catch (e) {
-      const err = e as { stdout?: string; stderr?: string };
-      assert.fail(
-        "eslint findings in the client bundle:\n" +
-          (err.stdout || "") +
-          (err.stderr || ""),
+    // The real check: run the gate with a JSON formatter, so the assertion is about
+    // WHICH files were linted and what each of them reported — an exit code alone
+    // says nothing about coverage, and a file that was never linted exits 0 too.
+    const out = execFileSync(
+      process.execPath,
+      [
+        join(repoRoot, "node_modules", "eslint", "bin", "eslint.js"),
+        "--format",
+        "json",
+        ...clientFiles.map((f) => join(webRoot, f)),
+      ],
+      { cwd: repoRoot, encoding: "utf-8", stdio: "pipe" },
+    );
+    const results = JSON.parse(out) as {
+      filePath: string;
+      messages: { ruleId: string | null; message: string; line: number }[];
+    }[];
+    const seen = new Map(
+      results.map((r) => [r.filePath.replace(webRoot + "/", ""), r.messages]),
+    );
+    for (const file of clientFiles) {
+      const messages = seen.get(file);
+      assert.ok(messages, file + " was linted");
+      assert.deepEqual(
+        messages!.map((m) => `${m.line}: ${m.ruleId}: ${m.message}`),
+        [],
+        file + " is clean",
       );
     }
-    // A clean run is silent; anything printed is a finding that did not fail the
-    // exit code, which would be a hole in the gate itself.
-    assert.equal(out.trim(), "");
+    assert.equal(seen.size, clientFiles.length, "nothing extra was linted");
+  });
+
+  test("no client file disables the gate it is being held to", () => {
+    // The lever an author under pressure pulls is a per-file directive, and it is
+    // invisible to an exit code: with `/* eslint-disable no-undef */` at the top of
+    // app.js, the shipped #734 shape lints clean (#734 review). A gate that can be
+    // switched off by the code it guards is a comment, not a gate.
+    for (const file of clientFiles) {
+      const src = readFileSync(join(webRoot, file), "utf-8");
+      assert.doesNotMatch(
+        src,
+        /eslint-disable[^*\n]*no-undef/,
+        file + " must not disable no-undef",
+      );
+      assert.doesNotMatch(
+        src,
+        /\/\*\s*eslint-disable\s*\*\//,
+        file + " must not disable every rule wholesale",
+      );
+    }
   });
 });
