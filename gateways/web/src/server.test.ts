@@ -542,14 +542,14 @@ describe("reload-safe entry credential (#731)", () => {
     assert.equal(calls.length, 0);
   });
 
-  test("the cookie is entry-only: /api/auth and subresources ignore it", () => {
+  test("/api/auth accepts the session cookie without re-setting it, and subresources never set it", () => {
     const { handler, calls } = makeHandler();
     const probe = makeRes();
     handler(req("/api/auth", `kervan_web_token=${EXPECTED}`), probe.res);
     assert.equal(
       probe.state.status,
-      401,
-      "the probe must not accept the cookie",
+      204,
+      "the probe must accept the session cookie (#733)",
     );
     assert.equal(probe.state.headers["Set-Cookie"], undefined);
     assert.equal(calls.length, 0);
@@ -857,8 +857,8 @@ describe("auth probe route (#675 item 2)", () => {
   });
 
   test("an empty ?token= param falls back to the header instead of false-401ing", () => {
-    // The 401 branch deletes the page's stored token, so a request that
-    // carries BOTH an empty param and a valid header must not be refused.
+    // A request that carries BOTH an empty param and a valid header must not
+    // be refused.
     const served: string[] = [];
     const res = makeRes();
     makeHandler(served)(
@@ -866,6 +866,45 @@ describe("auth probe route (#675 item 2)", () => {
       res.res,
     );
     assert.equal(res.state.status, 204);
+    assert.deepEqual(served, []);
+  });
+
+  test("the session cookie authenticates /api/auth, and wrong cookies answer 401 (#733)", () => {
+    const served: string[] = [];
+    const handler = makeHandler(served);
+
+    const good = makeRes();
+    handler(
+      req("/api/auth", { cookie: `kervan_web_token=${EXPECTED}` }),
+      good.res,
+    );
+    assert.equal(good.state.status, 204);
+
+    const bad = makeRes();
+    handler(
+      req("/api/auth", { cookie: `kervan_web_token=${EXPECTED}x` }),
+      bad.res,
+    );
+    assert.equal(bad.state.status, 401);
+
+    // Empty ?token= falls through to cookie when no Bearer header is present.
+    const emptyQuery = makeRes();
+    handler(
+      req("/api/auth?token=", { cookie: `kervan_web_token=${EXPECTED}` }),
+      emptyQuery.res,
+    );
+    assert.equal(emptyQuery.state.status, 204);
+
+    // Explicit wrong ?token= wins over a valid cookie (query > Bearer > cookie).
+    const wrongQuery = makeRes();
+    handler(
+      req(`/api/auth?token=${EXPECTED}x`, {
+        cookie: `kervan_web_token=${EXPECTED}`,
+      }),
+      wrongQuery.res,
+    );
+    assert.equal(wrongQuery.state.status, 401);
+
     assert.deepEqual(served, []);
   });
 
@@ -1087,17 +1126,16 @@ describe("transport and payload wiring (#715)", () => {
     assert.match(app, /if \(!RC\) console\.error/);
   });
 
-  test("the session token does not survive in the address bar", () => {
+  test("the session token does not survive in the address bar or sessionStorage (#733)", () => {
     const rc = publicFile("reconnect.js");
     assert.match(rc, /searchParams\.delete\("token"\)/);
     assert.match(rc, /replaceState\(/);
-    // `resolveToken` reads the URL and immediately scrubs it, so token
-    // resolution and token hygiene cannot drift apart; app.js must use it
-    // rather than reading location.search itself again.
-    assert.match(rc, /function resolveToken\(\)/);
-    assert.match(rc, /get\("token"\)/);
+    assert.match(rc, /function promptAndReauthenticate\(/);
+    assert.doesNotMatch(rc, /\bsessionStorage\b/);
     const app = publicFile("app.js");
-    assert.match(app, /RC\?\.resolveToken\(\)/);
+    assert.match(app, /RC\?\.stripTokenFromAddressBar\(\)/);
+    assert.match(app, /RC\?\.promptAndReauthenticate\(\)/);
+    assert.doesNotMatch(app, /\bsessionStorage\b/);
     assert.doesNotMatch(
       app,
       /URLSearchParams\(window\.location\.search\)/,

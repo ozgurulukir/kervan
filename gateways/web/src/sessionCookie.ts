@@ -1,12 +1,11 @@
 /**
- * Reload-safe credential for the token-gated entry document (#731).
+ * Reload-safe session cookie for the token-gated web gateway surfaces (#731, #733).
  *
  * The address-bar scrub in `public/reconnect.js` removes `?token=` from the
- * URL, so a plain browser navigation has no query parameter to present. A
- * session cookie set on the first valid load is the only credential a reload
- * can carry. It is deliberately scoped to the entry document: `/api/auth`
- * and the WebSocket upgrade keep their own credential sets and never read
- * `Cookie` (#731's out-of-scope follow-up).
+ * URL, so a plain browser navigation, `/api/auth` probe, or WebSocket upgrade
+ * has no query parameter to present. The `HttpOnly; SameSite=Strict` cookie
+ * set on the first valid entry load authenticates all three surfaces without
+ * exposing the token to JS-readable storage.
  */
 export const SESSION_COOKIE_NAME = "kervan_web_token";
 
