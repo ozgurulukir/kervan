@@ -37,6 +37,8 @@ import {
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
 import { SessionTurnRegistry, terminalStreamType } from "./sessionTurns.js";
+import { daemonTurnBusy } from "./orphanTurn.js";
+import { resolveTurnInit } from "./turnInit.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
@@ -541,6 +543,12 @@ async function main() {
     // invalid UTF-8, protocol violation) must not reach uncaughtException —
     // log and let the close handler clean up the IPC connection.
     hardenSocket(ws, { warn: (m) => logger.warn(m) });
+    // Every pre-init refusal looks the same to the browser: one error frame
+    // naming the reason, then the socket goes away.
+    const failInit = (message: string) => {
+      ws.send(JSON.stringify({ type: "error", message }));
+      ws.close();
+    };
     ws.on("error", (err: Error) =>
       logger.warn(`[web] client websocket error: ${err.message}`),
     );
@@ -636,14 +644,9 @@ async function main() {
           logger.warn(
             "[web-auth] refused trust card for an unvalidated workspace",
           );
-          ws.send(
-            JSON.stringify({
-              type: "error",
-              message:
-                "Workspace is not in the gateway's allowed roots; no trust grant offered.",
-            }),
+          failInit(
+            "Workspace is not in the gateway's allowed roots; no trust grant offered.",
           );
-          ws.close();
           return;
         }
         logger.warn(
@@ -669,13 +672,7 @@ async function main() {
         return;
       }
       logger.error(`IPC init failed: ${err.message}`);
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          message: "Failed to connect to daemon; see gateway log.",
-        }),
-      );
-      ws.close();
+      failInit("Failed to connect to daemon; see gateway log.");
       return;
     }
 
@@ -686,13 +683,7 @@ async function main() {
       logger.warn(
         "[web-auth] daemon initialize omitted client_id — refusing connection",
       );
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          message: "Daemon did not issue a client id; connection refused.",
-        }),
-      );
-      ws.close();
+      failInit("Daemon did not issue a client id; connection refused.");
       return;
     }
     let ownClientId: number = initResult.client_id;
@@ -1141,23 +1132,33 @@ async function main() {
     // stream tap. `turn_active`/`turn_outcome` are the gateway's
     // authoritative per-session turn state; the client reconciles its busy
     // flag from them instead of trusting its in-memory queryStartTime.
-    const turnView = sessionTurns.attachView(sharedSessionId);
-    if (turnView.active) {
-      unsubscribeTurnStream = sessionTurns.subscribe(
-        sharedSessionId,
-        (frame) => {
-          if (ws.readyState === WebSocket.OPEN) ws.send(frame);
-        },
-      );
-    }
+    // #741: a gateway that restarted mid-turn has no record for this session,
+    // and an empty registry would report the run as finished. The probe is
+    // awaited HERE, before the attach block below, so that attach/tap/init-send
+    // stay one synchronous run (see turnInit.ts).
+    const daemonBusy = sessionTurns.knows(sharedSessionId)
+      ? null
+      : await daemonTurnBusy(ipc);
+    const turnInit = resolveTurnInit({
+      turns: sessionTurns,
+      sessionId: sharedSessionId,
+      daemonBusy,
+      send: (frame) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(frame);
+      },
+      isLive: () => ws.readyState === WebSocket.OPEN,
+      probe: () => daemonTurnBusy(ipc),
+      warn: (m) => logger.warn(m),
+    });
+    unsubscribeTurnStream = turnInit.stop;
     logger.info("Initialize done, sending to browser");
     ws.send(
       JSON.stringify({
         type: "init",
         data: {
           ...initResult,
-          turn_active: turnView.active,
-          turn_outcome: turnView.outcome,
+          turn_active: turnInit.active,
+          turn_outcome: turnInit.outcome,
         },
         cwd: wsCwd,
         daemon: { pid: daemon.pid },

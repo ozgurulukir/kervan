@@ -30,6 +30,15 @@ export function terminalStreamType(type: unknown): TurnOutcome | null {
 
 /** Server view handed to a tab attaching to a session. */
 export interface TurnAttachView {
+  /**
+   * This process has observed the session at all (#741). `false` means the
+   * registry has no opinion: it is a fresh process (a restart mid-turn) or a
+   * session it has not served yet. An empty record claims `active: false`, and
+   * for an unknown session that claim is a lie the browser acts on — it drops
+   * the busy flag of a turn the daemon is still running, then has its next
+   * submit refused by `-32001`.
+   */
+  known: boolean;
   /** A run is in flight on the shared session. */
   active: boolean;
   /**
@@ -109,10 +118,18 @@ export class SessionTurnRegistry {
    * detached run ended.
    */
   attachView(sessionId: string): TurnAttachView {
-    const r = this.record(sessionId);
-    const view = { active: r.pending > 0, outcome: r.outcome };
+    const r = this.records.get(sessionId);
+    // Never create the record here: creating it would turn "unknown" into
+    // "known, idle" and make the very next attach trust that invention.
+    if (!r) return { known: false, active: false, outcome: null };
+    const view = { known: true, active: r.pending > 0, outcome: r.outcome };
     r.outcome = null;
     return view;
+  }
+
+  /** Has this process observed the session? See `TurnAttachView.known`. */
+  knows(sessionId: string): boolean {
+    return this.records.has(sessionId);
   }
 
   /**

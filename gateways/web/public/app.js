@@ -403,6 +403,9 @@ const turnState = moduleGuard.loadModule(
     setStatus,
     clearStreamAffordances,
     esc,
+    restoreComposerText: (text) => {
+      inputEl.value = text;
+    },
     streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
     onOpenHistory: () => $("btn-history")?.click(),
   },
@@ -1489,6 +1492,7 @@ function sendMessage() {
   clearPendingImages();
   clearPendingDocuments();
   s.currentText = "";
+  s.submitText = t || "";
   s.isStreaming = false;
   s.toolCount = 0;
   s.currentAssistantEl = null;
@@ -1528,17 +1532,9 @@ function doAbort() {
   addSystemMessage("\u26A0 Aborted");
   endStreamAffordance(s);
   s._streamCache = null;
-  s.currentText = "";
-  s.thinkingText = "";
-  s._thinkingEl = null;
-  s.isStreaming = false;
-  s.toolCount = 0;
-  s.currentAssistantEl = null;
-  s._currentTextEl = null;
-  s.queryStartTime = 0;
-  s.loopNum = 0;
-  s.loopToolCount = 0;
-  s.lastStreamType = "";
+  // One place owns "this turn is over": the abort path and the terminal-frame
+  // path must not disagree about which fields a dead turn leaves behind.
+  resetTurnState(s);
   setBusy(false);
 }
 btnAbort.addEventListener("mousedown", (e) => {
@@ -1952,13 +1948,13 @@ function handleTabMessage(tab, msg) {
         s.queryStartTime > 0 &&
         !s.isStreaming
       ) {
-        releaseUnstartedTurn(s, isActive(), msg.message);
+        releaseUnstartedTurn(s, isActive(), msg.message, msg.code === -32001);
       } else if (isActive()) {
         setStatus(msg.message, "error");
       }
       break;
     case "submitRejected":
-      releaseUnstartedTurn(s, isActive(), msg.message);
+      releaseUnstartedTurn(s, isActive(), msg.message, msg.code === -32001);
       break;
     case "submitDone":
       // A resolved submit can still be a failed turn: the daemon answers

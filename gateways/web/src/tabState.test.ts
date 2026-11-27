@@ -1006,9 +1006,12 @@ describe("the app wiring behind the module (#721)", () => {
 
   test("a refused submit gives this tab its composer back", () => {
     const turnStateSrc = read("turnState.js");
+    // The refusal frame carries the daemon's code straight into the release: a
+    // -32001 IS the proof a turn is running (#741), and the tab must not answer
+    // it by pretending nothing is (#725's opposite half).
     assert.match(
       code,
-      /case "submitRejected":\s*\n\s*releaseUnstartedTurn\(s, isActive\(\), msg\.message\);/,
+      /case "submitRejected":\s*\n\s*releaseUnstartedTurn\(\s*s,\s*isActive\(\),\s*msg\.message,\s*msg\.code === -32001,?\s*\);/,
     );
     assert.match(code, /msg\.action === "submit" \|\| msg\.code === -32001/);
     const at = turnStateSrc.indexOf("function releaseUnstartedTurn(");
@@ -1017,14 +1020,81 @@ describe("the app wiring behind the module (#721)", () => {
       at,
       turnStateSrc.indexOf("\n    }\n", at),
     );
-    assert.ok(fnBody.indexOf("s.queryStartTime = 0;") > 0);
-    assert.ok(
-      fnBody.indexOf("s.queryStartTime = 0;") <
-        fnBody.indexOf("setBusy(false);"),
+    // The refused prompt goes back into the composer before anything else.
+    assert.match(fnBody, /restoreComposerText\(refused\)/);
+    assert.match(fnBody, /s\.submitText = ""/);
+    // And a refusal that proves a live turn leaves the tab busy, not idle.
+    assert.match(
+      fnBody,
+      /s\.queryStartTime = turnStillRunning \? Date\.now\(\) : 0;/,
     );
+    assert.match(fnBody, /setBusy\(!!turnStillRunning\)/);
     assert.match(fnBody, /markUserRowUnsent\(/);
     assert.match(fnBody, /if \(isActive\) \{/);
     assert.match(fnBody, /s\.submitNotice = /);
+  });
+
+  test("a -32001 refusal restores the prompt and keeps the tab busy", () => {
+    // Behavioural, in jsdom: the module is the only place that can be run
+    // without a socket, and the two things it must do are both visible here.
+    const dom = new JSDOM("<!doctype html><div id='msgs'></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("turnState.js"));
+    const doc = dom.window.document;
+    const userRow = doc.createElement("div");
+    let busy: boolean | null = null;
+    const restored: string[] = [];
+    const ts = (
+      dom.window as unknown as {
+        KervanTurnState: {
+          create: (d: Record<string, unknown>) => {
+            releaseUnstartedTurn: (
+              s: Record<string, unknown>,
+              active: boolean,
+              msg: string,
+              running: boolean,
+            ) => void;
+          };
+        };
+      }
+    ).KervanTurnState.create({
+      getActiveState: () => ({}),
+      getActiveMsgEl: () => doc.getElementById("msgs"),
+      setBusy: (b: boolean) => {
+        busy = b;
+      },
+      addSystemMessage: () => {},
+      setStatus: () => {},
+      clearStreamAffordances: () => {},
+      esc: (s: string) => s,
+      restoreComposerText: (t: string) => {
+        restored.push(t);
+      },
+    });
+
+    const state: Record<string, unknown> = {
+      queryStartTime: 0,
+      currentText: "",
+      _streamCache: {},
+      _pendingUserEl: userRow,
+      submitText: "ne oldu",
+    };
+    ts.releaseUnstartedTurn(
+      state,
+      true,
+      "Another turn is already running in this session",
+      true,
+    );
+    assert.deepEqual(restored, ["ne oldu"], "the prompt came back");
+    assert.equal(state.submitText, "", "and is not restored twice");
+    assert.ok(
+      typeof state.queryStartTime === "number" &&
+        (state.queryStartTime as number) > 0,
+      "the tab adopts the busy state the daemon proved",
+    );
+    assert.equal(busy, true);
   });
 
   test("a resolved submit with no terminal frame settles the tab", () => {
@@ -1110,10 +1180,12 @@ describe("the app wiring behind the module (#721)", () => {
       "retires after the turn is marked over",
     );
 
-    // Four callers in app.js: the three terminals and the reconnect reconcile.
+    // Five callers in app.js: the three terminals, the reconnect reconcile, and
+    // the abort control (#741) — the abort used to clear the same fields by hand,
+    // a second copy of the list that could fall behind it.
     assert.equal(
       code.match(/resetTurnState\(/g)!.length,
-      4,
+      5,
       "the shared reset is called from every path that ends a turn",
     );
     const resultAt = code.indexOf('case "result":');

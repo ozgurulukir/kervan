@@ -354,31 +354,3 @@ pub(super) async fn scm_session_cost(
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;
 }
-
-pub(super) async fn scm_session_info(
-    session: &Arc<SharedSession>,
-    shared: &SharedState,
-    session_id: &str,
-    work_cwd: &PathBuf,
-    writer: WriterRef<'_>,
-    id: RequestId,
-) {
-    let engine = session.engine_read().await;
-    let msg_count = engine.get_messages().len();
-    let client_count = session.client_count().await;
-    let created_at = session.created_at().to_string();
-    let last_active = session.last_active().await;
-    let model = shared.kervan_config.read().unwrap().model.clone();
-
-    let result = serde_json::json!({
-        "session_id": session_id,
-        "cwd": work_cwd.to_string_lossy(),
-        "message_count": msg_count,
-        "client_count": client_count,
-        "model": model,
-        "created_at": created_at,
-        "last_active": last_active,
-    });
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
-}

@@ -1,0 +1,120 @@
+/**
+ * Orphan-turn watch (#741).
+ *
+ * A gateway that restarts mid-turn comes back with an empty turn registry and
+ * no owner connection: the run is still going in the daemon, but nothing here
+ * is streaming it, so its terminal event will never arrive. A tab that
+ * reattaches is told the truth — busy — by the daemon's own submitter lock
+ * (`session.info.turn_busy`), and would then stay busy forever: the run ends
+ * somewhere the gateway cannot see.
+ *
+ * So the gateway watches the daemon instead of the stream, and when the daemon
+ * reports the turn over it synthesizes the terminal the tab is waiting for, in
+ * the same frame shape the detached-observer cap already uses. Bounded by the
+ * same cap: a wedged daemon must not leave the tab busy indefinitely.
+ */
+
+/** The only `IpcClient` surface this module needs. */
+export interface TurnBusyClient {
+  request(method: string, params?: unknown): Promise<unknown>;
+}
+
+/**
+ * Ask the daemon whether a turn is in flight. `null` means "could not ask" —
+ * an older daemon without `turn_busy`, or a dead socket — and must never be
+ * read as idle: unknown is not the same answer as false (#741).
+ */
+export async function daemonTurnBusy(
+  client: TurnBusyClient,
+): Promise<boolean | null> {
+  try {
+    const info = (await client.request("session.info")) as {
+      turn_busy?: unknown;
+    } | null;
+    return typeof info?.turn_busy === "boolean" ? info.turn_busy : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface OrphanTurnWatchDeps {
+  /** Ask the daemon whether a turn is in flight; `null` when it cannot be asked. */
+  poll: () => Promise<boolean | null>;
+  /** Deliver the synthesized terminal frame (already JSON). */
+  send: (frame: string) => void;
+  /** False once the tab is gone: stop polling. */
+  isLive: () => boolean;
+  /** Poll period; defaults to `ORPHAN_POLL_MS`. */
+  intervalMs?: number;
+  /** Give-up horizon; defaults to `ORPHAN_CAP_MS`. */
+  capMs?: number;
+  /** Injected clock (tests). */
+  now?: () => number;
+}
+
+/** One extra `session.info` round trip every two seconds, per orphaned tab. */
+export const ORPHAN_POLL_MS = 2_000;
+/** Same horizon as the detached observer's cap: past this we cannot know. */
+export const ORPHAN_CAP_MS = 10 * 60_000;
+
+/** The terminal a tab receives when its run outlived the gateway's knowledge. */
+export function orphanTerminal(message: string, code: string): string {
+  return JSON.stringify({
+    type: "stream",
+    data: { type: "error", code, message },
+  });
+}
+
+/**
+ * Start watching. Returns the stop function (call it when the socket closes).
+ */
+export function watchOrphanTurn(deps: OrphanTurnWatchDeps): () => void {
+  const intervalMs = deps.intervalMs ?? ORPHAN_POLL_MS;
+  const capMs = deps.capMs ?? ORPHAN_CAP_MS;
+  const now = deps.now ?? Date.now;
+  const startedAt = now();
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function stop(): void {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+  }
+
+  function settle(code: string, message: string): void {
+    if (stopped) return;
+    stop();
+    deps.send(orphanTerminal(message, code));
+  }
+
+  async function tick(): Promise<void> {
+    if (stopped) return;
+    if (!deps.isLive()) return stop();
+    if (now() - startedAt >= capMs) {
+      return settle(
+        "orphan_turn_cap",
+        "The gateway lost this turn when it restarted and has stopped watching it.",
+      );
+    }
+    let busy: boolean | null = null;
+    try {
+      busy = await deps.poll();
+    } catch {
+      busy = null; // cannot ask: keep watching until the cap
+    }
+    if (stopped) return;
+    if (busy === false) {
+      return settle(
+        "orphan_turn_lost",
+        "The turn finished while the gateway was restarting; its output was not observed.",
+      );
+    }
+    timer = setTimeout(() => void tick(), intervalMs);
+    timer.unref?.();
+  }
+
+  timer = setTimeout(() => void tick(), intervalMs);
+  timer.unref?.();
+  return stop;
+}

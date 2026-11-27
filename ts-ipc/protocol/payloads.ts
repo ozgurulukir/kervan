@@ -151,6 +151,8 @@ export interface SessionInfoResult {
   model: string;
   created_at: string;
   last_active: string;
+  /** A turn holds the daemon's submitter lock (#741); absent = unknown, not idle. */
+  turn_busy?: boolean;
 }
 
 export interface SubmitMessageParams {
@@ -501,9 +503,8 @@ export interface TeamAgentSummary {
 }
 
 /**
- * Wire shape of a finished team entry in `projectsStatus.recent_teams`
- * (kervan-core/src/shared_client/projects.rs). Distinct from the active-team
- * summary: recent entries carry a `status` and no token/cost totals.
+ * Wire shape of a finished team entry in `projectsStatus.recent_teams`:
+ * recent entries carry a `status` and no token/cost totals.
  */
 export interface RecentTeamSummary {
   id: string;

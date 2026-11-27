@@ -564,8 +564,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 978,
-    "reason": "lifecycle hardening added shutdown-path wiring (#588)"
+    "max": 979,
+    "reason": "register the session_info module extracted from the capped history.rs (#741)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 318,
@@ -776,8 +776,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1072,
-    "reason": "TeamSpawnAndRunResult (#398) and MeshToolConsentRequest payload (#636)"
+    "max": 1073,
+    "reason": "SessionInfoResult.turn_busy, the daemon's turn authority for a reconnecting tab (#741)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,
