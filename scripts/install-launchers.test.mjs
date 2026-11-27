@@ -296,6 +296,38 @@ test("refuses to finish when a launcher entry cannot resolve its imports (#743)"
   assert.match(result.stderr, /ERR_MODULE_NOT_FOUND/);
 });
 
+test("refreshes destination node_modules when package-lock.json changes (#743)", () => {
+  const fixture = makeFixture();
+  fs.writeFileSync(
+    path.join(fixture.installDir, "node_modules/.stale-marker"),
+    "old\n",
+  );
+  fs.writeFileSync(
+    path.join(fixture.repo, "node_modules/.fresh-marker"),
+    "new\n",
+  );
+  fs.writeFileSync(
+    path.join(fixture.repo, "package-lock.json"),
+    `${JSON.stringify({ name: "fake", version: "1.2.4", lockfileVersion: 3, packages: {} })}\n`,
+  );
+
+  runInstaller(fixture);
+
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, "node_modules/.stale-marker")),
+    "stale root node_modules was not replaced after package-lock.json changed",
+  );
+  assert.ok(
+    fs.existsSync(path.join(fixture.installDir, "node_modules/.fresh-marker")),
+    "fresh root node_modules was not copied after package-lock.json changed",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(fixture.installDir, "package-lock.json"), "utf8"),
+    fs.readFileSync(path.join(fixture.repo, "package-lock.json"), "utf8"),
+    "destination package-lock.json was not updated",
+  );
+});
+
 test("installs both Rust binaries 0755 even under umask 002 (#712)", () => {
   const fixture = makeFixture();
   runInstaller(fixture, { umask: "002" });

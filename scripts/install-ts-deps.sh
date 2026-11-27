@@ -32,12 +32,6 @@ WORKSPACES=(
   "gateways/whatsapp:kervan-whatsapp"
 )
 
-cp "$REPO_DIR/package.json" "$INSTALL_DIR/package.json"
-cp "$REPO_DIR/package-lock.json" "$INSTALL_DIR/package-lock.json"
-if [ -f "$REPO_DIR/tsconfig.base.json" ]; then
-  cp "$REPO_DIR/tsconfig.base.json" "$INSTALL_DIR/tsconfig.base.json"
-fi
-
 # Stale when the root tree is absent, when the lockfile moved, when asked, or
 # when a workspace tree the repo has is missing from the destination — the last
 # case is what a pre-#743 install looks like, and it used to be invisible.
@@ -57,6 +51,12 @@ for spec in "${WORKSPACES[@]}"; do
   fi
 done
 
+cp "$REPO_DIR/package.json" "$INSTALL_DIR/package.json"
+cp "$REPO_DIR/package-lock.json" "$INSTALL_DIR/package-lock.json"
+if [ -f "$REPO_DIR/tsconfig.base.json" ]; then
+  cp "$REPO_DIR/tsconfig.base.json" "$INSTALL_DIR/tsconfig.base.json"
+fi
+
 if [ "$DEST_DEPS_STALE" -eq 1 ]; then
   echo "📦 Installing destination workspace dependencies..."
   rm -rf "$INSTALL_DIR/node_modules"
@@ -74,6 +74,8 @@ for spec in "${WORKSPACES[@]}"; do
   if [ -d "$REPO_DIR/$rel/node_modules" ]; then
     rm -rf "$INSTALL_DIR/$rel/node_modules"
     cp -RP "$REPO_DIR/$rel/node_modules" "$INSTALL_DIR/$rel/node_modules"
+  else
+    rm -rf "$INSTALL_DIR/$rel/node_modules"
   fi
   # Workspace symlinks point at relative siblings; cp -RP keeps them relative.
   if [ -d "$INSTALL_DIR/node_modules" ] && [ -d "$INSTALL_DIR/$rel" ]; then
