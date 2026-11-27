@@ -1152,7 +1152,7 @@ function connectTab(cwd) {
 
   const isDefault = cwd === "__default__";
   const isHome = cwd === "__home__";
-  const token = RC?.resolveToken() || "";
+  RC?.stripTokenFromAddressBar();
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1160,7 +1160,6 @@ function connectTab(cwd) {
   } else if (!isDefault) {
     wsParams.set("cwd", cwd);
   }
-  if (token) wsParams.set("token", token);
   const qs = wsParams.toString();
   const wsUrl =
     (location.protocol === "https:" ? "wss:" : "ws:") +
@@ -1227,24 +1226,24 @@ function connectTab(cwd) {
   };
   w.onclose = async () => {
     if (tab.ws !== w) return;
-    if (!tab.wsOpened && token) {
+    if (!tab.wsOpened) {
       // A refused handshake is unreadable to the page, so probe the
-      // token-gated route: a dead token gives up, anything else retries.
+      // cookie-gated route: a dead or missing cookie gives up, anything else retries.
       const probe = await fetch("/api/auth", {
-        headers: { Authorization: "Bearer " + token },
+        credentials: "same-origin",
       }).catch(() => null);
       // A newer connectTab may have replaced this socket while we probed; the
       // resumed handler must not touch the live tab.
       if (tab.ws !== w) return;
       const unauth = probe?.status === 401;
       if (unauth) {
-        try {
-          sessionStorage.removeItem("kervan_web_token");
-        } catch {}
-        // The retry control re-enters connectTab, which prompts for a token
-        // when sessionStorage is empty — a real recovery path, not a dead end.
+        // Re-authenticating navigates to /?token=<entered> so the entry
+        // document sets the HttpOnly cookie and reloads.
         if (activeTab === tab.cwd)
-          RC?.offerManualReconnect(() => connectTab(tab.cwd), "Auth failed");
+          RC?.offerManualReconnect(
+            () => RC?.promptAndReauthenticate(),
+            "Auth failed",
+          );
         return;
       }
     }

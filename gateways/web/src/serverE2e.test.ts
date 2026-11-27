@@ -135,32 +135,38 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
     assert.equal(absent.status, 401);
   });
 
-  test("the session cookie does not widen /api/auth or the WebSocket upgrade", async () => {
+  test("all three token-gated surfaces (/, /api/auth, WS upgrade) accept the session cookie (#733)", async () => {
     const first = await httpGet(port, `/?token=${TOKEN}`);
     const setCookie = first.headers["set-cookie"];
     assert.ok(Array.isArray(setCookie) && setCookie.length === 1);
     const cookie = setCookie[0].split(";")[0];
 
-    const probe = await httpGet(port, "/api/auth", { Cookie: cookie });
-    assert.equal(probe.status, 401, "the probe keeps its own credential set");
+    const entry = await httpGet(port, "/", { Cookie: cookie });
+    assert.equal(entry.status, 200, "entry accepts the session cookie");
 
-    const status = await new Promise<number>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/`, {
-        headers: { Cookie: cookie },
-      });
-      ws.on("unexpected-response", (_req, res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
-      });
-      ws.on("open", () => {
-        ws.close();
-        reject(new Error("WebSocket must not open on a cookie alone"));
-      });
-      ws.on("error", () => {
-        // Expected after unexpected-response
-      });
+    const probe = await httpGet(port, "/api/auth", { Cookie: cookie });
+    assert.equal(probe.status, 204, "/api/auth accepts the session cookie");
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`, {
+      headers: { Cookie: cookie, Origin: `http://127.0.0.1:${port}` },
     });
-    assert.equal(status, 401, "the upgrade keeps its own credential set");
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      assert.equal(ws.readyState, WebSocket.OPEN);
+    } finally {
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
+        await new Promise<void>((resolve) => {
+          ws.once("close", () => resolve());
+          ws.close();
+        });
+      }
+    }
   });
 
   test("serves gzipped static assets when Accept-Encoding: gzip is sent", async () => {

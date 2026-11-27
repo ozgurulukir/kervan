@@ -10,8 +10,9 @@
 //     and, once exhausted, handed to the operator as a click-to-retry status.
 //  2. **Token in the address bar.** The printed entry URL carries `?token=`,
 //     so the session secret lands in browser history, in any screenshot, and
-//     in whatever gets pasted into a chat. The page has already copied it to
-//     sessionStorage by then, so the address-bar copy is pure liability.
+//     in whatever gets pasted into a chat. The entry document has already set
+//     an HttpOnly session cookie by then, so the address-bar copy is pure
+//     liability.
 //
 // Kept out of app.js so the reconnect policy is one readable unit with its own
 // tests, and because app.js sits at its file-length ratchet.
@@ -55,33 +56,21 @@
   }
 
   /**
-   * Resolve the session token: entry URL, then sessionStorage, then a prompt.
-   * Whatever it finds is persisted and scrubbed from the address bar, so the
-   * two halves of token hygiene live in one place.
+   * Prompt for a fresh token and navigate to `/?token=<entered>` so the entry
+   * document sets the HttpOnly session cookie and reloads. Returns whether a
+   * navigation was started.
    */
-  function resolveToken() {
-    let token = "";
-    try {
-      token = new URLSearchParams(window.location.search).get("token") || "";
-    } catch {}
-    if (!token) {
-      try {
-        token = sessionStorage.getItem("kervan_web_token") || "";
-      } catch {}
-    }
-    if (!token) {
-      const prompted = window.prompt(
-        "Enter Kervan Web authentication token (from server startup terminal log):",
-      );
-      if (prompted && prompted.trim()) token = prompted.trim();
-    }
-    if (token) {
-      try {
-        sessionStorage.setItem("kervan_web_token", token);
-      } catch {}
-      stripTokenFromAddressBar();
-    }
-    return token;
+  function promptAndReauthenticate(loc) {
+    const prompted = window.prompt(
+      "Enter Kervan Web authentication token (from server startup terminal log):",
+    );
+    const token = prompted ? prompted.trim() : "";
+    if (!token) return false;
+    const targetLoc = loc || window.location;
+    const url = new URL(targetLoc.href);
+    url.searchParams.set("token", token);
+    targetLoc.assign(url.pathname + url.search + url.hash);
+    return true;
   }
 
   /**
@@ -164,7 +153,7 @@
     MAX_RECONNECT_ATTEMPTS,
     planReconnect,
     handleDrop,
-    resolveToken,
+    promptAndReauthenticate,
     reviveIfDead,
     stripTokenFromAddressBar,
     offerManualReconnect,

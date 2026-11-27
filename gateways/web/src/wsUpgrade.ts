@@ -4,6 +4,7 @@ import type { WebSocketServer } from "ws";
 import { createLogger } from "kervan-ipc/logger";
 import { isHostHeaderAllowed, isOriginAllowed } from "./origin.js";
 import { isValidToken, parseRequestUrl } from "./server.js";
+import { readSessionCookie } from "./sessionCookie.js";
 
 const logger = createLogger("web");
 
@@ -33,6 +34,9 @@ function extractUpgradeToken(
   }
   if (!token && headers["sec-websocket-protocol"]) {
     token = headers["sec-websocket-protocol"] as string;
+  }
+  if (!token) {
+    token = readSessionCookie(headers.cookie);
   }
   return token;
 }

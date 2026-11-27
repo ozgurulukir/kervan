@@ -252,14 +252,14 @@ export function createHttpHandler(
       const query = new URL(req.url || "/", "http://localhost").searchParams;
       const hdr = req.headers.authorization;
       const fromHdr = hdr?.startsWith("Bearer ") ? hdr.slice(7).trim() : null;
-      // `||`, not `??`: an empty `?token=` must fall back to the header
-      // instead of shadowing a valid one — a false 401 deletes the stored
-      // token in the page.
+      // `||`, not `??`: an empty `?token=` must fall back to the header and
+      // then the session cookie instead of shadowing a valid credential.
       const q = query.get("token");
+      const fromCookie = readSessionCookie(req.headers.cookie);
       // Auth disabled: there is nothing to fail, so answer like a valid token.
       if (
         opts.expectedToken &&
-        !isValidToken(q || fromHdr, opts.expectedToken)
+        !isValidToken(q || fromHdr || fromCookie, opts.expectedToken)
       ) {
         logger.warn(
           `[web-auth] 401 Unauthorized auth probe from ${req.socket.remoteAddress}`,
@@ -286,13 +286,11 @@ export function createHttpHandler(
       ).searchParams.get("token");
       const token = queryToken ?? "";
       const tokenValid = isValidToken(token, opts.expectedToken);
-      // #731: the address-bar scrub leaves a reload with no query token, so
-      // the session cookie is the only credential a navigation can present.
-      // Only this path accepts it — /api/auth and the upgrade keep their own
-      // credential sets and ignore `Cookie` even though browsers attach it.
-      // An explicit query token wins over the cookie: the page's
-      // `resolveToken()` would otherwise store a stale URL token over the
-      // working one and load a document whose socket cannot authenticate.
+      // #731/#733: the address-bar scrub leaves a reload with no query token,
+      // so the session cookie authenticates reloads (as well as /api/auth and
+      // the WebSocket upgrade). An explicit query token still wins over the
+      // cookie so a stale URL token fails closed rather than silently reusing
+      // an older session.
       const authenticated =
         queryToken !== null
           ? tokenValid
