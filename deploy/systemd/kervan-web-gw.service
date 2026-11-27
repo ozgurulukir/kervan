@@ -2,10 +2,12 @@
 Description=Kervan Web gateway
 Documentation=https://github.com/ozgurulukir/kervan
 After=kervan.service
+Requires=kervan.service
+PartOf=kervan.service
 
 [Service]
 ExecStart=%h/.local/bin/kervan-web
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]
