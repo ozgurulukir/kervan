@@ -1034,7 +1034,7 @@ describe("the app wiring behind the module (#721)", () => {
     assert.match(fnBody, /setBusy\(!!turnStillRunning\)/);
     assert.match(fnBody, /markUserRowUnsent\(/);
     assert.match(fnBody, /if \(!isActive\) \{/);
-    assert.match(fnBody, /s\.submitNotice = /);
+    assert.match(fnBody, /s\.submitNotice = reason \+ lost \+ hint/);
   });
 
   test("a -32001 refusal restores the prompt and keeps the tab busy", () => {
@@ -1161,6 +1161,46 @@ describe("the app wiring behind the module (#721)", () => {
     assert.equal(state.refusedText, "", "and only once");
     ts.restoreParkedRefusal(state);
     assert.deepEqual(restored, ["deploy the fix"]);
+  });
+
+  test("mergeComposer keeps the draft and puts the refused prompt below it", () => {
+    // The one policy the composer restore has, run directly: a draft typed
+    // while the refusal was in flight is never destroyed (#741 review).
+    const dom = new JSDOM("<!doctype html><div></div>", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(read("turnState.js"));
+    const { mergeComposer } = (
+      dom.window as unknown as {
+        KervanTurnState: {
+          mergeComposer: (draft: string, refused: string) => string;
+        };
+      }
+    ).KervanTurnState;
+    assert.equal(mergeComposer("", "deploy the fix"), "deploy the fix");
+    assert.equal(mergeComposer("   ", "x"), "x", "whitespace is not a draft");
+    assert.equal(
+      mergeComposer("and the tests", "deploy the fix"),
+      "and the tests\n\ndeploy the fix",
+      "the draft stays first",
+    );
+    assert.equal(mergeComposer("kept\n", ""), "kept\n", "no empty tail");
+  });
+
+  test("each tab keeps its own draft in the shared composer", () => {
+    // Without this, a parked refusal merged into the PREVIOUS tab's text and
+    // one Enter sent both into the wrong session (#741 review, MAJOR).
+    assert.match(
+      code,
+      /^ {2}if \(prev && prev !== tab\) prev\.state\.draft = inputEl\.value;$/m,
+    );
+    assert.match(code, /^ {2}inputEl\.value = tab\.state\.draft \|\| "";$/m);
+    // The merge itself is the module's, so the two tabs cannot disagree.
+    assert.match(
+      code,
+      /restoreComposerText: \(text\) => \{\s*\n\s*inputEl\.value = mergeComposer\(inputEl\.value, text\);/,
+    );
   });
 
   test("the parked prompt is handed back by activateTab, and the dep is wired", () => {

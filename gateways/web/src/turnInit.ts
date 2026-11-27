@@ -44,18 +44,16 @@ export interface TurnInit {
 
 export function resolveTurnInit(deps: TurnInitDeps): TurnInit {
   const view = deps.turns.attachView(deps.sessionId);
-  // `known` means "this process has served the session", so its dispatch
-  // bookkeeping is the freshest thing available and wins. It is not a claim
-  // about runs it never dispatched — a busy turn started by another surface on
-  // the same session is the client's `-32001` path to discover, not an
-  // init-time guess. No record at all means there is nothing to go on, and the
-  // daemon answers.
-  const active = view.known ? view.active : (deps.daemonBusy ?? undefined);
+  // A run this gateway dispatched is the freshest thing available and wins.
+  // Anything else — no record, or a record with nothing pending — is not a
+  // claim about the daemon's submitter lock, so the caller's probe decides;
+  // `null` there stays unknown and the browser keeps its own guess.
+  const active = view.active ? true : (deps.daemonBusy ?? undefined);
   let stop = () => {};
-  if (view.known && view.active) {
+  if (view.active) {
     stop = deps.turns.subscribe(deps.sessionId, deps.send);
   }
-  if (!view.known && active === true) {
+  if (!view.active && active === true) {
     // Nothing here owns the run's stream: the connection that started it died
     // with the previous process, so its terminal will never arrive. Watch the
     // daemon instead and synthesize one, or the tab stays busy and deaf.

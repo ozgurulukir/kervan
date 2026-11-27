@@ -86,9 +86,9 @@ export interface OrphanTurnWatchDeps extends Partial<SettleMessages> {
 }
 
 /** One extra `session.info` round trip every two seconds, per orphaned tab. */
-export const ORPHAN_POLL_MS = 2_000;
+const ORPHAN_POLL_MS = 2_000;
 /** Same horizon as the detached observer's cap: past this we cannot know. */
-export const ORPHAN_CAP_MS = 10 * 60_000;
+const ORPHAN_CAP_MS = 10 * 60_000;
 
 /** The terminal a tab receives when its run outlived the gateway's knowledge. */
 export function orphanTerminal(message: string, code: string): string {

@@ -23,6 +23,22 @@
   }
 
   /**
+   * Put a refused prompt back without eating what the operator typed while the
+   * refusal was in flight (#741 review): the draft stays first, the refused
+   * prompt goes below it, and an empty composer just gets the prompt.
+   *
+   * @param {string} draft what the composer holds now
+   * @param {string} refused the prompt the daemon never accepted
+   * @returns {string} what the composer should hold
+   */
+  function mergeComposer(draft, refused) {
+    const kept = typeof draft === "string" ? draft.trim() : "";
+    if (!kept) return refused;
+    if (!refused) return draft;
+    return kept + "\n\n" + refused;
+  }
+
+  /**
    * @param {object} deps
    * @param {() => object} deps.getActiveState
    * @param {() => Element} deps.getActiveMsgEl
@@ -130,25 +146,21 @@
         ? " \u2014 attachments were not kept"
         : "";
       s.attachmentsRefused = false;
+      const hint = turnStillRunning ? " \u2014 abort it to send this" : "";
       if (!isActive) {
-        // The composer is ONE element for the whole page, so writing it from a
-        // background tab would replace the draft the operator is looking at —
-        // and pressing Enter there would send it into the wrong session. Park
-        // the prompt; `activateTab` hands it back with the notice.
+        // The composer is ONE element for the whole page and it belongs to the
+        // tab on screen: text committed from a background tab would sit under
+        // the wrong session's title and be sent there. Park the prompt;
+        // `activateTab` hands it back with the notice.
         s.refusedText = refused;
-        s.submitNotice = reason + lost;
+        s.submitNotice = reason + lost + hint;
         return;
       }
       if (refused && typeof restoreComposerText === "function") {
         restoreComposerText(refused);
       }
       setBusy(!!turnStillRunning);
-      addSystemMessage(
-        "\u26A0 Not sent \u2014 " +
-          esc(reason) +
-          (turnStillRunning ? " \u2014 abort it to send this" : "") +
-          lost,
-      );
+      addSystemMessage("\u26A0 Not sent \u2014 " + esc(reason) + hint + lost);
       setStatus(reason, "error");
     }
 
@@ -193,5 +205,5 @@
     };
   }
 
-  window.KervanTurnState = { create, markUserRowUnsent };
+  window.KervanTurnState = { create, markUserRowUnsent, mergeComposer };
 })();

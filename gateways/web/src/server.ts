@@ -46,7 +46,11 @@ import {
 import { resolveTurnInit } from "./turnInit.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
-import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
+import {
+  isWorkspaceUntrustedError,
+  parseTrustDecision,
+  trustCardFrame,
+} from "./trustCard.js";
 import { grantWorkspaceTrust, trustGrantRemediation } from "./trustGrant.js";
 import { handleRpcAction } from "./wsDispatch.js";
 import {
@@ -355,6 +359,12 @@ function failInit(ws: WebSocket, message: string): void {
   ws.close();
 }
 
+/** Stop every per-socket turn hook and empty the set. */
+function stopTurnHooks(stops: Set<() => void>): void {
+  for (const stop of stops) stop();
+  stops.clear();
+}
+
 /**
  * A refused tab is told "a turn is running" and is then on its own: the run
  * belongs to another socket (or died with the previous gateway process), so no
@@ -623,6 +633,10 @@ async function main() {
     const wsCwd = canonicalCwd;
     const isHome = requestedSession === "home" || !queryCwd;
     const sharedSessionId = isHome ? "home" : "web";
+    // The daemon keys a shared session by cwd + shared_session_id, and so must
+    // this registry (#741 review): keyed by `web` alone, a live turn in one
+    // project answered for every other project's tab.
+    const turnKey = `${wsCwd}\u0000${sharedSessionId}`;
     logger.info(
       `WebSocket client connected (cwd: ${wsCwd}, session: ${sharedSessionId})`,
     );
@@ -682,20 +696,7 @@ async function main() {
           `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${cardPath}`,
         );
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
-            JSON.stringify({
-              type: "trustCard",
-              data: {
-                canonical_path: cardPath,
-                path_sha256: trustData.path_sha256,
-                reason: trustData.reason,
-                remediation: trustData.remediation,
-                message: `Workspace trust is required for ${cardPath}.`,
-                cwd: wsCwd,
-                session: sharedSessionId,
-              },
-            }),
-          );
+          ws.send(trustCardFrame(trustData, cardPath, wsCwd, sharedSessionId));
         }
         await runTrustCardFlow(ws, daemon.socket, cardPath, sharedSessionId);
         return;
@@ -736,8 +737,11 @@ async function main() {
     let teardownIpc = () => {};
     // Stream tap unsubscribe for a tab that attached while a run streams on
     // another connection (#651) — assigned with the init reply.
-    let unsubscribeTurnStream: () => void = () => {};
-    let stopBusyWatch: () => void = () => {};
+    // Every hook this socket armed against a turn: the stream tap of a run it
+    // reattached onto, and the settle watch a refusal armed. One set, because
+    // a new submit on this socket owns the turn now and both would otherwise
+    // fire a terminal into it (#741 review).
+    const turnStops = new Set<() => void>();
 
     const notifyDaemonDown = (err: Error) => {
       // Daemon loss also ends the detached-observer wait (#651): nothing
@@ -791,7 +795,7 @@ async function main() {
       const terminal = terminalStreamType(p?.type);
       if (terminal && pendingTurns.hasPending()) {
         sessionTurns.recordTerminal(
-          sharedSessionId,
+          turnKey,
           terminal,
           ws.readyState !== WebSocket.OPEN,
         );
@@ -803,7 +807,7 @@ async function main() {
       // A tab that (re)attached while a run streams on THIS connection
       // receives the run here (#651): its own IPC client never sees the
       // run's events (foreign ownership stamp), so the origin taps them out.
-      sessionTurns.broadcast(sharedSessionId, frame);
+      sessionTurns.broadcast(turnKey, frame);
     });
 
     // The daemon reassigns this connection's client id when the shared
@@ -915,12 +919,11 @@ async function main() {
             const attachments = sanitizeAttachments(msg.attachments);
             if (attachments) submitParams.attachments = attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
+            // This tab's own submit supersedes every watch armed for the last
+            // run: their terminals would reset a turn that is live here.
+            stopTurnHooks(turnStops);
             pendingTurns.begin();
-            sessionTurns.begin(sharedSessionId);
-            // This tab's own submit supersedes any settle watch: its terminal
-            // would otherwise reset a turn that is now live here.
-            stopBusyWatch();
-            stopBusyWatch = () => {};
+            sessionTurns.begin(turnKey);
             try {
               const result = await ipc.request(
                 "submitMessage",
@@ -932,15 +935,17 @@ async function main() {
               }
             } catch (err) {
               rejectSubmit(ws, err);
-              if (isBusyRefusal(err)) stopBusyWatch = watchBusySettle(ipc, ws);
+              if (isBusyRefusal(err)) turnStops.add(watchBusySettle(ipc, ws));
             } finally {
               pendingTurns.end();
-              sessionTurns.end(sharedSessionId);
+              sessionTurns.end(turnKey);
               maybeReleaseDetached();
             }
             break;
           }
           case "abort": {
+            // Nothing left to observe: the operator ended the turn.
+            stopTurnHooks(turnStops);
             // Via the control channel — see attachControlChannel.
             await control.request("abort");
             ws.send(JSON.stringify({ type: "abortDone" }));
@@ -950,8 +955,9 @@ async function main() {
             // Compaction summarizes the whole context with an LLM call —
             // no timeout (0 disables). It can emit stream events of its own,
             // so it counts as a pending turn for the response guard.
+            stopTurnHooks(turnStops);
             pendingTurns.begin();
-            sessionTurns.begin(sharedSessionId);
+            sessionTurns.begin(turnKey);
             try {
               const result = await ipc.request("compact", undefined, 0);
               if (ws.readyState === WebSocket.OPEN) {
@@ -959,7 +965,7 @@ async function main() {
               }
             } finally {
               pendingTurns.end();
-              sessionTurns.end(sharedSessionId);
+              sessionTurns.end(turnKey);
               maybeReleaseDetached();
             }
             break;
@@ -1035,11 +1041,11 @@ async function main() {
                 ipc,
                 beginTurn: () => {
                   pendingTurns.begin();
-                  sessionTurns.begin(sharedSessionId);
+                  sessionTurns.begin(turnKey);
                 },
                 endTurn: () => {
                   pendingTurns.end();
-                  sessionTurns.end(sharedSessionId);
+                  sessionTurns.end(turnKey);
                   maybeReleaseDetached();
                 },
               },
@@ -1116,7 +1122,7 @@ async function main() {
     ws.on("close", () => {
       logger.info("WebSocket client disconnected");
       closeDataWatchers(ws);
-      [unsubscribeTurnStream, stopBusyWatch].forEach((stop) => stop());
+      stopTurnHooks(turnStops);
       // Only an in-flight dispatch of THIS connection justifies staying
       // attached: another tab's run on the shared session is observed by
       // that tab's own connection, and a socket-less observer for it would
@@ -1151,7 +1157,7 @@ async function main() {
             },
           }),
         );
-        sessionTurns.releaseSinks(sharedSessionId);
+        sessionTurns.releaseSinks(turnKey);
         teardownIpc();
       }, DETACHED_TURN_CAP_MS);
       detachedCapTimer.unref();
@@ -1171,12 +1177,12 @@ async function main() {
     // and an empty registry would report the run as finished. The probe is
     // awaited HERE, before the attach block below, so that attach/tap/init-send
     // stay one synchronous run (see turnInit.ts).
-    const daemonBusy = sessionTurns.knows(sharedSessionId)
+    const daemonBusy = sessionTurns.isActive(turnKey)
       ? null
       : await daemonTurnBusy(ipc);
     const turnInit = resolveTurnInit({
       turns: sessionTurns,
-      sessionId: sharedSessionId,
+      sessionId: turnKey,
       daemonBusy,
       send: (frame) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(frame);
@@ -1185,8 +1191,11 @@ async function main() {
       probe: () => daemonTurnBusy(ipc),
       warn: (m) => logger.warn(m),
     });
-    unsubscribeTurnStream = turnInit.stop;
+    turnStops.add(turnInit.stop);
     logger.info("Initialize done, sending to browser");
+    // The daemon probe above widened this window: a tab that closed meanwhile
+    // must not get a send on a dead socket.
+    if (ws.readyState !== WebSocket.OPEN) return;
     ws.send(
       JSON.stringify({
         type: "init",

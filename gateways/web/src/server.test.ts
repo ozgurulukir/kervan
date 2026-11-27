@@ -158,10 +158,12 @@ describe("startup log redaction (#555)", () => {
     const endAt = code.indexOf('case "abort":', submitAt);
     assert.ok(endAt > submitAt, "the submit block is bounded");
     const block = code.slice(submitAt, endAt);
-    // The submit call has its own catch, and it names the refusal.
+    // The submit call has its own catch, and it names the refusal. Prettier owns
+    // the line breaks here; the ORDER is what matters — the frame goes out first,
+    // the watch is armed after it, and only a busy refusal arms one at all.
     assert.match(
       block,
-      /catch \(err\) \{\s*\n\s*rejectSubmit\(ws, err\);\s*\n\s*if \(isBusyRefusal\(err\)\) stopBusyWatch = watchBusySettle\(ipc, ws\);/,
+      /catch \(err\) \{\s*rejectSubmit\(ws, err\);\s*if \(isBusyRefusal\(err\)\)\s*turnStops\.add\(watchBusySettle\(ipc, ws\)\);/,
     );
     // …via one helper, so the frame's shape is asserted where it lives.
     const helperAt = code.indexOf("function rejectSubmit(");

@@ -404,9 +404,7 @@ const turnState = moduleGuard.loadModule(
     clearStreamAffordances,
     esc,
     restoreComposerText: (text) => {
-      // Never clobber a draft started while the refusal was in flight (#741).
-      const draft = inputEl.value.trim();
-      inputEl.value = draft ? draft + "\n\n" + text : text;
+      inputEl.value = mergeComposer(inputEl.value, text);
       inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
     },
     streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
@@ -419,6 +417,7 @@ const {
   resetTurnState,
   releaseUnstartedTurn,
   restoreParkedRefusal,
+  mergeComposer,
   clearTranscript,
 } = turnState;
 
@@ -481,6 +480,10 @@ function updateSessionInfo(tab, cwd) {
 function activateTab(cwd) {
   const tab = tabs.get(cwd);
   if (!tab) return;
+  // One composer for every tab: park the outgoing draft (#741 review), or a
+  // parked refusal merges into it and one Enter sends both.
+  const prev = tabs.get(activeTab);
+  if (prev && prev !== tab) prev.state.draft = inputEl.value;
   // Hide all tab message containers, show the active one
   tabs.forEach((t) => {
     t.msgEl.style.display = "none";
@@ -508,7 +511,7 @@ function activateTab(cwd) {
       el.classList.toggle("active", !isHome && el.dataset.cwd === cwd);
     }
   });
-  // Restore busy state for this tab
+  inputEl.value = tab.state.draft || "";
   setBusy(tab.state.queryStartTime > 0);
   // This tab's own history (#736): write the tail parked while it was in the
   // background, or ask for one it never got. Dropped tails left it empty until reload.

@@ -25,43 +25,28 @@ describe("terminalStreamType", () => {
 });
 
 describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
-  test("a session this process never served is unknown, not idle (#741)", () => {
+  test("a read never invents a record, and a drained one is not active (#741)", () => {
     const t = new SessionTurnRegistry();
-    assert.deepEqual(t.attachView("home"), {
-      known: false,
-      active: false,
-      outcome: null,
-    });
-    // The read must not invent a record: "known, idle" is exactly the claim
-    // a restarted gateway cannot make, and a later attach would trust it.
-    assert.equal(t.knows("home"), false);
-    assert.deepEqual(t.attachView("home"), {
-      known: false,
-      active: false,
-      outcome: null,
-    });
-  });
-
-  test("a served session is known, and says so", () => {
-    const t = new SessionTurnRegistry();
+    assert.deepEqual(t.attachView("home"), { active: false, outcome: null });
+    assert.equal(
+      t.isActive("home"),
+      false,
+      "the registry has no run to report",
+    );
+    // A REFUSED submit still leaves a record (`begin` then `end`), which is
+    // exactly why `active` — not "a record exists" — is what the caller may
+    // trust: the daemon has to be asked in this state.
     t.begin("home");
-    assert.equal(t.knows("home"), true);
+    assert.equal(t.isActive("home"), true);
     t.end("home");
-    assert.deepEqual(t.attachView("home"), {
-      known: true,
-      active: false,
-      outcome: null,
-    });
+    assert.equal(t.isActive("home"), false);
+    assert.deepEqual(t.attachView("home"), { active: false, outcome: null });
   });
 
   test("an in-flight run reports turn_active and taps the stream to a reattached sink", () => {
     const t = new SessionTurnRegistry();
     t.begin("home");
-    assert.deepEqual(t.attachView("home"), {
-      known: true,
-      active: true,
-      outcome: null,
-    });
+    assert.deepEqual(t.attachView("home"), { active: true, outcome: null });
 
     const frames: string[] = [];
     const unsubscribe = t.subscribe("home", (f) => frames.push(f));
@@ -80,11 +65,7 @@ describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
     // Terminal observed by the live tab, then the submit RPC settles.
     t.recordTerminal("home", "result", false);
     t.end("home");
-    assert.deepEqual(t.attachView("home"), {
-      known: true,
-      active: false,
-      outcome: null,
-    });
+    assert.deepEqual(t.attachView("home"), { active: false, outcome: null });
   });
 
   test("a run that settles while detached carries the outcome to the next attach", () => {
@@ -95,17 +76,9 @@ describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
     t.begin("web");
     t.recordTerminal("web", "error", true);
     t.end("web");
-    assert.deepEqual(t.attachView("web"), {
-      known: true,
-      active: false,
-      outcome: "error",
-    });
+    assert.deepEqual(t.attachView("web"), { active: false, outcome: "error" });
     // Consumed by the read: exactly one attach learns the outcome.
-    assert.deepEqual(t.attachView("web"), {
-      known: true,
-      active: false,
-      outcome: null,
-    });
+    assert.deepEqual(t.attachView("web"), { active: false, outcome: null });
   });
 
   test("a reconnect while the detached run is still live stays active and keeps streaming", () => {
@@ -114,11 +87,7 @@ describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
 
     const reattached: string[] = [];
     const unsubscribe = t.subscribe("home", (f) => reattached.push(f));
-    assert.deepEqual(t.attachView("home"), {
-      known: true,
-      active: true,
-      outcome: null,
-    });
+    assert.deepEqual(t.attachView("home"), { active: true, outcome: null });
 
     t.broadcast("home", '{"frame":1}');
     t.recordTerminal("home", "result", true);
@@ -127,7 +96,6 @@ describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
 
     assert.deepEqual(reattached, ['{"frame":1}']);
     assert.deepEqual(t.attachView("home"), {
-      known: true,
       active: false,
       outcome: "result",
     });
@@ -142,11 +110,7 @@ describe("SessionTurnRegistry (#651 reconnect reconcile)", () => {
     // Another tab submits before anyone re-attached: the stale outcome
     // must not leak into the next attach's view.
     t.begin("home");
-    assert.deepEqual(t.attachView("home"), {
-      known: true,
-      active: true,
-      outcome: null,
-    });
+    assert.deepEqual(t.attachView("home"), { active: true, outcome: null });
   });
 
   test("the dispatch counter nests and stray end() calls cannot wedge it", () => {
@@ -263,12 +227,15 @@ describe("server init payload and detached-observer wiring (#651)", () => {
   });
 
   test("a turn is marked at dispatch and settled at the terminal event", () => {
-    assert.match(code, /sessionTurns\.begin\(sharedSessionId\)/);
+    // The registry is keyed the way the daemon keys the session (cwd + shared
+    // session id), so one project's live turn cannot answer for another's.
+    assert.match(code, /const turnKey = `\$\{wsCwd\}.*\$\{sharedSessionId\}`/);
+    assert.match(code, /sessionTurns\.begin\(turnKey\)/);
     assert.match(
       code,
-      /recordTerminal\(\s*sharedSessionId,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
+      /recordTerminal\(\s*turnKey,\s*terminal,\s*ws\.readyState !== WebSocket\.OPEN,?\s*\)/,
     );
-    assert.match(code, /sessionTurns\.end\(sharedSessionId\)/);
+    assert.match(code, /sessionTurns\.end\(turnKey\)/);
   });
 
   test("ws close defers the IPC teardown while a turn is active", () => {
@@ -287,6 +254,6 @@ describe("server init payload and detached-observer wiring (#651)", () => {
     assert.doesNotMatch(closeBody, /sessionTurns\.hasActive/);
     assert.match(closeBody, /detachedCapTimer/);
     assert.match(code, /DETACHED_TURN_CAP_MS/);
-    assert.match(code, /sessionTurns\.broadcast\(sharedSessionId, frame\)/);
+    assert.match(code, /sessionTurns\.broadcast\(turnKey, frame\)/);
   });
 });

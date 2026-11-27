@@ -12,8 +12,8 @@
     "reason": "route command replies through the HTML formatter with a plain-text fallback, and sanitize daemon-sourced fragments before the HTML send (#598)"
   },
   "gateways/web/public/app.js": {
-    "max": 3900,
-    "reason": "was 3960; #737 extracted the tab-history replay into public/tabHistory.js"
+    "max": 3902,
+    "reason": "per-tab composer drafts (park on leave, restore on activate) — the round-1 BLOCKING finding could not be closed inside the old ceiling (#741)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2441,
@@ -776,8 +776,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1073,
-    "reason": "SessionInfoResult.turn_busy, the daemon's turn authority for a reconnecting tab (#741)"
+    "max": 1074,
+    "reason": "SessionInfoResult.turn_busy field + its one-line doc (the daemon's turn authority for a reconnecting tab, #741)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,

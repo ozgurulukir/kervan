@@ -53,15 +53,18 @@ describe("resolveTurnInit (#741)", () => {
     assert.equal(init.active, undefined);
   });
 
-  test("the read does not manufacture a record", () => {
+  test("a drained record does not answer for the daemon", () => {
+    // A refused submit leaves a record with nothing pending; that is not a
+    // claim about the daemon's lock, and it must not suppress the probe or the
+    // watch (#741 review, F1).
     const turns = new SessionTurnRegistry();
-    const { deps: d } = deps(turns, { daemonBusy: false });
-    resolveTurnInit(d).stop();
-    assert.equal(
-      turns.knows("home"),
-      false,
-      "a later attach must still see it as unknown",
-    );
+    turns.begin("home");
+    turns.end("home");
+    const busy = deps(turns, { daemonBusy: true });
+    const init = resolveTurnInit(busy.deps);
+    init.stop();
+    assert.equal(init.active, true, "the daemon's answer is used");
+    assert.equal(busy.warnings.length, 1, "and the tab is watched");
   });
 
   test("a run this process started reports active and taps the stream", () => {
@@ -82,7 +85,7 @@ describe("resolveTurnInit (#741)", () => {
     turns.begin("home");
     turns.recordTerminal("home", "error", true);
     turns.end("home");
-    const first = resolveTurnInit(deps(turns).deps);
+    const first = resolveTurnInit(deps(turns, { daemonBusy: false }).deps);
     first.stop();
     assert.equal(first.active, false);
     assert.equal(first.outcome, "error");

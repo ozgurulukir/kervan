@@ -31,15 +31,12 @@ export function terminalStreamType(type: unknown): TurnOutcome | null {
 /** Server view handed to a tab attaching to a session. */
 export interface TurnAttachView {
   /**
-   * This process has observed the session at all (#741). `false` means the
-   * registry has no opinion: it is a fresh process (a restart mid-turn) or a
-   * session it has not served yet. An empty record claims `active: false`, and
-   * for an unknown session that claim is a lie the browser acts on — it drops
-   * the busy flag of a turn the daemon is still running, then has its next
-   * submit refused by `-32001`.
+   * A run THIS gateway dispatched is in flight. It is the only claim the
+   * registry can make without help: a record that exists but has nothing
+   * pending — because the submit was refused, or because the run was someone
+   * else's — says nothing about the daemon's submitter lock, which is why the
+   * caller asks the daemon in that case (#741).
    */
-  known: boolean;
-  /** A run is in flight on the shared session. */
   active: boolean;
   /**
    * How the last run ended while no tab was attached. Consumed by the
@@ -118,18 +115,22 @@ export class SessionTurnRegistry {
    * detached run ended.
    */
   attachView(sessionId: string): TurnAttachView {
+    // Never create the record here: creating it would invent an "idle" answer
+    // for a session this process has never served.
     const r = this.records.get(sessionId);
-    // Never create the record here: creating it would turn "unknown" into
-    // "known, idle" and make the very next attach trust that invention.
-    if (!r) return { known: false, active: false, outcome: null };
-    const view = { known: true, active: r.pending > 0, outcome: r.outcome };
+    if (!r) return { active: false, outcome: null };
+    const view = { active: r.pending > 0, outcome: r.outcome };
     r.outcome = null;
     return view;
   }
 
-  /** Has this process observed the session? See `TurnAttachView.known`. */
-  knows(sessionId: string): boolean {
-    return this.records.has(sessionId);
+  /**
+   * Is a run this gateway dispatched in flight? A non-consuming read, for the
+   * caller that must decide *before* attaching whether the daemon has to be
+   * asked (#741).
+   */
+  isActive(sessionId: string): boolean {
+    return (this.records.get(sessionId)?.pending ?? 0) > 0;
   }
 
   /**
