@@ -33,7 +33,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **gateways/telegram/** — Telegram gateway (`kervan-telegram`) backed by Gateway SDK; `src/gateway.ts` is the entry.
 - **gateways/feishu/** — Feishu/Lark gateway (`kervan-feishu`) backed by Gateway SDK; `src/gateway.ts` is the entry. Depends on `lark-cli`; see its own README.
 - **gateways/whatsapp/** — WhatsApp gateway (`kervan-whatsapp`) backed by Gateway SDK; `src/gateway.ts` is the entry. Uses patch-package for crypto patches (see `patches/`).
-- **gateways/web/** — Web gateway (`kervan-web`); `src/server.ts` is the entry. `src/wsReject.ts` owns post-handshake refusals (close codes) and `src/rejectionLog.ts` the throttled, key-named journal lines for them.
+- **gateways/web/** — Web gateway (`kervan-web`); `src/server.ts` is the entry. `src/wsReject.ts` owns post-handshake refusals (close codes) and `src/rejectionLog.ts` the throttled, key-named journal lines for them; on the client, `public/closeCodes.js` is the matching table (which codes are terminal, and the remediation for each) and `public/reconnect.js` the state machine that parks a tab on one.
 
 ### Repo root
 

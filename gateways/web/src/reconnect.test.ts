@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vm from "vm";
 import { fileURLToPath } from "url";
+import * as wsRejectModule from "./wsReject.js";
 import {
   CLOSE_DAEMON_INCOMPATIBLE,
   CLOSE_SESSION_NOT_ALLOWED,
@@ -56,7 +57,41 @@ function loadReconnect(
   const attrs = new Map<string, string>();
   const classes = new Set<string>();
   const statusText = { textContent: "", className: "" };
+  // The retry control is a real <button> appended to the bar (a `role=button` on
+  // the bar itself would make the `role=status` live region inside it
+  // presentational). This stub is all the page needs from one.
+  type StubEl = {
+    tagName: string;
+    className: string;
+    textContent: string;
+    click(): void;
+    remove(): void;
+  };
+  const barChildren: StubEl[] = [];
+  const makeEl = (tagName: string): StubEl => {
+    const handlers: ((evt?: unknown) => void)[] = [];
+    const el = {
+      tagName,
+      className: "",
+      textContent: "",
+      click() {
+        for (const fn of [...handlers]) fn({});
+      },
+      remove() {
+        const i = barChildren.indexOf(el);
+        if (i >= 0) barChildren.splice(i, 1);
+      },
+      addEventListener(type: string, fn: (evt?: unknown) => void) {
+        if (type === "click") handlers.push(fn);
+      },
+    };
+    return el as unknown as StubEl;
+  };
+
   const statusBar = {
+    appendChild(el: StubEl) {
+      barChildren.push(el);
+    },
     classList: {
       add(c: string) {
         classes.add(c);
@@ -97,6 +132,7 @@ function loadReconnect(
     URL,
     URLSearchParams,
     document: {
+      createElement: (tag: string) => makeEl(tag),
       getElementById: (id: string) => {
         if (!opts.withStatusBar) return null;
         if (id === "status-bar") return statusBar;
@@ -136,9 +172,10 @@ function loadReconnect(
   };
   sandbox.window = sandbox;
 
-  // Two bundles, one page: reconnect.js owns the close policy, entryAuth.js
-  // owns the session secret (#779 split, to keep each file under the cap).
-  for (const file of ["entryAuth.js", "reconnect.js"]) {
+  // Three bundles, one page: closeCodes.js owns which close codes are terminal,
+  // entryAuth.js owns the session secret, reconnect.js the state machine (#779
+  // splits — one responsibility each, each under the file cap).
+  for (const file of ["closeCodes.js", "entryAuth.js", "reconnect.js"]) {
     const src = fs.readFileSync(path.join(publicDir, file), "utf-8");
     vm.runInNewContext(src, sandbox, { filename: file });
   }
@@ -148,9 +185,13 @@ function loadReconnect(
       stripTokenFromAddressBar: (loc?: unknown, hist?: unknown) => boolean;
       promptAndReauthenticate: (loc?: unknown) => boolean;
     },
-    rc: sandbox.KervanReconnect as {
+    cc: sandbox.KervanCloseCodes as {
       classifyClose: (code: number) => string;
       labelFor: (code: number) => string;
+      hintFor: (code: number) => string;
+      TERMINAL_CLOSE_LABELS: Record<string, { label: string; hint: string }>;
+    },
+    rc: sandbox.KervanReconnect as {
       armParkedRetry: (
         tab: Record<string, unknown>,
         opts: { onRetry: () => void; cwd?: string },
@@ -169,12 +210,18 @@ function loadReconnect(
       offerManualReconnect: (
         onRetry: () => void,
         statusText?: string,
-      ) => () => void;
+        cwd?: string,
+      ) => (() => void) | null;
     },
     assigned,
     replaced,
     statusBar,
     statusText,
+    /** The armed retry control, or null when nothing is offering a retry. */
+    retry: () => barChildren.find((el) => el.tagName === "button") ?? null,
+    /** Press it, as the operator would. */
+    clickRetry: () =>
+      barChildren.find((el) => el.tagName === "button")?.click(),
     listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
     get storageTouches() {
       return storageTouches;
@@ -254,32 +301,28 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
       }, "Auth failed");
 
     armAuthRetry();
-    assert.equal(env.statusText.textContent, "Auth failed — click to retry");
-    assert.equal(env.listenerCount("click"), 1);
-    assert.equal(env.listenerCount("keydown"), 1);
-    assert.equal(env.statusBar.getAttribute("role"), "button");
+    assert.equal(env.statusText.textContent, "Auth failed");
+    assert.ok(env.retry());
 
     // First click: user cancels prompt -> stays armed.
-    env.statusBar.click();
+    env.clickRetry();
     assert.deepEqual(env.assigned, []);
-    assert.equal(env.statusText.textContent, "Auth failed — click to retry");
-    assert.equal(env.listenerCount("click"), 1);
-    assert.equal(env.listenerCount("keydown"), 1);
-    assert.equal(env.statusBar.getAttribute("role"), "button");
-    assert.equal(env.statusBar.classList.contains("status-retry"), true);
+    assert.equal(env.statusText.textContent, "Auth failed");
+    assert.ok(env.retry());
+
+    assert.equal(env.retry()?.className, "status-retry");
 
     // Second click: user enters whitespace -> stays armed.
-    env.statusBar.click();
+    env.clickRetry();
     assert.deepEqual(env.assigned, []);
-    assert.equal(env.listenerCount("click"), 1);
+    assert.ok(env.retry());
 
     // Third click: user enters a token -> navigates and stays released.
-    env.statusBar.click();
+    env.clickRetry();
     assert.deepEqual(env.assigned, ["/?token=fresh-token"]);
-    assert.equal(env.listenerCount("click"), 0);
-    assert.equal(env.listenerCount("keydown"), 0);
-    assert.equal(env.statusBar.getAttribute("role"), null);
-    assert.equal(env.statusBar.classList.contains("status-retry"), false);
+    assert.equal(env.retry(), null);
+
+    assert.equal(env.retry(), null);
   });
 });
 
@@ -319,22 +362,28 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     };
   };
 
-  test("only the gateway's refusal codes are terminal", () => {
-    const { rc } = loadReconnect();
-    // Every code the server can send, taken from the server module: a
-    // hand-written list let 4404/4405 regress to "transient" silently.
-    for (const code of [
-      CLOSE_SESSION_NOT_ALLOWED,
-      CLOSE_WORKSPACE_NOT_ALLOWED,
-      CLOSE_TRUST_DENIED,
-      CLOSE_DAEMON_INCOMPATIBLE,
-    ]) {
-      assert.equal(rc.classifyClose(code), "terminal", String(code));
-      assert.notEqual(rc.labelFor(code), "Connection refused", String(code));
+  test("every code the server can refuse with is terminal to the client", () => {
+    const { cc } = loadReconnect();
+    // Enumerated from the server module, never transcribed: a fifth `CLOSE_*`
+    // export must fail HERE, on the client's actual behaviour, until the table
+    // learns about it. A hand-written list let 4404/4405 drift silently.
+    const serverCodes = Object.entries(wsRejectModule)
+      .filter(([name]) => name.startsWith("CLOSE_"))
+      .map(([, value]) => value as number);
+    assert.ok(serverCodes.length >= 4, `found ${serverCodes.length} CLOSE_*`);
+    assert.ok(serverCodes.includes(CLOSE_SESSION_NOT_ALLOWED));
+    assert.ok(serverCodes.includes(CLOSE_WORKSPACE_NOT_ALLOWED));
+    assert.ok(serverCodes.includes(CLOSE_TRUST_DENIED));
+    assert.ok(serverCodes.includes(CLOSE_DAEMON_INCOMPATIBLE));
+    for (const code of serverCodes) {
+      assert.equal(cc.classifyClose(code), "terminal", String(code));
+      assert.notEqual(cc.labelFor(code), "Connection refused", String(code));
+      assert.match(cc.hintFor(code), /\w/, `no remediation for ${code}`);
     }
     // Transient: a daemon restart, a dropped network, and a clean 1000.
     for (const code of [1000, 1006, 1012, 1013, 4000, 4402, 4406]) {
-      assert.equal(rc.classifyClose(code), "transient", String(code));
+      assert.equal(cc.classifyClose(code), "transient", String(code));
+      assert.equal(cc.hintFor(code), "", String(code));
     }
   });
 
@@ -352,14 +401,14 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     // The armed control repaints the bar itself; `setStatus` is only the
     // fallback for a page without one.
     assert.match(env.statusText.textContent ?? "", /Workspace not allowed/);
-    assert.equal(env.listenerCount("click"), 1, "click-to-retry is armed");
+    assert.ok(env.retry(), "a Retry control is offered");
     assert.equal(o.told.length, 1);
     assert.match(o.told[0], /\/tmp\/baoclaw-e2e/);
     assert.match(o.told[0], /will not reconnect on its own/);
 
     // The operator's click is the only thing that re-opens it, and it clears
     // the park so the next refusal can park it again.
-    env.statusBar.click();
+    env.clickRetry();
     assert.equal((tab as Record<string, unknown>).terminal, false);
     assert.equal(o.retries, 1);
   });
@@ -373,7 +422,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.ok(plan && plan.delayMs > 0, "a drop is retried");
     assert.equal((tab as Record<string, unknown>).terminal, undefined);
     assert.equal(tab.reconnectAttempts, 1);
-    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.retry(), null);
   });
 
   test("the transient budget still exhausts and hands over to the operator", async () => {
@@ -383,7 +432,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1) {
       await env.rc.handleClose(tab, { code: 1006 }, o.value);
     }
-    assert.equal(env.listenerCount("click"), 1, "spent budget arms a click");
+    assert.ok(env.retry(), "spent budget offers a Retry control");
   });
 
   test("an inactive refused tab records the reason without stealing the status bar", async () => {
@@ -396,7 +445,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal((tab as Record<string, unknown>).terminal, 4401);
     assert.equal(o.told.length, 1);
     assert.equal(env.statusText.textContent, "", "active tab keeps its status");
-    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.retry(), null);
   });
 
   test("re-activating a parked tab replaces the control instead of stacking one", () => {
@@ -417,31 +466,87 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     arm();
     // One click, one reconnect: stacked listeners used to fire N handshakes and
     // grew with every tab switch for the life of the page (#779 review).
-    assert.equal(env.listenerCount("click"), 1);
-    assert.equal(env.listenerCount("keydown"), 1);
-    env.statusBar.click();
+    assert.ok(env.retry());
+
+    env.clickRetry();
     assert.equal(retries, 1);
-    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.retry(), null);
   });
 
   test("a reconnect in another tab does not disarm this tab's control", () => {
     const env = loadReconnect({ withStatusBar: true });
     const tab: Record<string, unknown> = { terminal: 4403 };
     env.rc.armParkedRetry(tab, { onRetry: () => {}, cwd: "/tmp/gone" });
-    assert.equal(env.listenerCount("click"), 1);
+    assert.ok(env.retry());
 
     // Another tab's socket opening is not this tab coming back: releasing here
     // left the bar reading "click to retry" with nothing behind it.
     env.dispatchWindow({ type: "kervan:connected", detail: { cwd: "/other" } });
-    assert.equal(env.listenerCount("click"), 1);
+    assert.ok(env.retry());
 
     // Its own reconnect does release the control.
     env.dispatchWindow({
       type: "kervan:connected",
       detail: { cwd: "/tmp/gone" },
     });
-    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.retry(), null);
     assert.equal((tab as Record<string, unknown>).terminal, 4403);
+  });
+
+  test("releasing a control puts the status line back", () => {
+    const env = loadReconnect({ withStatusBar: true });
+    env.statusText.textContent = "Reconnecting in 3s…";
+    env.statusText.className = "warning";
+    env.rc.offerManualReconnect(() => {}, "Workspace not allowed", "/tmp/gone");
+    assert.equal(env.statusText.textContent, "Workspace not allowed");
+    assert.ok(env.retry());
+
+    // Released by this tab coming back. Leaving its own text behind meant the
+    // line still read "click to retry" — or "Auth failed" — with no control
+    // under it, and the operator clicking a dead sentence (#779 review).
+    env.dispatchWindow({
+      type: "kervan:connected",
+      detail: { cwd: "/tmp/gone" },
+    });
+    assert.equal(env.retry(), null);
+    assert.equal(env.statusText.textContent, "Reconnecting in 3s…");
+    assert.equal(env.statusText.className, "warning");
+  });
+
+  test("the budget-spent and auth controls are scoped to their own tab", async () => {
+    // Both arming sites used to pass no `cwd`, so ANY tab connecting released
+    // them — a "click to retry" nobody could satisfy.
+    const spent = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    for (let i = 0; i <= spent.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await spent.rc.handleClose(tab, { code: 1006 }, opts(spent).value);
+    assert.ok(spent.retry());
+    spent.dispatchWindow({
+      type: "kervan:connected",
+      detail: { cwd: "/other" },
+    });
+    assert.ok(spent.retry(), "another tab's connect must not disarm it");
+    spent.dispatchWindow({
+      type: "kervan:connected",
+      detail: { cwd: "/tmp/baoclaw-e2e" },
+    });
+    assert.equal(spent.retry(), null);
+
+    const dead = loadReconnect({ withStatusBar: true, fetchStatus: 401 });
+    const refused = refusedTab();
+    refused.wsOpened = false;
+    // No budget is involved on this path: it arms once and returns null.
+    assert.equal(
+      await dead.rc.handleClose(refused, { code: 1006 }, opts(dead).value),
+      null,
+    );
+    assert.equal(dead.retry()?.textContent, "Retry");
+    assert.equal(dead.statusText.textContent, "Auth failed");
+    dead.dispatchWindow({
+      type: "kervan:connected",
+      detail: { cwd: "/other" },
+    });
+    assert.ok(dead.retry(), "another tab's connect must not disarm it");
   });
 
   test("a close superseded during the auth probe touches nothing", async () => {
@@ -460,7 +565,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     );
     assert.equal(plan, null);
     assert.equal(tab.reconnectAttempts, 0);
-    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.retry(), null);
     assert.equal(env.probeCalls, 1);
   });
 
@@ -479,9 +584,9 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
       }),
       true,
     );
-    assert.equal(env.listenerCount("click"), 1);
+    assert.ok(env.retry());
     assert.match(env.statusText.textContent ?? "", /Workspace not allowed/);
-    env.statusBar.click();
+    env.clickRetry();
     assert.equal(tab.terminal, false);
     assert.equal(retries, 1);
 
@@ -490,9 +595,9 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     // under the text "Connected" is a live button that spends a refused upgrade.
     tab.terminal = 4403; // the click above cleared the park
     env.rc.armParkedRetry(tab, { onRetry: () => {} });
-    assert.equal(env.listenerCount("click"), 1);
+    assert.ok(env.retry());
     assert.equal(env.rc.armParkedRetry({}, { onRetry: () => {} }), false);
-    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.retry(), null);
   });
 
   test("a tab switch must not revive a parked tab", () => {

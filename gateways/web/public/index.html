@@ -388,8 +388,11 @@
     </div>
     <script src="stream-ux.js"></script>
     <script src="rpcErrorGuard.js"></script>
-    <!-- Reconnect policy + address-bar token strip; app.js calls into it. -->
+    <!-- Reconnect policy + address-bar token strip; app.js calls into it.
+         `closeCodes.js` is pure data (which close codes are terminal + their
+         remediation) and MUST precede `reconnect.js`, which throws without it. -->
     <script src="entryAuth.js"></script>
+    <script src="closeCodes.js"></script>
     <script src="reconnect.js"></script>
     <script src="a11y.js"></script>
     <script src="tabStore.js"></script>

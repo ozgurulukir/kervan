@@ -1125,11 +1125,12 @@ describe("transport and payload wiring (#715)", () => {
       "activateTab(p.cwd);\n  connectTab(p.cwd);",
       /activateTab\([^)]*\);\s*\n\s*connectTab\(/,
     );
-    // A 401 clears the stored token; without a click-to-retry the operator had
-    // no way back except a page reload. Reachable means reached: the arm is in
-    // the auth branch of the close policy (#779 moved it there), not merely
-    // exported from it.
-    assert.match(rc, /offerManualReconnect\(onAuthRetry, "Auth failed"\)/);
+    // A 401 clears the stored token; without a retry the operator had no way
+    // back except a page reload. Reachable means reached: the arm is in the auth
+    // branch of the close policy (#779), not merely exported from it. What that
+    // arm DOES — including that it is scoped to its own tab — is asserted on
+    // behaviour in `reconnect.test.ts`; the exact call text is not restated here.
+    assert.match(rc, /armAuthRetry\(\)/);
     assert.match(rc, /if \(unauth\) \{/);
     // The identity guard must be re-checked after the probe awaits, or the
     // resumed handler fights the newer socket. One check is app.js's own (the

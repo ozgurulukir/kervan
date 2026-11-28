@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2618,
-    "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy moved to reconnect.js (#779), a net 10 lines below the 2628 cap it replaces"
+    "max": 2651,
+    "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy and the close-code table moved to reconnect.js and closeCodes.js (#779); +33 for releaseDeadTabUi, which stops a parked tab offering controls whose socket is gone"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,

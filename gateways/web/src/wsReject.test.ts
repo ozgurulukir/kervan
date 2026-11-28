@@ -160,8 +160,10 @@ describe("refusing a websocket after the handshake (#779)", () => {
       });
       assert.equal(logged, 1, c.key);
       assert.deepEqual(seen, [c.key]);
-      // The operator reads this line; swapping two refusals' texts must fail.
+      // The operator reads this line, so the text is part of the contract:
+      // swapping two refusals' messages must fail here.
       assert.equal(messages.length, 1, c.key);
+      assert.match(messages[0], c.says, c.key);
       assert.equal(closedWith(ws)!.code, c.code, c.key);
     }
   });
@@ -297,10 +299,14 @@ describe("rejection log: throttled, named, and bounded (#779)", () => {
 });
 
 describe("client/server close-code agreement (#779)", () => {
-  test("reconnect.js classifies exactly the codes wsReject.ts sends", () => {
-    const src = fs.readFileSync(path.join(publicDir, "reconnect.js"), "utf-8");
+  // The table half of the contract. What the CLIENT DOES with a code is asserted
+  // on its behaviour in `reconnect.test.ts` (it loads `closeCodes.js` and calls
+  // `classifyClose`); a regex over a bundle's bytes cannot see a client that
+  // stopped classifying, which is the failure this guard exists for.
+  test("closeCodes.js carries exactly the codes wsReject.ts sends", () => {
+    const src = fs.readFileSync(path.join(publicDir, "closeCodes.js"), "utf-8");
     const table = /TERMINAL_CLOSE_LABELS\s*=\s*\{([\s\S]*?)\n  \};/.exec(src);
-    assert.ok(table, "TERMINAL_CLOSE_LABELS table not found in reconnect.js");
+    assert.ok(table, "TERMINAL_CLOSE_LABELS table not found in closeCodes.js");
     const clientCodes = [...table[1].matchAll(/(\d{4})\s*:/g)]
       .map((m) => Number(m[1]))
       .sort((a, b) => a - b);

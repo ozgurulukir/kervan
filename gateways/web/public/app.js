@@ -430,6 +430,31 @@ function appendMessageRow(el) {
   appendMessageRowFor(tabs.get(activeTab), el);
 }
 
+/**
+ * A parked tab (#779) has no socket, so everything in it that would need one has
+ * to stop offering itself. Two silent no-ops are worse than no control at all:
+ *
+ *  - a turn's `aria-busy` mutes the very row that explains the park (and, before
+ *    a reconnect, its outcome), and its disabled composer leaves nothing to type
+ *    into after the retry succeeds;
+ *  - a permission or trust card keeps its buttons enabled and every click
+ *    returns early on the dead socket.
+ */
+function releaseDeadTabUi(tab) {
+  const s = tab?.state;
+  if (s && s.queryStartTime > 0) {
+    // The turn cannot stream here any more; a reconnect re-derives this from
+    // `init` (see handleTabInitMessage), so clearing it loses nothing.
+    s.queryStartTime = 0;
+    if (tab === tabs.get(activeTab)) setBusy(false);
+  }
+  for (const el of tab?.msgEl?.querySelectorAll(
+    ".trust-dialog button, .permission-dialog button",
+  ) ?? []) {
+    el.disabled = true;
+  }
+}
+
 function persistTabs() {
   window.KervanTabs?.savePersistedTabs(
     window.localStorage,
@@ -1306,8 +1331,11 @@ function connectTab(cwd) {
     window.dispatchEvent(
       new CustomEvent("kervan:connected", { detail: { cwd } }),
     );
-    if (activeTab === cwd || isDefault || isHome)
-      setStatus("Connected", "connected");
+    // Identity, not key: `rekeyTab` renames `__default__`/`__home__` to the real
+    // session id, so comparing keys left this closure repainting "Connected" for
+    // whatever tab was active — including over a parked tab's retry control,
+    // which is a live button that then spends a refused upgrade (#779 review).
+    if (tabs.get(activeTab) === tab) setStatus("Connected", "connected");
   };
   w.onmessage = (evt) => {
     if (tab.ws !== w) return;
@@ -1360,8 +1388,13 @@ function connectTab(cwd) {
       setStatus,
       onRetry: () => connectTab(tab.cwd),
       addSystemMessage: (text) => addSystemMessageFor(esc(text), tab),
-      // A parked workspace must not come back through the tab store on reload.
-      onParked: () => persistTabs(),
+      // A parked workspace must not come back through the tab store on reload,
+      // and every control in that tab that needs a socket must stop offering
+      // itself: a button that can only no-op is a lie.
+      onParked: () => {
+        persistTabs();
+        releaseDeadTabUi(tab);
+      },
       stillCurrent: () => tab.ws === w,
     });
     if (plan)

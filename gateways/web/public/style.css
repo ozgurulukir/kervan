@@ -529,17 +529,22 @@ body {
   outline: 2px solid var(--accent) !important;
   outline-offset: 2px;
 }
-/* The reconnect budget is spent: the status line is now the retry control
-   (reconnect.js), so it must look and behave like one. */
+/* The reconnect budget is spent, or a refusal parked the tab: a real button
+   beside the status line (reconnect.js) is the only way back. Styled as chrome
+   rather than a primary action — it is an escape hatch, not the next step. */
 .status-retry {
-  cursor: pointer;
+  margin-left: 6px;
+  padding: 1px 8px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--red);
+  background: transparent;
+  border: 1px solid var(--red);
   border-radius: 4px;
+  cursor: pointer;
 }
-.status-retry:hover,
-.status-retry:focus-visible {
+.status-retry:hover {
   background: var(--hover-overlay);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 #session-info {
   font-size: 11px;

@@ -50,7 +50,8 @@
     tab.reconnectAttempts = (tab.reconnectAttempts || 0) + 1;
     const plan = planReconnect(tab.reconnectAttempts);
     if (!plan) {
-      if (opts.isActive) offerManualReconnect(opts.onRetry);
+      if (opts.isActive)
+        offerManualReconnect(opts.onRetry, undefined, opts.cwd);
       return null;
     }
     if (opts.isActive) {
@@ -62,39 +63,14 @@
     return plan;
   }
 
-  /**
-   * Close codes the gateway sends when retrying cannot fix anything, with the
-   * one-line remediation for each. Every entry is a refusal the OPERATOR can fix
-   * but this tab cannot — a deleted workspace, a refused trust card, a denied
-   * grant, an old daemon — which is why they park. Must match the constants in
-   * `src/wsReject.ts`: that module's test parses this table, so the two ends
-   * cannot drift apart again (#779).
-   */
-  const TERMINAL_CLOSE_LABELS = {
-    4401: {
-      label: "Session id rejected",
-      hint: "Request the shared home session.",
-    },
-    4403: {
-      label: "Workspace not allowed",
-      hint: "Recreate it or allow its root.",
-    },
-    4404: {
-      label: "Workspace trust denied",
-      hint: "Run kervan trust add on the host.",
-    },
-    4405: { label: "Gateway/daemon mismatch", hint: "Update the daemon." },
-  };
-
-  /**
-   * `"terminal"` when a retry would only repeat the refusal; `"transient"` for
-   * everything else a browser reports (1006 abnormal, 1012 restart, 1013 later).
-   */
-  function classifyClose(code) {
-    return Object.prototype.hasOwnProperty.call(TERMINAL_CLOSE_LABELS, code)
-      ? "terminal"
-      : "transient";
-  }
+  // The close-code table and its lookups live in `closeCodes.js` (same reason
+  // `entryAuth.js` exists): the connection state machine needs the room.
+  const CC = window.KervanCloseCodes;
+  if (!CC)
+    // Loud rather than silent: without the table nothing is terminal, which is
+    // the #779 bug (retry a refusal forever) wearing a different hat.
+    throw new Error("closeCodes.js must load before reconnect.js");
+  const { classifyClose, labelFor, hintFor } = CC;
 
   /**
    * Put a parked tab behind the status bar's retry control — the only way back.
@@ -102,8 +78,8 @@
    */
   function armParkedRetry(tab, opts) {
     // Released FIRST, even when this tab is not parked: `activateTab` calls this
-    // on every switch, and a control left on the bar under the text "Connected"
-    // is a live `role=button` that spends a refused upgrade per press.
+    // on every switch, and a control left beside the text "Connected" is a live
+    // button that spends a refused upgrade per press.
     if (releaseArmedControl) releaseArmedControl();
     if (!tab.terminal) return false;
     // "Is there a control on screen", not "is the tab parked": false means the
@@ -120,33 +96,29 @@
     );
   }
 
-  /** The human label for a terminal close code. */
-  function labelFor(code) {
-    const entry = TERMINAL_CLOSE_LABELS[code];
-    return entry ? entry.label : "Connection refused";
-  }
-
   /**
    * A refusal that arrived after `onopen`, so `handleDrop`'s budget cannot bound
    * it. Park the tab: no retry, a transcript row, a retry only the operator can
    * ask for. Returns null — there is no delay to schedule.
    */
   function handleTerminalClose(tab, opts) {
-    const entry = TERMINAL_CLOSE_LABELS[opts.code];
     const label = labelFor(opts.code);
     tab.terminal = opts.code;
     tab.reconnectAttempts = 0;
+    // Recorded BEFORE the row is written: the park releases the tab's dead UI,
+    // including a running turn's `aria-busy` — and a row appended into a muted
+    // live region is a row no screen reader ever announces (#779 review).
+    // The park is persisted, not just remembered: a reload must not restore a
+    // workspace the gateway has already refused.
+    opts.onParked?.(tab);
     opts.addSystemMessage?.(
       "\u26D4 " +
         label +
         (opts.cwd ? " (" + opts.cwd + ")" : "") +
         " \u2014 this tab will not reconnect on its own. " +
-        (entry ? entry.hint : "") +
+        hintFor(opts.code) +
         " Close the tab if the workspace is gone for good.",
     );
-    // The park is persisted, not just remembered: a reload must not restore a
-    // workspace the gateway has already refused (#779).
-    opts.onParked?.(tab);
     // A background tab records the reason in its own transcript; its status
     // control is armed when `activateTab` brings the tab forward, so one tab's
     // refusal never takes over another tab's status line.
@@ -156,7 +128,7 @@
     // guarded because this runs inside an async handler — a throw here would
     // leave a parked tab with no control at all.
     if (!armParkedRetry(tab, opts))
-      opts.setStatus?.(label + " \u2014 click to retry", "error");
+      opts.setStatus?.(label + " \u2014 not reconnecting", "error");
     return null;
   }
   /**
@@ -177,8 +149,10 @@
     return true;
   }
   /**
-   * Turn the status bar into a one-shot retry control. Keyboard reachable:
-   * a retry that only a mouse can trigger is a dead end for keyboard users.
+   * Offer a one-shot retry control beside the status line. A real `<button>`,
+   * not `role="button"` on the bar: `#status-bar` is the PARENT of the
+   * `role="status"` live region, and `button` makes its children presentational
+   * — the announcement would then depend on AT ignoring that.
    */
   function offerManualReconnect(onRetry, statusText, cwd) {
     // One control, one binding. Arming a second time (another activation of the
@@ -189,36 +163,31 @@
     const bar = document.getElementById("status-bar");
     const text = document.getElementById("status-text");
     if (!bar || !text) return null;
-    text.textContent = (statusText || "Disconnected") + " — click to retry";
+    // What the line said before, so a release can put it back: a released
+    // control that leaves "click to retry" on screen is a dead binding, and the
+    // operator clicks it forever (#779 review).
+    const beforeText = text.textContent;
+    const beforeClass = text.className;
+    text.textContent = statusText || "Disconnected";
     text.className = "error";
-    bar.classList.add("status-retry");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "status-retry";
+    btn.textContent = "Retry";
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
       if (releaseArmedControl === release) releaseArmedControl = null;
       window.removeEventListener("kervan:connected", onConnected);
-      bar.removeEventListener("click", onClick);
-      bar.removeEventListener("keydown", onKey);
-      bar.classList.remove("status-retry");
-      bar.removeAttribute("tabindex");
-      bar.removeAttribute("role");
+      btn.remove();
+      text.textContent = beforeText;
+      text.className = beforeClass;
     };
-    const retry = () => {
+    btn.addEventListener("click", () => {
       release();
       onRetry();
-    };
-    const onClick = () => retry();
-    const onKey = (evt) => {
-      if (evt.key === "Enter" || evt.key === " ") {
-        evt.preventDefault();
-        retry();
-      }
-    };
-    bar.setAttribute("tabindex", "0");
-    bar.setAttribute("role", "button");
-    bar.addEventListener("click", onClick);
-    bar.addEventListener("keydown", onKey);
+    });
     // A socket that comes back by another route (a tab switch, another tab's
     // retry click) must not leave a live retry control on a connected page.
     // Scoped to `cwd` when the caller named one: a DIFFERENT tab reconnecting
@@ -230,6 +199,7 @@
       release();
     };
     window.addEventListener("kervan:connected", onConnected);
+    bar.appendChild(btn);
     releaseArmedControl = release;
     return release;
   }
@@ -276,7 +246,7 @@
               armAuthRetry();
           };
           const armAuthRetry = () =>
-            offerManualReconnect(onAuthRetry, "Auth failed");
+            offerManualReconnect(onAuthRetry, "Auth failed", opts.cwd);
           armAuthRetry();
         }
         return null;
@@ -289,8 +259,6 @@
     MAX_RECONNECT_ATTEMPTS,
     planReconnect,
     handleDrop,
-    classifyClose,
-    labelFor,
     handleTerminalClose,
     armParkedRetry,
     handleClose,

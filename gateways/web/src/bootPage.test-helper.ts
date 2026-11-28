@@ -25,6 +25,8 @@ const read = (name: string) => fs.readFileSync(new URL(name, PUB), "utf8");
 /** Two tabs, and deliberately not real directories: nothing here resolves a cwd. */
 export const ALPHA = "/projects/alpha";
 export const BETA = "/projects/beta";
+/** The pinned home session (`openHome`): its tab key never appears in a project list. */
+export const HOME = "__home__";
 
 /** Vendor bundles are not what this test is about; three tiny stubs are enough. */
 const VENDOR: Record<string, string> = {
@@ -113,6 +115,10 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
         data: JSON.stringify(initFrame(socketCwd(this.url), 4)),
       });
     }
+    /** Pending handshake, cancelled by a close before it fires (a browser never
+     * fires `onopen` after `close()`, and a phantom one would dispatch
+     * `kervan:connected` and disarm a control that was just armed). */
+    private handshake: ReturnType<typeof setTimeout> | null = null;
     constructor(readonly url: string) {
       const cwd = socketCwd(url);
       sockets.push({
@@ -122,11 +128,14 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
         init: () => this.deliverInit(),
         raw: (frame) => this.onmessage?.({ data: JSON.stringify(frame) }),
         close: (code: number, reason = "") => {
+          if (this.handshake !== null) clearTimeout(this.handshake);
+          this.handshake = null;
           this.readyState = FakeSocket.CLOSED;
           this.onclose?.({ code, reason });
         },
       });
-      setTimeout(() => {
+      this.handshake = setTimeout(() => {
+        this.handshake = null;
         this.readyState = FakeSocket.OPEN;
         this.onopen?.({});
         this.onmessage?.({ data: JSON.stringify(initFrame(cwd, 4)) });
@@ -233,6 +242,12 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
       const s = sockets.filter((s) => s.cwd === cwd).at(-1);
       assert.ok(s, `no socket for ${cwd}`);
       s.close(code);
+    },
+    /** Deliver an inbound frame to this tab's newest socket (a gateway push). */
+    inbound(cwd: string, frame: unknown) {
+      const s = sockets.filter((s) => s.cwd === cwd).at(-1);
+      assert.ok(s, `no socket for ${cwd}`);
+      s.raw(frame);
     },
     /** How many sockets this tab has opened, ever: a retry is a new one. */
     socketCount(cwd: string) {
