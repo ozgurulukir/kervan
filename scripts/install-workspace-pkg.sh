@@ -40,8 +40,10 @@ mkdir -p "$DST"
 TMP_BASE="${TMPDIR:-/tmp}"
 case "$TMP_BASE" in /*) ;; *) TMP_BASE=/tmp ;; esac
 MANIFEST="$(mktemp "$TMP_BASE/kervan-manifest.XXXXXXXXXX")"
+# Installed before the second temp file exists, so a failure there cannot leak
+# the first one.
+trap 'rm -f "${MANIFEST:-}" "${EXISTING:-}"' EXIT
 EXISTING="$(mktemp "$TMP_BASE/kervan-existing.XXXXXXXXXX")"
-trap 'rm -f "$MANIFEST" "$EXISTING"' EXIT
 # The signal handler must terminate. Cleaning up and returning would resume the
 # loop with no manifest: every membership test would fail and the prune would
 # delete the install set itself, then report success.
@@ -135,10 +137,11 @@ done <"$EXISTING"
 find "$DST" -mindepth 1 -type d -empty ! -path '*/node_modules/*' \
   -delete 2>/dev/null || true
 
-if [ "$STUCK" -gt 0 ]; then
-  echo "✓ $REL → $DST (pruned $PRUNED stale file(s), $STUCK could not be removed)"
-elif [ "$UNSEEN" -eq 1 ]; then
-  echo "✓ $REL → $DST (pruned $PRUNED stale file(s), some paths unreadable)"
+if [ "$STUCK" -gt 0 ] || [ "$UNSEEN" -eq 1 ]; then
+  detail=""
+  [ "$STUCK" -gt 0 ] && detail="$STUCK could not be removed"
+  [ "$UNSEEN" -eq 1 ] && detail="${detail:+$detail, }some paths unreadable"
+  echo "✓ $REL → $DST (pruned $PRUNED stale file(s), $detail)"
 elif [ "$PRUNED" -gt 0 ]; then
   echo "✓ $REL → $DST (pruned $PRUNED stale file(s))"
 else

@@ -711,6 +711,12 @@ A leftover that cannot be removed (root-owned residue from an earlier install,
 a read-only directory) is reported as `⚠️  could not remove …` and the install
 continues: failing the whole run over a stale file is worse than leaving it, and
 the summary line then reads `(pruned N stale file(s), M could not be removed)`.
+Two other failure kinds are named in the same summary instead of aborting the
+install: `M could not be removed` (a leftover the operator has to fix) and
+`some paths unreadable` (part of the package could not be enumerated, so stale
+files may remain there — the warning on stderr says which package). Both can
+appear together.
+
 An interrupt (`Ctrl-C`, `SIGTERM`) ends the run with status 130 rather than
 resuming it: the prune's membership list lives in a temp file, so continuing
 after cleanup would delete the files it was meant to keep. Nothing is rolled

@@ -1022,7 +1022,12 @@ test("a newline in a leftover name cannot delete outside the package (#773)", ()
   assert.equal(result.status, 0, result.stderr);
   // A line-split listing loses the `$DST/` prefix on the fragment and `rm`
   // resolves it against the cwd — deleting a file outside the package.
-  assert.equal(fs.readFileSync(path.join(cwd, "b.ts"), "utf8"), "innocent\n");
+  const outside = path.join(cwd, "b.ts");
+  assert.ok(
+    fs.existsSync(outside),
+    "a file outside the package was deleted from the installer's cwd",
+  );
+  assert.equal(fs.readFileSync(outside, "utf8"), "innocent\n");
   assert.ok(
     !fs.existsSync(path.join(installDir, "pkg/cli/a\nb.ts")),
     "the leftover with a newline in its name was not pruned",
