@@ -69,11 +69,11 @@ import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
 import { createRejectionLog } from "./rejectionLog.js";
 import {
+  admitCwd,
   refuseDaemonIncompatible,
   refuseSession,
   refuseTrustCard,
   refuseTrustDenied,
-  refuseWorkspace,
 } from "./wsReject.js";
 import { createUpgradeHandler } from "./wsUpgrade.js";
 export { createUpgradeHandler } from "./wsUpgrade.js";
@@ -656,15 +656,10 @@ async function main() {
       refuseSession(ws, rejectionLog, requestedSession);
       return;
     }
-    const canonicalCwd = canonicalizePath(queryCwd || cwd);
-    if (
-      canonicalCwd === null ||
-      !isAllowedWorkspace(canonicalCwd, allowedRoots)
-    ) {
-      refuseWorkspace(ws, rejectionLog, queryCwd ?? cwd);
-      return;
-    }
-    const wsCwd = canonicalCwd;
+    // Which refusal applies — gone vs. outside the roots — is decided in wsReject,
+    // because the two need different fixes and must not share a log line (#784).
+    const wsCwd = admitCwd(ws, rejectionLog, queryCwd || cwd, allowedRoots);
+    if (wsCwd === null) return;
     const isHome = requestedSession === "home" || !queryCwd;
     const sharedSessionId = isHome ? "home" : "web";
     // The turn record's key (#741 review): the daemon's `session_id`, adopted at
@@ -718,9 +713,13 @@ async function main() {
             ? canonicalizePath(trustData.canonical_path)
             : null;
         if (cardPath === null || !isAllowedWorkspace(cardPath, allowedRoots)) {
-          // Permanent: the card path is outside the roots, so a retry would be
-          // offered the same card and refused the same way (#779 rule).
-          refuseTrustCard(ws, rejectionLog, cardPath ?? wsCwd);
+          // Permanent either way, so a retry would be offered the same card and
+          // refused the same way (#779 rule). The frame says "not validated"
+          // rather than "outside the roots", because `cardPath === null` (the
+          // path vanished between the daemon's gate check and this realpath) is
+          // not an outside-roots failure — the #784 misdirection, one branch on.
+          const refusedCard = cardPath || trustData.canonical_path || wsCwd;
+          refuseTrustCard(ws, rejectionLog, refusedCard);
           return;
         }
         logger.warn(

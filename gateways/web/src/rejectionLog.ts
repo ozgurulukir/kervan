@@ -37,8 +37,9 @@ export function loggable(value: string, limit = 80): string {
  * are swept before the cap is consulted, so a long-lived gateway does not
  * permanently lose per-key detail after 64 distinct paths over its lifetime.
  *
- * Ceiling, stated rather than implied: `maxKeys + 1` lines per minute for one
- * log instance, because each key has its own window.
+ * Rate, stated rather than implied: in the long run at most `maxKeys + 1` lines
+ * per minute for one log instance, because each key has its own window — and a
+ * key that logs at both edges of a minute can land twice inside it.
  */
 export function createRejectionLog(opts: {
   warn: (message: string) => void;
@@ -88,7 +89,7 @@ export function createRejectionLog(opts: {
           opts.warn(
             `[web-auth] refusing more than ${maxKeys} distinct values; ` +
               `per-value detail is rolled up into this line ` +
-              `(${maxKeys + 1}/min ceiling)` +
+              `(long-run ${maxKeys + 1}/min)` +
               (suppressed ? ` (suppressed ${suppressed})` : ""),
           );
           return;

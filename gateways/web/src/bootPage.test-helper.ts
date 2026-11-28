@@ -236,12 +236,14 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
     },
     /**
      * The gateway refusing this tab's newest socket with an application close
-     * code — the #779 path, where the handshake already completed.
+     * code — the #779 path, where the handshake already completed. `reason` is
+     * the second half of the pair: `/quit` closes with a plain `1000` and only
+     * the reason makes it a decision (#783).
      */
-    drop(cwd: string, code: number) {
+    drop(cwd: string, code: number, reason?: string) {
       const s = sockets.filter((s) => s.cwd === cwd).at(-1);
       assert.ok(s, `no socket for ${cwd}`);
-      s.close(code);
+      s.close(code, reason);
     },
     /** Deliver an inbound frame to this tab's newest socket (a gateway push). */
     inbound(cwd: string, frame: unknown) {

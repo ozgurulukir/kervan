@@ -188,7 +188,14 @@ describe("watchOrphanTurn (#741)", () => {
       isLive: () => true,
       intervalMs: 1,
     });
-    await new Promise((r) => setTimeout(r, 40));
+    // Wait for the terminal frame instead of sleeping a fixed 40 ms: the suite
+    // runs files in parallel and a 1 ms timer chain is starved for longer than
+    // that on a loaded machine (observed at one poll). Waiting on the outcome
+    // also asserts it, rather than racing it.
+    const deadline = Date.now() + 2000;
+    while (sent.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
     stop();
     assert.ok(polls >= 3, `kept polling (${polls})`);
     assert.equal(sent.length, 1, "one terminal, then it stopped");

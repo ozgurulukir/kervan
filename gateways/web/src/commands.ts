@@ -15,6 +15,7 @@ import {
   type IpcTarget,
 } from "kervan-ipc/gateway";
 import type { WebSocket } from "ws";
+import { CLOSE_QUIT, QUIT_REASON } from "./wsReject.js";
 
 export interface SlashCommandContext {
   prompt: string;
@@ -105,7 +106,10 @@ export async function handleSlashCommand(
       }),
     );
     if (parsed?.command === "/quit") {
-      ctx.ws.close(1000, "Quit requested");
+      // The reason is what makes the client park instead of reconnecting: on its
+      // own, `1000` is also how a proxy hangs up (#783). Both constants live in
+      // `wsReject.ts` so `public/closeCodes.js` can be asserted against them.
+      ctx.ws.close(CLOSE_QUIT, QUIT_REASON);
     }
   }
 
