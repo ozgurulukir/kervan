@@ -33,8 +33,9 @@ export const CLOSE_SESSION_NOT_ALLOWED = 4401;
 /**
  * The requested workspace cannot be opened: it is gone, or it is outside the
  * allowed roots. One code, because the client's remedy is the same (the tab
- * parks, the operator decides) — the two are told apart in the log line and the
- * error frame, which is what the operator actually acts on (#784).
+ * parks, the operator decides) — the two are told apart in the log line the
+ * operator greps, and in the error frame (which the park label later replaces)
+ * (#784).
  */
 export const CLOSE_WORKSPACE_NOT_ALLOWED = 4403;
 
@@ -141,8 +142,9 @@ const WORKSPACE_REFUSAL: Refusal = {
 const MISSING_WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
   reason: "workspace-not-allowed",
-  message: "Workspace path does not exist on the host (deleted or renamed).",
-  logMessage: "[web-auth] rejected workspace that does not exist",
+  message: "Workspace path does not exist or cannot be resolved on the host.",
+  logMessage:
+    "[web-auth] rejected workspace that does not exist or cannot be resolved",
 };
 
 const TRUST_CARD_REFUSAL: Refusal = {
@@ -252,7 +254,7 @@ export function admitCwd(
   return canonical;
 }
 
-/** Refuse a trust card whose workspace is outside the gateway's roots. */
+/** Refuse a trust card the gateway cannot validate: outside the roots, or gone. */
 export function refuseTrustCard(
   ws: RefusableSocket,
   log: RejectionLog,

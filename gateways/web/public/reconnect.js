@@ -109,9 +109,9 @@
   }
 
   /**
-   * A refusal that arrived after `onopen`, so `handleDrop`'s budget cannot bound
-   * it. Park the tab: no retry, a transcript row, a retry only the operator can
-   * ask for. Returns null — there is no delay to schedule.
+   * A refusal — or `/quit` — that arrived after `onopen`, so `handleDrop`'s
+   * budget cannot bound it. Park the tab: no retry, a transcript row, a retry
+   * only the operator can ask for. Returns null — there is no delay to schedule.
    */
   function handleTerminalClose(tab, opts) {
     const label = labelFor(opts.code, opts.reason);

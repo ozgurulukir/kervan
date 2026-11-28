@@ -236,10 +236,17 @@ describe("which workspace refusal applies (#784)", () => {
   });
 
   test("gone, forbidden, and admitted are three different answers", () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-admit-"));
+    // Roots are canonical in production (`loadAllowedRoots` resolves symlinks);
+    // resolve them here too, or macOS's `/var` → `/private/var` would fail the
+    // admitted case for reasons the code under test is not responsible for.
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-admit-")),
+    );
     const inside = path.join(root, "inside");
     fs.mkdirSync(inside);
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-outside-"));
+    const outside = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-outside-")),
+    );
     try {
       // A child of the root that does not exist: this is the #779 case.
       const goneWs = fakeSocket();

@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1259,
-    "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741); refusals moved to wsReject.ts + rejectionLog.ts (#779), a net 6 lines lower"
+    "max": 1258,
+    "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741); refusals moved to wsReject.ts + rejectionLog.ts (#779)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1047,

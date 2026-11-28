@@ -6,8 +6,9 @@
 //
 // The table MUST match the constants in `src/wsReject.ts`: that module's test
 // enumerates its own `CLOSE_*` exports and asserts this bundle classifies every
-// one of them as terminal, so the two ends cannot drift apart in silence — the
-// original bug was exactly two halves disagreeing about what a refusal means.
+// one of them correctly — terminal on the code alone, except `1000`, which is
+// terminal only with its reason — so the two ends cannot drift apart in silence:
+// the original bug was exactly two halves disagreeing about a close's meaning.
 (function () {
   "use strict";
 

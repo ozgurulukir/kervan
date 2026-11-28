@@ -392,6 +392,14 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(cc.classifyClose(CLOSE_QUIT, QUIT_REASON), "terminal");
     assert.notEqual(cc.labelFor(CLOSE_QUIT, QUIT_REASON), "Connection refused");
     assert.match(cc.hintFor(CLOSE_QUIT, QUIT_REASON), /Retry/);
+    // Any OTHER reason on 1000 is still a clean close, not a decision: a proxy
+    // that supplies its own reason must not park the tab.
+    assert.equal(cc.classifyClose(CLOSE_QUIT, "normal closure"), "transient");
+    assert.equal(
+      cc.labelFor(CLOSE_QUIT, "normal closure"),
+      "Connection refused",
+    );
+    assert.equal(cc.hintFor(CLOSE_QUIT, "normal closure"), "");
     // Transient: a daemon restart, a dropped network, and a clean 1000.
     for (const code of [1000, 1006, 1012, 1013, 4000, 4402, 4406]) {
       assert.equal(cc.classifyClose(code), "transient", String(code));

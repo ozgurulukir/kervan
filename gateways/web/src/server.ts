@@ -718,7 +718,8 @@ async function main() {
           // rather than "outside the roots", because `cardPath === null` (the
           // path vanished between the daemon's gate check and this realpath) is
           // not an outside-roots failure — the #784 misdirection, one branch on.
-          refuseTrustCard(ws, rejectionLog, cardPath ?? wsCwd);
+          const refusedCard = cardPath || trustData.canonical_path || wsCwd;
+          refuseTrustCard(ws, rejectionLog, refusedCard);
           return;
         }
         logger.warn(
