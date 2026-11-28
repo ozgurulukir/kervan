@@ -25,21 +25,28 @@ DST="$INSTALL_DIR/$REL"
 [ -L "$DST" ] && rm -f "$DST"
 mkdir -p "$DST"
 
-MANIFEST="$(mktemp)"
+# The manifest is written from a subshell that `cd`s into the source tree, so
+# it must be an absolute path: a relative TMPDIR would send the writes into the
+# repo and leave the manifest empty here, which turns the prune into "delete
+# every installed source file". The explicit template is also what BSD/macOS
+# `mktemp` requires — it rejects a bare call.
+TMP_BASE="${TMPDIR:-/tmp}"
+case "$TMP_BASE" in /*) ;; *) TMP_BASE=/tmp ;; esac
+MANIFEST="$(mktemp "$TMP_BASE/kervan-manifest.XXXXXXXXXX")"
 trap 'rm -f "$MANIFEST"' EXIT
 
 # Sources, subdirectories preserved (cli, gateway, protocol, tui, src, …), test
 # files and build artifacts excluded.
-(
-  cd "$SRC"
-  find . -type f \( -name "*.ts" -o -name "*.tsx" -o -name "*.d.ts" \) \
-    ! -name "*.test.ts" ! -name "*.test.tsx" \
-    ! -path "*/node_modules/*" ! -path "*/dist/*" | while IFS= read -r f; do
-      printf '%s\n' "${f#./}" >>"$MANIFEST"
-      mkdir -p "$DST/$(dirname "$f")"
-      cp "$f" "$DST/$f"
-    done
-)
+COPIED=0
+while IFS= read -r f; do
+  printf '%s\n' "${f#./}" >>"$MANIFEST"
+  mkdir -p "$DST/$(dirname "$f")"
+  cp "$SRC/$f" "$DST/$f"
+  COPIED=$((COPIED + 1))
+done < <(cd "$SRC" && find . -type f \
+  \( -name "*.ts" -o -name "*.tsx" -o -name "*.d.ts" \) \
+  ! -name "*.test.ts" ! -name "*.test.tsx" \
+  ! -path "*/node_modules/*" ! -path "*/dist/*")
 
 # Installed wholesale, so the manifest takes whatever the source tree holds:
 # web static assets, gateway install hooks, patch-package patches.
@@ -49,10 +56,12 @@ for sub in public scripts patches; do
   mkdir -p "$DST/$sub" && cp -r "$SRC/$sub/." "$DST/$sub/"
 done
 
-# dist bundle directory — cleared before copy so stale artifacts from older
-# builds (e.g. pre-rebrand outfiles) never persist on the destination.
+# dist bundle directory — always cleared first, so neither an older build nor a
+# dist the repo has stopped shipping survives: the generated launcher prefers
+# `ts-ipc/dist/kervan.mjs` when it exists, so a retired bundle would keep being
+# executed against freshly-copied sources.
+rm -rf "$DST/dist"
 if [ -d "$SRC/dist" ]; then
-  rm -rf "$DST/dist"
   mkdir -p "$DST/dist" && cp -r "$SRC/dist/." "$DST/dist/"
 fi
 
@@ -65,22 +74,30 @@ done
 
 # Prune deployed-only files. node_modules is the shared hoisted tree (removed
 # here, mirrored by install-ts-deps.sh) and dist is rebuilt above, so both sit
-# outside the install set by design.
+# outside the install set by design; they are skipped by literal prefix, not by
+# `find -path`, whose glob syntax a `[` or `*` in KERVAN_HOME would defeat.
+if [ "$COPIED" -gt 0 ] && [ ! -s "$MANIFEST" ]; then
+  echo "install-workspace-pkg: copied $COPIED file(s) but the manifest is empty;" \
+    "refusing to prune $DST" >&2
+  exit 1
+fi
+
 PRUNED=0
 while IFS= read -r abs; do
   leftover="${abs#"$DST"/}"
+  case "$leftover" in
+    node_modules/* | dist/*) continue ;;
+  esac
   if ! grep -qxF -- "$leftover" "$MANIFEST"; then
     rm -f -- "$abs"
     PRUNED=$((PRUNED + 1))
     echo "  pruned stale $REL/$leftover"
   fi
-done < <(find "$DST" \( -type f -o -type l \) \
-  ! -path "$DST/node_modules/*" ! -path "$DST/dist/*")
+done < <(find "$DST" \( -type f -o -type l \))
 
 # Directories the prune emptied go too, deepest first, so a package cannot
 # accumulate dead directory shells.
-find "$DST" -mindepth 1 -type d -empty \
-  ! -path "$DST/node_modules" ! -path "$DST/node_modules/*" \
+find "$DST" -mindepth 1 -type d -empty ! -name node_modules \
   -delete 2>/dev/null || true
 
 # Dependencies are NOT installed per package: the destination is a mini

@@ -150,7 +150,10 @@ function makeFixture({ unitExecStart = null } = {}) {
   return { root, repo, home, installDir, binDir, stubs, unit };
 }
 
-function runInstaller(fixture, { umask = null, expectFailure = false } = {}) {
+function runInstaller(
+  fixture,
+  { umask = null, expectFailure = false, env = {} } = {},
+) {
   const installer = path.join(fixture.repo, "install.sh");
   // `umask` reproduces the desktop default that exposed the 0775 install (#712).
   const [command, args] = umask
@@ -158,7 +161,7 @@ function runInstaller(fixture, { umask = null, expectFailure = false } = {}) {
     : ["bash", [installer]];
   const result = spawnSync(command, args, {
     encoding: "utf8",
-    env: makeEnv(fixture),
+    env: { ...makeEnv(fixture), ...env },
   });
   if (expectFailure) {
     assert.notEqual(
@@ -511,4 +514,147 @@ test("never prunes inside the dependency trees (#773)", () => {
       `${pkg} is no longer a symlink`,
     );
   }
+});
+
+test("rebuilds dist and drops one the repo stopped shipping (#773)", () => {
+  const fixture = makeFixture();
+  const bundle = "ts-ipc/dist/kervan.mjs";
+  fs.mkdirSync(path.dirname(path.join(fixture.repo, bundle)), {
+    recursive: true,
+  });
+  fs.writeFileSync(path.join(fixture.repo, bundle), "// v1\n");
+
+  runInstaller(fixture);
+  assert.equal(
+    fs.readFileSync(path.join(fixture.installDir, bundle), "utf8"),
+    "// v1\n",
+    "a shipped dist was not installed",
+  );
+
+  // The generated launcher runs `ts-ipc/dist/kervan.mjs` whenever it exists, so
+  // a bundle the repo has retired would keep being executed against the
+  // freshly-copied sources — the false green this whole guard is about.
+  fs.rmSync(path.join(fixture.repo, "ts-ipc/dist"), { recursive: true });
+  const result = runInstaller(fixture);
+
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, "ts-ipc/dist")),
+    "a retired dist bundle survived the reinstall",
+  );
+  // dist is rebuilt, not pruned file-by-file: it must not appear as a prune.
+  assert.doesNotMatch(result.stdout, /pruned stale \S*dist\//);
+});
+
+test("a no-change reinstall prunes nothing and says so (#773)", () => {
+  const fixture = makeFixture();
+  runInstaller(fixture);
+  const second = runInstaller(fixture);
+
+  // The install set and the destination agree, so there is nothing to report:
+  // any `pruned stale` line here means the manifest and the copy disagree and
+  // the package was unlinked and rewritten rather than merged.
+  assert.doesNotMatch(
+    second.stdout,
+    /pruned stale/,
+    `a clean reinstall reported prunes:\n${second.stdout}`,
+  );
+  assert.doesNotMatch(second.stdout, /\(pruned \d+ stale file\(s\)\)/);
+  // Anchored: the operator-facing contract is the exact line, not a substring
+  // that a `.bak` suffix or a stray prefix would also satisfy.
+  assert.match(second.stdout, /^✓ ts-ipc → \S+$/m);
+});
+
+test("prunes stale symlinks, keeps manifest links, at any depth (#773)", () => {
+  const fixture = makeFixture();
+  const target = path.join(fixture.root, "outside.ts");
+  fs.writeFileSync(target, "export const outside = 1;\n");
+
+  // A symlink the repo ships inside an installed subtree must stay installed.
+  fs.mkdirSync(path.join(fixture.repo, "gateways/web/public"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(fixture.repo, "gateways/web/public/app.js"),
+    "window.KervanApp = {};\n",
+  );
+  fs.symlinkSync(
+    "app.js",
+    path.join(fixture.repo, "gateways/web/public/alias.js"),
+  );
+
+  // Leftovers from an older install: a link at package root and one deeper.
+  fs.mkdirSync(path.join(fixture.installDir, "ts-ipc/gateway"), {
+    recursive: true,
+  });
+  fs.symlinkSync(
+    target,
+    path.join(fixture.installDir, "ts-ipc/legacy-link.ts"),
+  );
+  fs.symlinkSync(
+    target,
+    path.join(fixture.installDir, "ts-ipc/gateway/deep-link.ts"),
+  );
+  fs.writeFileSync(path.join(fixture.installDir, "ts-ipc/oldRoot.ts"), "x\n");
+
+  const result = runInstaller(fixture);
+
+  for (const rel of [
+    "ts-ipc/legacy-link.ts",
+    "ts-ipc/gateway/deep-link.ts",
+    "ts-ipc/oldRoot.ts",
+  ]) {
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `^ {2}pruned stale ${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+        "m",
+      ),
+      `${rel} was not pruned:\n${result.stdout}`,
+    );
+    assert.ok(!fs.existsSync(path.join(fixture.installDir, rel)), rel);
+  }
+  assert.equal(fs.readFileSync(target, "utf8"), "export const outside = 1;\n");
+  const kept = path.join(fixture.installDir, "gateways/web/public/alias.js");
+  assert.ok(
+    fs.lstatSync(kept).isSymbolicLink(),
+    "a shipped symlink was pruned",
+  );
+  assert.equal(fs.readlinkSync(kept), "app.js");
+});
+
+test("works with a BSD-style mktemp that demands a template (#773)", () => {
+  const fixture = makeFixture();
+  // macOS `mktemp` rejects a bare call: `usage: mktemp ... template`.
+  fs.writeFileSync(
+    path.join(fixture.stubs, "mktemp"),
+    '#!/bin/sh\n[ "$#" -ge 1 ] || { echo "usage: mktemp template" >&2; exit 1; }\nexec /usr/bin/mktemp "$@"\n',
+    { mode: 0o755 },
+  );
+
+  runInstaller(fixture);
+
+  assert.ok(
+    fs.existsSync(path.join(fixture.installDir, "ts-ipc/cli.ts")),
+    "the installer did not get past the workspace copy",
+  );
+});
+
+test("a relative TMPDIR cannot empty the manifest and wipe the package (#773)", () => {
+  const fixture = makeFixture();
+  runInstaller(fixture);
+
+  // The manifest is written from a subshell that cd's into the source tree, so
+  // a relative TMPDIR would put it in the repo and leave the destination's
+  // manifest empty — the prune would then delete every installed source file.
+  const result = runInstaller(fixture, { env: { TMPDIR: "." } });
+
+  assert.match(result.stdout, /^✓ ts-ipc → \S+$/m, result.stdout);
+  assert.ok(
+    fs.existsSync(path.join(fixture.installDir, "ts-ipc/cli.ts")),
+    "the prune deleted installed sources when TMPDIR was relative",
+  );
+  const litter = fs
+    .readdirSync(fixture.repo, { recursive: true })
+    .filter((f) => String(f).startsWith("kervan-manifest."));
+  assert.deepEqual(litter, [], "the manifest was written into the repo");
 });

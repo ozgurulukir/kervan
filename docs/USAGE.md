@@ -680,25 +680,36 @@ The binaries are installed by `scripts/install-binary.sh`: a staged copy, `chmod
 
 ### What a reinstall removes, not just rewrites (#773)
 
-`install.sh` copies a package with `cp`/`cp -r`, which merges into the
-destination and has no notion of "this file no longer exists". Left alone, a
-file deleted upstream would survive every future install — and a _module_ that
-survives is not inert: ESM/TS resolution does not consult the repo, so a
-gateway importing a path the repo has already deleted would resolve the
-leftover copy on the installed tree and boot fine, while a fresh checkout could
-not. That fails toward a false green, so the installer now keeps an explicit
-**install set** per workspace package and prunes the rest:
+The copy rules and the prune that follows them both live in
+`scripts/install-workspace-pkg.sh` (`install.sh` calls it once per workspace
+package). They share one file on purpose: the list that drives the copy is the
+list the prune compares against, so "installed" and "allowed to stay" cannot
+drift apart. The reason they must not drift is that `cp`/`cp -r` only ever
+merges — a file deleted upstream would survive every future install, and a
+surviving _module_ is not inert: ESM/TS resolution never consults the repo, so
+a stale copy can satisfy an import the repo has already deleted and boot fine
+while a fresh checkout could not. That fails toward a false green, so each
+package is installed from an explicit set and everything else under it is
+removed:
 
-| In the install set                                                 | Not, and therefore pruned from the destination                           |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `*.ts` / `*.tsx` (no `*.test.ts`), `package.json`, `tsconfig.json` | test files a pre-#773 installer or an older layout left behind           |
-| `public/`, `scripts/`, `patches/` — everything they hold           | files deleted upstream, e.g. a retired server module                     |
-| `dist/` (rebuilt from scratch each run)                            | local tool state (`.mimosa/`), pre-rebrand leftovers                     |
-| —                                                                  | `node_modules/` — mirrored by `scripts/install-ts-deps.sh`, never pruned |
+| In the install set                                                                                                                                | Removed from the destination                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `*.ts` / `*.tsx` / `*.d.ts`, excluding `*.test.ts` and `*.test.tsx`, and excluding anything under `node_modules/` or `dist/`                      | test files a pre-#773 installer left behind, retired modules, pre-rebrand scripts                                                                      |
+| `package.json`, `tsconfig.json`                                                                                                                   | local tool state (`.mimosa/`), files the repo no longer ships                                                                                          |
+| `public/`, `scripts/`, `patches/` — copied wholesale, so whatever they hold is in the set (a `*.test.ts` under `scripts/` is therefore installed) | —                                                                                                                                                      |
+| `dist/` — the destination copy is deleted first and rebuilt                                                                                       | a `dist/` the repo has stopped shipping (the launcher prefers `ts-ipc/dist/kervan.mjs` when present, so it would otherwise keep running an old bundle) |
 
-Each removal prints `pruned stale <package>/<path>`, so an install log answers
-"why is this file gone". Directories the prune empties are removed too. A
-reinstall after the first one is silent: the set already matches.
+`node_modules/` is outside the set and never pruned: the root tree is mirrored
+from the repo and each workspace tree is mirrored by
+`scripts/install-ts-deps.sh`, and deleting them would drop dependencies whose
+restore is conditional. Scripts that cannot be removed abort the install
+loudly rather than leaving a half-pruned package.
+
+Every removal prints `  pruned stale <package>/<path>` (two leading spaces) and
+the package summary becomes `✓ <package> → <dst> (pruned N stale file(s))`, so
+an install log answers "why is this file gone". Directories the prune emptied
+are removed too. A reinstall where nothing changed prints neither: the set and
+the destination already agree.
 
 ### The skills step
 
