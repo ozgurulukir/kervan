@@ -730,7 +730,12 @@ describe("the app wiring behind the module (#721)", () => {
         /appendMessageRow\(el\);/,
       ],
       ["ensureAssistantMessageFor(tab)", /appendMessageRowFor\(/],
-      ["addSystemMessage(html)", /appendMessageRow\(el\);/],
+      // #764: the outcome rows of a background tab's gate belong to that tab.
+      ["addSystemMessageFor(html, tab)", /appendMessageRowFor\(/],
+      [
+        "addSystemMessage(html)",
+        /addSystemMessageFor\(html, tabs\.get\(activeTab\)\)/,
+      ],
     ] as const) {
       const start = app.indexOf("function " + renderer + " {");
       assert.ok(start > 0, renderer + " is still a renderer");
@@ -851,7 +856,8 @@ describe("the app wiring behind the module (#721)", () => {
     const errorRetire = errorBody.indexOf('retirePendingTools(s, "Errored")');
     assert.ok(errorRetire > 0, "the error frame retires its dead calls");
     assert.ok(
-      errorRetire < errorBody.indexOf("ensureAssistantMessage().innerHTML +="),
+      errorRetire <
+        errorBody.indexOf("ensureAssistantMessageFor(tab).appendChild("),
       "before the error row, whose append trims",
     );
     // …and outside any `isActive()`: the frame lands on every tab of the session,
@@ -950,7 +956,9 @@ describe("the app wiring behind the module (#721)", () => {
     // the live turn's `currentText`/`currentAssistantEl`/`_streamCache`, so the
     // running answer would continue into a second bubble under a prompt that was
     // never sent. The whole path is refused, early, before the row is appended.
-    const at = code.indexOf("function sendMessage(");
+    // #767: submitPrompt owns the turn guard so SmartUI actions cannot bypass
+    // it, while sendMessage only clears the composer once a submit is accepted.
+    const at = code.indexOf("function submitPrompt(");
     assert.ok(at > 0);
     const body = code.slice(at, code.indexOf("\n}\n", at));
     const guard = body.indexOf("if (s.queryStartTime > 0) {");
@@ -961,7 +969,7 @@ describe("the app wiring behind the module (#721)", () => {
     assert.ok(guard < reset, "and before the live turn's state is reset");
     assert.match(
       body.slice(guard, row),
-      /^if \(s\.queryStartTime > 0\) \{\n[^}]*\breturn;\n *\}/m,
+      /^if \(s\.queryStartTime > 0\) \{[\s\S]*?\breturn false;\n *\}/m,
     );
     // Visible where the operator is looking: a `smartui` send has no composer
     // nearby, and the status line lives in a sidebar that can be closed.

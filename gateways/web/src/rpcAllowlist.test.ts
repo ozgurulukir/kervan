@@ -118,10 +118,14 @@ describe("isRpcMethodAllowed", () => {
     // Inverse direction of the drift guard: an entry with no sender is
     // dead allowlist surface and must be removed (wire-or-remove).
     const panelsPath = appJsPath().replace(/app\.js$/, "panels.js");
+    // `talkTail` is sent from tabHistory.js since #765 unified its callers.
+    const historyPath = appJsPath().replace(/app\.js$/, "tabHistory.js");
     const code =
       fs.readFileSync(appJsPath(), "utf-8") +
       "\n" +
-      fs.readFileSync(panelsPath, "utf-8");
+      fs.readFileSync(panelsPath, "utf-8") +
+      "\n" +
+      fs.readFileSync(historyPath, "utf-8");
     for (const m of RPC_ALLOWED_METHODS) {
       const sent =
         code.includes(`panelRpc("${m}"`) ||

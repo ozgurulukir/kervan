@@ -152,9 +152,11 @@ describe("transcript live region (#717)", () => {
       // ancestor defers the alert. Adjacency, not index order: a call moved
       // inside the button handler is still earlier in the text but unmutes
       // nothing when the card is inserted.
+      // Background tabs render into their own transcript; only an active card
+      // may unmute the page-wide live region (#764).
       assert.match(
         scope,
-        /\n  window\.KervanA11y\?\.setBusy\(false\);\n  body\.appendChild\(div\);/,
+        /\n  if \(isActive\) window\.KervanA11y\?\.setBusy\(false\);\n  body\.appendChild\(div\);/,
         `${name} must unmute immediately before the card lands`,
       );
       // No socket means nothing to answer: the card must not claim it was sent.
@@ -167,8 +169,8 @@ describe("transcript live region (#717)", () => {
       // arrives with no turn running, so a blanket mute would never be released.
       assert.match(
         scope,
-        /\n      window\.KervanA11y\?\.setBusy\(getActiveState\(\)\.queryStartTime > 0\);/,
-        `${name} must re-arm only while a turn is in flight`,
+        /if \(target === tabs\.get\(activeTab\)\)\s*\n\s*window\.KervanA11y\?\.setBusy\(s3\.queryStartTime > 0\);/,
+        `${name} must re-arm only while a turn is in flight, on its own tab`,
       );
     }
   });

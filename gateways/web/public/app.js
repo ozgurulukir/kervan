@@ -322,18 +322,38 @@ function fmtTok(n) {
   return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
 }
 function esc(s) {
-  return s
+  return String(s ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
-// Regex-escape before building a highlighter RegExp: esc() only HTML-escapes,
-// so metacharacters like "(" make the RegExp throw (killing the whole search
-// overlay) or match wrongly.
+// Highlight on RAW text, then escape each slice separately. Escaping first and
+// matching /amp/gi inside "&amp;" corrupts the entity into "&<mark>amp</mark>;"
+// (#769). Literal string search also removes the regex-metacharacter hazard,
+// so callers no longer need escapeRegExp for the query.
+function highlightEscaped(text, query) {
+  const raw = String(text ?? "");
+  const needle = String(query ?? "").toLowerCase();
+  if (!needle) return esc(raw);
+  const hay = raw.toLowerCase();
+  let out = "",
+    from = 0,
+    idx;
+  while ((idx = hay.indexOf(needle, from)) !== -1) {
+    out +=
+      esc(raw.slice(from, idx)) +
+      "<mark>" +
+      esc(raw.slice(idx, idx + needle.length)) +
+      "</mark>";
+    from = idx + needle.length;
+  }
+  return out + esc(raw.slice(from));
+}
+// Regex-escape for the few remaining RegExp builds (Mermaid node tokens).
 function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return String(s ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 // Model-controlled markdown must never reach innerHTML unsanitized: marked
 // passes raw HTML through and transcripts are downstream of fetched web
@@ -352,9 +372,35 @@ function showImageModal(src) {
   m.className = "image-modal";
   const img = document.createElement("img");
   img.src = src;
+  const prevFocus = document.activeElement;
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "image-modal-close";
+  closeBtn.setAttribute("aria-label", "Close image");
+  closeBtn.textContent = "\u00D7";
+  const close = () => {
+    m.remove();
+    document.removeEventListener("keydown", onKey, true);
+    if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
+  };
+  // Capture phase: a11y.js only handles Escape for surfaces in its DISMISSABLE
+  // registry, which this dynamically created modal is not part of (#769).
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  closeBtn.onclick = close;
+  m.onclick = (e) => {
+    if (e.target === m) close();
+  };
   m.appendChild(img);
-  m.onclick = () => m.remove();
+  m.appendChild(closeBtn);
+  document.addEventListener("keydown", onKey, true);
   document.body.appendChild(m);
+  closeBtn.focus();
 }
 // Tab state management
 const tabs = new Map(); // cwd -> {ws, msgEl, state, label}
@@ -531,8 +577,10 @@ function activateTab(cwd) {
     // appended under newer rows - and the tab is no longer empty, which was the point.
     tabHistory.handleTabTalkTail({ data: st.pendingTail }, tab, "auto");
     st.pendingTail = null;
-  } else if (st.tailFetchedFor !== st.msgCount)
-    tabHistory.askForTail(tab, "auto");
+  } else if (st.tailFetchedFor !== st.msgCount) {
+    if (tabHistory.askForTail(tab, "auto"))
+      panelRpcOwners.set("talkTail", "auto");
+  }
   // A refusal parked while this tab was in the background: the row belongs to it.
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
@@ -648,15 +696,18 @@ function ensureAssistantMessageFor(tab) {
 function ensureAssistantMessage() {
   return ensureAssistantMessageFor(tabs.get(activeTab));
 }
-function ensureTextSegment() {
-  const s = getActiveState();
-  const container = ensureAssistantMessage();
-  if (!s._currentTextEl) {
+function ensureTextSegmentFor(tab) {
+  const s = tab.state;
+  const container = ensureAssistantMessageFor(tab);
+  if (!s._currentTextEl || s._currentTextEl.parentNode !== container) {
     s._currentTextEl = document.createElement("div");
     s._currentTextEl.className = "msg-body";
     container.appendChild(s._currentTextEl);
   }
   return s._currentTextEl;
+}
+function ensureTextSegment() {
+  return ensureTextSegmentFor(tabs.get(activeTab));
 }
 
 function attachCodeCopyButtons(scope) {
@@ -743,6 +794,23 @@ function flushStreamSegment() {
   // paused) can reach result/error before any frame fired. With text
   // pending we must full-render; with no text there is nothing to show.
   if (s.currentText) renderAssistantText();
+  endThinkingPulse(s);
+}
+// A background tab's rAF never fires, so its buffered text must be committed
+// into that tab's own transcript at a turn boundary or `resetTurnState` erases
+// it (#764). Only active-tab UI (stick scrolling, global affordances) stays
+// behind `isActive()` in the stream handler.
+function flushStreamSegmentFor(tab) {
+  const s = tab.state;
+  if (s.currentText) {
+    const body = ensureTextSegmentFor(tab);
+    body.innerHTML = renderMarkdown(s.currentText);
+    attachCodeCopyButtons(body);
+    attachMediaHandlers(body);
+    renderMermaidBlocks(body);
+    if (window.SmartUI) window.SmartUI.render(body);
+    s._streamCache = null;
+  }
   endThinkingPulse(s);
 }
 
@@ -860,7 +928,12 @@ const { addToolCall, addToolResult, showDiffPreview } = toolCards;
 
 function addStatsBar(result) {
   const stick = beginStick();
-  const s = getActiveState();
+  addStatsBarFor(tabs.get(activeTab), result);
+  endStick(stick);
+}
+// Tab-scoped stats: a background tab's `result` still owns these numbers.
+function addStatsBarFor(tab, result) {
+  const s = tab.state;
   if (!s.currentAssistantEl) return;
   const bar = document.createElement("div");
   bar.className = "stats-bar";
@@ -892,14 +965,16 @@ function addStatsBar(result) {
       ((Date.now() - s.queryStartTime) / 1000).toFixed(1) +
       "s</span>";
   s.currentAssistantEl.appendChild(bar);
-  endStick(stick);
 }
 
-function addPermissionRequest(toolName, input, toolUseId, targetPath) {
-  const s3 = getActiveState();
-  const stick = beginStick();
+function addPermissionRequest(toolName, input, toolUseId, targetPath, tab) {
+  const target = tab || tabs.get(activeTab);
+  if (!target?.state) return;
+  const s3 = target.state;
+  const isActive = target === tabs.get(activeTab);
+  const stick = isActive ? beginStick() : null;
   if (s3._currentTextEl) s3._currentTextEl = null;
-  const body = ensureAssistantMessage(),
+  const body = ensureAssistantMessageFor(target),
     div = document.createElement("div");
   div.className = "permission-dialog";
   // Assertive: this card blocks the turn until it is answered, and the
@@ -923,10 +998,11 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
     '</div><button class="allow" data-d="allow">Allow</button> <button class="allow" data-d="allow_always">Always</button> <button class="deny" data-d="deny">Deny</button>';
   div.querySelectorAll("button").forEach((b) => {
     b.onclick = () => {
-      const w = getActiveWs();
-      // Same shape as the trust card: with no socket there is nothing to
-      // answer and nothing to re-arm, and the card must not claim it was sent.
+      // Answer on the owning tab's socket: the card is only clickable once its
+      // tab is on screen, but resolving by tab keeps a late click honest (#764).
+      const w = target.ws;
       if (!w) return;
+      if (w.readyState !== undefined && w.readyState !== 1) return;
       w.send(
         JSON.stringify({
           action: "permission",
@@ -940,19 +1016,21 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
         '<div style="color:var(--text-dim)">\u26A0 ' +
         esc(toolName) +
         ": " +
-        b.dataset.d +
+        esc(b.dataset.d) +
         "</div>";
       // Re-armed from the turn state, not by assumption: the trust card arrives
       // on a fresh connection with no turn in flight, where an unconditional
       // mute would leave the log busy with no terminal event to release it.
-      window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
+      if (target === tabs.get(activeTab))
+        window.KervanA11y?.setBusy(s3.queryStartTime > 0);
     };
   });
   // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
-  // nothing streams while this question is open.
-  window.KervanA11y?.setBusy(false);
+  // nothing streams while this question is open. A background tab must not
+  // unmute the tab currently on screen.
+  if (isActive) window.KervanA11y?.setBusy(false);
   body.appendChild(div);
-  endStick(stick);
+  if (stick) endStick(stick);
 }
 
 // ── Workspace trust card (Phase 2) ──
@@ -969,11 +1047,14 @@ function trustCardKey(data) {
   return String(data?.path_sha256 || data?.canonical_path || data?.cwd || "");
 }
 
-function addTrustCard(data) {
-  const s3 = getActiveState();
-  const stick = beginStick();
+function addTrustCard(data, tab) {
+  const target = tab || tabs.get(activeTab);
+  if (!target?.state) return;
+  const s3 = target.state;
+  const isActive = target === tabs.get(activeTab);
+  const stick = isActive ? beginStick() : null;
   if (s3._currentTextEl) s3._currentTextEl = null;
-  const body = ensureAssistantMessage(),
+  const body = ensureAssistantMessageFor(target),
     div = document.createElement("div");
   div.className = "permission-dialog trust-dialog";
   div.setAttribute("role", "alert"); // blocks everything until answered
@@ -1000,8 +1081,9 @@ function addTrustCard(data) {
     '<button class="deny" data-d="deny">Deny</button>';
   div.querySelectorAll("button").forEach((b) => {
     b.onclick = () => {
-      const w = getActiveWs();
+      const w = target.ws;
       if (!w) return;
+      if (w.readyState !== undefined && w.readyState !== 1) return;
       // One-shot: a second click must never send a second decision — the
       // card resolves exactly once (the daemon parks one choice per card).
       if (div.dataset.decided === "1") return;
@@ -1015,37 +1097,40 @@ function addTrustCard(data) {
         esc(b.dataset.d) +
         " sent\u2026</div>";
       // Derived, not assumed: see addPermissionRequest.
-      window.KervanA11y?.setBusy(getActiveState().queryStartTime > 0);
+      if (target === tabs.get(activeTab))
+        window.KervanA11y?.setBusy(s3.queryStartTime > 0);
     };
   });
   // Unmuted before the card lands: an aria-busy ancestor defers its alert, and
   // nothing streams while this question is open.
-  window.KervanA11y?.setBusy(false);
+  if (isActive) window.KervanA11y?.setBusy(false);
   body.appendChild(div);
-  endStick(stick);
+  if (stick) endStick(stick);
 }
 
-function handleTrustGranted(data) {
-  addSystemMessage(
+function handleTrustGranted(data, tab) {
+  addSystemMessageFor(
     "\u{1F6E1}\uFE0F Workspace trusted (" +
       esc(String(data?.scope || "")) +
       "). Reloading\u2026",
+    tab,
   );
   setTimeout(() => location.reload(), 900);
 }
 
-function showTrustDenied() {
-  addSystemMessage(
+function showTrustDenied(data, tab) {
+  addSystemMessageFor(
     "\u26D4\uFE0F Workspace trust denied \u2014 this tab stays closed to the agent. " +
       "Grant from the host later with <code>kervan trust add &lt;path&gt;</code>.",
+    tab,
   );
 }
 
 // A failed grant is a VISIBLE outcome, not a silent reconnect loop (#435):
 // render the reason plus the host-side remediation in the transcript.
-function showTrustError(data) {
+function showTrustError(data, tab) {
   const remediation = String(data?.remediation || "");
-  addSystemMessage(
+  addSystemMessageFor(
     "\u26A0\uFE0F " +
       esc(String(data?.message || "Workspace trust grant failed")) +
       (remediation
@@ -1053,19 +1138,24 @@ function showTrustError(data) {
           esc(remediation) +
           "</div>"
         : ""),
+    tab,
   );
 }
 
-function addSystemMessage(html) {
-  const stick = beginStick();
+function addSystemMessageFor(html, tab) {
+  const target = tab || tabs.get(activeTab);
+  const stick = target === tabs.get(activeTab) ? beginStick() : null;
   const el = document.createElement("div");
   el.className = "msg assistant";
   el.innerHTML =
     '<div class="msg-header">System</div><div class="msg-body">' +
     html +
     "</div>";
-  appendMessageRow(el);
-  endStick(stick);
+  appendMessageRowFor(target, el);
+  if (stick) endStick(stick);
+}
+function addSystemMessage(html) {
+  addSystemMessageFor(html, tabs.get(activeTab));
 }
 // Projects & WebSocket per tab
 function loadProjects() {
@@ -1134,6 +1224,35 @@ function openProject(p) {
 
 // Diff preview moved to toolCards.js (#726).
 
+/**
+ * Resolve the placeholder `__default__` / `__home__` tab key once `init` names
+ * the real session (#764). `activeTab` is only followed when it still points at
+ * the tab being renamed, and a key that already belongs to another tab wins —
+ * overwriting it would leak that tab's socket and transcript DOM node. Returns
+ * false when the placeholder was displaced so the caller stops handling `init`.
+ */
+function rekeyTab(from, to, tab) {
+  if (from === to) return true;
+  const wasActive = activeTab === from;
+  const existing = tabs.get(to);
+  if (existing && existing !== tab) {
+    const staleWs = tab.ws;
+    tab.ws = null;
+    try {
+      staleWs?.close();
+    } catch {}
+    tab.msgEl?.remove();
+    tabs.delete(from); // drop the displaced placeholder entirely
+    if (wasActive) activateTab(to);
+    return false;
+  }
+  tabs.delete(from);
+  tab.cwd = to;
+  tabs.set(to, tab);
+  if (wasActive) activeTab = to;
+  return true;
+}
+
 function connectTab(cwd) {
   const tab = tabs.get(cwd);
   if (!tab) return;
@@ -1196,30 +1315,27 @@ function connectTab(cwd) {
     }
     if ((isDefault || isHome) && msg.type === "init") {
       const isHomeSession = msg.data?.session_id === "home";
-      if (isHomeSession) {
-        if (cwd === "__default__") {
-          tabs.delete("__default__");
-          tab.cwd = "__home__";
-          tabs.set("__home__", tab);
-          activeTab = "__home__";
-        }
-        tab.label = "🏠 Home HQ";
-      } else {
-        const realCwd = msg.cwd || cwd;
-        if (realCwd !== cwd) {
-          tabs.delete(cwd);
-          tab.cwd = realCwd;
-          tabs.set(realCwd, tab);
-          activeTab = realCwd;
-        }
-        tab.label = realCwd.split("/").pop() || realCwd;
+      const realCwd = msg.cwd || cwd;
+      const kept = isHomeSession
+        ? rekeyTab(cwd, "__home__", tab)
+        : rekeyTab(cwd, realCwd, tab);
+      if (!kept) {
+        renderTabBar();
+        persistTabs();
+        return;
       }
+      tab.label = isHomeSession
+        ? "🏠 Home HQ"
+        : realCwd.split("/").pop() || realCwd;
       renderTabBar();
+      // `savePersistedTabs` skips `__default__`: without this the first
+      // session of a fresh page is never written to localStorage (#764).
+      persistTabs();
     }
     const rpcErr = window.KervanRpcErrorGuard?.rpcResultError(msg);
     if (rpcErr) {
       tabHistory.forgetTailRequest(tab, msg);
-      showRpcError(rpcErr);
+      showRpcError(rpcErr, msg.method, tab.cwd === activeTab);
       return;
     }
     handleTabMessage(tab, msg);
@@ -1282,13 +1398,20 @@ searchInput.addEventListener("input", () => {
     container.querySelectorAll(".msg").forEach((el) => {
       const t = el.textContent || "",
         idx = t.toLowerCase().indexOf(q.toLowerCase());
-      if (idx >= 0)
+      if (idx >= 0) {
+        let role = "Kervan";
+        if (el.classList.contains("user")) role = "You";
+        // System rows are `.msg.assistant` too — the header is the only
+        // distinction, and labelling them "Kervan" misattributes them (#769).
+        else if (el.querySelector(".msg-header")?.textContent === "System")
+          role = "System";
         hits.push({
           el,
-          role: el.classList.contains("user") ? "You" : "Kervan",
+          role,
           snippet: t.slice(Math.max(0, idx - 30), idx + q.length + 50),
           query: q,
         });
+      }
     });
     // Also search backend session history
     const w = getActiveWs();
@@ -1318,10 +1441,7 @@ searchInput.addEventListener("input", () => {
                 '"><div class="hit-role">' +
                 esc(h.role) +
                 '</div><div class="hit-text">' +
-                esc(h.snippet).replace(
-                  new RegExp(escapeRegExp(esc(h.query)), "gi"),
-                  (m) => "<mark>" + m + "</mark>",
-                ) +
+                highlightEscaped(h.snippet, h.query) +
                 "</div></div>",
             )
             .join("")
@@ -1384,11 +1504,12 @@ function setBusy(b) {
   if (!b) inputEl.focus();
 }
 
-// SmartUI actionable butonlar → chat input + gönder
+// SmartUI actionable buttons submit their own prompt. They must never write
+// into the shared composer: that would overwrite an unsent draft, and when a
+// turn is busy the early return would strand the SmartUI prompt there (#767).
 window.addEventListener("smartui:send", (e) => {
   try {
-    inputEl.value = String(e.detail ?? "");
-    sendMessage();
+    submitPrompt(String(e.detail ?? ""), null);
   } catch (err) {
     console.error("smartui:send", err);
   }
@@ -1438,38 +1559,34 @@ window.addEventListener("smartui:form", (e) => {
   }
 });
 
-function sendMessage() {
-  const t = inputEl.value.trim(),
-    w = getActiveWs();
-  const attachments = buildAttachments();
-  if (!t && !attachments) return; // need text or images
-  if (!w || w.readyState !== 1) return;
+/**
+ * Submit a prompt from either surface. The text and attachments are explicit
+ * arguments so SmartUI actions can submit without touching the shared composer
+ * or the pending file list (#767). Returns false when the turn was not accepted.
+ */
+function submitPrompt(t, attachments) {
+  if (!t.trim() && !attachments) return false;
+  const w = getActiveWs();
+  if (!w || w.readyState !== 1) return false;
   // Handle slash commands (only if no attachments)
   if (t.startsWith("/") && !attachments) {
-    inputEl.value = "";
-    inputEl.style.height = "auto";
     if (t === "/compact") {
       w.send(JSON.stringify({ action: "compact" }));
       addSystemMessage("\u{1F5DC}\uFE0F Compacting...");
-      return;
+      return true;
     }
     if (t === "/history") {
-      w.send(
-        JSON.stringify({
-          action: "rpc",
-          method: "talkTail",
-          params: { count: 100 },
-        }),
-      );
-      return;
+      tabHistory.requestTail(tabs.get(activeTab), "explicit", 100);
+      panelRpcOwners.set("talkTail", "explicit");
+      return true;
     }
     if (t === "/clear") {
       clearTranscript();
-      return;
+      return true;
     }
     if (t === "/abort") {
       doAbort();
-      return;
+      return true;
     }
     if (t === "/health" || t === "/health all") {
       panelBody.dataset.healthAll = t === "/health all" ? "1" : "";
@@ -1478,7 +1595,7 @@ function sendMessage() {
         '<div id="panel-health-info" class="panel-empty">Loading...</div>',
       );
       panelRpc("toolHealth");
-      return;
+      return true;
     }
     // Unknown command — send as regular message
   }
@@ -1495,7 +1612,7 @@ function sendMessage() {
     // is the `role=status` live region a screen reader announces.
     addSystemMessage("\u26A0 A turn is running \u2014 abort it before sending");
     setStatus("A turn is running \u2014 abort it before sending", "error");
-    return;
+    return false;
   }
   s._pendingUserEl = addUserMessage(
     t,
@@ -1508,10 +1625,6 @@ function sendMessage() {
           .map((d) => d.file.name + " (" + formatFileSize(d.file.size) + ")")
       : undefined,
   );
-  inputEl.value = "";
-  inputEl.style.height = "auto";
-  clearPendingImages();
-  clearPendingDocuments();
   s.currentText = "";
   s.submitText = t || "";
   s.attachmentsRefused = !!attachments;
@@ -1528,6 +1641,20 @@ function sendMessage() {
   const msg = { action: "submit", prompt: t || "" };
   if (attachments) msg.attachments = attachments;
   w.send(JSON.stringify(msg));
+  return true;
+}
+
+function sendMessage() {
+  const t = inputEl.value.trim();
+  const attachments = buildAttachments();
+  if (!t && !attachments) return; // need text or images
+  // Clear the composer only after the turn is accepted. A refused turn must
+  // leave the operator's text (and staged files) exactly where they were.
+  if (!submitPrompt(t, attachments)) return;
+  inputEl.value = "";
+  inputEl.style.height = "auto";
+  clearPendingImages();
+  clearPendingDocuments();
 }
 
 inputEl.addEventListener("keydown", (e) => {
@@ -1582,14 +1709,24 @@ $("btn-download-md").onclick = () => {
       if (el.classList.contains("user"))
         md += "## You\n\n" + el.textContent + "\n\n";
       else if (el.classList.contains("assistant")) {
-        const b = el.querySelector(".msg-body");
-        md += "## Kervan\n\n" + (b?.textContent || "") + "\n\n";
+        // A tool call ends the current `.msg-body` and the next loop starts a
+        // new one: `querySelector` silently dropped every post-tool segment.
+        const bodies = [...el.querySelectorAll(".msg-body")]
+          .map((b) => b.textContent || "")
+          .filter(Boolean)
+          .join("\n\n");
+        const isSystem =
+          el.querySelector(".msg-header")?.textContent === "System";
+        md +=
+          "## " + (isSystem ? "System" : "Kervan") + "\n\n" + bodies + "\n\n";
       }
     });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+  a.href = url;
   a.download = "kervan-" + new Date().toISOString().slice(0, 10) + ".md";
   a.click();
+  URL.revokeObjectURL(url);
 };
 
 $("btn-download-pdf").onclick = async () => {
@@ -1705,7 +1842,8 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
     // #662: only an empty transcript is restored from the tail (fresh page load /
     // Clear); a populated tab reconnecting mid-conversation must not refetch.
-    tabHistory.askForTail(tab, "auto");
+    if (tabHistory.askForTail(tab, "auto") && tab.cwd === activeTab)
+      panelRpcOwners.set("talkTail", "auto");
   }
 }
 
@@ -1762,13 +1900,13 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     }
     case "tool_use":
       if (isActive()) flushStreamSegment();
+      else flushStreamSegmentFor(tab); // commit this tab's pre-tool text (#764)
       s.toolCount++;
       s.currentText = "";
       // I1: the reset must invalidate the settle cache too. In a
-      // BACKGROUND tab flushStreamSegment() is skipped (no full render,
-      // no cache clear), so a surviving cache would keep settledIdx
-      // pointing into the pre-tool text and the post-switch catch-up
-      // render would drop the new turn's head into limbo.
+      // background tab the tab-scoped flush clears it above; either way a
+      // surviving cache would keep settledIdx pointing into the pre-tool
+      // text and the post-switch catch-up render would drop the new head.
       s._streamCache = null;
       // Detect new loop: if last event was tool_result (or first tool), it's a new loop
       if (s.lastStreamType !== "tool_use") {
@@ -1804,13 +1942,15 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       break;
     }
     case "permission_request":
-      if (isActive())
-        addPermissionRequest(
-          e.tool_name,
-          e.input,
-          e.tool_use_id,
-          e.target_path,
-        );
+      // The gate parks the turn until a button is clicked: a background tab
+      // needs its own dialog or it freezes on an approval that never renders.
+      addPermissionRequest(
+        e.tool_name,
+        e.input,
+        e.tool_use_id,
+        e.target_path,
+        tab,
+      );
       break;
     case "result":
       if (e.total_cost_usd !== undefined) s.totalCost = e.total_cost_usd;
@@ -1819,50 +1959,56 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
         flushStreamSegment();
         addStatsBar(e);
         updateSessionInfo(tab, cwd);
-        if (tab.ws?.readyState === 1)
-          tab.ws.send(
-            JSON.stringify({ action: "rpc", method: "session.tokens" }),
-          );
+      } else {
+        // #764: no rAF in a background tab, so commit text + stats to its own
+        // transcript before resetTurnState wipes the stream state.
+        flushStreamSegmentFor(tab);
+        addStatsBarFor(tab, e);
       }
+      if (tab.ws?.readyState === 1)
+        tab.ws.send(
+          JSON.stringify({ action: "rpc", method: "session.tokens" }),
+        );
       // A turn that finished should have no pending call left; if it does, the
       // result never arrived and its card must not keep saying "Running…".
       resetTurnState(s, "No result reported");
       capTranscriptFor(tab);
       if (isActive()) setBusy(false);
       break;
-    case "error":
+    case "error": {
       // Retired before the error row is appended: that append trims, and a card
       // whose call errored out must not keep reading "Running…".
       retirePendingTools(s, "Errored");
       if (isActive()) flushStreamSegment();
-      if (isActive()) {
-        ensureAssistantMessage().innerHTML +=
-          '<div style="color:var(--red)">\u2717 [' +
-          esc(String(e.code || "Error")) +
-          "] " +
-          esc(e.message || "") +
-          "</div>";
-      }
+      else flushStreamSegmentFor(tab);
+      const errRow = document.createElement("div");
+      errRow.style.color = "var(--red)";
+      errRow.textContent =
+        "\u2717 [" + String(e.code || "Error") + "] " + String(e.message || "");
+      ensureAssistantMessageFor(tab).appendChild(errRow);
       // The scheduler is global: only the active tab's frame may cancel its rAF.
       if (isActive()) cancelStreamRender();
       resetTurnState(s);
       if (isActive()) setBusy(false);
       break;
+    }
     case "state_update": {
       const p = e.patch || e;
       if (p.total_cost_usd !== undefined) s.totalCost = p.total_cost_usd;
       if (isActive()) updateSessionInfo(tab, cwd);
       break;
     }
-    case "model_fallback":
-      if (isActive())
-        ensureAssistantMessage().innerHTML +=
-          '<div style="color:var(--yellow)">\u26A0 ' +
-          esc(e.from_model) +
-          " \u2192 " +
-          esc(e.to_model) +
-          "</div>";
+    case "model_fallback": {
+      const fbRow = document.createElement("div");
+      fbRow.style.color = "var(--yellow)";
+      fbRow.textContent =
+        "\u26A0 " +
+        String(e.from_model ?? "") +
+        " \u2192 " +
+        String(e.to_model ?? "");
+      ensureAssistantMessageFor(tab).appendChild(fbRow);
       break;
+    }
   }
 }
 
@@ -1877,17 +2023,14 @@ function handleTabSearchHistory(msg) {
     ")</div>";
   for (const r of sr) {
     const ts = r.timestamp ? r.timestamp.slice(11, 19) : "";
-    const role = r.role === "user" ? "You" : "BC";
+    const role = r.role === "user" ? "You" : "Kervan";
     bh +=
       '<div class="search-hit"><div class="hit-role">' +
       esc(ts) +
       " " +
       esc(role) +
       '</div><div class="hit-text">' +
-      esc(r.snippet || r.text || "").replace(
-        new RegExp(escapeRegExp(esc(msg.data.query || "")), "gi"),
-        (m) => "<mark>" + m + "</mark>",
-      ) +
+      highlightEscaped(r.snippet || r.text || "", msg.data.query || "") +
       "</div></div>";
   }
   searchResults.innerHTML = existing + bh;
@@ -1903,6 +2046,9 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
   } else if (msg.method === "talkTail") {
     // #662: every reply consumes its own request, so no stale purpose survives.
     const purpose = s.tailQueue.shift() ?? "explicit";
+    // #765: a panel ask whose panel closed before the reply arrived has no
+    // surface to draw into — never turn it into an inline transcript block.
+    if (purpose === "panel") return;
     if (isActive()) {
       // `tailFetchedFor` records history this tab HAS, not what it asked for: a
       // duplicate it drops, or an empty tail it cannot draw, must not retire the ask.
@@ -1949,17 +2095,19 @@ function handleTabMessage(tab, msg) {
     case "rpcResult":
       handleTabRpcResult(tab, msg, cwd, s, isActive);
       break;
+    // Trust gates park the connection until answered: a background tab must
+    // render its own card/outcome or it waits on a button nobody can see (#764).
     case "trustCard":
-      if (isActive()) addTrustCard(msg.data);
+      addTrustCard(msg.data, tab);
       break;
     case "trustGranted":
-      if (isActive()) handleTrustGranted(msg.data);
+      handleTrustGranted(msg.data, tab);
       break;
     case "trustDenied":
-      if (isActive()) showTrustDenied(msg.data);
+      showTrustDenied(msg.data, tab);
       break;
     case "trustError":
-      if (isActive()) showTrustError(msg.data);
+      showTrustError(msg.data, tab);
       break;
     case "error":
       if (
@@ -2028,22 +2176,27 @@ function openPanel(title, contentHtml) {
   panelBody.innerHTML = contentHtml;
   panelOverlay.classList.remove("hidden");
 }
-function panelRpc(method, params) {
+// Which UI initiated a method, so a background failure cannot overwrite an
+// unrelated open modal. Graph RPCs pass "graph"; everything else is panel-owned.
+const panelRpcOwners = new Map();
+function panelRpc(method, params, owner) {
   const w = getActiveWs();
   // params===undefined gönderilirse unit-variant RPC'ler (config.model gibi)
   // daemon tarafında doğru deserialize edilir; boş {} zorlamak hataya yol açar.
   const payload = { action: "rpc", method };
   if (params !== undefined) payload.params = params;
+  panelRpcOwners.set(method, owner || "panel");
   if (w?.readyState === 1) w.send(JSON.stringify(payload));
 }
-function panelError(msg) {
-  return '<div class="panel-error">❌ ' + esc(msg) + "</div>";
+function requestPanelTail(count) {
+  panelRpcOwners.set("talkTail", "panel");
+  return tabHistory.requestTail(tabs.get(activeTab), "panel", count);
 }
 
 // Visible feedback for rejected RPCs. The error text is untrusted (echoed
 // from the daemon / client), so both the banner and the in-panel notice are
 // built with textContent only — never innerHTML.
-function showRpcError(message) {
+function showRpcError(message, method, isActiveTab = true) {
   let banner = document.getElementById("rpc-error-banner");
   if (!banner) {
     banner = document.createElement("div");
@@ -2069,9 +2222,18 @@ function showRpcError(message) {
     document.body.appendChild(banner);
   }
   banner.textContent = "Action failed: " + message;
-  // Replace the transient "Adding..."/"Deleting..." placeholder in an open
-  // panel so the operator is not left staring at a spinner that never ends.
-  if (panelOverlay && !panelOverlay.classList.contains("hidden") && panelBody) {
+  // Replace the transient "Adding..."/"Deleting..." placeholder only for an
+  // RPC this panel actually initiated on the active tab. A failed background
+  // `session.tokens`, another tab's RPC, or graph `catalogWhy` must not wipe
+  // an unrelated open dialog (#766).
+  if (
+    isActiveTab &&
+    method &&
+    panelRpcOwners.get(method) === "panel" &&
+    panelOverlay &&
+    !panelOverlay.classList.contains("hidden") &&
+    panelBody
+  ) {
     panelBody.textContent = "";
     const notice = document.createElement("div");
     notice.className = "panel-error";
@@ -2116,10 +2278,6 @@ window.panelRenderModelConfig = function (data) {
   if (!info) return;
   const sel = $("panel-model-select");
   if (!sel) return;
-  if (data.error) {
-    info.innerHTML = panelError(data.error);
-    return;
-  }
   const rows = [];
   if (data.primary_model) {
     rows.push(
@@ -2206,7 +2364,7 @@ const panels = moduleGuard.loadModule("panels.js", window.KervanPanels, {
   panelBody,
   openPanel,
   panelRpc,
-  panelError,
+  panelTail: requestPanelTail,
   esc,
 });
 const {
@@ -2220,10 +2378,6 @@ const {
 function renderHealthPanel(data) {
   const el = $("panel-health-info");
   if (!el) return;
-  if (data.error) {
-    el.innerHTML = panelError(data.error);
-    return;
-  }
   const sum = data.summary || {},
     th = data.thresholds || {},
     tools = data.tools || [];
@@ -2312,6 +2466,12 @@ function renderHealthPanel(data) {
 // ═══════════════════════════════════════════════════════════════
 const _origHandleTabMessage = handleTabMessage;
 handleTabMessage = function (tab, msg) {
+  // A late reply from a background tab must never redraw the active tab's
+  // panel. Its own tab-local state still goes through the original handler.
+  if (tab.cwd !== activeTab) {
+    _origHandleTabMessage(tab, msg);
+    return;
+  }
   // Intercept rpcResult for panel updates when panel is open
   if (msg.type === "rpcResult" && !panelOverlay.classList.contains("hidden")) {
     const method = msg.method,
@@ -2319,15 +2479,12 @@ handleTabMessage = function (tab, msg) {
     if (method === "switchModel") {
       const el = $("panel-model-result");
       if (el) {
-        if (data.error) el.innerHTML = panelError(data.error);
-        else {
-          el.innerHTML =
-            '<div style="color:var(--green)">✓ Switched to: ' +
-            esc(data.model || data.active_model || "done") +
-            "</div>";
-          const s = getActiveState();
-          s._currentModel = data.model || data.active_model || "";
-        }
+        el.innerHTML =
+          '<div style="color:var(--green)">✓ Switched to: ' +
+          esc(data.model || data.active_model || "done") +
+          "</div>";
+        const s = getActiveState();
+        s._currentModel = data.model || data.active_model || "";
       }
     } else if (method === "config.model") {
       window.panelRenderModelConfig(data);
@@ -2346,11 +2503,8 @@ handleTabMessage = function (tab, msg) {
     } else if (method === "mcpRefresh") {
       // The relist timer was scheduled at request time; surface the result.
       const st = $("panel-mcp-status");
-      if (st) {
-        if (data.error) st.innerHTML = panelError(data.error);
-        else
-          st.textContent = "Refresh requested — waiting for states to settle…";
-      }
+      if (st)
+        st.textContent = "Refresh requested — waiting for states to settle…";
     } else if (
       method === "talkTail" &&
       panelTitle.textContent.includes("History")
@@ -2395,19 +2549,10 @@ handleTabMessage = function (tab, msg) {
       if (loadBtn)
         loadBtn.onclick = () => {
           const c = parseInt($("panel-hist-count").value) || 50;
-          panelRpc("talkTail", { count: c });
+          requestPanelTail(c);
           panelBody.innerHTML = '<div class="panel-empty">Loading...</div>';
         };
     }
-  }
-  // Handle generic RPC errors for panels
-  if (
-    msg.type === "rpcResult" &&
-    msg.data?.error &&
-    !panelOverlay.classList.contains("hidden")
-  ) {
-    const existing = panelBody.querySelector(".panel-error");
-    if (!existing) panelBody.innerHTML += panelError(msg.data.error);
   }
   // Skip original handler for talkTail when history panel is open (avoid double-render)
   if (
@@ -2416,8 +2561,9 @@ handleTabMessage = function (tab, msg) {
     !panelOverlay.classList.contains("hidden") &&
     panelTitle.textContent.includes("History")
   ) {
-    // The panel drew this reply, so it still retires its request (#736).
-    tabHistory.forgetTailRequest(tab, msg);
+    // The panel drew this reply: retire a "panel" request, never an older
+    // "auto" one that is still waiting for its own reply (#765).
+    tabHistory.retireTailRequest(tab, "panel");
     return;
   }
   // Call original handler for normal message processing
@@ -2525,12 +2671,16 @@ handleTabMessage = function (tab, msg) {
 
   function escapeMermaidLabel(text) {
     if (!text) return "";
-    return String(text)
-      .replace(/"/g, "#quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/\r?\n/g, "<br/>")
-      .trim();
+    return (
+      String(text)
+        .replace(/"/g, "#quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        // A raw `|` closes an edge's `-->|label|` early and breaks the parse (#768).
+        .replace(/\|/g, "#124;")
+        .replace(/\r?\n/g, "<br/>")
+        .trim()
+    );
   }
 
   function shortLabel(urnOrId) {
@@ -2722,11 +2872,22 @@ handleTabMessage = function (tab, msg) {
     }
     const lines = ["graph LR", "  %% Agent Nodes"];
     const agents = teamDef.agents;
+    // Only the five declared classDefs are valid Mermaid class suffixes (#768).
+    // An unknown daemon/agent status must degrade to a defined class, not emit
+    // `:::status_running|x` and break the parse.
+    const knownStatuses = [
+      "pending",
+      "running",
+      "completed",
+      "failed",
+      "skipped",
+    ];
     for (const agent of agents) {
-      const status =
+      const rawStatus =
         (activeStatuses && activeStatuses[agent.id]) ||
         agent.status ||
         "pending";
+      const status = knownStatuses.includes(rawStatus) ? rawStatus : "pending";
       const agentId = escapeMermaidId(agent.id);
       const agentName = escapeMermaidLabel(agent.name || agent.id);
       lines.push(
@@ -2828,13 +2989,30 @@ handleTabMessage = function (tab, msg) {
   }
 
   // ── Inspector Drawer ──
+  // Mermaid SVG node ids look like `<renderId>-<escapedId>-<index>`. Match the
+  // escaped id as a whole token: `.includes("agent_1")` also matches
+  // "agent_10" and opens the wrong node in the inspector (#768).
+  function nodeIdMatches(rawNodeId, id) {
+    const escaped = escapeMermaidId(id);
+    if (!escaped) return false;
+    return (
+      rawNodeId === escaped ||
+      rawNodeId.endsWith("-" + escaped) ||
+      new RegExp("(^|[^A-Za-z0-9_])" + escapeRegExp(escaped) + "-\\d+$").test(
+        rawNodeId,
+      )
+    );
+  }
+  function exactTextMatch(nodeText, ...values) {
+    const text = String(nodeText || "").trim();
+    return values.some((v) => v != null && text === String(v).trim());
+  }
   function findAndInspectNode(rawNodeId, nodeText) {
     if (graphState.mode === "causal" && graphState.normalizedGraph) {
       for (const node of graphState.normalizedGraph.nodes) {
         if (
-          rawNodeId.includes(escapeMermaidId(node.id)) ||
-          nodeText.includes(node.label) ||
-          nodeText.includes(node.id)
+          nodeIdMatches(rawNodeId, node.id) ||
+          exactTextMatch(nodeText, node.label, node.id)
         ) {
           showInspectorForCausalNode(node);
           return;
@@ -2844,8 +3022,8 @@ handleTabMessage = function (tab, msg) {
     if (graphState.mode === "team" && graphState.teamDef) {
       for (const agent of graphState.teamDef.agents || []) {
         if (
-          rawNodeId.includes(escapeMermaidId(agent.id)) ||
-          nodeText.includes(agent.name || agent.id)
+          nodeIdMatches(rawNodeId, agent.id) ||
+          exactTextMatch(nodeText, agent.name, agent.id)
         ) {
           showInspectorForAgentNode(agent);
           return;
@@ -2990,10 +3168,11 @@ handleTabMessage = function (tab, msg) {
 
     graphState.debounceTimer = setTimeout(() => {
       if (graphState.urn) {
-        panelRpc("catalogWhy", {
-          urn_or_path: graphState.urn,
-          at: String(seq),
-        });
+        panelRpc(
+          "catalogWhy",
+          { urn_or_path: graphState.urn, at: String(seq) },
+          "graph",
+        );
       }
     }, 150);
   }
@@ -3042,7 +3221,7 @@ handleTabMessage = function (tab, msg) {
       );
       renderGraphMermaid(m);
     } else {
-      panelRpc("teamList");
+      panelRpc("teamList", undefined, "graph");
     }
   };
 
@@ -3052,8 +3231,8 @@ handleTabMessage = function (tab, msg) {
     graphState.urn = urn;
     graphState.currentSeq = null;
     btnScrubLive.classList.add("active");
-    panelRpc("catalogWhy", { urn_or_path: urn });
-    panelRpc("catalogHistory", { urn_or_path: urn, limit: 100 });
+    panelRpc("catalogWhy", { urn_or_path: urn }, "graph");
+    panelRpc("catalogHistory", { urn_or_path: urn, limit: 100 }, "graph");
   };
   urnInput.onkeydown = (e) => {
     if (e.key === "Enter") btnFetch.click();
@@ -3061,7 +3240,7 @@ handleTabMessage = function (tab, msg) {
 
   btnTeamFetch.onclick = () => {
     // The daemon exposes no per-id team fetch; teamList is the only source.
-    panelRpc("teamList");
+    panelRpc("teamList", undefined, "graph");
   };
 
   scrubSlider.oninput = () => {
@@ -3101,7 +3280,7 @@ handleTabMessage = function (tab, msg) {
       "Seq: " + graphState.maxSeq + " / " + graphState.maxSeq;
     updateTimestampBadgeForSeq(graphState.maxSeq);
     if (graphState.urn) {
-      panelRpc("catalogWhy", { urn_or_path: graphState.urn });
+      panelRpc("catalogWhy", { urn_or_path: graphState.urn }, "graph");
     }
   };
 
@@ -3277,10 +3456,18 @@ handleTabMessage = function (tab, msg) {
   // Hook into handleTabMessage for visualizer RPC results and streams
   const _h = handleTabMessage;
   handleTabMessage = function (tab, msg) {
+    // `catalog/event` and `teamEvent` are fanned out to every open socket by
+    // the server. Only the active tab may render or issue follow-up RPCs (#768);
+    // a late reply from another tab still reaches its own handlers below.
+    if (tab.cwd !== activeTab) {
+      _h(tab, msg);
+      return;
+    }
     if (msg.type === "rpcResult") {
       if (msg.method === "catalogWhy") {
         const why = msg.data;
-        if (why && !why.error) {
+        // Rejected RPCs never reach here: KervanRpcErrorGuard owns data.error.
+        if (why) {
           graphState.whyData = why;
           graphState.normalizedGraph = normalizeWhyToGraph(why);
           const m = generateCausalMermaid(why);
@@ -3295,12 +3482,6 @@ handleTabMessage = function (tab, msg) {
             btnScrubLive.classList.add("active");
             if (scrubSlider) scrubSlider.value = String(graphState.maxSeq);
           }
-        } else if (why?.error) {
-          if (mermaidOutput) {
-            mermaidOutput.innerHTML =
-              '<div class="panel-error">❌ ' + esc(why.error) + "</div>";
-          }
-          if (emptyState) emptyState.style.display = "none";
         }
       } else if (msg.method === "catalogHistory") {
         const hist = msg.data;
@@ -3382,14 +3563,18 @@ handleTabMessage = function (tab, msg) {
         );
         renderGraphMermaid(m);
       }
-    } else if (msg.type === "catalogEvent") {
+    } else if (msg.type === "catalogEvent" && tab.cwd === activeTab) {
       if (
         graphState.mode === "causal" &&
         graphState.urn &&
         graphState.currentSeq === null
       ) {
-        panelRpc("catalogWhy", { urn_or_path: graphState.urn });
-        panelRpc("catalogHistory", { urn_or_path: graphState.urn, limit: 100 });
+        panelRpc("catalogWhy", { urn_or_path: graphState.urn }, "graph");
+        panelRpc(
+          "catalogHistory",
+          { urn_or_path: graphState.urn, limit: 100 },
+          "graph",
+        );
       }
     }
 
@@ -3853,7 +4038,9 @@ inputEl.focus();
   // Intercept mailboxResult before the generic handler (pattern: L2583/L3566).
   const _h = handleTabMessage;
   handleTabMessage = function (tab, msg) {
-    if (msg && msg.type === "mailboxResult") onMailboxResult(msg);
+    // A mailbox reply from a background tab must not redraw the active panel.
+    if (msg && msg.type === "mailboxResult" && tab.cwd === activeTab)
+      onMailboxResult(msg);
     return _h(tab, msg);
   };
   listEl.addEventListener("click", function (ev) {

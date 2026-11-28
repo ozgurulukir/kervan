@@ -40,22 +40,43 @@
     }
 
     /**
+     * Retire the request a *different* surface consumed, without eating an older
+     * in-flight ask (#765). The panel knows its own purpose; blind FIFO shifting
+     * would delete an `auto` entry and make the real auto reply look explicit.
+     */
+    function retireTailRequest(tab, purpose) {
+      const q = tab.state.tailQueue;
+      const i = q.indexOf(purpose);
+      if (i >= 0) q.splice(i, 1);
+      else q.shift();
+    }
+
+    /**
+     * Send a `talkTail` and record its purpose. Every caller — auto, explicit
+     * `/history` and the History panel — goes through here so a late reply can
+     * never be mistaken for a different purpose (#765).
+     */
+    function requestTail(tab, purpose, count) {
+      if (tab.ws?.readyState !== 1) return false;
+      tab.state.tailQueue.push(purpose);
+      tab.ws.send(
+        JSON.stringify({
+          action: "rpc",
+          method: "talkTail",
+          params: { count },
+        }),
+      );
+      return true;
+    }
+
+    /**
      * Ask for this tab's history tail — one helper for the `#662` init and the `#736`
      * activation. The purpose rides on the request (`tailQueue`): two can be in flight.
      */
     function askForTail(tab, purpose) {
       const s = tab.state;
       if (!(s.msgCount > 0) || tab.msgEl.querySelector(".msg")) return false;
-      if (tab.ws?.readyState !== 1) return false;
-      s.tailQueue.push(purpose);
-      tab.ws.send(
-        JSON.stringify({
-          action: "rpc",
-          method: "talkTail",
-          params: { count: 100 },
-        }),
-      );
-      return true;
+      return requestTail(tab, purpose, 100);
     }
 
     /**
@@ -166,7 +187,7 @@
           h +=
             '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
             ts +
-            '</span> <b style="color:var(--accent)">BC</b>' +
+            '</span> <b style="color:var(--accent)">Kervan</b>' +
             (m.tools && m.tools.length
               ? ' <span style="color:var(--cyan);font-size:11px">\u26A1' +
                 m.tools.length +
@@ -188,6 +209,8 @@
     return {
       historyTailAction,
       forgetTailRequest,
+      retireTailRequest,
+      requestTail,
       askForTail,
       handleTabTalkTail,
     };

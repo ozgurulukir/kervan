@@ -90,7 +90,7 @@ describe("rpcResultError (central RPC error guard)", () => {
     assert.match(app, /KervanRpcErrorGuard\?\.rpcResultError\(msg\)/);
     assert.match(
       app,
-      /if \(rpcErr\) \{[\s\S]*?showRpcError\(rpcErr\);[\s\S]*?return;/,
+      /if \(rpcErr\) \{[\s\S]*?showRpcError\(rpcErr, msg\.method, tab\.cwd === activeTab\);[\s\S]*?return;/,
     );
 
     // The banner renders the untrusted error with textContent only.
@@ -145,14 +145,23 @@ describe("rpcResultError (central RPC error guard)", () => {
     };
     const panelBody = makeEl();
     const panelOverlay: any = { classList: { contains: () => false } };
+    // Only an RPC initiated by the open panel may replace its body (#766).
+    const panelRpcOwners = new Map<string, string>([
+      ["config.model", "panel"],
+      ["catalogWhy", "graph"],
+    ]);
     const showRpcError = new Function(
       "document",
       "panelOverlay",
       "panelBody",
+      "panelRpcOwners",
       `${fnSrc}; return showRpcError;`,
-    )(doc, panelOverlay, panelBody) as (m: string) => void;
+    )(doc, panelOverlay, panelBody, panelRpcOwners) as (
+      m: string,
+      method?: string,
+    ) => void;
 
-    showRpcError("Unsupported rpc method");
+    showRpcError("Unsupported rpc method", "config.model");
     assert.ok(bannerEl, "banner created");
     assert.equal(bannerEl.textContent, "Action failed: Unsupported rpc method");
     assert.equal(panelBody.children.length, 1);
@@ -160,9 +169,34 @@ describe("rpcResultError (central RPC error guard)", () => {
     assert.equal(panelBody.children[0].className, "panel-error");
 
     // A second error reuses the banner and never stacks stale notices.
-    showRpcError("boom");
+    showRpcError("boom", "config.model");
     assert.equal(bannerEl.textContent, "Action failed: boom");
     assert.equal(panelBody.children.length, 1);
     assert.equal(panelBody.children[0].textContent, "boom");
+
+    // A background/graph RPC must leave the open panel alone.
+    const freshBody = makeEl();
+    const overlayOpen: any = { classList: { contains: () => false } };
+    const showRpcErrorOpen = new Function(
+      "document",
+      "panelOverlay",
+      "panelBody",
+      "panelRpcOwners",
+      `${fnSrc}; return showRpcError;`,
+    )(doc, overlayOpen, freshBody, panelRpcOwners) as (
+      m: string,
+      method?: string,
+      isActiveTab?: boolean,
+    ) => void;
+    showRpcErrorOpen("graph failed", "catalogWhy");
+    assert.equal(freshBody.children.length, 0, "graph RPC must not wipe panel");
+
+    // A background tab's RPC failure must not wipe the active tab's panel (#766).
+    showRpcErrorOpen("other tab failed", "config.model", false);
+    assert.equal(
+      freshBody.children.length,
+      0,
+      "background-tab RPC must not wipe active panel",
+    );
   });
 });
