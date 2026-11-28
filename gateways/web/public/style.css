@@ -514,6 +514,12 @@ body {
   margin-top: auto;
   font-size: 12px;
   color: var(--text-dim);
+  /* The retry control sits BESIDE the status line (`reconnect.js` appends it to
+     this box), so the column flex must not stack it on its own row. */
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .status .connected {
   color: var(--green);
@@ -533,7 +539,6 @@ body {
    beside the status line (reconnect.js) is the only way back. Styled as chrome
    rather than a primary action — it is an escape hatch, not the next step. */
 .status-retry {
-  margin-left: 6px;
   padding: 1px 8px;
   font: inherit;
   font-weight: 600;
@@ -3281,4 +3286,12 @@ body,
   body {
     -webkit-text-size-adjust: 100%;
   }
+}
+
+/* A decision card whose socket closed is disabled rather than silently inert
+   (#779): without this it looks exactly as live as one that works. */
+.permission-dialog button:disabled,
+.permission-dialog button[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

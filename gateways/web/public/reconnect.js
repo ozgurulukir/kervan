@@ -65,11 +65,19 @@
 
   // The close-code table and its lookups live in `closeCodes.js` (same reason
   // `entryAuth.js` exists): the connection state machine needs the room.
-  const CC = window.KervanCloseCodes;
-  if (!CC)
-    // Loud rather than silent: without the table nothing is terminal, which is
-    // the #779 bug (retry a refusal forever) wearing a different hat.
-    throw new Error("closeCodes.js must load before reconnect.js");
+  //
+  // A half-deploy that loses that bundle degrades ANNOUNCED, never silently and
+  // never fatally (#779 review). Throwing here deleted `KervanReconnect`, and
+  // with it parking, retrying and `reviveIfDead` — a page that reads "Connected"
+  // while its socket is dead, with only the console as a witness. Treating every
+  // close as terminal is the safe direction: it cannot storm the gateway, and the
+  // row names the way out, which is a reload.
+  const DEGRADED = "closeCodes.js did not load \u2014 reload the page";
+  const CC = window.KervanCloseCodes || {
+    classifyClose: () => "terminal",
+    labelFor: () => "Close codes unavailable",
+    hintFor: () => DEGRADED + ".",
+  };
   const { classifyClose, labelFor, hintFor } = CC;
 
   /**

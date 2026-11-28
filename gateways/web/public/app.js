@@ -437,14 +437,22 @@ function appendMessageRow(el) {
  *  - a turn's `aria-busy` mutes the very row that explains the park (and, before
  *    a reconnect, its outcome), and its disabled composer leaves nothing to type
  *    into after the retry succeeds;
- *  - a permission or trust card keeps its buttons enabled and every click
- *    returns early on the dead socket.
+ *  - a permission or trust card keeps its buttons enabled, and the decision they
+ *    carry belongs to the socket the gateway just closed.
+ *
+ * The composer is NOT disabled: a parked tab can be typed into and the submit
+ * says why it cannot go (see `submitPrompt`). Silently swallowing an Enter is
+ * the failure this function exists to prevent.
  */
 function releaseDeadTabUi(tab) {
   const s = tab?.state;
   if (s && s.queryStartTime > 0) {
-    // The turn cannot stream here any more; a reconnect re-derives this from
-    // `init` (see handleTabInitMessage), so clearing it loses nothing.
+    // The turn cannot stream here any more; a reconnect re-derives busy from
+    // `init` (see handleTabInitMessage), so the turn state is cleared rather than
+    // left as a "turn running" claim this tab can never resolve. The elapsed
+    // counter restarts on reconnect — the turn's age is unrecoverable once the
+    // socket is gone. `setBusy(false)` is what unmutes the live region, so the
+    // park's own row is announced.
     s.queryStartTime = 0;
     if (tab === tabs.get(activeTab)) setBusy(false);
   }
@@ -1590,7 +1598,18 @@ window.addEventListener("smartui:form", (e) => {
 function submitPrompt(t, attachments) {
   if (!t.trim() && !attachments) return false;
   const w = getActiveWs();
-  if (!w || w.readyState !== 1) return false;
+  if (!w || w.readyState !== 1) {
+    // A parked tab (#779) will not reconnect on its own, so a submit here must
+    // not vanish: the row and the status line are the only feedback surfaces a
+    // dead socket leaves.
+    if (tabs.get(activeTab)?.terminal) {
+      addSystemMessage(
+        "\u26D4 This tab is not connected \u2014 press Retry in the sidebar to reconnect.",
+      );
+      setStatus("Not connected \u2014 press Retry", "error");
+    }
+    return false;
+  }
   // Handle slash commands (only if no attachments)
   if (t.startsWith("/") && !attachments) {
     if (t === "/compact") {

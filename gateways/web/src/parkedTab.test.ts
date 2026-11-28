@@ -119,6 +119,7 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
 
   test("every terminal code the server can send parks the tab", async () => {
     for (const code of [
+      CLOSE_WORKSPACE_NOT_ALLOWED,
       CLOSE_SESSION_NOT_ALLOWED,
       CLOSE_TRUST_DENIED,
       CLOSE_DAEMON_INCOMPATIBLE,
@@ -209,6 +210,14 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       assert.equal(page.socketCount(HOME), 1);
 
       page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      // Settle FIRST: `openHome()` activates its own tab when its socket opens, and
+      // a late activation legitimately releases the control and repaints — that
+      // race made this test fail one run in four (#779 review).
+      await waitFor(
+        page,
+        "the project tab to be active",
+        () => page.window.eval("activeTab") === ALPHA,
+      );
       await tick();
       page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
       await tick(120);
@@ -243,10 +252,28 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
         data: { canonical_path: ALPHA, cwd: ALPHA },
       });
       await tick();
+      page.inbound(ALPHA, {
+        type: "stream",
+        data: {
+          type: "permission_request",
+          tool_use_id: "tu-1",
+          tool_name: "Bash",
+          input: { command: "ls" },
+        },
+      });
+      await tick();
       const live = page.window.document.querySelectorAll(
-        ".trust-dialog button:not([disabled])",
+        ".trust-dialog button:not([disabled]), .permission-dialog button:not([disabled])",
       );
-      assert.equal(live.length, 3, "the card offers its three decisions");
+      assert.ok(
+        page.window.document.querySelectorAll(".trust-dialog").length >= 1,
+        "the trust card is on screen",
+      );
+      assert.ok(
+        page.window.document.querySelectorAll(".permission-dialog").length >= 1,
+        "and the permission card next to it",
+      );
+      assert.ok(live.length >= 4, "both cards offer their decisions");
 
       page.drop(ALPHA, CLOSE_TRUST_DENIED);
       await tick(120);
@@ -293,6 +320,36 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
         "the composer is usable again",
       );
       assert.equal(tabField(page, ALPHA, "state.queryStartTime"), 0);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a submit in a parked tab says why it cannot send", async () => {
+    // The composer stays usable after a park, so a swallowed Enter would be a
+    // silent no-op — the thing the park exists to stop (#779 review).
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      const before =
+        page.window.document.querySelectorAll(".tab-messages .msg").length;
+      const accepted = page.window.eval(
+        `submitPrompt("hello?", null)`,
+      ) as boolean;
+      assert.equal(accepted, false, "nothing was sent");
+      assert.match(
+        page.window.document.querySelectorAll(".tab-messages")[0].textContent ??
+          "",
+        /press Retry/,
+      );
+      assert.match(statusText(page), /press Retry/);
+      assert.ok(
+        page.window.document.querySelectorAll(".tab-messages .msg").length >
+          before,
+        "the operator got a row, not silence",
+      );
     } finally {
       page.close();
     }

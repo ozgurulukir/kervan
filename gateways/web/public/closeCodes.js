@@ -27,7 +27,7 @@
     },
     4404: {
       label: "Workspace trust denied",
-      hint: "Grant it on the host with `kervan trust add <path>`, then click Retry.",
+      hint: "Grant it on the host with `kervan trust add <path>`, run `kervan config reload`, then click Retry.",
     },
     4405: {
       label: "Gateway/daemon mismatch",
@@ -57,10 +57,5 @@
     return entry ? entry.hint : "";
   }
 
-  window.KervanCloseCodes = {
-    TERMINAL_CLOSE_LABELS,
-    classifyClose,
-    labelFor,
-    hintFor,
-  };
+  window.KervanCloseCodes = { classifyClose, labelFor, hintFor };
 })();
