@@ -116,8 +116,9 @@ export function refuse(
 // with and the key it logs under. The raw client-supplied value is that key, so
 // the path is what the operator matches against their own tab. The key is not
 // canonicalised: one dead directory spelled three ways (`/x`, `/x/`, `//x`) is
-// three keys with three windows, and the spray ceiling in `rejectionLog.ts`
-// (maxKeys + 1 lines/minute) is what bounds the total.
+// three keys with three windows. What bounds the total is `rejectionLog.ts`'s
+// rate — one line per key per window plus one overflow line per window — which
+// is a ceiling on lines per minute in the long run, not on any given minute.
 
 const WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,

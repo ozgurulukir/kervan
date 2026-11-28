@@ -122,8 +122,13 @@ describe("refusing a websocket after the handshake (#779)", () => {
       code: number;
       key: string;
       says: RegExp;
-      /** The `{type:"error"}` frame the browser reads, when one is sent. */
-      frame?: RegExp;
+      /**
+       * The `{type:"error"}` frame the browser reads. REQUIRED, and `null` only
+       * for a refusal that deliberately sends none: an optional field let a case
+       * that does send one go unpinned, which is how the frame half of #784 was
+       * unasserted until round 2.
+       */
+      frame: RegExp | null;
     }> = [
       {
         run: (ws, log) => refuseWorkspace(ws, log, "/tmp/outside-root"),
@@ -148,24 +153,30 @@ describe("refusing a websocket after the handshake (#779)", () => {
         code: CLOSE_SESSION_NOT_ALLOWED,
         key: "session:someone-elses",
         says: /session id/,
+        frame: /session ids are not accepted/,
       },
       {
         run: (ws, log) => refuseTrustCard(ws, log, "/etc"),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "card:/etc",
         says: /trust card/,
+        frame: /not validated/,
       },
       {
         run: (ws, log) => refuseDaemonIncompatible(ws, log),
         code: CLOSE_DAEMON_INCOMPATIBLE,
         key: "daemon:client_id",
         says: /client_id|client id/,
+        frame: /did not issue a client id/,
       },
       {
         run: (ws, log) => refuseTrustDenied(ws, log, "/home/op/project"),
         code: CLOSE_TRUST_DENIED,
         key: "trust:/home/op/project",
         says: /trust denied/,
+        // The `trustDenied` frame already reached the browser; this refusal adds
+        // only the code, and a second error frame would say it twice.
+        frame: null,
       },
     ];
     for (const c of cases) {
@@ -190,7 +201,9 @@ describe("refusing a websocket after the handshake (#779)", () => {
       // The operator reads the log line, the browser reads the frame: telling the
       // two cases apart in only one of them is half the #784 fix.
       const sent = ws.events.find((e) => e.kind === "send");
-      if (c.frame) {
+      if (c.frame === null) {
+        assert.equal(sent, undefined, `${c.key} must not send a frame`);
+      } else {
         assert.ok(sent, `${c.key} must send a frame`);
         const frame = JSON.parse((sent as { data: string }).data) as {
           message: string;
