@@ -890,9 +890,6 @@ test("an interrupt mid-prune stops the script instead of eating sources (#773)",
     path.join(installDir, "pkg/src/a.ts"),
     "export const a = 1;\n",
   );
-  // Enough leftovers that the prune is still running when the signal lands; the
-  // invariant below holds either way, so the test cannot flake into a false
-  // green — a completed run also leaves `a.ts` in place.
   for (let i = 0; i < 4000; i += 1) {
     fs.writeFileSync(
       path.join(installDir, `pkg/leftover-${i}.ts`),
@@ -908,21 +905,126 @@ test("an interrupt mid-prune stops the script instead of eating sources (#773)",
       installDir,
       "pkg",
     ],
-    { encoding: "utf8", env: { ...process.env }, stdio: "ignore" },
+    { stdio: ["ignore", "pipe", "ignore"] },
   );
-  setTimeout(() => child.kill("SIGTERM"), 150);
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    let signalled = false;
+    child.stdout.setEncoding("utf8");
+    // Anchor the signal on the prune actually starting, not on a stopwatch:
+    // the assertion below is meaningless if the run finished first.
+    child.stdout.on("data", (chunk) => {
+      if (signalled || !chunk.includes("pruned stale")) return;
+      signalled = true;
+      child.kill("SIGTERM");
+    });
     child.on("exit", (code, signal) => {
-      // A trap that cleans up and returns would leave the loop comparing
-      // against a deleted manifest and delete the install set, exiting 0.
-      assert.ok(
-        fs.existsSync(path.join(installDir, "pkg/src/a.ts")),
-        "the prune deleted an install-set file after the interrupt",
-      );
-      if (code !== null && code !== 0) assert.equal(code, 130);
-      assert.ok(code !== 0 || signal !== null || code === 0);
-      resolve();
+      try {
+        assert.ok(signalled, "the run finished before the prune started");
+        // The exact regression: a handler that cleans up and returns resumes
+        // the loop with no manifest, deletes the install set, and exits 0.
+        assert.equal(
+          code,
+          130,
+          `expected an interrupt exit, got ${code}/${signal}`,
+        );
+        assert.ok(
+          fs.existsSync(path.join(installDir, "pkg/src/a.ts")),
+          "the prune deleted an install-set file after the interrupt",
+        );
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
     });
   });
+});
+
+test("an unreadable subtree is reported, not read as nothing to prune (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  fs.mkdirSync(path.join(installDir, "pkg/src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "pkg/src/a.ts"),
+    "export const a = 1;\n",
+  );
+  const hidden = path.join(installDir, "pkg/hidden");
+  fs.mkdirSync(hidden, { recursive: true });
+  fs.writeFileSync(path.join(hidden, "stale.ts"), "export {};\n");
+  fs.chmodSync(hidden, 0o000);
+
+  try {
+    const result = runPackageInstaller(repo, installDir, "pkg");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /could not enumerate all of/);
+    // A tree it could not read must not be summarised as "nothing to remove":
+    // that would send the operator chasing ownership of a file that never
+    // failed to be removed.
+    assert.match(result.stdout, /some paths unreadable/m, result.stdout);
+    assert.doesNotMatch(result.stdout, /could not be removed/);
+    assert.ok(fs.existsSync(path.join(installDir, "pkg/src/a.ts")));
+  } finally {
+    fs.chmodSync(hidden, 0o755);
+  }
+});
+
+test("cannot clear dist is warned about instead of aborting (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  const stuck = path.join(installDir, "pkg/dist/sub");
+  fs.mkdirSync(stuck, { recursive: true });
+  fs.writeFileSync(path.join(stuck, "kervan.mjs"), "// old\n");
+  fs.chmodSync(stuck, 0o500);
+
+  try {
+    const result = runPackageInstaller(repo, installDir, "pkg");
+    // Failing the whole install over a directory it cannot clear would be the
+    // same class of regression round 3 fixed for single files.
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /could not clear/);
+    assert.ok(fs.existsSync(path.join(stuck, "kervan.mjs")));
+    // The rest of the package still installs.
+    assert.ok(fs.existsSync(path.join(installDir, "pkg/src/a.ts")));
+  } finally {
+    fs.chmodSync(stuck, 0o755);
+  }
+});
+
+test("a newline in a leftover name cannot delete outside the package (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  const cwd = path.join(root, "cwd");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  fs.mkdirSync(path.join(installDir, "pkg/cli"), { recursive: true });
+  fs.writeFileSync(path.join(installDir, "pkg/cli/a\nb.ts"), "export {};\n");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.writeFileSync(path.join(cwd, "b.ts"), "innocent\n");
+
+  const result = spawnSync(
+    "bash",
+    [
+      path.join(REAL_ROOT, "scripts/install-workspace-pkg.sh"),
+      repo,
+      installDir,
+      "pkg",
+    ],
+    { cwd, encoding: "utf8" },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  // A line-split listing loses the `$DST/` prefix on the fragment and `rm`
+  // resolves it against the cwd — deleting a file outside the package.
+  assert.equal(fs.readFileSync(path.join(cwd, "b.ts"), "utf8"), "innocent\n");
+  assert.ok(
+    !fs.existsSync(path.join(installDir, "pkg/cli/a\nb.ts")),
+    "the leftover with a newline in its name was not pruned",
+  );
 });

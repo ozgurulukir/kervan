@@ -699,7 +699,8 @@ removed:
 | `public/`, `scripts/`, `patches/` — copied wholesale, so whatever they hold is in the set (a `*.test.ts` under `scripts/` is therefore installed) | —                                                                                                                                                      |
 | `dist/` — the destination copy is deleted first and rebuilt                                                                                       | a `dist/` the repo has stopped shipping (the launcher prefers `ts-ipc/dist/kervan.mjs` when present, so it would otherwise keep running an old bundle) |
 
-`node_modules/` is outside the set and the prune never walks into it. The
+`node_modules/` is outside the set: the enumeration sees it, the prune removes
+nothing inside it. The
 per-workspace tree (`ts-ipc/node_modules/ink` and friends) is deleted and
 re-mirrored by `scripts/install-ts-deps.sh` on every install — that mirror is
 unconditional, unlike the root tree's, which is refreshed only when the lockfile

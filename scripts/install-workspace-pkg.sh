@@ -40,7 +40,8 @@ mkdir -p "$DST"
 TMP_BASE="${TMPDIR:-/tmp}"
 case "$TMP_BASE" in /*) ;; *) TMP_BASE=/tmp ;; esac
 MANIFEST="$(mktemp "$TMP_BASE/kervan-manifest.XXXXXXXXXX")"
-trap 'rm -f "$MANIFEST"' EXIT
+EXISTING="$(mktemp "$TMP_BASE/kervan-existing.XXXXXXXXXX")"
+trap 'rm -f "$MANIFEST" "$EXISTING"' EXIT
 # The signal handler must terminate. Cleaning up and returning would resume the
 # loop with no manifest: every membership test would fail and the prune would
 # delete the install set itself, then report success.
@@ -104,12 +105,12 @@ fi
 
 PRUNED=0
 STUCK=0
-if ! EXISTING="$(find "$DST" \( -type f -o -type l \))"; then
-  STUCK=$((STUCK + 1))
-  echo "⚠️  could not enumerate $DST — some stale files may remain" >&2
+UNSEEN=0
+if ! find "$DST" \( -type f -o -type l \) -print0 >"$EXISTING"; then
+  UNSEEN=1
+  echo "⚠️  could not enumerate all of $DST — some stale files may remain" >&2
 fi
-while IFS= read -r abs; do
-  [ -n "$abs" ] || continue
+while IFS= read -r -d '' abs; do
   leftover="${abs#"$DST"/}"
   case "$leftover" in
     node_modules/* | dist/*) continue ;;
@@ -125,7 +126,7 @@ while IFS= read -r abs; do
     STUCK=$((STUCK + 1))
     echo "⚠️  could not remove $REL/$leftover — fix its ownership/mode and re-run" >&2
   fi
-done <<<"$EXISTING"
+done <"$EXISTING"
 
 # Directories the prune emptied go too, deepest first, so a package cannot
 # accumulate dead directory shells. `*/node_modules/*` carries no user data, so
@@ -136,6 +137,8 @@ find "$DST" -mindepth 1 -type d -empty ! -path '*/node_modules/*' \
 
 if [ "$STUCK" -gt 0 ]; then
   echo "✓ $REL → $DST (pruned $PRUNED stale file(s), $STUCK could not be removed)"
+elif [ "$UNSEEN" -eq 1 ]; then
+  echo "✓ $REL → $DST (pruned $PRUNED stale file(s), some paths unreadable)"
 elif [ "$PRUNED" -gt 0 ]; then
   echo "✓ $REL → $DST (pruned $PRUNED stale file(s))"
 else
