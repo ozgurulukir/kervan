@@ -40,7 +40,7 @@ mkdir -p "$DST"
 TMP_BASE="${TMPDIR:-/tmp}"
 case "$TMP_BASE" in /*) ;; *) TMP_BASE=/tmp ;; esac
 MANIFEST="$(mktemp "$TMP_BASE/kervan-manifest.XXXXXXXXXX")"
-trap 'rm -f "$MANIFEST"' EXIT
+trap 'rm -f "$MANIFEST"' EXIT INT TERM HUP
 
 # Sources, subdirectories preserved (cli, gateway, protocol, tui, src, …), test
 # files and build artifacts excluded.
@@ -98,24 +98,35 @@ if [ ! -s "$MANIFEST" ] && [ -n "$(ls -A "$DST")" ]; then
 fi
 
 PRUNED=0
+STUCK=0
 while IFS= read -r abs; do
   leftover="${abs#"$DST"/}"
   case "$leftover" in
     node_modules/* | dist/*) continue ;;
   esac
-  if ! grep -qxF -- "$leftover" "$MANIFEST"; then
-    rm -f -- "$abs"
+  grep -qxF -- "$leftover" "$MANIFEST" && continue
+  # A leftover that cannot be removed is warned about, not fatal: aborting here
+  # would fail the whole install over a file master never touched either, and
+  # the previous install's tree is still the better state to be in.
+  if rm -f -- "$abs" 2>/dev/null; then
     PRUNED=$((PRUNED + 1))
     echo "  pruned stale $REL/$leftover"
+  else
+    STUCK=$((STUCK + 1))
+    echo "⚠️  could not remove $REL/$leftover — fix its ownership/mode and re-run" >&2
   fi
 done < <(find "$DST" \( -type f -o -type l \))
 
 # Directories the prune emptied go too, deepest first, so a package cannot
-# accumulate dead directory shells.
-find "$DST" -mindepth 1 -type d -empty ! -name node_modules \
+# accumulate dead directory shells. `*/node_modules/*` carries no user data, so
+# the pattern is safe to use here even though `$DST` may contain glob
+# metacharacters. Best effort by design: nothing depends on an empty directory.
+find "$DST" -mindepth 1 -type d -empty ! -path '*/node_modules/*' \
   -delete 2>/dev/null || true
 
-if [ "$PRUNED" -gt 0 ]; then
+if [ "$STUCK" -gt 0 ]; then
+  echo "✓ $REL → $DST (pruned $PRUNED stale file(s), $STUCK could not be removed)"
+elif [ "$PRUNED" -gt 0 ]; then
   echo "✓ $REL → $DST (pruned $PRUNED stale file(s))"
 else
   echo "✓ $REL → $DST"

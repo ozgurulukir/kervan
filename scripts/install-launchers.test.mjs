@@ -463,9 +463,10 @@ test("prunes a workspace file deleted upstream, and says which one (#773)", () =
 
 test("prunes files an older installer copied but this one never will (#773)", () => {
   const fixture = makeFixture();
-  // Reproduces the deployed tree found on a real machine: an older installer
-  // copied test files and pre-rebrand scripts, so they outlive the change that
-  // stopped shipping them.
+  // Leftovers seen in a deployed tree (measured on this machine: installed test
+  // files, `.mimosa/` tool state, pre-rebrand scripts). No shipped installer
+  // copies test files today, so these come from older layouts or manual syncs —
+  // either way this installer must remove them.
   const leftovers = {
     "ts-ipc/gateway/legacy.test.ts": "export {};\n",
     "gateways/web/src/visualizer.ts": "export const visualizer = 1;\n",
@@ -807,4 +808,70 @@ test("leaves node_modules alone; the mirror owns that tree (#773)", () => {
   // between the two steps would leave the destination unimportable.
   assert.ok(fs.existsSync(dep), "the package installer deleted node_modules");
   assert.doesNotMatch(result.stdout, /pruned stale pkg\/node_modules\//);
+});
+
+test("a leftover it cannot remove warns but does not fail the install (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  fs.mkdirSync(path.join(installDir, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(installDir, "pkg-free.txt"), "ignored\n");
+  fs.writeFileSync(
+    path.join(installDir, "pkg/src/a.ts"),
+    "export const a = 1;\n",
+  );
+  fs.writeFileSync(path.join(installDir, "pkg/stale.ts"), "export {};\n");
+  const lockedDir = path.join(installDir, "pkg/locked");
+  fs.mkdirSync(lockedDir, { recursive: true });
+  fs.writeFileSync(path.join(lockedDir, "stuck.ts"), "export {};\n");
+  fs.chmodSync(lockedDir, 0o500);
+
+  try {
+    const result = runPackageInstaller(repo, installDir, "pkg");
+    // Aborting here would fail the whole install over a file master never
+    // touched either — the operator gets a warning and the previous tree.
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /could not remove pkg\/locked\/stuck\.ts/);
+    assert.match(
+      result.stdout,
+      /^✓ pkg → \S+ \(pruned 1 stale file\(s\), 1 could not be removed\)$/m,
+      result.stdout,
+    );
+    assert.ok(!fs.existsSync(path.join(installDir, "pkg/stale.ts")));
+    assert.ok(
+      fs.existsSync(path.join(lockedDir, "stuck.ts")),
+      "the stuck file is expected to remain",
+    );
+  } finally {
+    fs.chmodSync(lockedDir, 0o755);
+  }
+});
+
+test("the emptied-directory pass leaves node_modules alone (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  const emptyInDeps = path.join(installDir, "pkg/node_modules/dep/empty-dir");
+  fs.mkdirSync(emptyInDeps, { recursive: true });
+  fs.mkdirSync(path.join(installDir, "pkg/retired"), { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "pkg/retired/gone.ts"),
+    "export {};\n",
+  );
+
+  const result = runPackageInstaller(repo, installDir, "pkg");
+
+  assert.equal(result.status, 0, result.stderr);
+  // The prune must not reach into the dependency trees at all — not even to
+  // tidy empty directories there; the mirror owns that side.
+  assert.ok(
+    fs.existsSync(emptyInDeps),
+    "the cleanup deleted a directory inside node_modules",
+  );
+  // ...while a directory it emptied itself is gone.
+  assert.ok(!fs.existsSync(path.join(installDir, "pkg/retired")));
 });

@@ -706,9 +706,13 @@ unconditional, unlike the root tree's, which is refreshed only when the lockfile
 moved or the tree is missing. So a stale dependency is replaced by the mirror,
 not reported line by line.
 
-A file the prune cannot remove aborts the install loudly, but removals already
-done are not rolled back, and the emptied-directory pass is best effort: treat a
-failed install as needing a re-run, not as a half-applied one. Every removal
+A leftover that cannot be removed (root-owned residue from an earlier install,
+a read-only directory) is reported as `⚠️  could not remove …` and the install
+continues: failing the whole run over a stale file is worse than leaving it, and
+the summary line then reads `(pruned N stale file(s), M could not be removed)`.
+Removals are not rolled back on an interrupt — re-running the installer
+converges, since it recomputes the same set. The emptied-directory pass is best
+effort and never touches `node_modules`. Every removal
 prints `  pruned stale <package>/<path>` (two leading spaces) and the package
 summary becomes `✓ <package> → <dst> (pruned N stale file(s))`, so a log answers
 "why is this file gone". A reinstall where nothing changed prints neither: the
