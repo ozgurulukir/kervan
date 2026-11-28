@@ -19,7 +19,7 @@
     let handleTabMessage = getHandleTabMessage();
 
     const panel = $("mailbox-panel");
-    if (!panel) return;
+    if (!panel) return {};
     const listEl = $("mailbox-list"),
       readingEl = $("mailbox-reading"),
       healthEl = $("mailbox-health"),

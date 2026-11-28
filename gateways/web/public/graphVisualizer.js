@@ -26,7 +26,7 @@
     let handleTabMessage = getHandleTabMessage();
 
     const graphPanel = $("graph-panel");
-    if (!graphPanel) return;
+    if (!graphPanel) return {};
 
     const btnGraph = $("btn-graph"),
       btnCloseGraph = $("btn-close-graph"),
@@ -1005,7 +1005,7 @@
           );
           renderGraphMermaid(m);
         }
-      } else if (msg.type === "catalogEvent" && tab.cwd === getActiveTab()) {
+      } else if (msg.type === "catalogEvent") {
         if (
           graphState.mode === "causal" &&
           graphState.urn &&

@@ -11,6 +11,15 @@ function appJsPath(): string {
   return candidate;
 }
 
+function frontendBundleCode(): string {
+  const base = appJsPath();
+  // `talkTail` is sent from tabHistory.js since #765; the graph RPCs moved
+  // into their own bundle in #770.
+  return ["app.js", "panels.js", "tabHistory.js", "graphVisualizer.js"]
+    .map((file) => fs.readFileSync(base.replace(/app\.js$/, file), "utf-8"))
+    .join("\n");
+}
+
 describe("isRpcMethodAllowed", () => {
   test("allows every method the frontend sends", () => {
     // Sample from the management panels / tab plumbing in public/app.js.
@@ -86,17 +95,13 @@ describe("isRpcMethodAllowed", () => {
     assert.equal(RPC_ALLOWED_METHODS.has(""), false);
   });
 
-  test("every rpc method literal in public/app.js is allowlisted", () => {
+  test("every rpc method literal in the frontend bundles is allowlisted", () => {
     // Contract guard against allowlist/frontend drift: any `panelRpc("X"`
     // or `method: "X"` literal the page can send must be enumerated in
     // RPC_ALLOWED_METHODS, or the daemon call hard-fails with
     // "Unsupported rpc method". Re-adding a dead panel or a new RPC call
     // without growing the allowlist must fail here.
-    const panelsPath = appJsPath().replace(/app\.js$/, "panels.js");
-    const code =
-      fs.readFileSync(appJsPath(), "utf-8") +
-      "\n" +
-      fs.readFileSync(panelsPath, "utf-8");
+    const code = frontendBundleCode();
     const literals = new Set<string>();
     for (const match of code.matchAll(/panelRpc\(\s*"([^"]+)"/g)) {
       literals.add(match[1]);
@@ -109,7 +114,7 @@ describe("isRpcMethodAllowed", () => {
       assert.equal(
         isRpcMethodAllowed(m),
         true,
-        `app.js sends "${m}" but it is not in RPC_ALLOWED_METHODS`,
+        `frontend sends "${m}" but it is not in RPC_ALLOWED_METHODS`,
       );
     }
   });
@@ -117,19 +122,7 @@ describe("isRpcMethodAllowed", () => {
   test("every allowlisted method is still sent by the frontend", () => {
     // Inverse direction of the drift guard: an entry with no sender is
     // dead allowlist surface and must be removed (wire-or-remove).
-    const panelsPath = appJsPath().replace(/app\.js$/, "panels.js");
-    // `talkTail` is sent from tabHistory.js since #765; the graph RPCs moved
-    // into their own bundle in #770.
-    const historyPath = appJsPath().replace(/app\.js$/, "tabHistory.js");
-    const graphPath = appJsPath().replace(/app\.js$/, "graphVisualizer.js");
-    const code =
-      fs.readFileSync(appJsPath(), "utf-8") +
-      "\n" +
-      fs.readFileSync(panelsPath, "utf-8") +
-      "\n" +
-      fs.readFileSync(historyPath, "utf-8") +
-      "\n" +
-      fs.readFileSync(graphPath, "utf-8");
+    const code = frontendBundleCode();
     for (const m of RPC_ALLOWED_METHODS) {
       const sent =
         code.includes(`panelRpc("${m}"`) ||
