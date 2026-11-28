@@ -67,6 +67,11 @@ import {
 } from "./sessionCookie.js";
 import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
+import {
+  createRejectionLog,
+  rejectSessionId,
+  rejectWorkspace,
+} from "./wsReject.js";
 import { createUpgradeHandler } from "./wsUpgrade.js";
 export { createUpgradeHandler } from "./wsUpgrade.js";
 import { sanitizeAttachments } from "./attachments.js";
@@ -442,6 +447,10 @@ async function main() {
     (message) => logger.warn(`[web] ${message}`),
   );
   logger.info(`Allowed workspace roots: ${allowedRoots.join(", ")}`);
+  // Refusals of the same stale workspace arrive once per second from a tab
+  // that cannot know retrying is hopeless (#779). One line per workspace per
+  // minute, with the suppressed count folded into the next line.
+  const rejectionLog = createRejectionLog({ warn: (m) => logger.warn(m) });
 
   // ── Crash containment (#421) ──
   // One socket error or one malformed header must not kill the gateway and
@@ -640,15 +649,7 @@ async function main() {
     // requested explicitly; forwarding arbitrary ids would let one tab read
     // another tab's shared session.
     if (requestedSession !== null && requestedSession !== "home") {
-      logger.warn("[web-auth] rejected client-supplied session id");
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          message:
-            "Client-supplied session ids are not accepted; only the shared 'home' session may be requested.",
-        }),
-      );
-      ws.close();
+      rejectSessionId(ws, requestedSession, rejectionLog);
       return;
     }
     const canonicalCwd = canonicalizePath(queryCwd || cwd);
@@ -656,14 +657,7 @@ async function main() {
       canonicalCwd === null ||
       !isAllowedWorkspace(canonicalCwd, allowedRoots)
     ) {
-      logger.warn("[web-auth] rejected workspace outside the allowed roots");
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          message: "Workspace path is not in the gateway's allowed roots.",
-        }),
-      );
-      ws.close();
+      rejectWorkspace(ws, String(queryCwd ?? cwd), rejectionLog);
       return;
     }
     const wsCwd = canonicalCwd;

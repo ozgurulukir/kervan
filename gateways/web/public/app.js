@@ -433,7 +433,9 @@ function appendMessageRow(el) {
 function persistTabs() {
   window.KervanTabs?.savePersistedTabs(
     window.localStorage,
-    tabs.entries(),
+    // A tab parked by a terminal refusal (#779) is left out: persisting it
+    // would re-open the handshake on every reload, which is the storm itself.
+    [...tabs.entries()].filter(([, t]) => !t?.terminal),
     activeTab,
   );
 }
@@ -556,7 +558,10 @@ function activateTab(cwd) {
   document.title =
     "Kervan - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
   const live = tab.ws?.readyState === 1;
-  setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
+  // A tab parked by a terminal refusal (#779) will not reconnect on its own, so
+  // activation brings its retry control up instead of claiming "Connecting…".
+  if (!RC?.armParkedRetry(tab, { onRetry: () => connectTab(cwd) }))
+    setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
   RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
   persistTabs();
@@ -1340,42 +1345,22 @@ function connectTab(cwd) {
     }
     handleTabMessage(tab, msg);
   };
-  w.onclose = async () => {
+  w.onclose = async (evt) => {
     if (tab.ws !== w) return;
-    if (!tab.wsOpened) {
-      // A refused handshake is unreadable to the page, so probe the
-      // cookie-gated route: a dead or missing cookie gives up, anything else retries.
-      const probe = await fetch("/api/auth", {
-        credentials: "same-origin",
-      }).catch(() => null);
-      // A newer connectTab may have replaced this socket while we probed; the
-      // resumed handler must not touch the live tab.
-      if (tab.ws !== w) return;
-      const unauth = probe?.status === 401;
-      if (unauth) {
-        // Re-authenticating navigates to /?token=<entered> so the entry
-        // document sets the HttpOnly cookie and reloads.
-        if (activeTab === tab.cwd) {
-          const onAuthRetry = () => {
-            if (!RC?.promptAndReauthenticate()) armAuthRetry();
-          };
-          const armAuthRetry = () =>
-            RC?.offerManualReconnect(onAuthRetry, "Auth failed");
-          armAuthRetry();
-        }
-        return;
-      }
-    }
-    // Cap + jitter + the operator-facing retry control all live in
-    // reconnect.js; a spent budget returns null and the status line is armed.
-    const plan = RC?.handleDrop(tab, {
+    tab.reconnectTimer = null;
+    // Classification, the auth probe and the retry plan live in reconnect.js:
+    // a terminal close code (a refused workspace, #779) parks the tab instead
+    // of retrying a refusal that retrying cannot fix.
+    const plan = await RC?.handleClose(tab, evt, {
       isActive: activeTab === tab.cwd,
+      cwd: tab.cwd,
       setStatus,
       onRetry: () => connectTab(tab.cwd),
+      addSystemMessage: (text) => addSystemMessageFor(esc(text), tab),
+      stillCurrent: () => tab.ws === w,
     });
     if (plan)
       tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
-    else tab.reconnectTimer = null;
   };
   w.onerror = () => {
     if (tab.ws !== w) return;

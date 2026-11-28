@@ -14,6 +14,15 @@
 //     an HttpOnly session cookie by then, so the address-bar copy is pure
 //     liability.
 //
+//  3. **A refusal retried forever (#779).** A gateway can refuse a socket
+//     *after* the handshake: it opens, the error frame arrives, it closes. And
+//     `onopen` is where the retry budget resets, so a bare `close()` there
+//     zeroed the budget on every attempt and the exponential plan never
+//     exhausted. A tab whose workspace no longer existed re-requested it at
+//     base delay indefinitely (18,755 refused upgrades in 16.7 h). Refusals now
+//     carry a close code, `handleClose` classifies it, and a terminal code
+//     parks the tab behind a click-to-retry control instead.
+//
 // Kept out of app.js so the reconnect policy is one readable unit with its own
 // tests, and because app.js sits at its file-length ratchet.
 (function () {
@@ -56,6 +65,70 @@
   }
 
   /**
+   * Close codes the gateway sends when retrying cannot fix anything. Must match
+   * `CLOSE_SESSION_NOT_ALLOWED` / `CLOSE_WORKSPACE_NOT_ALLOWED` in
+   * `src/wsReject.ts`; that module's test parses this table, so the two ends
+   * cannot drift apart again (#779).
+   */
+  const TERMINAL_CLOSE_LABELS = {
+    4401: "Auth rejected by the gateway",
+    4403: "Workspace not allowed by the gateway",
+  };
+
+  /**
+   * `"terminal"` when a retry would only repeat the refusal; `"transient"` for
+   * everything else a browser reports (1006 abnormal, 1012 restart, 1013 retry
+   * later) and for the gateway's own deliberate closes.
+   */
+  function classifyClose(code) {
+    return Object.prototype.hasOwnProperty.call(TERMINAL_CLOSE_LABELS, code)
+      ? "terminal"
+      : "transient";
+  }
+
+  /**
+   * Put a parked tab behind the status bar's retry control. The only way back:
+   * an automatic retry would repeat the refusal, and `reviveIfDead` refuses to
+   * re-open the handshake on a tab switch, so without this the tab is a dead
+   * end. Returns whether the tab was parked.
+   */
+  function armParkedRetry(tab, opts) {
+    if (!tab.terminal) return false;
+    offerManualReconnect(() => {
+      tab.terminal = false;
+      opts.onRetry();
+    }, TERMINAL_CLOSE_LABELS[tab.terminal] || "Connection refused");
+    return true;
+  }
+
+  /**
+   * A refusal that arrived after `onopen`, so `handleDrop`'s budget has already
+   * been zeroed and cannot bound it. Park the tab: no retry, an explicit
+   * transcript row, and a keyboard-reachable retry the operator must ask for.
+   * Returns null because there is no delay to schedule.
+   */
+  function handleTerminalClose(tab, opts) {
+    const label = TERMINAL_CLOSE_LABELS[opts.code] || "Connection refused";
+    tab.terminal = opts.code;
+    tab.reconnectAttempts = 0;
+    opts.addSystemMessage?.(
+      "\u26D4 " +
+        label +
+        (opts.cwd ? " (" + opts.cwd + ")" : "") +
+        " \u2014 this tab will not reconnect on its own. " +
+        "Fix it on the host, then click the status bar to retry.",
+    );
+    // A background tab records the reason in its own transcript; its status
+    // control is armed when `activateTab` brings the tab forward, so one tab's
+    // refusal never takes over another tab's status line.
+    if (opts.isActive) {
+      opts.setStatus(label + " \u2014 click to retry", "error");
+      armParkedRetry(tab, opts);
+    }
+    return null;
+  }
+
+  /**
    * Prompt for a fresh token and navigate to `/?token=<entered>` so the entry
    * document sets the HttpOnly session cookie and reloads. Returns whether a
    * navigation was started.
@@ -83,6 +156,9 @@
     // treating it as one restarts the handshake on every tab switch.
     const live = tab.ws && tab.ws.readyState <= 1;
     if (live || tab.reconnectTimer) return false;
+    // A terminal refusal is not a dead tab: switching to it must not re-open
+    // the handshake the gateway just refused (#779). A retry click clears it.
+    if (tab.terminal) return false;
     tab.reconnectAttempts = 0;
     connectTab(cwd);
     return true;
@@ -149,10 +225,61 @@
     return release;
   }
 
+  /**
+   * Everything a closed socket does next, in one place: classify the code,
+   * probe the cookie for a refused handshake, then plan a retry or park the tab.
+   * Returns the plan to schedule, or null when nothing should be retried.
+   *
+   * `opts`: `{ isActive, cwd, setStatus, onRetry, addSystemMessage,
+   *   stillCurrent }` — `stillCurrent()` re-checks that the socket that closed
+   * is still the tab's socket, because the cookie probe awaits.
+   */
+  async function handleClose(tab, evt, opts) {
+    const code = evt && typeof evt.code === "number" ? evt.code : 1006;
+    if (classifyClose(code) === "terminal") {
+      return handleTerminalClose(tab, {
+        code,
+        cwd: opts.cwd,
+        isActive: opts.isActive,
+        setStatus: opts.setStatus,
+        onRetry: opts.onRetry,
+        addSystemMessage: opts.addSystemMessage,
+      });
+    }
+    if (!tab.wsOpened && typeof fetch === "function") {
+      // A refused handshake is unreadable to the page, so probe the
+      // cookie-gated route: a dead or missing cookie gives up, anything else
+      // retries.
+      const probe = await fetch("/api/auth", {
+        credentials: "same-origin",
+      }).catch(() => null);
+      // A newer connectTab may have replaced this socket while we probed; the
+      // resumed handler must not touch the live tab.
+      if (opts.stillCurrent && !opts.stillCurrent()) return null;
+      const unauth = probe?.status === 401;
+      if (unauth) {
+        if (opts.isActive) {
+          const onAuthRetry = () => {
+            if (!promptAndReauthenticate()) armAuthRetry();
+          };
+          const armAuthRetry = () =>
+            offerManualReconnect(onAuthRetry, "Auth failed");
+          armAuthRetry();
+        }
+        return null;
+      }
+    }
+    return handleDrop(tab, opts);
+  }
+
   window.KervanReconnect = {
     MAX_RECONNECT_ATTEMPTS,
     planReconnect,
     handleDrop,
+    classifyClose,
+    handleTerminalClose,
+    armParkedRetry,
+    handleClose,
     promptAndReauthenticate,
     reviveIfDead,
     stripTokenFromAddressBar,

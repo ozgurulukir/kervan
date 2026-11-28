@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2628,
-    "reason": "graph and mailbox modules wired through typed dependency getters (#770)"
+    "max": 2613,
+    "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy moved to reconnect.js (#779)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1265,
-    "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741)"
+    "max": 1259,
+    "reason": "the daemon's session_id is adopted as the turn key before any dispatch can arrive, re-read on a /projects switch, and the detached cap moved to detachedObserver.ts (#741); refusals moved to wsReject.ts (#779)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1047,

@@ -13,11 +13,13 @@ function loadReconnect(
     href?: string;
     promptReturn?: string | null | (() => string | null);
     withStatusBar?: boolean;
+    fetchStatus?: number | null;
   } = {},
 ) {
   const assigned: string[] = [];
   const replaced: string[] = [];
   let storageTouches = 0;
+  let probeCalls = 0;
 
   const location = {
     href: opts.href ?? "http://127.0.0.1:4200/?token=sekrit&tab=1#top",
@@ -102,6 +104,13 @@ function loadReconnect(
       typeof opts.promptReturn === "function"
         ? opts.promptReturn()
         : (opts.promptReturn ?? null),
+    fetch: (url: string) => {
+      probeCalls += 1;
+      assert.equal(url, "/api/auth");
+      return Promise.resolve({
+        status: opts.fetchStatus === undefined ? 200 : opts.fetchStatus,
+      });
+    },
     addEventListener: () => {},
     removeEventListener: () => {},
   };
@@ -112,6 +121,22 @@ function loadReconnect(
 
   return {
     rc: sandbox.KervanReconnect as {
+      classifyClose: (code: number) => string;
+      armParkedRetry: (
+        tab: Record<string, unknown>,
+        opts: { onRetry: () => void },
+      ) => boolean;
+      handleClose: (
+        tab: Record<string, unknown>,
+        evt: { code?: number } | undefined,
+        opts: Record<string, unknown>,
+      ) => Promise<{ delayMs: number } | null>;
+      reviveIfDead: (
+        tab: Record<string, unknown>,
+        cwd: string,
+        connectTab: (cwd: string) => void,
+      ) => boolean;
+      MAX_RECONNECT_ATTEMPTS: number;
       stripTokenFromAddressBar: () => boolean;
       promptAndReauthenticate: () => boolean;
       offerManualReconnect: (
@@ -126,6 +151,9 @@ function loadReconnect(
     listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
     get storageTouches() {
       return storageTouches;
+    },
+    get probeCalls() {
+      return probeCalls;
     },
   };
 }
@@ -211,5 +239,181 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
     assert.equal(env.listenerCount("keydown"), 0);
     assert.equal(env.statusBar.getAttribute("role"), null);
     assert.equal(env.statusBar.classList.contains("status-retry"), false);
+  });
+});
+
+describe("public/reconnect.js terminal refusals (#779)", () => {
+  const refusedTab = () => ({
+    cwd: "/tmp/baoclaw-e2e",
+    wsOpened: true,
+    reconnectAttempts: 0,
+    reconnectTimer: null,
+  });
+
+  const opts = (env: ReturnType<typeof loadReconnect>, over = {}) => {
+    const told: string[] = [];
+    let retries = 0;
+    let status = "";
+    return {
+      told,
+      get retries() {
+        return retries;
+      },
+      get status() {
+        return status;
+      },
+      value: {
+        isActive: true,
+        cwd: "/tmp/baoclaw-e2e",
+        setStatus: (t: string) => {
+          status = t;
+          env.statusText.textContent = t;
+        },
+        onRetry: () => {
+          retries += 1;
+        },
+        addSystemMessage: (t: string) => told.push(t),
+        ...over,
+      },
+    };
+  };
+
+  test("only the gateway's refusal codes are terminal", () => {
+    const { rc } = loadReconnect();
+    assert.equal(rc.classifyClose(4403), "terminal");
+    assert.equal(rc.classifyClose(4401), "terminal");
+    // Transient: a daemon restart, a dropped network, and a clean 1000.
+    for (const code of [1000, 1006, 1012, 1013, 4000, 4404]) {
+      assert.equal(rc.classifyClose(code), "transient", String(code));
+    }
+  });
+
+  test("a refused workspace parks the tab instead of retrying it", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env);
+
+    const plan = await env.rc.handleClose(tab, { code: 4403 }, o.value);
+    // Nothing is scheduled: `onopen` already zeroed the budget, so a plan here
+    // would repeat the refusal at base delay forever.
+    assert.equal(plan, null);
+    assert.equal((tab as Record<string, unknown>).terminal, 4403);
+    assert.equal(tab.reconnectAttempts, 0);
+    assert.match(o.status, /Workspace not allowed/);
+    assert.equal(env.listenerCount("click"), 1, "click-to-retry is armed");
+    assert.equal(o.told.length, 1);
+    assert.match(o.told[0], /\/tmp\/baoclaw-e2e/);
+    assert.match(o.told[0], /will not reconnect on its own/);
+
+    // The operator's click is the only thing that re-opens it, and it clears
+    // the park so the next refusal can park it again.
+    env.statusBar.click();
+    assert.equal((tab as Record<string, unknown>).terminal, false);
+    assert.equal(o.retries, 1);
+  });
+
+  test("a transient close still schedules a bounded retry", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env);
+
+    const plan = await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.ok(plan && plan.delayMs > 0, "a drop is retried");
+    assert.equal((tab as Record<string, unknown>).terminal, undefined);
+    assert.equal(tab.reconnectAttempts, 1);
+    assert.equal(env.listenerCount("click"), 0);
+  });
+
+  test("the transient budget still exhausts and hands over to the operator", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env);
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1) {
+      await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    }
+    assert.equal(env.listenerCount("click"), 1, "spent budget arms a click");
+  });
+
+  test("an inactive refused tab records the reason without stealing the status bar", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env, { isActive: false });
+
+    const plan = await env.rc.handleClose(tab, { code: 4401 }, o.value);
+    assert.equal(plan, null);
+    assert.equal((tab as Record<string, unknown>).terminal, 4401);
+    assert.equal(o.told.length, 1);
+    assert.equal(env.statusText.textContent, "", "active tab keeps its status");
+    assert.equal(env.listenerCount("click"), 0);
+  });
+
+  test("a parked background tab arms its retry control when activated", () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab: Record<string, unknown> = { terminal: 4403 };
+    let retries = 0;
+
+    // The park happened while the tab was in the background, so the status bar
+    // was never armed for it: activating the tab is what brings it up.
+    assert.equal(
+      env.rc.armParkedRetry(tab, {
+        onRetry: () => {
+          retries += 1;
+        },
+      }),
+      true,
+    );
+    assert.equal(env.listenerCount("click"), 1);
+    assert.match(env.statusText.textContent ?? "", /Workspace not allowed/);
+    env.statusBar.click();
+    assert.equal(tab.terminal, false);
+    assert.equal(retries, 1);
+
+    // A tab that was never parked is left alone: activation keeps its status.
+    assert.equal(env.rc.armParkedRetry({}, { onRetry: () => {} }), false);
+  });
+
+  test("a tab switch must not revive a parked tab", () => {
+    const { rc } = loadReconnect();
+    let connected = 0;
+    const tab: Record<string, unknown> = { terminal: 4403, ws: null };
+    assert.equal(
+      rc.reviveIfDead(tab, "/tmp/gone", () => {
+        connected += 1;
+      }),
+      false,
+    );
+    assert.equal(connected, 0);
+
+    // A tab that was never refused still revives.
+    assert.equal(
+      rc.reviveIfDead({}, "/tmp/gone", () => {
+        connected += 1;
+      }),
+      true,
+    );
+    assert.equal(connected, 1);
+  });
+
+  test("a terminal refusal never probes the cookie route", async () => {
+    const env = loadReconnect({ withStatusBar: true, fetchStatus: 401 });
+    const tab = refusedTab();
+    tab.wsOpened = false; // refused before init, so the probe would run
+    const o = opts(env);
+    await env.rc.handleClose(tab, { code: 4403 }, o.value);
+    // A 401 probe would have replaced the message with an auth prompt and
+    // dropped the reason: the classification must come first.
+    assert.equal(env.probeCalls, 0);
+    assert.match(o.status, /Workspace not allowed/);
+  });
+
+  test("a refused handshake with a dead cookie still arms the auth retry", async () => {
+    const env = loadReconnect({ withStatusBar: true, fetchStatus: 401 });
+    const tab = refusedTab();
+    tab.wsOpened = false;
+    const o = opts(env);
+    const plan = await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(env.probeCalls, 1);
+    assert.equal(plan, null);
+    assert.match(env.statusText.textContent ?? "", /Auth failed/);
   });
 });
