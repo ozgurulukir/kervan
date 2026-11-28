@@ -169,6 +169,29 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
     }
   });
 
+  test("a `/quit` park keeps its label when the tab is activated (#783)", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      await ready(page, BETA);
+
+      // Park in the background: the row is written, the bar is left alone.
+      page.window.eval(`activateTab(${JSON.stringify(BETA)})`);
+      page.drop(ALPHA, CLOSE_QUIT, QUIT_REASON);
+      await tick(120);
+
+      // Bringing it forward arms the control, and the label must still say what
+      // happened: a code-only lookup relabels a quit tab "Connection refused".
+      page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      await tick();
+      assert.ok(retryBtn(page), "the parked tab arms its Retry control");
+      assert.match(statusText(page), /Tab quit/);
+      assert.doesNotMatch(statusText(page), /Connection refused/);
+    } finally {
+      page.close();
+    }
+  });
+
   test("a bare 1000 is a clean close and still reconnects (#783)", async () => {
     const page = bootPage({ autoTail: false });
     try {

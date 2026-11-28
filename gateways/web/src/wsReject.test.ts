@@ -122,21 +122,26 @@ describe("refusing a websocket after the handshake (#779)", () => {
       code: number;
       key: string;
       says: RegExp;
+      /** The `{type:"error"}` frame the browser reads, when one is sent. */
+      frame?: RegExp;
     }> = [
       {
         run: (ws, log) => refuseWorkspace(ws, log, "/tmp/outside-root"),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "cwd:/tmp/outside-root",
         says: /allowed roots/,
+        frame: /allowed roots/,
       },
       {
-        // Same code, different sentence: the operator's fix is to recreate the
-        // folder, not to touch `web.allowed_roots` (#784).
+        // Same code, different sentence — in the log AND in the frame: the
+        // operator's fix is to recreate the folder, not to touch
+        // `web.allowed_roots` (#784).
         run: (ws, log) =>
           refuseMissingWorkspace(ws, log, "/home/op/Projects/gone"),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "cwd:/home/op/Projects/gone",
         says: /does not exist/,
+        frame: /does not exist/,
       },
       {
         run: (ws, log) => refuseSession(ws, log, "someone-elses"),
@@ -182,6 +187,16 @@ describe("refusing a websocket after the handshake (#779)", () => {
       // swapping two refusals' messages must fail here.
       assert.equal(messages.length, 1, c.key);
       assert.match(messages[0], c.says, c.key);
+      // The operator reads the log line, the browser reads the frame: telling the
+      // two cases apart in only one of them is half the #784 fix.
+      const sent = ws.events.find((e) => e.kind === "send");
+      if (c.frame) {
+        assert.ok(sent, `${c.key} must send a frame`);
+        const frame = JSON.parse((sent as { data: string }).data) as {
+          message: string;
+        };
+        assert.match(frame.message, c.frame, c.key);
+      }
       assert.equal(closedWith(ws)!.code, c.code, c.key);
     }
   });

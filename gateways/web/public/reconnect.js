@@ -116,9 +116,10 @@
   function handleTerminalClose(tab, opts) {
     const label = labelFor(opts.code, opts.reason);
     tab.terminal = opts.code;
-    // Only consulted while `terminal` is set, and written by the same two
-    // statements that set it: `1000` is terminal on its reason alone (#783), so
-    // the pair has to travel together or `armParkedRetry` reads a bare code.
+    // `1000` is terminal on its reason alone (#783), so the pair has to travel
+    // together or `armParkedRetry` reads a bare code. Only consulted behind an
+    // `if (!tab.terminal) return false`, so a stale reason — `connectTab` in
+    // app.js un-parks without clearing this — is never read.
     tab.terminalReason = opts.reason ?? null;
     tab.reconnectAttempts = 0;
     // Recorded BEFORE the row is written: the park releases the tab's dead UI,

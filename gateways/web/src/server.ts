@@ -658,7 +658,7 @@ async function main() {
     }
     // Which refusal applies — gone vs. outside the roots — is decided in wsReject,
     // because the two need different fixes and must not share a log line (#784).
-    const wsCwd = admitCwd(ws, rejectionLog, queryCwd ?? cwd, allowedRoots);
+    const wsCwd = admitCwd(ws, rejectionLog, queryCwd || cwd, allowedRoots);
     if (wsCwd === null) return;
     const isHome = requestedSession === "home" || !queryCwd;
     const sharedSessionId = isHome ? "home" : "web";
@@ -713,8 +713,11 @@ async function main() {
             ? canonicalizePath(trustData.canonical_path)
             : null;
         if (cardPath === null || !isAllowedWorkspace(cardPath, allowedRoots)) {
-          // Permanent: the card path is outside the roots, so a retry would be
-          // offered the same card and refused the same way (#779 rule).
+          // Permanent either way, so a retry would be offered the same card and
+          // refused the same way (#779 rule). The frame says "not validated"
+          // rather than "outside the roots", because `cardPath === null` (the
+          // path vanished between the daemon's gate check and this realpath) is
+          // not an outside-roots failure — the #784 misdirection, one branch on.
           refuseTrustCard(ws, rejectionLog, cardPath ?? wsCwd);
           return;
         }

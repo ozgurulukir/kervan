@@ -113,9 +113,11 @@ export function refuse(
 // ── The refusals ──
 //
 // Each helper owns both halves of its refusal's identity: the code it closes
-// with and the key it logs under. The raw client-supplied value is that key —
-// two spellings of one dead target are one storm, and the path is what the
-// operator matches against their own tab.
+// with and the key it logs under. The raw client-supplied value is that key, so
+// the path is what the operator matches against their own tab. The key is not
+// canonicalised: one dead directory spelled three ways (`/x`, `/x/`, `//x`) is
+// three keys with three windows, and the spray ceiling in `rejectionLog.ts`
+// (maxKeys + 1 lines/minute) is what bounds the total.
 
 const WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
@@ -145,8 +147,10 @@ const MISSING_WORKSPACE_REFUSAL: Refusal = {
 const TRUST_CARD_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
   reason: "workspace-not-allowed",
-  message:
-    "Workspace is not in the gateway's allowed roots; no trust grant offered.",
+  // Not "outside the allowed roots": this refusal also covers a card path that
+  // no longer resolves, and naming one cause sends the operator to fix the
+  // other (#784). "Validated" is true of both.
+  message: "Workspace is not validated by the gateway; no trust grant offered.",
   logMessage: "[web-auth] refused trust card for an unvalidated workspace",
 };
 
