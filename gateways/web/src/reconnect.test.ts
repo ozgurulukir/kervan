@@ -4,6 +4,12 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vm from "vm";
 import { fileURLToPath } from "url";
+import {
+  CLOSE_DAEMON_INCOMPATIBLE,
+  CLOSE_SESSION_NOT_ALLOWED,
+  CLOSE_TRUST_DENIED,
+  CLOSE_WORKSPACE_NOT_ALLOWED,
+} from "./wsReject.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../public");
@@ -160,8 +166,6 @@ function loadReconnect(
         connectTab: (cwd: string) => void,
       ) => boolean;
       MAX_RECONNECT_ATTEMPTS: number;
-      stripTokenFromAddressBar: () => boolean;
-      promptAndReauthenticate: () => boolean;
       offerManualReconnect: (
         onRetry: () => void,
         statusText?: string,
@@ -230,7 +234,8 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
     const html = fs.readFileSync(path.join(publicDir, "index.html"), "utf-8");
     assert.match(html, /<script src="entryAuth\.js"><\/script>/);
     assert.ok(
-      html.indexOf('src="entryAuth.js"') < html.indexOf('src="app.js"'),
+      html.indexOf('src="entryAuth.js"') > 0 &&
+        html.indexOf('src="entryAuth.js"') < html.indexOf('src="app.js"'),
       "entryAuth.js must load before app.js reads it",
     );
     assert.doesNotMatch(app, /wsParams\.set\(\s*["']token["']/);
@@ -316,8 +321,17 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
 
   test("only the gateway's refusal codes are terminal", () => {
     const { rc } = loadReconnect();
-    assert.equal(rc.classifyClose(4403), "terminal");
-    assert.equal(rc.classifyClose(4401), "terminal");
+    // Every code the server can send, taken from the server module: a
+    // hand-written list let 4404/4405 regress to "transient" silently.
+    for (const code of [
+      CLOSE_SESSION_NOT_ALLOWED,
+      CLOSE_WORKSPACE_NOT_ALLOWED,
+      CLOSE_TRUST_DENIED,
+      CLOSE_DAEMON_INCOMPATIBLE,
+    ]) {
+      assert.equal(rc.classifyClose(code), "terminal", String(code));
+      assert.notEqual(rc.labelFor(code), "Connection refused", String(code));
+    }
     // Transient: a daemon restart, a dropped network, and a clean 1000.
     for (const code of [1000, 1006, 1012, 1013, 4000, 4402, 4406]) {
       assert.equal(rc.classifyClose(code), "transient", String(code));
@@ -471,8 +485,14 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(tab.terminal, false);
     assert.equal(retries, 1);
 
-    // A tab that was never parked is left alone: activation keeps its status.
+    // A tab that was never parked keeps its own status AND releases the control:
+    // `activateTab` calls this on every switch, and a control left on the bar
+    // under the text "Connected" is a live button that spends a refused upgrade.
+    tab.terminal = 4403; // the click above cleared the park
+    env.rc.armParkedRetry(tab, { onRetry: () => {} });
+    assert.equal(env.listenerCount("click"), 1);
     assert.equal(env.rc.armParkedRetry({}, { onRetry: () => {} }), false);
+    assert.equal(env.listenerCount("click"), 0);
   });
 
   test("a tab switch must not revive a parked tab", () => {

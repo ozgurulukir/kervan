@@ -90,6 +90,8 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
     deliver: () => void;
     init: () => void;
     raw: (frame: unknown) => void;
+    /** Close with an application code, as the gateway does after a refusal. */
+    close: (code: number, reason?: string) => void;
   }[] = [];
   class FakeSocket {
     static readonly CONNECTING = 0;
@@ -119,6 +121,10 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
         deliver: () => this.deliver(),
         init: () => this.deliverInit(),
         raw: (frame) => this.onmessage?.({ data: JSON.stringify(frame) }),
+        close: (code: number, reason = "") => {
+          this.readyState = FakeSocket.CLOSED;
+          this.onclose?.({ code, reason });
+        },
       });
       setTimeout(() => {
         this.readyState = FakeSocket.OPEN;
@@ -218,6 +224,19 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
       const el = window.document.getElementById("input") as HTMLTextAreaElement;
       el.value = text;
       el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    },
+    /**
+     * The gateway refusing this tab's newest socket with an application close
+     * code — the #779 path, where the handshake already completed.
+     */
+    drop(cwd: string, code: number) {
+      const s = sockets.filter((s) => s.cwd === cwd).at(-1);
+      assert.ok(s, `no socket for ${cwd}`);
+      s.close(code);
+    },
+    /** How many sockets this tab has opened, ever: a retry is a new one. */
+    socketCount(cwd: string) {
+      return sockets.filter((s) => s.cwd === cwd).length;
     },
     /** Reconnect: a fresh `init` on the same socket (what a resubscribe looks like). */
     reconnect(cwd: string) {

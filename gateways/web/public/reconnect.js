@@ -72,27 +72,23 @@
    */
   const TERMINAL_CLOSE_LABELS = {
     4401: {
-      label: "Session id rejected by the gateway",
-      hint: "Only the shared home session may be requested; reopen the project from the list.",
+      label: "Session id rejected",
+      hint: "Request the shared home session.",
     },
     4403: {
-      label: "Workspace not allowed by the gateway",
-      hint: "Recreate the workspace, or add it to the gateway's allowed roots, then click retry.",
+      label: "Workspace not allowed",
+      hint: "Recreate it or allow its root.",
     },
     4404: {
       label: "Workspace trust denied",
-      hint: "Run `kervan trust add <path>` on the host, then click retry.",
+      hint: "Run kervan trust add on the host.",
     },
-    4405: {
-      label: "Gateway and daemon are incompatible",
-      hint: "Update the daemon, then click retry.",
-    },
+    4405: { label: "Gateway/daemon mismatch", hint: "Update the daemon." },
   };
 
   /**
    * `"terminal"` when a retry would only repeat the refusal; `"transient"` for
-   * everything else a browser reports (1006 abnormal, 1012 restart, 1013 retry
-   * later) and for the gateway's own deliberate closes.
+   * everything else a browser reports (1006 abnormal, 1012 restart, 1013 later).
    */
   function classifyClose(code) {
     return Object.prototype.hasOwnProperty.call(TERMINAL_CLOSE_LABELS, code)
@@ -101,23 +97,27 @@
   }
 
   /**
-   * Put a parked tab behind the status bar's retry control — the only way back
-   * (an automatic retry would repeat the refusal, and `reviveIfDead` will not
-   * re-open it). Returns whether a control reached the screen.
+   * Put a parked tab behind the status bar's retry control — the only way back.
+   * Returns whether a control reached the screen.
    */
   function armParkedRetry(tab, opts) {
+    // Released FIRST, even when this tab is not parked: `activateTab` calls this
+    // on every switch, and a control left on the bar under the text "Connected"
+    // is a live `role=button` that spends a refused upgrade per press.
+    if (releaseArmedControl) releaseArmedControl();
     if (!tab.terminal) return false;
-    const armed = offerManualReconnect(
-      () => {
-        tab.terminal = false;
-        opts.onRetry();
-      },
-      labelFor(tab.terminal),
-      opts.cwd,
-    );
     // "Is there a control on screen", not "is the tab parked": false means the
     // caller must repaint the status line itself.
-    return armed !== null;
+    return (
+      offerManualReconnect(
+        () => {
+          tab.terminal = false;
+          opts.onRetry();
+        },
+        labelFor(tab.terminal),
+        opts.cwd,
+      ) !== null
+    );
   }
 
   /** The human label for a terminal close code. */
@@ -127,9 +127,9 @@
   }
 
   /**
-   * A refusal that arrived after `onopen`, so `handleDrop`'s budget cannot
-   * bound it. Park the tab: no retry, an explicit transcript row, and a
-   * keyboard-reachable retry the operator must ask for. Returns null (no delay).
+   * A refusal that arrived after `onopen`, so `handleDrop`'s budget cannot bound
+   * it. Park the tab: no retry, a transcript row, a retry only the operator can
+   * ask for. Returns null — there is no delay to schedule.
    */
   function handleTerminalClose(tab, opts) {
     const entry = TERMINAL_CLOSE_LABELS[opts.code];

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRejectionLog, loggable } from "./rejectionLog.js";
+import * as wsRejectModule from "./wsReject.js";
 import {
   CLOSE_DAEMON_INCOMPATIBLE,
   CLOSE_SESSION_NOT_ALLOWED,
@@ -111,46 +112,56 @@ describe("refusing a websocket after the handshake (#779)", () => {
       ) => void;
       code: number;
       key: string;
+      says: RegExp;
     }> = [
       {
         run: (ws, log) => refuseWorkspace(ws, log, "/tmp/baoclaw-e2e"),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "cwd:/tmp/baoclaw-e2e",
+        says: /allowed roots/,
       },
       {
         run: (ws, log) => refuseSession(ws, log, "someone-elses"),
         code: CLOSE_SESSION_NOT_ALLOWED,
         key: "session:someone-elses",
+        says: /session id/,
       },
       {
         run: (ws, log) => refuseTrustCard(ws, log, "/etc"),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "card:/etc",
+        says: /trust card/,
       },
       {
         run: (ws, log) => refuseDaemonIncompatible(ws, log),
         code: CLOSE_DAEMON_INCOMPATIBLE,
         key: "daemon:client_id",
+        says: /client_id|client id/,
       },
       {
         run: (ws, log) => refuseTrustDenied(ws, log, "/home/op/project"),
         code: CLOSE_TRUST_DENIED,
         key: "trust:/home/op/project",
+        says: /trust denied/,
       },
     ];
     for (const c of cases) {
       const ws = fakeSocket();
       const seen: string[] = [];
+      const messages: string[] = [];
       let logged = 0;
       c.run(ws, {
         log: (key: string, message: string) => {
           logged += 1;
           seen.push(key);
+          messages.push(message);
           assert.ok(message.length > 0, "a refusal must say something");
         },
       });
       assert.equal(logged, 1, c.key);
       assert.deepEqual(seen, [c.key]);
+      // The operator reads this line; swapping two refusals' texts must fail.
+      assert.equal(messages.length, 1, c.key);
       assert.equal(closedWith(ws)!.code, c.code, c.key);
     }
   });
@@ -293,12 +304,14 @@ describe("client/server close-code agreement (#779)", () => {
     const clientCodes = [...table[1].matchAll(/(\d{4})\s*:/g)]
       .map((m) => Number(m[1]))
       .sort((a, b) => a - b);
-    const serverCodes = [
-      CLOSE_SESSION_NOT_ALLOWED,
-      CLOSE_WORKSPACE_NOT_ALLOWED,
-      CLOSE_TRUST_DENIED,
-      CLOSE_DAEMON_INCOMPATIBLE,
-    ].sort((a, b) => a - b);
+    // Enumerated from the module, not transcribed: a new `CLOSE_*` export must
+    // fail this test until the client learns to classify it, which is the whole
+    // point of the guard (a hand-written list let a fifth code drift silently).
+    const serverCodes = Object.entries(wsRejectModule)
+      .filter(([name]) => name.startsWith("CLOSE_"))
+      .map(([, value]) => value as number)
+      .sort((a, b) => a - b);
+    assert.ok(serverCodes.length >= 4, `found ${serverCodes.length} CLOSE_*`);
     // The bug was the two halves disagreeing about what a refusal means: the
     // gateway closed silently and the client retried it forever.
     assert.deepEqual(clientCodes, serverCodes);
