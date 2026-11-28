@@ -577,8 +577,10 @@ function activateTab(cwd) {
     // appended under newer rows - and the tab is no longer empty, which was the point.
     tabHistory.handleTabTalkTail({ data: st.pendingTail }, tab, "auto");
     st.pendingTail = null;
-  } else if (st.tailFetchedFor !== st.msgCount)
-    tabHistory.askForTail(tab, "auto");
+  } else if (st.tailFetchedFor !== st.msgCount) {
+    if (tabHistory.askForTail(tab, "auto"))
+      panelRpcOwners.set("talkTail", "auto");
+  }
   // A refusal parked while this tab was in the background: the row belongs to it.
   if (tab.state.submitNotice) {
     addSystemMessage("\u26A0 " + esc(tab.state.submitNotice));
@@ -1000,6 +1002,7 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath, tab) {
       // tab is on screen, but resolving by tab keeps a late click honest (#764).
       const w = target.ws;
       if (!w) return;
+      if (w.readyState !== undefined && w.readyState !== 1) return;
       w.send(
         JSON.stringify({
           action: "permission",
@@ -1013,7 +1016,7 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath, tab) {
         '<div style="color:var(--text-dim)">\u26A0 ' +
         esc(toolName) +
         ": " +
-        b.dataset.d +
+        esc(b.dataset.d) +
         "</div>";
       // Re-armed from the turn state, not by assumption: the trust card arrives
       // on a fresh connection with no turn in flight, where an unconditional
@@ -1080,6 +1083,7 @@ function addTrustCard(data, tab) {
     b.onclick = () => {
       const w = target.ws;
       if (!w) return;
+      if (w.readyState !== undefined && w.readyState !== 1) return;
       // One-shot: a second click must never send a second decision — the
       // card resolves exactly once (the daemon parks one choice per card).
       if (div.dataset.decided === "1") return;
@@ -1224,25 +1228,29 @@ function openProject(p) {
  * Resolve the placeholder `__default__` / `__home__` tab key once `init` names
  * the real session (#764). `activeTab` is only followed when it still points at
  * the tab being renamed, and a key that already belongs to another tab wins —
- * overwriting it would leak that tab's socket and transcript DOM node.
+ * overwriting it would leak that tab's socket and transcript DOM node. Returns
+ * false when the placeholder was displaced so the caller stops handling `init`.
  */
 function rekeyTab(from, to, tab) {
-  if (from === to) return;
+  if (from === to) return true;
   const wasActive = activeTab === from;
   const existing = tabs.get(to);
   if (existing && existing !== tab) {
+    const staleWs = tab.ws;
+    tab.ws = null;
     try {
-      tab.ws?.close();
+      staleWs?.close();
     } catch {}
     tab.msgEl?.remove();
     tabs.delete(from); // drop the displaced placeholder entirely
     if (wasActive) activateTab(to);
-    return;
+    return false;
   }
   tabs.delete(from);
   tab.cwd = to;
   tabs.set(to, tab);
   if (wasActive) activeTab = to;
+  return true;
 }
 
 function connectTab(cwd) {
@@ -1307,14 +1315,18 @@ function connectTab(cwd) {
     }
     if ((isDefault || isHome) && msg.type === "init") {
       const isHomeSession = msg.data?.session_id === "home";
-      if (isHomeSession) {
-        rekeyTab(cwd, "__home__", tab);
-        tab.label = "🏠 Home HQ";
-      } else {
-        const realCwd = msg.cwd || cwd;
-        rekeyTab(cwd, realCwd, tab);
-        tab.label = realCwd.split("/").pop() || realCwd;
+      const realCwd = msg.cwd || cwd;
+      const kept = isHomeSession
+        ? rekeyTab(cwd, "__home__", tab)
+        : rekeyTab(cwd, realCwd, tab);
+      if (!kept) {
+        renderTabBar();
+        persistTabs();
+        return;
       }
+      tab.label = isHomeSession
+        ? "🏠 Home HQ"
+        : realCwd.split("/").pop() || realCwd;
       renderTabBar();
       // `savePersistedTabs` skips `__default__`: without this the first
       // session of a fresh page is never written to localStorage (#764).
@@ -1323,7 +1335,7 @@ function connectTab(cwd) {
     const rpcErr = window.KervanRpcErrorGuard?.rpcResultError(msg);
     if (rpcErr) {
       tabHistory.forgetTailRequest(tab, msg);
-      showRpcError(rpcErr, msg.method);
+      showRpcError(rpcErr, msg.method, tab.cwd === activeTab);
       return;
     }
     handleTabMessage(tab, msg);
@@ -1553,6 +1565,7 @@ window.addEventListener("smartui:form", (e) => {
  * or the pending file list (#767). Returns false when the turn was not accepted.
  */
 function submitPrompt(t, attachments) {
+  if (!t.trim() && !attachments) return false;
   const w = getActiveWs();
   if (!w || w.readyState !== 1) return false;
   // Handle slash commands (only if no attachments)
@@ -1564,6 +1577,7 @@ function submitPrompt(t, attachments) {
     }
     if (t === "/history") {
       tabHistory.requestTail(tabs.get(activeTab), "explicit", 100);
+      panelRpcOwners.set("talkTail", "explicit");
       return true;
     }
     if (t === "/clear") {
@@ -1828,7 +1842,8 @@ function handleTabInitMessage(tab, msg, cwd, s, isActive) {
     tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
     // #662: only an empty transcript is restored from the tail (fresh page load /
     // Clear); a populated tab reconnecting mid-conversation must not refetch.
-    tabHistory.askForTail(tab, "auto");
+    if (tabHistory.askForTail(tab, "auto") && tab.cwd === activeTab)
+      panelRpcOwners.set("talkTail", "auto");
   }
 }
 
@@ -2173,14 +2188,15 @@ function panelRpc(method, params, owner) {
   panelRpcOwners.set(method, owner || "panel");
   if (w?.readyState === 1) w.send(JSON.stringify(payload));
 }
-function panelError(msg) {
-  return '<div class="panel-error">❌ ' + esc(msg) + "</div>";
+function requestPanelTail(count) {
+  panelRpcOwners.set("talkTail", "panel");
+  return tabHistory.requestTail(tabs.get(activeTab), "panel", count);
 }
 
 // Visible feedback for rejected RPCs. The error text is untrusted (echoed
 // from the daemon / client), so both the banner and the in-panel notice are
 // built with textContent only — never innerHTML.
-function showRpcError(message, method) {
+function showRpcError(message, method, isActiveTab = true) {
   let banner = document.getElementById("rpc-error-banner");
   if (!banner) {
     banner = document.createElement("div");
@@ -2207,9 +2223,11 @@ function showRpcError(message, method) {
   }
   banner.textContent = "Action failed: " + message;
   // Replace the transient "Adding..."/"Deleting..." placeholder only for an
-  // RPC this panel actually initiated. A failed background `session.tokens`
-  // or graph `catalogWhy` must not wipe an unrelated open dialog (#766).
+  // RPC this panel actually initiated on the active tab. A failed background
+  // `session.tokens`, another tab's RPC, or graph `catalogWhy` must not wipe
+  // an unrelated open dialog (#766).
   if (
+    isActiveTab &&
     method &&
     panelRpcOwners.get(method) === "panel" &&
     panelOverlay &&
@@ -2346,9 +2364,7 @@ const panels = moduleGuard.loadModule("panels.js", window.KervanPanels, {
   panelBody,
   openPanel,
   panelRpc,
-  panelTail: (count) =>
-    tabHistory.requestTail(tabs.get(activeTab), "panel", count),
-  panelError,
+  panelTail: requestPanelTail,
   esc,
 });
 const {
@@ -2533,7 +2549,7 @@ handleTabMessage = function (tab, msg) {
       if (loadBtn)
         loadBtn.onclick = () => {
           const c = parseInt($("panel-hist-count").value) || 50;
-          tabHistory.requestTail(tabs.get(activeTab), "panel", c);
+          requestPanelTail(c);
           panelBody.innerHTML = '<div class="panel-empty">Loading...</div>';
         };
     }

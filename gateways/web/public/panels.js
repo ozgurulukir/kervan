@@ -12,16 +12,8 @@
   }
 
   function create(deps) {
-    const {
-      $,
-      panelOverlay,
-      panelBody,
-      openPanel,
-      panelRpc,
-      panelTail,
-      panelError,
-      esc,
-    } = deps;
+    const { $, panelOverlay, panelBody, openPanel, panelRpc, panelTail, esc } =
+      deps;
     let mcpRelistTimer = null;
     let mcpPanelServers = [];
 

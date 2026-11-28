@@ -178,6 +178,57 @@ describe("connectTab init races (#764)", () => {
       1,
       "the real tab's socket survived",
     );
+    const placeholderSent = page.window.eval(
+      `(() => { const el = document.querySelectorAll(".tab"); return el.length; })()`,
+    );
+    assert.ok(
+      typeof placeholderSent === "number" && placeholderSent >= 3,
+      "tab bar re-rendered without the duplicate placeholder",
+    );
+  });
+});
+
+describe("scoped RPC errors and History panel errors (#765, #766)", () => {
+  const page = bootPage({ autoTail: false });
+  after(() => page.close());
+
+  test("History panel talkTail error surfaces in panel body instead of staying stuck", async () => {
+    await ready(page);
+    page.window.eval(`document.getElementById("btn-history").click()`);
+    page.deliver(ALPHA, {
+      type: "rpcResult",
+      method: "talkTail",
+      data: { error: "history unavailable" },
+    });
+    assert.match(
+      page.window.eval(
+        `document.getElementById("panel-body").textContent`,
+      ) as string,
+      /history unavailable/,
+    );
+    assert.ok(
+      page.window.eval(
+        `!!document.getElementById("panel-body").querySelector(".panel-error")`,
+      ),
+      "panel body must render .panel-error rather than staying on Loading...",
+    );
+  });
+
+  test("background tab RPC error does not wipe the active tab's open panel", async () => {
+    await ready(page);
+    page.window.eval(`document.getElementById("btn-model").click()`);
+    page.deliver(BETA, {
+      type: "rpcResult",
+      method: "config.model",
+      data: { error: "background tab boom" },
+    });
+    assert.equal(
+      page.window.eval(
+        `!!document.getElementById("panel-body").querySelector(".panel-error")`,
+      ),
+      false,
+      "background tab failure must not wipe active tab's open panel",
+    );
   });
 });
 
@@ -272,6 +323,15 @@ describe("SmartUI submits without owning the composer (#767)", () => {
     page.window.eval(
       `tabs.get(${JSON.stringify(ALPHA)}).state.queryStartTime = 0`,
     );
+  });
+
+  test("an empty SmartUI action sends nothing", async () => {
+    await ready(page);
+    const before = page.window.eval(`getActiveWs().sent.slice()`) as string[];
+    page.window.eval(
+      `window.dispatchEvent(new CustomEvent("smartui:send", { detail: "   " }))`,
+    );
+    assert.deepEqual(page.window.eval(`getActiveWs().sent.slice()`), before);
   });
 });
 

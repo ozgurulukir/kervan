@@ -90,7 +90,7 @@ describe("rpcResultError (central RPC error guard)", () => {
     assert.match(app, /KervanRpcErrorGuard\?\.rpcResultError\(msg\)/);
     assert.match(
       app,
-      /if \(rpcErr\) \{[\s\S]*?showRpcError\(rpcErr, msg\.method\);[\s\S]*?return;/,
+      /if \(rpcErr\) \{[\s\S]*?showRpcError\(rpcErr, msg\.method, tab\.cwd === activeTab\);[\s\S]*?return;/,
     );
 
     // The banner renders the untrusted error with textContent only.
@@ -186,8 +186,17 @@ describe("rpcResultError (central RPC error guard)", () => {
     )(doc, overlayOpen, freshBody, panelRpcOwners) as (
       m: string,
       method?: string,
+      isActiveTab?: boolean,
     ) => void;
     showRpcErrorOpen("graph failed", "catalogWhy");
     assert.equal(freshBody.children.length, 0, "graph RPC must not wipe panel");
+
+    // A background tab's RPC failure must not wipe the active tab's panel (#766).
+    showRpcErrorOpen("other tab failed", "config.model", false);
+    assert.equal(
+      freshBody.children.length,
+      0,
+      "background-tab RPC must not wipe active panel",
+    );
   });
 });
