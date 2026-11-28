@@ -430,10 +430,44 @@ function appendMessageRow(el) {
   appendMessageRowFor(tabs.get(activeTab), el);
 }
 
+/**
+ * A parked tab (#779) has no socket, so everything in it that would need one has
+ * to stop offering itself. Two silent no-ops are worse than no control at all:
+ *
+ *  - a turn's `aria-busy` mutes the very row that explains the park (and, before
+ *    a reconnect, its outcome), and its disabled composer leaves nothing to type
+ *    into after the retry succeeds;
+ *  - a permission or trust card keeps its buttons enabled, and the decision they
+ *    carry belongs to the socket the gateway just closed.
+ *
+ * The composer is NOT disabled: a parked tab can be typed into and the submit
+ * says why it cannot go (see `submitPrompt`). Silently swallowing an Enter is
+ * the failure this function exists to prevent.
+ */
+function releaseDeadTabUi(tab) {
+  const s = tab?.state;
+  if (s && s.queryStartTime > 0) {
+    // The turn cannot stream here any more; a reconnect re-derives busy from
+    // `init` (see handleTabInitMessage), so the turn state is cleared rather than
+    // left as a "turn running" claim this tab can never resolve. The elapsed
+    // counter restarts on reconnect — the turn's age is unrecoverable once the
+    // socket is gone. `setBusy(false)` is what unmutes the live region, so the
+    // park's own row is announced.
+    s.queryStartTime = 0;
+    if (tab === tabs.get(activeTab)) setBusy(false);
+  }
+  for (const el of tab?.msgEl?.querySelectorAll(
+    ".trust-dialog button, .permission-dialog button",
+  ) ?? []) {
+    el.disabled = true;
+  }
+}
+
 function persistTabs() {
   window.KervanTabs?.savePersistedTabs(
     window.localStorage,
-    tabs.entries(),
+    // A parked tab (#779) is left out: persisting it re-opens the storm on reload.
+    [...tabs.entries()].filter(([, t]) => !t?.terminal),
     activeTab,
   );
 }
@@ -556,7 +590,10 @@ function activateTab(cwd) {
   document.title =
     "Kervan - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
   const live = tab.ws?.readyState === 1;
-  setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
+  // A parked tab (#779) will not reconnect on its own: activation brings its
+  // retry control up instead of claiming "Connecting…".
+  if (!RC?.armParkedRetry(tab, { onRetry: () => connectTab(cwd), cwd }))
+    setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
   RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
   persistTabs();
@@ -1262,6 +1299,8 @@ function connectTab(cwd) {
     } catch {}
     tab.ws = null;
   }
+  // Opening a socket un-parks: a stale flag would drop a live tab from storage.
+  tab.terminal = false;
   if (typeof tab.reconnectAttempts !== "number") tab.reconnectAttempts = 0;
   // Null it, not just clear it: `activateTab` treats a pending timer as "a
   // retry is already scheduled" and a stale handle would read as pending
@@ -1271,7 +1310,7 @@ function connectTab(cwd) {
 
   const isDefault = cwd === "__default__";
   const isHome = cwd === "__home__";
-  RC?.stripTokenFromAddressBar();
+  window.KervanEntryAuth?.stripTokenFromAddressBar();
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1286,6 +1325,11 @@ function connectTab(cwd) {
     location.host +
     "/" +
     (qs ? "?" + qs : "");
+  // Repaint before the handshake: releasing a retry control restores the line it
+  // found at arm time, and that text can be a stale "Connected" from before the
+  // park. Without this the operator sees green over a socket that is still
+  // handshaking (#779 review).
+  if (tabs.get(activeTab) === tab) setStatus("Connecting\u2026", "");
   const w = new WebSocket(wsUrl);
   tab.ws = w;
   tab.wsOpened = false;
@@ -1296,9 +1340,15 @@ function connectTab(cwd) {
     if (tab.ws !== w) return;
     tab.wsOpened = true;
     tab.reconnectAttempts = 0;
-    window.dispatchEvent(new Event("kervan:connected"));
-    if (activeTab === cwd || isDefault || isHome)
-      setStatus("Connected", "connected");
+    // Named: a parked tab's retry control must survive ANOTHER tab connecting.
+    window.dispatchEvent(
+      new CustomEvent("kervan:connected", { detail: { cwd } }),
+    );
+    // Identity, not key: `rekeyTab` renames `__default__`/`__home__` to the real
+    // session id, so comparing keys left this closure repainting "Connected" for
+    // whatever tab was active — including over a parked tab's retry control,
+    // which is a live button that then spends a refused upgrade (#779 review).
+    if (tabs.get(activeTab) === tab) setStatus("Connected", "connected");
   };
   w.onmessage = (evt) => {
     if (tab.ws !== w) return;
@@ -1340,42 +1390,28 @@ function connectTab(cwd) {
     }
     handleTabMessage(tab, msg);
   };
-  w.onclose = async () => {
+  w.onclose = async (evt) => {
     if (tab.ws !== w) return;
-    if (!tab.wsOpened) {
-      // A refused handshake is unreadable to the page, so probe the
-      // cookie-gated route: a dead or missing cookie gives up, anything else retries.
-      const probe = await fetch("/api/auth", {
-        credentials: "same-origin",
-      }).catch(() => null);
-      // A newer connectTab may have replaced this socket while we probed; the
-      // resumed handler must not touch the live tab.
-      if (tab.ws !== w) return;
-      const unauth = probe?.status === 401;
-      if (unauth) {
-        // Re-authenticating navigates to /?token=<entered> so the entry
-        // document sets the HttpOnly cookie and reloads.
-        if (activeTab === tab.cwd) {
-          const onAuthRetry = () => {
-            if (!RC?.promptAndReauthenticate()) armAuthRetry();
-          };
-          const armAuthRetry = () =>
-            RC?.offerManualReconnect(onAuthRetry, "Auth failed");
-          armAuthRetry();
-        }
-        return;
-      }
-    }
-    // Cap + jitter + the operator-facing retry control all live in
-    // reconnect.js; a spent budget returns null and the status line is armed.
-    const plan = RC?.handleDrop(tab, {
+    tab.reconnectTimer = null;
+    // Classification, the auth probe and the retry plan live in reconnect.js:
+    // a terminal code parks the tab instead of retrying what retrying cannot fix.
+    const plan = await RC?.handleClose(tab, evt, {
       isActive: activeTab === tab.cwd,
+      cwd: tab.cwd,
       setStatus,
       onRetry: () => connectTab(tab.cwd),
+      addSystemMessage: (text) => addSystemMessageFor(esc(text), tab),
+      // A parked workspace must not come back through the tab store on reload,
+      // and every control in that tab that needs a socket must stop offering
+      // itself: a button that can only no-op is a lie.
+      onParked: () => {
+        persistTabs();
+        releaseDeadTabUi(tab);
+      },
+      stillCurrent: () => tab.ws === w,
     });
     if (plan)
       tab.reconnectTimer = setTimeout(() => connectTab(tab.cwd), plan.delayMs);
-    else tab.reconnectTimer = null;
   };
   w.onerror = () => {
     if (tab.ws !== w) return;
@@ -1567,7 +1603,29 @@ window.addEventListener("smartui:form", (e) => {
 function submitPrompt(t, attachments) {
   if (!t.trim() && !attachments) return false;
   const w = getActiveWs();
-  if (!w || w.readyState !== 1) return false;
+  if (!w || w.readyState !== 1) {
+    // A submit that cannot go must not vanish: the row and the status line are
+    // the only feedback surfaces a dead socket leaves (#779). Two states, told
+    // apart because the remedy differs — parked means only the operator can open
+    // it again; CONNECTING means the Retry click is already in flight.
+    //
+    // A local-only slash command (`/clear`, `/history`, …) needs no socket, so it
+    // is not explained away here; it stays exactly as silent as before.
+    if (!t.startsWith("/")) {
+      if (tabs.get(activeTab)?.terminal) {
+        addSystemMessage(
+          "\u26D4 This tab is not connected \u2014 press Retry in the sidebar to reconnect.",
+        );
+        setStatus("Not connected \u2014 press Retry", "error");
+      } else if (w && w.readyState === 0) {
+        addSystemMessage(
+          "\u231B Still connecting \u2014 try again in a moment.",
+        );
+        setStatus("Connecting\u2026", "");
+      }
+    }
+    return false;
+  }
   // Handle slash commands (only if no attachments)
   if (t.startsWith("/") && !attachments) {
     if (t === "/compact") {
@@ -2186,7 +2244,21 @@ function panelRpc(method, params, owner) {
   const payload = { action: "rpc", method };
   if (params !== undefined) payload.params = params;
   panelRpcOwners.set(method, owner || "panel");
-  if (w?.readyState === 1) w.send(JSON.stringify(payload));
+  if (w?.readyState === 1) {
+    w.send(JSON.stringify(payload));
+    return;
+  }
+  // Every panel paints "Loading…" when it opens, so a dropped frame here is a
+  // spinner that never resolves. A parked tab (#779) never will: say so instead
+  // of leaving a panel that looks like it is still working.
+  if (tabs.get(activeTab)?.terminal) {
+    setStatus("Not connected \u2014 press Retry", "error");
+    addSystemMessage(
+      "\u26D4 " +
+        method +
+        " needs a connection \u2014 press Retry in the sidebar to reconnect.",
+    );
+  }
 }
 function requestPanelTail(count) {
   panelRpcOwners.set("talkTail", "panel");

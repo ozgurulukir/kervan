@@ -1,0 +1,427 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  ALPHA,
+  BETA,
+  HOME,
+  bootPage,
+  waitFor,
+} from "./bootPage.test-helper.js";
+import {
+  CLOSE_DAEMON_INCOMPATIBLE,
+  CLOSE_SESSION_NOT_ALLOWED,
+  CLOSE_TRUST_DENIED,
+  CLOSE_WORKSPACE_NOT_ALLOWED,
+} from "./wsReject.js";
+
+// The #779 fix, exercised against the PAGE rather than against source text. The
+// socket in this harness completes its handshake (so `onopen` runs, which is what
+// zeroes the retry budget) and is then closed with an application code — the
+// exact ordering that made a permanent refusal retry forever. Every claim below
+// was previously only a regex over app.js: the persistence filter, the `isActive`
+// computation, `armParkedRetry` on activation, and `tab.terminal = false`.
+//
+// The retry control is a real <button> inside `#status-bar` (`reconnect.js`), so
+// "armed" means "that button exists" and "released" means it is gone.
+
+type Page = ReturnType<typeof bootPage>;
+
+const statusText = (page: Page) => {
+  const el = page.window.document.getElementById("status-text");
+  assert.ok(el, "#status-text must exist: it is the only announced surface");
+  return el.textContent ?? "";
+};
+/** The armed retry control, or null. */
+const retryBtn = (page: Page) =>
+  page.window.document.querySelector<HTMLButtonElement>(
+    "#status-bar button.status-retry",
+  );
+/** Fail on a miss, never read `undefined` as a value: an assertion that passes
+ * when the tab is gone is not an assertion. */
+const tabField = (page: Page, cwd: string, field: string) => {
+  const value = page.window.eval(
+    `tabs.has(${JSON.stringify(cwd)}) ? tabs.get(${JSON.stringify(cwd)}).${field} : "__MISSING__"`,
+  );
+  assert.notEqual(value, "__MISSING__", `no tab for ${cwd}`);
+  return value;
+};
+const persistedCwds = (page: Page) => {
+  const raw = page.window.localStorage.getItem("kervan-tabs");
+  if (!raw) return [];
+  const parsed = JSON.parse(raw) as { tabs?: Array<{ cwd: string }> };
+  return (parsed.tabs ?? []).map((t) => t.cwd);
+};
+const rowText = (page: Page, cwd: string) =>
+  page.window.eval(
+    `tabs.get(${JSON.stringify(cwd)}).msgEl.textContent`,
+  ) as string;
+const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+/** Longer than the first backoff window (base 1000 ms × 1.5, ±20% ⇒ 1200-1800). */
+const BEYOND_FIRST_RETRY = 2200;
+
+async function ready(page: Page, cwd: string) {
+  await waitFor(page, `${cwd} socket`, () => page.socketCount(cwd) > 0);
+  await tick();
+}
+
+describe("a refused workspace parks its tab (#779, real page)", () => {
+  test("no retry is scheduled, and the operator gets a way back", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      assert.equal(page.socketCount(ALPHA), 1);
+
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+
+      // The park: no timer, no second handshake.
+      assert.equal(
+        tabField(page, ALPHA, "terminal"),
+        CLOSE_WORKSPACE_NOT_ALLOWED,
+      );
+      assert.equal(tabField(page, ALPHA, "reconnectTimer"), null);
+      assert.match(statusText(page), /Workspace not allowed/);
+      // The control is a real button with an accessible name, and the reason is a
+      // row in THAT tab's own transcript.
+      const btn = retryBtn(page);
+      assert.ok(btn, "a Retry control must be offered");
+      assert.equal(btn.textContent, "Retry");
+      assert.match(rowText(page, ALPHA), /will not reconnect on its own/);
+      assert.match(
+        rowText(page, ALPHA),
+        new RegExp(ALPHA.replace(/\//g, "\\/")),
+      );
+      assert.equal(
+        persistedCwds(page).includes(ALPHA),
+        false,
+        "a parked tab must not be persisted",
+      );
+
+      // No handshake past the first retry window. Asserted after the window, not
+      // before it: at 120 ms a retrying build is still inside its backoff, so an
+      // early `socketCount` says nothing.
+      await tick(BEYOND_FIRST_RETRY);
+      assert.equal(
+        page.socketCount(ALPHA),
+        1,
+        "a refused tab must not retry (measured past the first backoff)",
+      );
+
+      // One click, one attempt — the operator's, not a timer's.
+      retryBtn(page)?.click();
+      await tick();
+      assert.equal(page.socketCount(ALPHA), 2, "the click reconnects once");
+      assert.equal(retryBtn(page), null, "the control is spent");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("every terminal code the server can send parks the tab", async () => {
+    for (const code of [
+      CLOSE_WORKSPACE_NOT_ALLOWED,
+      CLOSE_SESSION_NOT_ALLOWED,
+      CLOSE_TRUST_DENIED,
+      CLOSE_DAEMON_INCOMPATIBLE,
+    ]) {
+      const page = bootPage({ autoTail: false });
+      try {
+        await ready(page, ALPHA);
+        page.drop(ALPHA, code);
+        await tick(120);
+        assert.equal(tabField(page, ALPHA, "terminal"), code, String(code));
+        assert.equal(
+          tabField(page, ALPHA, "reconnectTimer"),
+          null,
+          String(code),
+        );
+        assert.ok(retryBtn(page), `${code} must offer a Retry control`);
+        assert.match(rowText(page, ALPHA), /will not reconnect on its own/);
+      } finally {
+        page.close();
+      }
+    }
+  });
+
+  test("a background refusal records its reason without touching the status bar", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      await ready(page, BETA);
+      assert.equal(page.window.eval("activeTab"), ALPHA);
+
+      page.drop(BETA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+
+      assert.equal(
+        tabField(page, BETA, "terminal"),
+        CLOSE_WORKSPACE_NOT_ALLOWED,
+      );
+      assert.equal(tabField(page, BETA, "reconnectTimer"), null);
+      // The active tab's status line is not taken over by another tab's refusal.
+      assert.equal(retryBtn(page), null);
+      assert.doesNotMatch(statusText(page), /Workspace not allowed/);
+      assert.match(rowText(page, BETA), /will not reconnect on its own/);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("switching to a healthy tab takes the parked control off the bar", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      await ready(page, BETA);
+      page.drop(BETA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+
+      // Bring the parked tab forward: it arms.
+      page.window.eval(`activateTab(${JSON.stringify(BETA)})`);
+      await tick();
+      assert.ok(retryBtn(page));
+
+      // Back to a healthy tab: the control goes with it. Leaving it would put a
+      // live button under the text "Connected" that spends a refused upgrade per
+      // press (#779 review).
+      page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      await tick();
+      assert.equal(retryBtn(page), null);
+      assert.match(statusText(page), /Connected/);
+      const before = page.socketCount(BETA);
+      page.window.document.querySelector<HTMLElement>("#status-bar")?.click();
+      await tick(120);
+      assert.equal(page.socketCount(BETA), before, "the bar is inert here");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a background home tab reconnecting does not repaint a parked tab's line", async () => {
+    // The `__default__`/`__home__` placeholder is rekeyed to its real session id
+    // (#764), so its `onopen` closure no longer compares equal to `activeTab` and
+    // the old `|| isDefault || isHome` clause repainted "Connected" for whatever
+    // tab was active — over a parked tab's retry control, leaving a live button
+    // under the word "Connected" (#779 review, BLOCKING).
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.window.eval("openHome()");
+      await ready(page, HOME);
+      assert.equal(page.socketCount(HOME), 1);
+
+      page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      // Settle FIRST: `openHome()` activates its own tab when its socket opens, and
+      // a late activation legitimately releases the control and repaints — that
+      // race made this test fail one run in four (#779 review).
+      await waitFor(
+        page,
+        "the project tab to be active",
+        () => page.window.eval("activeTab") === ALPHA,
+      );
+      await tick();
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      assert.ok(retryBtn(page), "the parked tab is offering its way back");
+      const parked = statusText(page);
+
+      // The home tab reconnects in the background: its own retry, not ours.
+      page.drop(HOME, 1006);
+      await waitFor(
+        page,
+        "the home tab to reconnect",
+        () => page.socketCount(HOME) > 1,
+        4000,
+      );
+      await tick(120);
+
+      assert.equal(statusText(page), parked, "the parked line is untouched");
+      assert.ok(retryBtn(page), "and so is its control");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a park releases what a dead socket can no longer serve", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      // A trust card is on screen, asking for a decision — the gateway sends
+      // `trustCard`, then `trustDenied`, then closes 4404 (src/server.ts).
+      page.inbound(ALPHA, {
+        type: "trustCard",
+        data: { canonical_path: ALPHA, cwd: ALPHA },
+      });
+      await tick();
+      page.inbound(ALPHA, {
+        type: "stream",
+        data: {
+          type: "permission_request",
+          tool_use_id: "tu-1",
+          tool_name: "Bash",
+          input: { command: "ls" },
+        },
+      });
+      await tick();
+      const live = page.window.document.querySelectorAll(
+        ".trust-dialog button:not([disabled]), .permission-dialog button:not([disabled])",
+      );
+      assert.ok(
+        page.window.document.querySelectorAll(".trust-dialog").length >= 1,
+        "the trust card is on screen",
+      );
+      assert.ok(
+        page.window.document.querySelectorAll(".permission-dialog").length >= 1,
+        "and the permission card next to it",
+      );
+      assert.ok(live.length >= 4, "both cards offer their decisions");
+
+      page.drop(ALPHA, CLOSE_TRUST_DENIED);
+      await tick(120);
+      // Every button in the transcript is disabled: they all need the socket the
+      // gateway just closed, and an enabled button that can only no-op is a lie.
+      const enabled = page.window.document.querySelectorAll(
+        ".trust-dialog button:not([disabled]), .permission-dialog button:not([disabled])",
+      );
+      assert.equal(enabled.length, 0);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a park during a running turn unmutes the transcript and frees the composer", async () => {
+    // A refusal can arrive mid-turn. The turn can no longer stream, but its
+    // `aria-busy` muting and its disabled composer outlive the socket — so the
+    // row that explains the park would be written into a muted live region and
+    // the operator would have nothing to type into after Retry (#779 review).
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.window.eval(
+        `(() => { const t = tabs.get(${JSON.stringify(ALPHA)}); t.state.queryStartTime = Date.now(); setBusy(true); })()`,
+      );
+      const transcript = page.window.eval(
+        `tabs.get(${JSON.stringify(ALPHA)}).msgEl.getAttribute("aria-busy")`,
+      );
+      assert.equal(transcript, "true", "the turn muted the live region");
+
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+
+      assert.notEqual(
+        page.window.eval(
+          `tabs.get(${JSON.stringify(ALPHA)}).msgEl.getAttribute("aria-busy")`,
+        ),
+        "true",
+      );
+      assert.equal(
+        page.window.document.querySelector<HTMLTextAreaElement>("#input")
+          ?.disabled,
+        false,
+        "the composer is usable again",
+      );
+      assert.equal(tabField(page, ALPHA, "state.queryStartTime"), 0);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a submit in a parked tab says why it cannot send", async () => {
+    // The composer stays usable after a park, so a swallowed Enter would be a
+    // silent no-op — the thing the park exists to stop (#779 review).
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      const before =
+        page.window.document.querySelectorAll(".tab-messages .msg").length;
+      const accepted = page.window.eval(
+        `submitPrompt("hello?", null)`,
+      ) as boolean;
+      assert.equal(accepted, false, "nothing was sent");
+      assert.match(
+        page.window.document.querySelectorAll(".tab-messages")[0].textContent ??
+          "",
+        /press Retry/,
+      );
+      assert.match(statusText(page), /press Retry/);
+      assert.ok(
+        page.window.document.querySelectorAll(".tab-messages .msg").length >
+          before,
+        "the operator got a row, not silence",
+      );
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a Retry click says Connecting, not a stale Connected", async () => {
+    // Releasing a control restores the line it found at arm time, which can be a
+    // pre-park "Connected". `connectTab` repaints before the handshake so the
+    // operator never sees green over a socket that is still opening (#779).
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      retryBtn(page)?.click();
+      // Synchronous read: the handshake has not completed at this point.
+      assert.doesNotMatch(statusText(page), /^Connected/);
+      assert.match(statusText(page), /Connecting/);
+      await waitFor(
+        page,
+        "the retry to connect",
+        () =>
+          page.window.eval(
+            `tabs.get(${JSON.stringify(ALPHA)}).ws?.readyState === 1`,
+          ) === true,
+      );
+      assert.match(statusText(page), /Connected/);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("in a parked tab, a socket-needing action says so and a local one stays quiet", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      const transcript = () =>
+        page.window.document.querySelectorAll(".tab-messages")[0].textContent ??
+        "";
+
+      // A panel RPC paints "Loading…" forever if its frame is dropped, so it has
+      // to say why instead (#779 review, cross-surface).
+      const before = transcript();
+      page.window.eval(`panelRpc("toolHealth")`);
+      await tick();
+      assert.match(transcript(), /press Retry/);
+      assert.notEqual(transcript(), before);
+
+      // `/clear` needs no socket: it must not be explained away as a lost submit.
+      const cleared = page.window.eval(
+        `submitPrompt("/clear", null)`,
+      ) as boolean;
+      assert.equal(cleared, false, "the socket guard still refuses it");
+      assert.doesNotMatch(transcript(), /Still connecting/);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a transient drop still retries on its own", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      // 1006 = abnormal closure: the daemon restarting, which the bounded
+      // backoff exists for. It must NOT park.
+      page.drop(ALPHA, 1006);
+      await waitFor(page, "a retry", () => page.socketCount(ALPHA) > 1, 4000);
+      assert.equal(tabField(page, ALPHA, "terminal"), false);
+    } finally {
+      page.close();
+    }
+  });
+});

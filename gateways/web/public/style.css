@@ -514,6 +514,14 @@ body {
   margin-top: auto;
   font-size: 12px;
   color: var(--text-dim);
+  /* The retry control sits BESIDE the status line (`reconnect.js` appends it to
+     this box). `.sidebar-section` declares `flex-direction: column`, so the row
+     has to be declared here — and `align-items` must stay off, or the status
+     text centres itself in the sidebar. */
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .status .connected {
   color: var(--green);
@@ -529,17 +537,21 @@ body {
   outline: 2px solid var(--accent) !important;
   outline-offset: 2px;
 }
-/* The reconnect budget is spent: the status line is now the retry control
-   (reconnect.js), so it must look and behave like one. */
+/* The reconnect budget is spent, or a refusal parked the tab: a real button
+   beside the status line (reconnect.js) is the only way back. Styled as chrome
+   rather than a primary action — it is an escape hatch, not the next step. */
 .status-retry {
-  cursor: pointer;
+  padding: 1px 8px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--red);
+  background: transparent;
+  border: 1px solid var(--red);
   border-radius: 4px;
+  cursor: pointer;
 }
-.status-retry:hover,
-.status-retry:focus-visible {
+.status-retry:hover {
   background: var(--hover-overlay);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 #session-info {
   font-size: 11px;
@@ -3276,4 +3288,12 @@ body,
   body {
     -webkit-text-size-adjust: 100%;
   }
+}
+
+/* A decision card whose socket closed is disabled rather than silently inert
+   (#779): without this it looks exactly as live as one that works. */
+.permission-dialog button:disabled,
+.permission-dialog button[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

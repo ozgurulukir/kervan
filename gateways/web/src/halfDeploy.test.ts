@@ -66,6 +66,52 @@ for (const file of MODULES) {
   });
 }
 
+describe("half-deploy: a refusal bundle did not land (#779)", () => {
+  test("refusals degrade announced, and the page keeps its reconnect policy", async () => {
+    // `closeCodes.js` is not a `moduleGuard` module: `reconnect.js` needs it at
+    // eval time. Throwing there deleted the whole policy — parking, retrying,
+    // `reviveIfDead` — and left a page reading "Connected" over a dead socket
+    // with only the console as a witness (#779 review, BLOCKING).
+    const page = bootPage({ without: ["closeCodes.js"] });
+    try {
+      await waitFor(
+        page,
+        "a socket for the restored tab",
+        () =>
+          page.window.eval(
+            `tabs.get(${JSON.stringify(ALPHA)})?.ws?.readyState === 1`,
+          ) === true,
+      );
+      assert.deepEqual(page.errors, [], "nothing threw on the way here");
+      assert.equal(
+        page.window.eval("typeof window.KervanReconnect"),
+        "object",
+        "the reconnect policy still exists",
+      );
+
+      // A close now parks with a row that names the missing bundle and the fix.
+      page.drop(ALPHA, 4403);
+      await waitFor(page, "the bundle to be named", () =>
+        says(page, "closeCodes.js"),
+      );
+      assert.equal(says(page, "reload"), true, "and says what to do about it");
+      assert.equal(
+        page.window.eval(
+          `tabs.get(${JSON.stringify(ALPHA)}).terminal === false ? "not parked" : "parked"`,
+        ),
+        "parked",
+      );
+      // The safe direction: no retry was scheduled for a close it cannot classify.
+      assert.equal(
+        page.window.eval(`tabs.get(${JSON.stringify(ALPHA)}).reconnectTimer`),
+        null,
+      );
+    } finally {
+      page.close();
+    }
+  });
+});
+
 describe("half-deploy: guard AND a module missing (#739)", () => {
   test("the page does not boot - the pre-#739 behaviour, documented not fixed", async () => {
     // No guard can guard itself. If both files are missing the page is back to where

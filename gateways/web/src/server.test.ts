@@ -914,13 +914,28 @@ describe("auth probe route (#675 item 2)", () => {
     // unreachable and a rotated token retried forever. Drive the handler at
     // the URL app.js now carries: it must answer 401/204, never fall through
     // to static serving.
-    const appPath = fs.existsSync(path.resolve("gateways/web/public/app.js"))
-      ? path.resolve("gateways/web/public/app.js")
-      : path.resolve("public/app.js");
-    const code = fs.readFileSync(appPath, "utf-8");
+    // #779: the close policy — and so the probe — moved out of app.js into
+    // reconnect.js, where it is executable in tests and reachable from every
+    // close path.
+    const rcPath = fs.existsSync(
+      path.resolve("gateways/web/public/reconnect.js"),
+    )
+      ? path.resolve("gateways/web/public/reconnect.js")
+      : path.resolve("public/reconnect.js");
+    const code = fs.readFileSync(rcPath, "utf-8");
+    const appCode = fs.readFileSync(
+      rcPath.replace(/reconnect\.js$/, "app.js"),
+      "utf-8",
+    );
     assert.equal(code.includes("/api/projects"), false);
+    assert.equal(appCode.includes("/api/projects"), false);
+    assert.match(
+      appCode,
+      /RC\?\.handleClose\(tab, evt,/,
+      "app.js must reach the close policy through reconnect.js",
+    );
     const probeUrl = code.match(/fetch\("(\/api\/[a-z-]+)"/);
-    assert.ok(probeUrl, "app.js must probe an /api/ route");
+    assert.ok(probeUrl, "reconnect.js must probe an /api/ route");
     const probePath = probeUrl[1];
     // The page half of the same fix, pinned at the only seam a classic
     // script offers: a rejection from the probe must degrade to "keep
@@ -1067,12 +1082,22 @@ describe("transport and payload wiring (#715)", () => {
   test("a superseded socket cannot drive tab state", () => {
     const app = publicFile("app.js");
     const guards = app.match(/if \(tab\.ws !== w\) return;/g) ?? [];
-    // onopen, onmessage, onclose, onerror, plus the re-check after onclose's
-    // auth probe awaits.
+    // onopen, onmessage, onclose, onerror.
     assert.equal(
       guards.length,
-      5,
+      4,
       "every socket handler must ignore a socket that has been replaced",
+    );
+    // The fifth check — after onclose's auth probe awaits — lives in
+    // reconnect.js now, where the await is: app.js hands the policy a
+    // `stillCurrent()` predicate instead of re-checking a socket identity that
+    // is no longer in its scope (#779).
+    assert.match(app, /stillCurrent: \(\) => tab\.ws === w/);
+    const rcGuard = publicFile("reconnect.js");
+    assert.match(
+      rcGuard,
+      /if \(opts\.stillCurrent && !opts\.stillCurrent\(\)\) return null;/,
+      "the identity guard must be re-checked after the probe awaits",
     );
   });
 
@@ -1100,17 +1125,21 @@ describe("transport and payload wiring (#715)", () => {
       "activateTab(p.cwd);\n  connectTab(p.cwd);",
       /activateTab\([^)]*\);\s*\n\s*connectTab\(/,
     );
-    // A 401 clears the stored token; without a click-to-retry the operator had
-    // no way back except a page reload.
-    assert.match(app, /RC\?\.offerManualReconnect\([\s\S]{0,80}Auth failed/);
+    // A 401 clears the stored token; without a retry the operator had no way
+    // back except a page reload. Reachable means reached: the arm is in the auth
+    // branch of the close policy (#779), not merely exported from it. What that
+    // arm DOES — including that it is scoped to its own tab — is asserted on
+    // behaviour in `reconnect.test.ts`; the exact call text is not restated here.
+    assert.match(rc, /armAuthRetry\(\)/);
+    assert.match(rc, /if \(unauth\) \{/);
     // The identity guard must be re-checked after the probe awaits, or the
-    // resumed handler fights the newer socket.
+    // resumed handler fights the newer socket. One check is app.js's own (the
+    // handler entry), the other is reconnect.js's post-await re-check.
     const onclose = app.slice(
       app.indexOf("w.onclose"),
       app.indexOf("w.onerror"),
     );
-    const guards = onclose.match(/if \(tab\.ws !== w\) return;/g) ?? [];
-    assert.equal(guards.length, 2, "one before the await, one after");
+    assert.match(onclose, /if \(tab\.ws !== w\) return;/);
   });
 
   test("reconnect is capped, jittered, and hands the decision back", () => {
@@ -1123,24 +1152,44 @@ describe("transport and payload wiring (#715)", () => {
     const app = publicFile("app.js");
     // The policy must be reached from the close handler, and a missing helper
     // file must degrade visibly instead of throwing inside connectTab.
-    assert.match(app, /RC\?\.handleDrop\(tab,/);
+    // #779: app.js delegates the close to `handleClose` — the one place that
+    // decides between a retry plan (`handleDrop`) and a terminal park.
+    assert.match(app, /RC\?\.handleClose\(tab, evt,/);
+    assert.match(rc, /return handleDrop\(tab, opts\);/);
     assert.match(app, /if \(!RC\) console\.error/);
   });
 
   test("the session token does not survive in the address bar or sessionStorage (#733)", () => {
+    // #779 split the secret out of reconnect.js so each bundle stays under the
+    // file cap; the guard follows the code rather than the file name.
+    const ea = publicFile("entryAuth.js");
+    assert.match(ea, /searchParams\.delete\("token"\)/);
+    assert.match(ea, /replaceState\(/);
+    assert.match(ea, /function promptAndReauthenticate\(/);
+    assert.doesNotMatch(ea, /\bsessionStorage\b/);
     const rc = publicFile("reconnect.js");
-    assert.match(rc, /searchParams\.delete\("token"\)/);
-    assert.match(rc, /replaceState\(/);
-    assert.match(rc, /function promptAndReauthenticate\(/);
     assert.doesNotMatch(rc, /\bsessionStorage\b/);
     const app = publicFile("app.js");
-    assert.match(app, /RC\?\.stripTokenFromAddressBar\(\)/);
-    assert.match(app, /RC\?\.promptAndReauthenticate\(\)/);
+    assert.match(app, /KervanEntryAuth\?\.stripTokenFromAddressBar\(\)/);
+    // Called from the auth branch inside reconnect.js, which is where the 401
+    // is now known; the refreshed cookie is navigation-only.
+    assert.match(
+      rc,
+      /if \(!window\.KervanEntryAuth\?\.promptAndReauthenticate\(\)\)/,
+    );
+    assert.match(app, /RC\?\.handleClose\(tab, evt,/);
     assert.doesNotMatch(app, /\bsessionStorage\b/);
     assert.doesNotMatch(
       app,
       /URLSearchParams\(window\.location\.search\)/,
-      "token lookup belongs in reconnect.js",
+      "token lookup belongs in entryAuth.js",
+    );
+    // A page that never loads the bundle would silently drop BOTH behaviours.
+    const html = publicFile("index.html");
+    assert.ok(
+      html.indexOf('src="entryAuth.js"') > 0 &&
+        html.indexOf('src="entryAuth.js"') < html.indexOf('src="app.js"'),
+      "index.html must load entryAuth.js before app.js",
     );
   });
 });
