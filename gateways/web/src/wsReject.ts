@@ -8,9 +8,21 @@
 // gateway will never accept retried at base delay forever (#779: 18,755
 // rejections in 16.7 h for one deleted directory).
 //
-// The close code is the only channel that survives that ordering, so refusals
-// carry one, and `public/reconnect.js` classifies on it. Both sides must agree;
-// `wsReject.test.ts` asserts the two lists are equal.
+// The close code is the only channel that survives that ordering, so every
+// refusal the client cannot retry away carries one, and `public/reconnect.js`
+// classifies on it. Both sides must agree: `wsReject.test.ts` parses the
+// client's table and compares it with these constants, because two halves
+// disagreeing is the entire bug.
+//
+// The rule for choosing a code is the one thing to get right here. A refusal
+// the OPERATOR can fix but the CLIENT cannot — a deleted workspace, a refused
+// trust card, a denied trust grant, a daemon too old to issue a client id — is
+// still terminal: the tab parks behind a click-to-retry control instead of
+// hammering the gateway. A refusal that outlasts its cause by itself (the
+// daemon restarting, a socket the heartbeat gave up on) stays bare and keeps
+// the bounded backoff.
+
+import type { RejectionLog } from "./rejectionLog.js";
 
 /** Only the shared `home` session may be requested explicitly. */
 export const CLOSE_SESSION_NOT_ALLOWED = 4401;
@@ -18,9 +30,26 @@ export const CLOSE_SESSION_NOT_ALLOWED = 4401;
 /** The requested workspace is not (or no longer) inside the allowed roots. */
 export const CLOSE_WORKSPACE_NOT_ALLOWED = 4403;
 
+/** The operator answered the trust card with Deny: this tab stays closed. */
+export const CLOSE_TRUST_DENIED = 4404;
+
+/** The daemon cannot support this tab (no client id ⇒ no stream ownership). */
+export const CLOSE_DAEMON_INCOMPATIBLE = 4405;
+
 export interface RefusableSocket {
   send(data: string): void;
   close(code?: number, reason?: string): void;
+}
+
+/**
+ * One refusal reason: the frame the browser reads (when it gets one), the code
+ * it classifies on, and the line the operator reads.
+ */
+export interface Refusal {
+  code: number;
+  reason: string;
+  message: string;
+  logMessage: string;
 }
 
 /**
@@ -30,15 +59,17 @@ export interface RefusableSocket {
  * between the handshake and this call must not take the gateway down, and the
  * close code is what actually drives the client.
  */
-export function rejectSocket(
-  ws: RefusableSocket,
-  refusal: { code: number; reason: string; message: string },
-): void {
+export function rejectSocket(ws: RefusableSocket, refusal: Refusal): void {
   try {
     ws.send(JSON.stringify({ type: "error", message: refusal.message }));
   } catch {
     // Already closed: the close below is still the signal that matters.
   }
+  closeWithCode(ws, refusal);
+}
+
+/** Close with the refusal's code, without sending a frame of our own. */
+export function closeWithCode(ws: RefusableSocket, refusal: Refusal): void {
   try {
     ws.close(refusal.code, refusal.reason);
   } catch {
@@ -46,109 +77,109 @@ export function rejectSocket(
   }
 }
 
-/**
- * The message texts live here, next to the code that carries them, so a client
- * that keys off `type: "error"` and an operator reading the journal still see
- * one sentence per refusal reason.
- */
-const SESSION_REFUSAL = {
+/** Log a refusal under `key` (throttled), then close it with its code. */
+export function refuse(
+  ws: RefusableSocket,
+  refusal: Refusal,
+  log: RejectionLog,
+  key: string,
+): void {
+  log.log(key, refusal.logMessage);
+  rejectSocket(ws, refusal);
+}
+
+// ── The refusals ──
+//
+// Each helper owns both halves of its refusal's identity: the code it closes
+// with and the key it logs under. The raw client-supplied value is that key —
+// two spellings of one dead target are one storm, and the path is what the
+// operator matches against their own tab.
+
+const WORKSPACE_REFUSAL: Refusal = {
+  code: CLOSE_WORKSPACE_NOT_ALLOWED,
+  reason: "workspace-not-allowed",
+  message: "Workspace path is not in the gateway's allowed roots.",
+  logMessage: "[web-auth] rejected workspace outside the allowed roots",
+};
+
+const TRUST_CARD_REFUSAL: Refusal = {
+  code: CLOSE_WORKSPACE_NOT_ALLOWED,
+  reason: "workspace-not-allowed",
+  message:
+    "Workspace is not in the gateway's allowed roots; no trust grant offered.",
+  logMessage: "[web-auth] refused trust card for an unvalidated workspace",
+};
+
+const SESSION_REFUSAL: Refusal = {
   code: CLOSE_SESSION_NOT_ALLOWED,
   reason: "session-not-allowed",
   message:
     "Client-supplied session ids are not accepted; only the shared 'home' session may be requested.",
-} as const;
+  logMessage: "[web-auth] rejected client-supplied session id",
+};
 
-const WORKSPACE_REFUSAL = {
-  code: CLOSE_WORKSPACE_NOT_ALLOWED,
-  reason: "workspace-not-allowed",
-  message: "Workspace path is not in the gateway's allowed roots.",
-} as const;
+const DAEMON_INCOMPATIBLE_REFUSAL: Refusal = {
+  code: CLOSE_DAEMON_INCOMPATIBLE,
+  reason: "daemon-incompatible",
+  message:
+    "Daemon did not issue a client id; connection refused. This gateway needs a daemon that supports per-client stream ownership.",
+  logMessage:
+    "[web-auth] daemon initialize omitted client_id — refusing connection",
+};
 
-/** Refuse a client-supplied session id (#779: classified, throttled, halted). */
-export function rejectSessionId(
+/**
+ * The operator denied the trust card. The `trustDenied` frame already told the
+ * browser what happened, so this adds only the code — without it the tab
+ * re-handshakes and asks the same question again every second (#779).
+ */
+export function refuseTrustDenied(
   ws: RefusableSocket,
+  log: RejectionLog,
+  workspace: string,
+): void {
+  log.log(
+    `trust:${workspace}`,
+    "[trust] workspace trust denied by the operator",
+  );
+  closeWithCode(ws, {
+    code: CLOSE_TRUST_DENIED,
+    reason: "trust-denied",
+    message: "",
+    logMessage: "",
+  });
+}
+
+/** Refuse a client-supplied session id. */
+export function refuseSession(
+  ws: RefusableSocket,
+  log: RejectionLog,
   requestedSession: string,
-  log: RejectionLog,
 ): void {
-  log.log(
-    `session:${requestedSession.slice(0, 120)}`,
-    "[web-auth] rejected client-supplied session id",
-  );
-  rejectSocket(ws, SESSION_REFUSAL);
+  refuse(ws, SESSION_REFUSAL, log, `session:${requestedSession}`);
 }
 
-/**
- * Refuse a workspace outside the allowed roots. `requested` is the raw
- * client-supplied path: the canonical form is what was rejected, but two
- * spellings of one dead directory are one storm, and the raw path is the one
- * the operator can match against their own tab.
- */
-export function rejectWorkspace(
+/** Refuse a workspace outside the allowed roots. `requested` is the raw path. */
+export function refuseWorkspace(
   ws: RefusableSocket,
+  log: RejectionLog,
   requested: string,
+): void {
+  refuse(ws, WORKSPACE_REFUSAL, log, `cwd:${requested}`);
+}
+
+/** Refuse a trust card whose workspace is outside the gateway's roots. */
+export function refuseTrustCard(
+  ws: RefusableSocket,
+  log: RejectionLog,
+  workspace: string,
+): void {
+  refuse(ws, TRUST_CARD_REFUSAL, log, `card:${workspace}`);
+}
+
+/** Refuse a daemon that cannot name a client id (permanent for that build). */
+export function refuseDaemonIncompatible(
+  ws: RefusableSocket,
   log: RejectionLog,
 ): void {
-  log.log(
-    `cwd:${requested.slice(0, 120)}`,
-    "[web-auth] rejected workspace outside the allowed roots",
-  );
-  rejectSocket(ws, WORKSPACE_REFUSAL);
-}
-
-export interface RejectionLog {
-  /** Record one refusal of `key` (a cwd or session id) and log it at most once per window. */
-  log(key: string, message: string): void;
-}
-
-/**
- * Collapse a retry storm into one log line per key per window.
- *
- * A client on a stale workspace can retry every second; logging each attempt
- * both floods the journal (#779: ~2,400 lines/hour) and buries the one line an
- * operator needs. Repeats are counted and reported as a rollup on the next
- * line for that key, so the volume is never lost — only the duplication.
- *
- * The key map is capped: keys are client-supplied, so an unbounded map is a
- * memory-exhaustion oracle for anyone who can open a socket.
- */
-export function createRejectionLog(opts: {
-  warn: (message: string) => void;
-  now?: () => number;
-  windowMs?: number;
-  maxKeys?: number;
-}): RejectionLog {
-  const now = opts.now ?? (() => Date.now());
-  const windowMs = opts.windowMs ?? 60_000;
-  const maxKeys = opts.maxKeys ?? 64;
-  const seen = new Map<string, { at: number; suppressed: number }>();
-
-  return {
-    log(key: string, message: string) {
-      const at = now();
-      const entry = seen.get(key);
-      if (entry && at - entry.at < windowMs) {
-        entry.suppressed += 1;
-        return;
-      }
-      if (!entry && seen.size >= maxKeys) {
-        // Saturated: report the flood rather than per-key detail. Still
-        // windowed, so a spray cannot log unboundedly either.
-        const overflow = seen.get("");
-        if (overflow && at - overflow.at < windowMs) {
-          overflow.suppressed += 1;
-          return;
-        }
-        seen.set("", { at, suppressed: 0 });
-        const prior = overflow?.suppressed ?? 0;
-        opts.warn(
-          `[web-auth] refused ${maxKeys}+ distinct workspaces` +
-            (prior ? ` (suppressed ${prior} since last log)` : ""),
-        );
-        return;
-      }
-      const suppressed = entry?.suppressed ?? 0;
-      seen.set(key, { at, suppressed: 0 });
-      opts.warn(message + (suppressed ? ` (suppressed ${suppressed})` : ""));
-    },
-  };
+  refuse(ws, DAEMON_INCOMPATIBLE_REFUSAL, log, "daemon:client_id");
 }

@@ -433,8 +433,7 @@ function appendMessageRow(el) {
 function persistTabs() {
   window.KervanTabs?.savePersistedTabs(
     window.localStorage,
-    // A tab parked by a terminal refusal (#779) is left out: persisting it
-    // would re-open the handshake on every reload, which is the storm itself.
+    // A parked tab (#779) is left out: persisting it re-opens the storm on reload.
     [...tabs.entries()].filter(([, t]) => !t?.terminal),
     activeTab,
   );
@@ -558,9 +557,9 @@ function activateTab(cwd) {
   document.title =
     "Kervan - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
   const live = tab.ws?.readyState === 1;
-  // A tab parked by a terminal refusal (#779) will not reconnect on its own, so
-  // activation brings its retry control up instead of claiming "Connecting…".
-  if (!RC?.armParkedRetry(tab, { onRetry: () => connectTab(cwd) }))
+  // A parked tab (#779) will not reconnect on its own: activation brings its
+  // retry control up instead of claiming "Connecting…".
+  if (!RC?.armParkedRetry(tab, { onRetry: () => connectTab(cwd), cwd }))
     setStatus(live ? "Connected" : "Connecting…", live ? "connected" : "");
   RC?.reviveIfDead(tab, cwd, connectTab);
   renderTabBar();
@@ -1267,6 +1266,8 @@ function connectTab(cwd) {
     } catch {}
     tab.ws = null;
   }
+  // Opening a socket un-parks: a stale flag would drop a live tab from storage.
+  tab.terminal = false;
   if (typeof tab.reconnectAttempts !== "number") tab.reconnectAttempts = 0;
   // Null it, not just clear it: `activateTab` treats a pending timer as "a
   // retry is already scheduled" and a stale handle would read as pending
@@ -1276,7 +1277,7 @@ function connectTab(cwd) {
 
   const isDefault = cwd === "__default__";
   const isHome = cwd === "__home__";
-  RC?.stripTokenFromAddressBar();
+  window.KervanEntryAuth?.stripTokenFromAddressBar();
 
   const wsParams = new URLSearchParams();
   if (isHome) {
@@ -1301,7 +1302,10 @@ function connectTab(cwd) {
     if (tab.ws !== w) return;
     tab.wsOpened = true;
     tab.reconnectAttempts = 0;
-    window.dispatchEvent(new Event("kervan:connected"));
+    // Named: a parked tab's retry control must survive ANOTHER tab connecting.
+    window.dispatchEvent(
+      new CustomEvent("kervan:connected", { detail: { cwd } }),
+    );
     if (activeTab === cwd || isDefault || isHome)
       setStatus("Connected", "connected");
   };
@@ -1349,14 +1353,15 @@ function connectTab(cwd) {
     if (tab.ws !== w) return;
     tab.reconnectTimer = null;
     // Classification, the auth probe and the retry plan live in reconnect.js:
-    // a terminal close code (a refused workspace, #779) parks the tab instead
-    // of retrying a refusal that retrying cannot fix.
+    // a terminal code parks the tab instead of retrying what retrying cannot fix.
     const plan = await RC?.handleClose(tab, evt, {
       isActive: activeTab === tab.cwd,
       cwd: tab.cwd,
       setStatus,
       onRetry: () => connectTab(tab.cwd),
       addSystemMessage: (text) => addSystemMessageFor(esc(text), tab),
+      // A parked workspace must not come back through the tab store on reload.
+      onParked: () => persistTabs(),
       stillCurrent: () => tab.ws === w,
     });
     if (plan)

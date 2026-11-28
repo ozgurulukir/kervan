@@ -1159,22 +1159,36 @@ describe("transport and payload wiring (#715)", () => {
   });
 
   test("the session token does not survive in the address bar or sessionStorage (#733)", () => {
+    // #779 split the secret out of reconnect.js so each bundle stays under the
+    // file cap; the guard follows the code rather than the file name.
+    const ea = publicFile("entryAuth.js");
+    assert.match(ea, /searchParams\.delete\("token"\)/);
+    assert.match(ea, /replaceState\(/);
+    assert.match(ea, /function promptAndReauthenticate\(/);
+    assert.doesNotMatch(ea, /\bsessionStorage\b/);
     const rc = publicFile("reconnect.js");
-    assert.match(rc, /searchParams\.delete\("token"\)/);
-    assert.match(rc, /replaceState\(/);
-    assert.match(rc, /function promptAndReauthenticate\(/);
     assert.doesNotMatch(rc, /\bsessionStorage\b/);
     const app = publicFile("app.js");
-    assert.match(app, /RC\?\.stripTokenFromAddressBar\(\)/);
-    // #779: called from the auth branch inside reconnect.js, which is where
-    // the 401 is now known.
-    assert.match(rc, /if \(!promptAndReauthenticate\(\)\)/);
+    assert.match(app, /KervanEntryAuth\?\.stripTokenFromAddressBar\(\)/);
+    // Called from the auth branch inside reconnect.js, which is where the 401
+    // is now known; the refreshed cookie is navigation-only.
+    assert.match(
+      rc,
+      /if \(!window\.KervanEntryAuth\?\.promptAndReauthenticate\(\)\)/,
+    );
     assert.match(app, /RC\?\.handleClose\(tab, evt,/);
     assert.doesNotMatch(app, /\bsessionStorage\b/);
     assert.doesNotMatch(
       app,
       /URLSearchParams\(window\.location\.search\)/,
-      "token lookup belongs in reconnect.js",
+      "token lookup belongs in entryAuth.js",
+    );
+    // A page that never loads the bundle would silently drop BOTH behaviours.
+    const html = publicFile("index.html");
+    assert.ok(
+      html.indexOf('src="entryAuth.js"') > 0 &&
+        html.indexOf('src="entryAuth.js"') < html.indexOf('src="app.js"'),
+      "index.html must load entryAuth.js before app.js",
     );
   });
 });

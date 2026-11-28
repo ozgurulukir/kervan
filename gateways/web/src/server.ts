@@ -67,10 +67,13 @@ import {
 } from "./sessionCookie.js";
 import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
+import { createRejectionLog } from "./rejectionLog.js";
 import {
-  createRejectionLog,
-  rejectSessionId,
-  rejectWorkspace,
+  refuseDaemonIncompatible,
+  refuseSession,
+  refuseTrustCard,
+  refuseTrustDenied,
+  refuseWorkspace,
 } from "./wsReject.js";
 import { createUpgradeHandler } from "./wsUpgrade.js";
 export { createUpgradeHandler } from "./wsUpgrade.js";
@@ -447,9 +450,8 @@ async function main() {
     (message) => logger.warn(`[web] ${message}`),
   );
   logger.info(`Allowed workspace roots: ${allowedRoots.join(", ")}`);
-  // Refusals of the same stale workspace arrive once per second from a tab
-  // that cannot know retrying is hopeless (#779). One line per workspace per
-  // minute, with the suppressed count folded into the next line.
+  // A tab that cannot know retrying is hopeless retries once per second
+  // (#779): one line per value per minute, suppressed count folded in.
   const rejectionLog = createRejectionLog({ warn: (m) => logger.warn(m) });
 
   // ── Crash containment (#421) ──
@@ -567,11 +569,13 @@ async function main() {
         if (choice === null) return;
         finish();
         if (choice === "deny") {
-          logger.warn(`[trust] operator denied workspace (session=${session})`);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "trustDenied", data: { session } }));
           }
-          ws.close();
+          // Terminal: the operator answered, and re-asking the same question
+          // every retry is the #779 loop with a modal attached. The code rides
+          // on top of the `trustDenied` frame above.
+          refuseTrustDenied(ws, rejectionLog, cwd);
           return;
         }
         try {
@@ -649,7 +653,7 @@ async function main() {
     // requested explicitly; forwarding arbitrary ids would let one tab read
     // another tab's shared session.
     if (requestedSession !== null && requestedSession !== "home") {
-      rejectSessionId(ws, requestedSession, rejectionLog);
+      refuseSession(ws, rejectionLog, requestedSession);
       return;
     }
     const canonicalCwd = canonicalizePath(queryCwd || cwd);
@@ -657,7 +661,7 @@ async function main() {
       canonicalCwd === null ||
       !isAllowedWorkspace(canonicalCwd, allowedRoots)
     ) {
-      rejectWorkspace(ws, String(queryCwd ?? cwd), rejectionLog);
+      refuseWorkspace(ws, rejectionLog, queryCwd ?? cwd);
       return;
     }
     const wsCwd = canonicalCwd;
@@ -714,13 +718,9 @@ async function main() {
             ? canonicalizePath(trustData.canonical_path)
             : null;
         if (cardPath === null || !isAllowedWorkspace(cardPath, allowedRoots)) {
-          logger.warn(
-            "[web-auth] refused trust card for an unvalidated workspace",
-          );
-          failInit(
-            ws,
-            "Workspace is not in the gateway's allowed roots; no trust grant offered.",
-          );
+          // Permanent: the card path is outside the roots, so a retry would be
+          // offered the same card and refused the same way (#779 rule).
+          refuseTrustCard(ws, rejectionLog, cardPath ?? wsCwd);
           return;
         }
         logger.warn(
@@ -741,10 +741,10 @@ async function main() {
     // another client's; the shared ownership gate would forward everything.
     // Fail the connection closed instead of degrading to accept-all.
     if (typeof initResult?.client_id !== "number") {
-      logger.warn(
-        "[web-auth] daemon initialize omitted client_id — refusing connection",
-      );
-      failInit(ws, "Daemon did not issue a client id; connection refused.");
+      // Permanent for this daemon build: retrying cannot make it issue a
+      // client id, and `onopen` has already reset the tab's retry budget, so a
+      // bare close here is the #779 loop again (#779 rule).
+      refuseDaemonIncompatible(ws, rejectionLog);
       return;
     }
     let ownClientId: number = initResult.client_id;

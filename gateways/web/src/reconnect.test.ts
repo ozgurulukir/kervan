@@ -46,6 +46,7 @@ function loadReconnect(
   };
 
   const listeners = new Map<string, Set<(evt?: unknown) => void>>();
+  const windowListeners = new Map<string, Set<(evt?: unknown) => void>>();
   const attrs = new Map<string, string>();
   const classes = new Set<string>();
   const statusText = { textContent: "", className: "" };
@@ -111,20 +112,42 @@ function loadReconnect(
         status: opts.fetchStatus === undefined ? 200 : opts.fetchStatus,
       });
     },
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, fn: (evt?: unknown) => void) => {
+      let set = windowListeners.get(type);
+      if (!set) {
+        set = new Set();
+        windowListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: (evt?: unknown) => void) => {
+      windowListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent: (evt: { type: string; detail?: unknown }) => {
+      for (const fn of [...(windowListeners.get(evt.type) ?? [])]) fn(evt);
+      return true;
+    },
   };
   sandbox.window = sandbox;
 
-  const src = fs.readFileSync(path.join(publicDir, "reconnect.js"), "utf-8");
-  vm.runInNewContext(src, sandbox, { filename: "reconnect.js" });
+  // Two bundles, one page: reconnect.js owns the close policy, entryAuth.js
+  // owns the session secret (#779 split, to keep each file under the cap).
+  for (const file of ["entryAuth.js", "reconnect.js"]) {
+    const src = fs.readFileSync(path.join(publicDir, file), "utf-8");
+    vm.runInNewContext(src, sandbox, { filename: file });
+  }
 
   return {
+    ea: sandbox.KervanEntryAuth as {
+      stripTokenFromAddressBar: (loc?: unknown, hist?: unknown) => boolean;
+      promptAndReauthenticate: (loc?: unknown) => boolean;
+    },
     rc: sandbox.KervanReconnect as {
       classifyClose: (code: number) => string;
+      labelFor: (code: number) => string;
       armParkedRetry: (
         tab: Record<string, unknown>,
-        opts: { onRetry: () => void },
+        opts: { onRetry: () => void; cwd?: string },
       ) => boolean;
       handleClose: (
         tab: Record<string, unknown>,
@@ -155,13 +178,17 @@ function loadReconnect(
     get probeCalls() {
       return probeCalls;
     },
+    windowListenerCount: (type: string) => windowListeners.get(type)?.size ?? 0,
+    dispatchWindow: (evt: { type: string; detail?: unknown }) => {
+      for (const fn of [...(windowListeners.get(evt.type) ?? [])]) fn(evt);
+    },
   };
 }
 
 describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
   test("stripTokenFromAddressBar drops ?token= without touching sessionStorage", () => {
     const env = loadReconnect();
-    assert.equal(env.rc.stripTokenFromAddressBar(), true);
+    assert.equal(env.ea.stripTokenFromAddressBar(), true);
     assert.deepEqual(env.replaced, ["/?tab=1#top"]);
     assert.equal(env.storageTouches, 0);
   });
@@ -171,7 +198,7 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
       href: "http://127.0.0.1:4200/",
       promptReturn: "  fresh-token-123  ",
     });
-    assert.equal(env.rc.promptAndReauthenticate(), true);
+    assert.equal(env.ea.promptAndReauthenticate(), true);
     assert.deepEqual(env.assigned, ["/?token=fresh-token-123"]);
     assert.equal(env.storageTouches, 0);
   });
@@ -181,22 +208,31 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
       href: "http://127.0.0.1:4200/",
       promptReturn: null,
     });
-    assert.equal(cancelled.rc.promptAndReauthenticate(), false);
+    assert.equal(cancelled.ea.promptAndReauthenticate(), false);
     assert.deepEqual(cancelled.assigned, []);
 
     const blank = loadReconnect({
       href: "http://127.0.0.1:4200/",
       promptReturn: "   ",
     });
-    assert.equal(blank.rc.promptAndReauthenticate(), false);
+    assert.equal(blank.ea.promptAndReauthenticate(), false);
     assert.deepEqual(blank.assigned, []);
   });
 
   test("app.js never reads/writes sessionStorage or puts token in the WS URL", () => {
     const app = fs.readFileSync(path.join(publicDir, "app.js"), "utf-8");
+    const ea = fs.readFileSync(path.join(publicDir, "entryAuth.js"), "utf-8");
     const rc = fs.readFileSync(path.join(publicDir, "reconnect.js"), "utf-8");
     assert.doesNotMatch(app, /\bsessionStorage\b/);
+    assert.doesNotMatch(ea, /\bsessionStorage\b/);
     assert.doesNotMatch(rc, /\bsessionStorage\b/);
+    // The page must actually load the bundle that owns the secret.
+    const html = fs.readFileSync(path.join(publicDir, "index.html"), "utf-8");
+    assert.match(html, /<script src="entryAuth\.js"><\/script>/);
+    assert.ok(
+      html.indexOf('src="entryAuth.js"') < html.indexOf('src="app.js"'),
+      "entryAuth.js must load before app.js reads it",
+    );
     assert.doesNotMatch(app, /wsParams\.set\(\s*["']token["']/);
   });
 
@@ -209,7 +245,7 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
     });
     const armAuthRetry = () =>
       env.rc.offerManualReconnect(() => {
-        if (!env.rc.promptAndReauthenticate()) armAuthRetry();
+        if (!env.ea.promptAndReauthenticate()) armAuthRetry();
       }, "Auth failed");
 
     armAuthRetry();
@@ -283,7 +319,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(rc.classifyClose(4403), "terminal");
     assert.equal(rc.classifyClose(4401), "terminal");
     // Transient: a daemon restart, a dropped network, and a clean 1000.
-    for (const code of [1000, 1006, 1012, 1013, 4000, 4404]) {
+    for (const code of [1000, 1006, 1012, 1013, 4000, 4402, 4406]) {
       assert.equal(rc.classifyClose(code), "transient", String(code));
     }
   });
@@ -299,7 +335,9 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(plan, null);
     assert.equal((tab as Record<string, unknown>).terminal, 4403);
     assert.equal(tab.reconnectAttempts, 0);
-    assert.match(o.status, /Workspace not allowed/);
+    // The armed control repaints the bar itself; `setStatus` is only the
+    // fallback for a page without one.
+    assert.match(env.statusText.textContent ?? "", /Workspace not allowed/);
     assert.equal(env.listenerCount("click"), 1, "click-to-retry is armed");
     assert.equal(o.told.length, 1);
     assert.match(o.told[0], /\/tmp\/baoclaw-e2e/);
@@ -345,6 +383,71 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(o.told.length, 1);
     assert.equal(env.statusText.textContent, "", "active tab keeps its status");
     assert.equal(env.listenerCount("click"), 0);
+  });
+
+  test("re-activating a parked tab replaces the control instead of stacking one", () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab: Record<string, unknown> = { terminal: 4403 };
+    let retries = 0;
+    const arm = () =>
+      env.rc.armParkedRetry(tab, {
+        onRetry: () => {
+          retries += 1;
+        },
+        cwd: "/tmp/gone",
+      });
+
+    // The operator comes back to the tab, three times.
+    arm();
+    arm();
+    arm();
+    // One click, one reconnect: stacked listeners used to fire N handshakes and
+    // grew with every tab switch for the life of the page (#779 review).
+    assert.equal(env.listenerCount("click"), 1);
+    assert.equal(env.listenerCount("keydown"), 1);
+    env.statusBar.click();
+    assert.equal(retries, 1);
+    assert.equal(env.listenerCount("click"), 0);
+  });
+
+  test("a reconnect in another tab does not disarm this tab's control", () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab: Record<string, unknown> = { terminal: 4403 };
+    env.rc.armParkedRetry(tab, { onRetry: () => {}, cwd: "/tmp/gone" });
+    assert.equal(env.listenerCount("click"), 1);
+
+    // Another tab's socket opening is not this tab coming back: releasing here
+    // left the bar reading "click to retry" with nothing behind it.
+    env.dispatchWindow({ type: "kervan:connected", detail: { cwd: "/other" } });
+    assert.equal(env.listenerCount("click"), 1);
+
+    // Its own reconnect does release the control.
+    env.dispatchWindow({
+      type: "kervan:connected",
+      detail: { cwd: "/tmp/gone" },
+    });
+    assert.equal(env.listenerCount("click"), 0);
+    assert.equal((tab as Record<string, unknown>).terminal, 4403);
+  });
+
+  test("a close superseded during the auth probe touches nothing", async () => {
+    const env = loadReconnect({ withStatusBar: true, fetchStatus: 200 });
+    const tab = refusedTab();
+    tab.wsOpened = false; // refused before init, so the probe runs
+    const o = opts(env);
+    // The operator (or a tab switch) opened a newer socket while we awaited.
+    const plan = await env.rc.handleClose(
+      tab,
+      { code: 1006 },
+      {
+        ...o.value,
+        stillCurrent: () => false,
+      },
+    );
+    assert.equal(plan, null);
+    assert.equal(tab.reconnectAttempts, 0);
+    assert.equal(env.listenerCount("click"), 0);
+    assert.equal(env.probeCalls, 1);
   });
 
   test("a parked background tab arms its retry control when activated", () => {
@@ -403,7 +506,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     // A 401 probe would have replaced the message with an auth prompt and
     // dropped the reason: the classification must come first.
     assert.equal(env.probeCalls, 0);
-    assert.match(o.status, /Workspace not allowed/);
+    assert.match(env.statusText.textContent ?? "", /Workspace not allowed/);
   });
 
   test("a refused handshake with a dead cookie still arms the auth retry", async () => {

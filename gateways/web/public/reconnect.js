@@ -8,20 +8,15 @@
 //     status line says "Reconnecting…". Attempts are now counted, jittered (a
 //     daemon restart brings every tab back at once, and the gateway admits 32)
 //     and, once exhausted, handed to the operator as a click-to-retry status.
-//  2. **Token in the address bar.** The printed entry URL carries `?token=`,
-//     so the session secret lands in browser history, in any screenshot, and
-//     in whatever gets pasted into a chat. The entry document has already set
-//     an HttpOnly session cookie by then, so the address-bar copy is pure
-//     liability.
+//  2. **Token in the address bar** — scrubbing it and re-authenticating live in
+//     `entryAuth.js`, which owns the session secret; this file owns the
+//     connection state machine.
 //
-//  3. **A refusal retried forever (#779).** A gateway can refuse a socket
-//     *after* the handshake: it opens, the error frame arrives, it closes. And
-//     `onopen` is where the retry budget resets, so a bare `close()` there
-//     zeroed the budget on every attempt and the exponential plan never
-//     exhausted. A tab whose workspace no longer existed re-requested it at
-//     base delay indefinitely (18,755 refused upgrades in 16.7 h). Refusals now
-//     carry a close code, `handleClose` classifies it, and a terminal code
-//     parks the tab behind a click-to-retry control instead.
+//  3. **A refusal retried forever (#779).** A refusal that lands *after* the
+//     handshake still fires `onopen`, which is where the retry budget resets —
+//     so a bare `close()` there let a tab with a deleted workspace retry it at
+//     base delay indefinitely (18,755 upgrades in 16.7 h). Refusals now carry a
+//     close code, `handleClose` classifies it, and a terminal code parks the tab.
 //
 // Kept out of app.js so the reconnect policy is one readable unit with its own
 // tests, and because app.js sits at its file-length ratchet.
@@ -30,6 +25,9 @@
 
   /** Consecutive failures tolerated before the operator is asked. */
   const MAX_RECONNECT_ATTEMPTS = 8;
+
+  /** The live click-to-retry control, if one is armed. Released before re-arming. */
+  let releaseArmedControl = null;
 
   /**
    * Delay before the next attempt, or `null` when the budget is spent.
@@ -65,14 +63,30 @@
   }
 
   /**
-   * Close codes the gateway sends when retrying cannot fix anything. Must match
-   * `CLOSE_SESSION_NOT_ALLOWED` / `CLOSE_WORKSPACE_NOT_ALLOWED` in
-   * `src/wsReject.ts`; that module's test parses this table, so the two ends
+   * Close codes the gateway sends when retrying cannot fix anything, with the
+   * one-line remediation for each. Every entry is a refusal the OPERATOR can fix
+   * but this tab cannot — a deleted workspace, a refused trust card, a denied
+   * grant, an old daemon — which is why they park. Must match the constants in
+   * `src/wsReject.ts`: that module's test parses this table, so the two ends
    * cannot drift apart again (#779).
    */
   const TERMINAL_CLOSE_LABELS = {
-    4401: "Auth rejected by the gateway",
-    4403: "Workspace not allowed by the gateway",
+    4401: {
+      label: "Session id rejected by the gateway",
+      hint: "Only the shared home session may be requested; reopen the project from the list.",
+    },
+    4403: {
+      label: "Workspace not allowed by the gateway",
+      hint: "Recreate the workspace, or add it to the gateway's allowed roots, then click retry.",
+    },
+    4404: {
+      label: "Workspace trust denied",
+      hint: "Run `kervan trust add <path>` on the host, then click retry.",
+    },
+    4405: {
+      label: "Gateway and daemon are incompatible",
+      hint: "Update the daemon, then click retry.",
+    },
   };
 
   /**
@@ -87,28 +101,39 @@
   }
 
   /**
-   * Put a parked tab behind the status bar's retry control. The only way back:
-   * an automatic retry would repeat the refusal, and `reviveIfDead` refuses to
-   * re-open the handshake on a tab switch, so without this the tab is a dead
-   * end. Returns whether the tab was parked.
+   * Put a parked tab behind the status bar's retry control — the only way back
+   * (an automatic retry would repeat the refusal, and `reviveIfDead` will not
+   * re-open it). Returns whether a control reached the screen.
    */
   function armParkedRetry(tab, opts) {
     if (!tab.terminal) return false;
-    offerManualReconnect(() => {
-      tab.terminal = false;
-      opts.onRetry();
-    }, TERMINAL_CLOSE_LABELS[tab.terminal] || "Connection refused");
-    return true;
+    const armed = offerManualReconnect(
+      () => {
+        tab.terminal = false;
+        opts.onRetry();
+      },
+      labelFor(tab.terminal),
+      opts.cwd,
+    );
+    // "Is there a control on screen", not "is the tab parked": false means the
+    // caller must repaint the status line itself.
+    return armed !== null;
+  }
+
+  /** The human label for a terminal close code. */
+  function labelFor(code) {
+    const entry = TERMINAL_CLOSE_LABELS[code];
+    return entry ? entry.label : "Connection refused";
   }
 
   /**
-   * A refusal that arrived after `onopen`, so `handleDrop`'s budget has already
-   * been zeroed and cannot bound it. Park the tab: no retry, an explicit
-   * transcript row, and a keyboard-reachable retry the operator must ask for.
-   * Returns null because there is no delay to schedule.
+   * A refusal that arrived after `onopen`, so `handleDrop`'s budget cannot
+   * bound it. Park the tab: no retry, an explicit transcript row, and a
+   * keyboard-reachable retry the operator must ask for. Returns null (no delay).
    */
   function handleTerminalClose(tab, opts) {
-    const label = TERMINAL_CLOSE_LABELS[opts.code] || "Connection refused";
+    const entry = TERMINAL_CLOSE_LABELS[opts.code];
+    const label = labelFor(opts.code);
     tab.terminal = opts.code;
     tab.reconnectAttempts = 0;
     opts.addSystemMessage?.(
@@ -116,36 +141,24 @@
         label +
         (opts.cwd ? " (" + opts.cwd + ")" : "") +
         " \u2014 this tab will not reconnect on its own. " +
-        "Fix it on the host, then click the status bar to retry.",
+        (entry ? entry.hint : "") +
+        " Close the tab if the workspace is gone for good.",
     );
+    // The park is persisted, not just remembered: a reload must not restore a
+    // workspace the gateway has already refused (#779).
+    opts.onParked?.(tab);
     // A background tab records the reason in its own transcript; its status
     // control is armed when `activateTab` brings the tab forward, so one tab's
     // refusal never takes over another tab's status line.
-    if (opts.isActive) {
-      opts.setStatus(label + " \u2014 click to retry", "error");
-      armParkedRetry(tab, opts);
-    }
+    if (!opts.isActive) return null;
+    // Arm first: the control is the way out, and it repaints the status line
+    // itself. The repaint below is only the fallback for a missing bar, and is
+    // guarded because this runs inside an async handler — a throw here would
+    // leave a parked tab with no control at all.
+    if (!armParkedRetry(tab, opts))
+      opts.setStatus?.(label + " \u2014 click to retry", "error");
     return null;
   }
-
-  /**
-   * Prompt for a fresh token and navigate to `/?token=<entered>` so the entry
-   * document sets the HttpOnly session cookie and reloads. Returns whether a
-   * navigation was started.
-   */
-  function promptAndReauthenticate(loc) {
-    const prompted = window.prompt(
-      "Enter Kervan Web authentication token (from server startup terminal log):",
-    );
-    const token = prompted ? prompted.trim() : "";
-    if (!token) return false;
-    const targetLoc = loc || window.location;
-    const url = new URL(targetLoc.href);
-    url.searchParams.set("token", token);
-    targetLoc.assign(url.pathname + url.search + url.hash);
-    return true;
-  }
-
   /**
    * Re-arm a tab whose budget ran out while it was in the background: it has
    * no socket and no timer, so activating it is the request to try again.
@@ -163,32 +176,19 @@
     connectTab(cwd);
     return true;
   }
-
-  /** Drop `?token=` from the address bar without reloading. Idempotent. */
-  function stripTokenFromAddressBar(loc, hist) {
-    try {
-      const url = new URL((loc || window.location).href);
-      if (!url.searchParams.has("token")) return false;
-      url.searchParams.delete("token");
-      (hist || window.history).replaceState(
-        null,
-        "",
-        url.pathname + url.search + url.hash,
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   /**
    * Turn the status bar into a one-shot retry control. Keyboard reachable:
    * a retry that only a mouse can trigger is a dead end for keyboard users.
    */
-  function offerManualReconnect(onRetry, statusText) {
+  function offerManualReconnect(onRetry, statusText, cwd) {
+    // One control, one binding. Arming a second time (another activation of the
+    // same parked tab, or a different tab's refusal) must REPLACE the previous
+    // control: stacking listeners made one click fire N reconnects, and N grew
+    // with every tab switch for the life of the page (#779 review).
+    if (releaseArmedControl) releaseArmedControl();
     const bar = document.getElementById("status-bar");
     const text = document.getElementById("status-text");
-    if (!bar || !text) return () => {};
+    if (!bar || !text) return null;
     text.textContent = (statusText || "Disconnected") + " — click to retry";
     text.className = "error";
     bar.classList.add("status-retry");
@@ -196,7 +196,8 @@
     const release = () => {
       if (released) return;
       released = true;
-      window.removeEventListener("kervan:connected", release);
+      if (releaseArmedControl === release) releaseArmedControl = null;
+      window.removeEventListener("kervan:connected", onConnected);
       bar.removeEventListener("click", onClick);
       bar.removeEventListener("keydown", onKey);
       bar.classList.remove("status-retry");
@@ -219,9 +220,17 @@
     bar.addEventListener("click", onClick);
     bar.addEventListener("keydown", onKey);
     // A socket that comes back by another route (a tab switch, another tab's
-    // retry click) must not leave a live retry control on a connected page:
-    // two later exhaustions would stack two click listeners on one element.
-    window.addEventListener("kervan:connected", release);
+    // retry click) must not leave a live retry control on a connected page.
+    // Scoped to `cwd` when the caller named one: a DIFFERENT tab reconnecting
+    // must not disarm this tab's control and leave the bar reading "click to
+    // retry" with nothing behind it (#779 review).
+    const onConnected = (evt) => {
+      const connectedCwd = evt && evt.detail ? evt.detail.cwd : undefined;
+      if (cwd && connectedCwd && connectedCwd !== cwd) return;
+      release();
+    };
+    window.addEventListener("kervan:connected", onConnected);
+    releaseArmedControl = release;
     return release;
   }
 
@@ -244,6 +253,7 @@
         setStatus: opts.setStatus,
         onRetry: opts.onRetry,
         addSystemMessage: opts.addSystemMessage,
+        onParked: opts.onParked,
       });
     }
     if (!tab.wsOpened && typeof fetch === "function") {
@@ -260,7 +270,10 @@
       if (unauth) {
         if (opts.isActive) {
           const onAuthRetry = () => {
-            if (!promptAndReauthenticate()) armAuthRetry();
+            // A half-deploy without entryAuth.js cannot navigate to a fresh
+            // cookie; keeping the control armed is the honest degradation.
+            if (!window.KervanEntryAuth?.promptAndReauthenticate())
+              armAuthRetry();
           };
           const armAuthRetry = () =>
             offerManualReconnect(onAuthRetry, "Auth failed");
@@ -277,12 +290,11 @@
     planReconnect,
     handleDrop,
     classifyClose,
+    labelFor,
     handleTerminalClose,
     armParkedRetry,
     handleClose,
-    promptAndReauthenticate,
     reviveIfDead,
-    stripTokenFromAddressBar,
     offerManualReconnect,
   };
 })();

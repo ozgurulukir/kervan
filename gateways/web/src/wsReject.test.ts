@@ -3,63 +3,77 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRejectionLog, loggable } from "./rejectionLog.js";
 import {
+  CLOSE_DAEMON_INCOMPATIBLE,
   CLOSE_SESSION_NOT_ALLOWED,
+  CLOSE_TRUST_DENIED,
   CLOSE_WORKSPACE_NOT_ALLOWED,
-  createRejectionLog,
-  rejectSessionId,
+  refuseDaemonIncompatible,
+  refuseSession,
+  refuseTrustCard,
+  refuseTrustDenied,
+  refuseWorkspace,
   rejectSocket,
-  rejectWorkspace,
 } from "./wsReject.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../public");
 
 interface FakeSocket {
-  frames: string[];
-  closes: Array<{ code?: number; reason?: string }>;
+  /** Send and close share one log: ORDER between them is the contract. */
+  events: Array<
+    | { kind: "send"; data: string }
+    | { kind: "close"; code?: number; reason?: string }
+  >;
   send(data: string): void;
   close(code?: number, reason?: string): void;
 }
 
 function fakeSocket(opts: { sendThrows?: boolean } = {}): FakeSocket {
   const ws: FakeSocket = {
-    frames: [],
-    closes: [],
+    events: [],
     send(data: string) {
       if (opts.sendThrows) throw new Error("socket already closed");
-      ws.frames.push(data);
+      ws.events.push({ kind: "send", data });
     },
     close(code?: number, reason?: string) {
-      ws.closes.push({ code, reason });
+      ws.events.push({ kind: "close", code, reason });
     },
   };
   return ws;
 }
 
-function silentLog() {
+function closedWith(ws: FakeSocket) {
+  return ws.events.filter((e) => e.kind === "close").at(-1);
+}
+
+function capturingLog() {
   const lines: string[] = [];
   return { lines, log: (_k: string, m: string) => void lines.push(m) };
 }
 
 describe("refusing a websocket after the handshake (#779)", () => {
-  test("the error frame precedes the close, and the close carries the code", () => {
+  test("the error frame is sent BEFORE the close, and the close carries the code", () => {
     const ws = fakeSocket();
     rejectSocket(ws, {
       code: CLOSE_WORKSPACE_NOT_ALLOWED,
       reason: "workspace-not-allowed",
       message: "Workspace path is not in the gateway's allowed roots.",
+      logMessage: "",
     });
-    assert.equal(ws.frames.length, 1);
-    assert.deepEqual(JSON.parse(ws.frames[0]), {
+    // One ordered log, because the close-first mutation must fail this test:
+    // `hardenSocket` no-ops a send on a non-OPEN socket, so a close first means
+    // the browser gets a code with no explanation.
+    assert.equal(ws.events.length, 2);
+    assert.equal(ws.events[0].kind, "send");
+    assert.deepEqual(JSON.parse((ws.events[0] as { data: string }).data), {
       type: "error",
       message: "Workspace path is not in the gateway's allowed roots.",
     });
-    // A bare close() is what made the client unable to tell a permanent
-    // refusal from a transient drop: the code is the whole signal.
-    assert.deepEqual(ws.closes, [
-      { code: 4403, reason: "workspace-not-allowed" },
-    ]);
+    assert.equal(ws.events[1].kind, "close");
+    assert.equal(closedWith(ws)!.code, 4403);
+    assert.equal(closedWith(ws)!.reason, "workspace-not-allowed");
   });
 
   test("a socket that died before the frame still gets classified", () => {
@@ -68,46 +82,124 @@ describe("refusing a websocket after the handshake (#779)", () => {
       code: CLOSE_SESSION_NOT_ALLOWED,
       reason: "session-not-allowed",
       message: "nope",
+      logMessage: "",
     });
-    assert.deepEqual(ws.closes, [
-      { code: 4401, reason: "session-not-allowed" },
+    assert.deepEqual(ws.events, [
+      { kind: "close", code: 4401, reason: "session-not-allowed" },
     ]);
   });
 
-  test("both refusal reasons use distinct codes", () => {
-    assert.notEqual(CLOSE_SESSION_NOT_ALLOWED, CLOSE_WORKSPACE_NOT_ALLOWED);
-    for (const code of [
+  test("every terminal code is distinct and in the application range", () => {
+    const codes = [
       CLOSE_SESSION_NOT_ALLOWED,
       CLOSE_WORKSPACE_NOT_ALLOWED,
-    ]) {
-      // 4000-4999 is the application range the browser surfaces verbatim.
+      CLOSE_TRUST_DENIED,
+      CLOSE_DAEMON_INCOMPATIBLE,
+    ];
+    assert.equal(new Set(codes).size, codes.length);
+    for (const code of codes) {
+      // 4000-4999 is the range a browser surfaces verbatim in CloseEvent.code.
       assert.ok(code >= 4000 && code <= 4999, String(code));
     }
   });
 
-  test("a rejected workspace logs the requested path, once", () => {
-    const log = silentLog();
-    const ws = fakeSocket();
-    rejectWorkspace(ws, "/tmp/baoclaw-e2e", log);
-    assert.deepEqual(log.lines, [
-      "[web-auth] rejected workspace outside the allowed roots",
-    ]);
-    assert.equal(ws.closes[0].code, CLOSE_WORKSPACE_NOT_ALLOWED);
+  test("every refusal logs its own key and closes with its own code", () => {
+    const cases: Array<{
+      run: (
+        ws: FakeSocket,
+        log: { log: (k: string, m: string) => void },
+      ) => void;
+      code: number;
+      key: string;
+    }> = [
+      {
+        run: (ws, log) => refuseWorkspace(ws, log, "/tmp/baoclaw-e2e"),
+        code: CLOSE_WORKSPACE_NOT_ALLOWED,
+        key: "cwd:/tmp/baoclaw-e2e",
+      },
+      {
+        run: (ws, log) => refuseSession(ws, log, "someone-elses"),
+        code: CLOSE_SESSION_NOT_ALLOWED,
+        key: "session:someone-elses",
+      },
+      {
+        run: (ws, log) => refuseTrustCard(ws, log, "/etc"),
+        code: CLOSE_WORKSPACE_NOT_ALLOWED,
+        key: "card:/etc",
+      },
+      {
+        run: (ws, log) => refuseDaemonIncompatible(ws, log),
+        code: CLOSE_DAEMON_INCOMPATIBLE,
+        key: "daemon:client_id",
+      },
+      {
+        run: (ws, log) => refuseTrustDenied(ws, log, "/home/op/project"),
+        code: CLOSE_TRUST_DENIED,
+        key: "trust:/home/op/project",
+      },
+    ];
+    for (const c of cases) {
+      const ws = fakeSocket();
+      const seen: string[] = [];
+      let logged = 0;
+      c.run(ws, {
+        log: (key: string, message: string) => {
+          logged += 1;
+          seen.push(key);
+          assert.ok(message.length > 0, "a refusal must say something");
+        },
+      });
+      assert.equal(logged, 1, c.key);
+      assert.deepEqual(seen, [c.key]);
+      assert.equal(closedWith(ws)!.code, c.code, c.key);
+    }
   });
 
-  test("a rejected session id logs and closes with its own code", () => {
-    const log = silentLog();
+  test("the trust-denied refusal adds a code but no second frame", () => {
     const ws = fakeSocket();
-    rejectSessionId(ws, "someone-elses-session", log);
-    assert.deepEqual(log.lines, [
-      "[web-auth] rejected client-supplied session id",
+    refuseTrustDenied(ws, capturingLog(), "/home/op/project");
+    // The `trustDenied` frame already reached the browser; a second error frame
+    // would describe it twice.
+    assert.deepEqual(ws.events, [
+      { kind: "close", code: CLOSE_TRUST_DENIED, reason: "trust-denied" },
     ]);
-    assert.equal(ws.closes[0].code, CLOSE_SESSION_NOT_ALLOWED);
-    assert.match(ws.frames[0], /only the shared 'home' session/);
   });
 });
 
-describe("rejection log throttling (#779)", () => {
+describe("rejection log: throttled, named, and bounded (#779)", () => {
+  test("each line names its key, so the storm is identifiable", () => {
+    const lines: string[] = [];
+    const log = createRejectionLog({
+      warn: (m) => lines.push(m),
+      now: () => 0,
+    });
+    log.log("cwd:/projects/renai", "rejected workspace");
+    log.log("cwd:/projects/tandem", "rejected workspace");
+    // The first version of this helper dropped the key: every line was the
+    // same sentence, which is the one thing an operator cannot act on.
+    assert.deepEqual(lines, [
+      "rejected workspace (cwd:/projects/renai)",
+      "rejected workspace (cwd:/projects/tandem)",
+    ]);
+  });
+
+  test("client-supplied text is sanitized before it reaches a log line", () => {
+    // A forged journal line and a terminal escape sequence, from `?cwd=`.
+    const hostile =
+      "/tmp/x\n2026-01-01 00:00:00 [ERROR] fake\x1b[31m" + "A".repeat(200);
+    assert.equal(loggable(hostile).includes("\n"), false);
+    assert.equal(loggable(hostile).includes("\x1b"), false);
+    assert.ok(loggable(hostile).length <= 80);
+    const lines: string[] = [];
+    const log = createRejectionLog({
+      warn: (m) => lines.push(m),
+      now: () => 0,
+    });
+    log.log(`cwd:${hostile}`, "rejected");
+    assert.equal(lines[0].includes("\n"), false);
+    assert.equal(lines[0].includes("\x1b"), false);
+  });
+
   test("a retry storm is one line per key per window, with the count folded in", () => {
     const lines: string[] = [];
     let now = 1_000;
@@ -126,7 +218,6 @@ describe("rejection log throttling (#779)", () => {
       41,
       "one line per minute of a 40-minute storm, not 2,401",
     );
-    // Volume is not lost: each line reports what it stood in for.
     assert.match(lines[1], /\(suppressed 59\)$/);
   });
 
@@ -140,10 +231,10 @@ describe("rejection log throttling (#779)", () => {
     log.log("cwd:/a", "rejected a");
     log.log("cwd:/b", "rejected b");
     log.log("cwd:/a", "rejected a");
-    assert.deepEqual(lines, ["rejected a", "rejected b"]);
+    assert.deepEqual(lines, ["rejected a (cwd:/a)", "rejected b (cwd:/b)"]);
   });
 
-  test("the key map is capped: a cwd spray cannot grow it unboundedly", () => {
+  test("a cwd spray cannot grow the key map unboundedly", () => {
     const lines: string[] = [];
     let now = 0;
     const log = createRejectionLog({
@@ -157,23 +248,57 @@ describe("rejection log throttling (#779)", () => {
     }
     assert.ok(lines.length <= 4 + 1, `logged ${lines.length} lines`);
     assert.ok(
-      lines.some((l) => l.includes("distinct workspaces")),
-      "the overflow is reported once, not per key",
+      lines.some((l) => l.includes("distinct values")),
+      "the overflow is reported once per window, not per key",
     );
+  });
+
+  test("expired entries are swept, so a long-lived gateway keeps per-key detail", () => {
+    const lines: string[] = [];
+    let now = 0;
+    const log = createRejectionLog({
+      warn: (m) => lines.push(m),
+      now: () => now,
+      maxKeys: 2,
+    });
+    log.log("cwd:/a", "rejected");
+    log.log("cwd:/b", "rejected");
+    now = 30 * 60_000; // both windows long expired
+    log.log("cwd:/deleted-workspace", "rejected");
+    // Without the sweep, this key is funnelled into the overflow line for the
+    // rest of the process's life and the storming path is never named.
+    assert.deepEqual(lines.at(-1), "rejected (cwd:/deleted-workspace)");
+  });
+
+  test("a backwards clock step does not freeze a key", () => {
+    const lines: string[] = [];
+    let now = 1_000_000;
+    const log = createRejectionLog({
+      warn: (m) => lines.push(m),
+      now: () => now,
+      windowMs: 60_000,
+    });
+    log.log("cwd:/a", "rejected");
+    now = 0; // NTP steps the clock back past the entry
+    log.log("cwd:/a", "rejected");
+    assert.equal(lines.length, 2);
   });
 });
 
 describe("client/server close-code agreement (#779)", () => {
   test("reconnect.js classifies exactly the codes wsReject.ts sends", () => {
     const src = fs.readFileSync(path.join(publicDir, "reconnect.js"), "utf-8");
-    const table = /TERMINAL_CLOSE_LABELS\s*=\s*\{([^}]*)\}/.exec(src);
+    const table = /TERMINAL_CLOSE_LABELS\s*=\s*\{([\s\S]*?)\n  \};/.exec(src);
     assert.ok(table, "TERMINAL_CLOSE_LABELS table not found in reconnect.js");
-    const clientCodes = [...table[1].matchAll(/(\d+)\s*:/g)]
+    const clientCodes = [...table[1].matchAll(/(\d{4})\s*:/g)]
       .map((m) => Number(m[1]))
       .sort((a, b) => a - b);
-    const serverCodes = [CLOSE_SESSION_NOT_ALLOWED, CLOSE_WORKSPACE_NOT_ALLOWED]
-      .slice()
-      .sort((a, b) => a - b);
+    const serverCodes = [
+      CLOSE_SESSION_NOT_ALLOWED,
+      CLOSE_WORKSPACE_NOT_ALLOWED,
+      CLOSE_TRUST_DENIED,
+      CLOSE_DAEMON_INCOMPATIBLE,
+    ].sort((a, b) => a - b);
     // The bug was the two halves disagreeing about what a refusal means: the
     // gateway closed silently and the client retried it forever.
     assert.deepEqual(clientCodes, serverCodes);
