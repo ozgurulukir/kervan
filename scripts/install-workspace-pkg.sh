@@ -29,7 +29,7 @@ esac
 SRC="$REPO_DIR/$REL"
 DST="$INSTALL_DIR/$REL"
 [ -d "$SRC" ] || exit 0
-[ -L "$DST" ] && rm -f "$DST"
+[ -L "$DST" ] && { rm -f "$DST" || echo "⚠️  could not unlink $DST" >&2; }
 mkdir -p "$DST"
 
 # The manifest is written from a subshell that `cd`s into the source tree, so
@@ -40,7 +40,11 @@ mkdir -p "$DST"
 TMP_BASE="${TMPDIR:-/tmp}"
 case "$TMP_BASE" in /*) ;; *) TMP_BASE=/tmp ;; esac
 MANIFEST="$(mktemp "$TMP_BASE/kervan-manifest.XXXXXXXXXX")"
-trap 'rm -f "$MANIFEST"' EXIT INT TERM HUP
+trap 'rm -f "$MANIFEST"' EXIT
+# The signal handler must terminate. Cleaning up and returning would resume the
+# loop with no manifest: every membership test would fail and the prune would
+# delete the install set itself, then report success.
+trap 'exit 130' INT TERM HUP
 
 # Sources, subdirectories preserved (cli, gateway, protocol, tui, src, …), test
 # files and build artifacts excluded.
@@ -74,7 +78,8 @@ done
 # dist the repo has stopped shipping survives: the generated launcher prefers
 # `ts-ipc/dist/kervan.mjs` when it exists, so a retired bundle would keep being
 # executed against freshly-copied sources.
-rm -rf "$DST/dist"
+rm -rf "$DST/dist" 2>/dev/null ||
+  echo "⚠️  could not clear $DST/dist — an old bundle may still run" >&2
 if [ -d "$SRC/dist" ]; then
   mkdir -p "$DST/dist" && cp -r "$SRC/dist/." "$DST/dist/"
 fi
@@ -99,7 +104,12 @@ fi
 
 PRUNED=0
 STUCK=0
+if ! EXISTING="$(find "$DST" \( -type f -o -type l \))"; then
+  STUCK=$((STUCK + 1))
+  echo "⚠️  could not enumerate $DST — some stale files may remain" >&2
+fi
 while IFS= read -r abs; do
+  [ -n "$abs" ] || continue
   leftover="${abs#"$DST"/}"
   case "$leftover" in
     node_modules/* | dist/*) continue ;;
@@ -115,7 +125,7 @@ while IFS= read -r abs; do
     STUCK=$((STUCK + 1))
     echo "⚠️  could not remove $REL/$leftover — fix its ownership/mode and re-run" >&2
   fi
-done < <(find "$DST" \( -type f -o -type l \))
+done <<<"$EXISTING"
 
 # Directories the prune emptied go too, deepest first, so a package cannot
 # accumulate dead directory shells. `*/node_modules/*` carries no user data, so

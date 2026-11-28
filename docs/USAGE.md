@@ -710,9 +710,12 @@ A leftover that cannot be removed (root-owned residue from an earlier install,
 a read-only directory) is reported as `⚠️  could not remove …` and the install
 continues: failing the whole run over a stale file is worse than leaving it, and
 the summary line then reads `(pruned N stale file(s), M could not be removed)`.
-Removals are not rolled back on an interrupt — re-running the installer
-converges, since it recomputes the same set. The emptied-directory pass is best
-effort and never touches `node_modules`. Every removal
+An interrupt (`Ctrl-C`, `SIGTERM`) ends the run with status 130 rather than
+resuming it: the prune's membership list lives in a temp file, so continuing
+after cleanup would delete the files it was meant to keep. Nothing is rolled
+back, and the next run recomputes the same set, so re-running converges. The
+emptied-directory pass is best effort and never touches `node_modules`. Every
+removal
 prints `  pruned stale <package>/<path>` (two leading spaces) and the package
 summary becomes `✓ <package> → <dst> (pruned N stale file(s))`, so a log answers
 "why is this file gone". A reinstall where nothing changed prints neither: the

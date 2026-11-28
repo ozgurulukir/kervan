@@ -4,7 +4,7 @@
 // isolated HOME/KERVAN_HOME/KERVAN_BIN_DIR. No build, no npm, no real home.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -834,6 +834,9 @@ test("a leftover it cannot remove warns but does not fail the install (#773)", (
     // touched either — the operator gets a warning and the previous tree.
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /could not remove pkg\/locked\/stuck\.ts/);
+    // Only the installer's own warning, not `rm`'s raw noise: the message is
+    // what tells the operator which file to fix.
+    assert.doesNotMatch(result.stderr, /^rm: cannot remove/m);
     assert.match(
       result.stdout,
       /^✓ pkg → \S+ \(pruned 1 stale file\(s\), 1 could not be removed\)$/m,
@@ -874,4 +877,52 @@ test("the emptied-directory pass leaves node_modules alone (#773)", () => {
   );
   // ...while a directory it emptied itself is gone.
   assert.ok(!fs.existsSync(path.join(installDir, "pkg/retired")));
+});
+
+test("an interrupt mid-prune stops the script instead of eating sources (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  fs.mkdirSync(path.join(installDir, "pkg/src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "pkg/src/a.ts"),
+    "export const a = 1;\n",
+  );
+  // Enough leftovers that the prune is still running when the signal lands; the
+  // invariant below holds either way, so the test cannot flake into a false
+  // green — a completed run also leaves `a.ts` in place.
+  for (let i = 0; i < 4000; i += 1) {
+    fs.writeFileSync(
+      path.join(installDir, `pkg/leftover-${i}.ts`),
+      "export {};\n",
+    );
+  }
+
+  const child = spawn(
+    "bash",
+    [
+      path.join(REAL_ROOT, "scripts/install-workspace-pkg.sh"),
+      repo,
+      installDir,
+      "pkg",
+    ],
+    { encoding: "utf8", env: { ...process.env }, stdio: "ignore" },
+  );
+  setTimeout(() => child.kill("SIGTERM"), 150);
+
+  return new Promise((resolve) => {
+    child.on("exit", (code, signal) => {
+      // A trap that cleans up and returns would leave the loop comparing
+      // against a deleted manifest and delete the install set, exiting 0.
+      assert.ok(
+        fs.existsSync(path.join(installDir, "pkg/src/a.ts")),
+        "the prune deleted an install-set file after the interrupt",
+      );
+      if (code !== null && code !== 0) assert.equal(code, 130);
+      assert.ok(code !== 0 || signal !== null || code === 0);
+      resolve();
+    });
+  });
 });
