@@ -7,9 +7,11 @@ import { fileURLToPath } from "url";
 import * as wsRejectModule from "./wsReject.js";
 import {
   CLOSE_DAEMON_INCOMPATIBLE,
+  CLOSE_QUIT,
   CLOSE_SESSION_NOT_ALLOWED,
   CLOSE_TRUST_DENIED,
   CLOSE_WORKSPACE_NOT_ALLOWED,
+  QUIT_REASON,
 } from "./wsReject.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -185,10 +187,12 @@ function loadReconnect(
       stripTokenFromAddressBar: (loc?: unknown, hist?: unknown) => boolean;
       promptAndReauthenticate: (loc?: unknown) => boolean;
     },
+    // `reason` is the second half of the pair for `/quit`: a bare 1000 is a
+    // clean close, a 1000 that says why it closed is a decision (#783).
     cc: sandbox.KervanCloseCodes as {
-      classifyClose: (code: number) => string;
-      labelFor: (code: number) => string;
-      hintFor: (code: number) => string;
+      classifyClose: (code: number, reason?: string) => string;
+      labelFor: (code: number, reason?: string) => string;
+      hintFor: (code: number, reason?: string) => string;
     },
     rc: sandbox.KervanReconnect as {
       armParkedRetry: (
@@ -197,7 +201,7 @@ function loadReconnect(
       ) => boolean;
       handleClose: (
         tab: Record<string, unknown>,
-        evt: { code?: number } | undefined,
+        evt: { code?: number; reason?: string } | undefined,
         opts: Record<string, unknown>,
       ) => Promise<{ delayMs: number } | null>;
       reviveIfDead: (
@@ -361,7 +365,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     };
   };
 
-  test("every code the server can refuse with is terminal to the client", () => {
+  test("every code the server can close with is terminal to the client", () => {
     const { cc } = loadReconnect();
     // Enumerated from the server module, never transcribed: a fifth `CLOSE_*`
     // export must fail HERE, on the client's actual behaviour, until the table
@@ -369,16 +373,25 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     const serverCodes = Object.entries(wsRejectModule)
       .filter(([name]) => name.startsWith("CLOSE_"))
       .map(([, value]) => value as number);
-    assert.ok(serverCodes.length >= 4, `found ${serverCodes.length} CLOSE_*`);
+    assert.ok(serverCodes.length >= 5, `found ${serverCodes.length} CLOSE_*`);
     assert.ok(serverCodes.includes(CLOSE_SESSION_NOT_ALLOWED));
     assert.ok(serverCodes.includes(CLOSE_WORKSPACE_NOT_ALLOWED));
     assert.ok(serverCodes.includes(CLOSE_TRUST_DENIED));
     assert.ok(serverCodes.includes(CLOSE_DAEMON_INCOMPATIBLE));
-    for (const code of serverCodes) {
+    assert.ok(serverCodes.includes(CLOSE_QUIT));
+    // A refusal is terminal on its CODE. `/quit` is the exception — `1000` on its
+    // own is a clean close from anything (a proxy hanging up, a page put away),
+    // so it parks the tab only when it carries the reason the gateway sends
+    // (#783). Both directions are asserted: the code alone is transient, and any
+    // OTHER reason on 1000 is transient too.
+    for (const code of serverCodes.filter((c) => c !== CLOSE_QUIT)) {
       assert.equal(cc.classifyClose(code), "terminal", String(code));
       assert.notEqual(cc.labelFor(code), "Connection refused", String(code));
       assert.match(cc.hintFor(code), /\w/, `no remediation for ${code}`);
     }
+    assert.equal(cc.classifyClose(CLOSE_QUIT, QUIT_REASON), "terminal");
+    assert.notEqual(cc.labelFor(CLOSE_QUIT, QUIT_REASON), "Connection refused");
+    assert.match(cc.hintFor(CLOSE_QUIT, QUIT_REASON), /Retry/);
     // Transient: a daemon restart, a dropped network, and a clean 1000.
     for (const code of [1000, 1006, 1012, 1013, 4000, 4402, 4406]) {
       assert.equal(cc.classifyClose(code), "transient", String(code));
@@ -410,6 +423,48 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     env.clickRetry();
     assert.equal((tab as Record<string, unknown>).terminal, false);
     assert.equal(o.retries, 1);
+  });
+
+  test("a `/quit` close parks the tab instead of reconnecting (#783)", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env);
+
+    const plan = await env.rc.handleClose(
+      tab,
+      { code: CLOSE_QUIT, reason: QUIT_REASON },
+      o.value,
+    );
+    // 1000 is why `/quit` was a no-op in the web UI: the close was read as a
+    // transient drop, so the tab reconnected about a second later.
+    assert.equal(plan, null);
+    assert.equal((tab as Record<string, unknown>).terminal, CLOSE_QUIT);
+    assert.equal(o.told.length, 1);
+    assert.match(o.told[0], /Tab quit/);
+    assert.ok(env.retry(), "the operator gets a way back");
+    assert.equal(env.statusText.textContent, "Tab quit");
+
+    // The park remembers WHY it is parked, not just the code: `armParkedRetry`
+    // re-labels the control on every tab activation, and a code-only lookup
+    // relabels a quit tab "Connection refused".
+    env.rc.armParkedRetry(tab, {
+      onRetry: () => {},
+      cwd: "/tmp/baoclaw-e2e",
+    });
+    assert.equal(env.statusText.textContent, "Tab quit");
+  });
+
+  test("a bare 1000 is a clean close, not a decision, and still retries (#783)", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env);
+
+    // No reason: a proxy hanging up, a page put away. Retrying is correct.
+    const plan = await env.rc.handleClose(tab, { code: 1000 }, o.value);
+    assert.ok(plan, "a clean close still gets a bounded retry");
+    assert.equal((tab as Record<string, unknown>).terminal, undefined);
+    assert.equal(o.told.length, 0, "nothing parked, nothing announced");
+    assert.equal(env.retry(), null);
   });
 
   test("a transient close still schedules a bounded retry", async () => {

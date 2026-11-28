@@ -9,9 +9,11 @@ import {
 } from "./bootPage.test-helper.js";
 import {
   CLOSE_DAEMON_INCOMPATIBLE,
+  CLOSE_QUIT,
   CLOSE_SESSION_NOT_ALLOWED,
   CLOSE_TRUST_DENIED,
   CLOSE_WORKSPACE_NOT_ALLOWED,
+  QUIT_REASON,
 } from "./wsReject.js";
 
 // The #779 fix, exercised against the PAGE rather than against source text. The
@@ -140,6 +142,52 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       } finally {
         page.close();
       }
+    }
+  });
+
+  test("`/quit` parks the tab instead of reconnecting it (#783)", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+
+      // The exact pair `src/commands.ts` sends. Before #783 the code alone was
+      // read as a transient drop and the tab reconnected ~1 s later, so `/quit`
+      // did nothing at all in the web UI.
+      page.drop(ALPHA, CLOSE_QUIT, QUIT_REASON);
+      await tick(120);
+
+      assert.equal(tabField(page, ALPHA, "terminal"), CLOSE_QUIT);
+      assert.equal(tabField(page, ALPHA, "reconnectTimer"), null);
+      assert.ok(retryBtn(page), "the operator can open the tab again");
+      assert.match(rowText(page, ALPHA), /Tab quit/);
+
+      // Long past the first backoff window: a retry here would be the bug back.
+      await tick(BEYOND_FIRST_RETRY);
+      assert.equal(page.socketCount(ALPHA), 1, "no reconnect after /quit");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a bare 1000 is a clean close and still reconnects (#783)", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+
+      // No reason: a proxy hanging up or the page being put away. Not a
+      // decision by the operator, so the bounded retry stays.
+      page.drop(ALPHA, CLOSE_QUIT);
+      await waitFor(
+        page,
+        "a retry socket after a bare 1000",
+        () => page.socketCount(ALPHA) >= 2,
+        BEYOND_FIRST_RETRY + 2000,
+      );
+      // `connectTab` un-parks explicitly, so the tab is left ready for a real
+      // park later instead of carrying a stale `1000`.
+      assert.equal(tabField(page, ALPHA, "terminal"), false);
+    } finally {
+      page.close();
     }
   });
 

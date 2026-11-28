@@ -12,7 +12,9 @@
 // refusal the client cannot retry away carries one, and `public/reconnect.js`
 // classifies on it. Both sides must agree: `wsReject.test.ts` parses the
 // client's table and compares it with these constants, because two halves
-// disagreeing is the entire bug.
+// disagreeing is the entire bug. One close that is not a refusal belongs to the
+// same contract — `/quit`, whose `1000` only means "do not reconnect" when it
+// arrives with its reason (#783) — so it is registered here too.
 //
 // The rule for choosing a code is the one thing to get right here. A refusal
 // the OPERATOR can fix but the CLIENT cannot — a deleted workspace, a refused
@@ -23,11 +25,17 @@
 // the bounded backoff.
 
 import type { RejectionLog } from "./rejectionLog.js";
+import { canonicalizePath, isAllowedWorkspace } from "./workspaceRoots.js";
 
 /** Only the shared `home` session may be requested explicitly. */
 export const CLOSE_SESSION_NOT_ALLOWED = 4401;
 
-/** The requested workspace is not (or no longer) inside the allowed roots. */
+/**
+ * The requested workspace cannot be opened: it is gone, or it is outside the
+ * allowed roots. One code, because the client's remedy is the same (the tab
+ * parks, the operator decides) — the two are told apart in the log line and the
+ * error frame, which is what the operator actually acts on (#784).
+ */
 export const CLOSE_WORKSPACE_NOT_ALLOWED = 4403;
 
 /** The operator answered the trust card with Deny: this tab stays closed. */
@@ -35,6 +43,20 @@ export const CLOSE_TRUST_DENIED = 4404;
 
 /** The daemon cannot support this tab (no client id ⇒ no stream ownership). */
 export const CLOSE_DAEMON_INCOMPATIBLE = 4405;
+
+// ── Not a refusal, but the same contract ──
+//
+// `/quit` is the operator asking for the close, so retrying it is as wrong as
+// retrying a refusal (#783: the tab came straight back). It is a plain `1000`
+// though — the same code a browser reports when a proxy hangs up or a page is
+// put away — so the code alone cannot decide, and the pair (code, reason) is
+// what the client classifies on. Both halves must ship the same reason string,
+// which is why it lives here beside the codes `public/closeCodes.js` is kept in
+// step with instead of being spelled out at the `close()` call.
+export const CLOSE_QUIT = 1000;
+
+/** The reason sent with {@link CLOSE_QUIT}; the client gates `1000` on it. */
+export const QUIT_REASON = "Quit requested";
 
 export interface RefusableSocket {
   send(data: string): void;
@@ -102,6 +124,24 @@ const WORKSPACE_REFUSAL: Refusal = {
   logMessage: "[web-auth] rejected workspace outside the allowed roots",
 };
 
+/**
+ * The path cannot be resolved at all: the directory was deleted or renamed, or
+ * the tab asked for a `?cwd=` that never existed.
+ *
+ * Separate from {@link WORKSPACE_REFUSAL} because the two point the operator at
+ * different fixes — recreate the folder versus change `web.allowed_roots` — and
+ * "outside the allowed roots" for a path that is plainly inside them sends the
+ * operator to the config for nothing (#784: measured on the #779 deployment,
+ * where the only allowed root was `/home/op` and the refused paths were its
+ * children).
+ */
+const MISSING_WORKSPACE_REFUSAL: Refusal = {
+  code: CLOSE_WORKSPACE_NOT_ALLOWED,
+  reason: "workspace-not-allowed",
+  message: "Workspace path does not exist on the host (deleted or renamed).",
+  logMessage: "[web-auth] rejected workspace that does not exist",
+};
+
 const TRUST_CARD_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
   reason: "workspace-not-allowed",
@@ -165,6 +205,46 @@ export function refuseWorkspace(
   requested: string,
 ): void {
   refuse(ws, WORKSPACE_REFUSAL, log, `cwd:${requested}`);
+}
+
+/**
+ * Refuse a workspace path that does not resolve. `requested` is the raw path:
+ * it is both the log key and the only spelling of the target that exists.
+ */
+export function refuseMissingWorkspace(
+  ws: RefusableSocket,
+  log: RejectionLog,
+  requested: string,
+): void {
+  refuse(ws, MISSING_WORKSPACE_REFUSAL, log, `cwd:${requested}`);
+}
+
+/**
+ * The canonical path this connection may use, or `null` after refusing it.
+ *
+ * The single place that decides *which* workspace refusal applies: an
+ * unresolvable path is gone, a resolvable one outside `allowedRoots` is
+ * forbidden. They share a close code and differ only in the sentence the
+ * operator reads — the one line #784 was filed about — so the choice is made
+ * here, where a test can drive it through a fake socket, rather than inline in
+ * the connection handler where nothing could.
+ */
+export function admitCwd(
+  ws: RefusableSocket,
+  log: RejectionLog,
+  requested: string,
+  allowedRoots: readonly string[],
+): string | null {
+  const canonical = canonicalizePath(requested);
+  if (canonical === null) {
+    refuseMissingWorkspace(ws, log, requested);
+    return null;
+  }
+  if (!isAllowedWorkspace(canonical, allowedRoots)) {
+    refuseWorkspace(ws, log, requested);
+    return null;
+  }
+  return canonical;
 }
 
 /** Refuse a trust card whose workspace is outside the gateway's roots. */

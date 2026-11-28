@@ -17,6 +17,8 @@
 //     so a bare `close()` there let a tab with a deleted workspace retry it at
 //     base delay indefinitely (18,755 upgrades in 16.7 h). Refusals now carry a
 //     close code, `handleClose` classifies it, and a terminal code parks the tab.
+//     Classification reads the reason too: `/quit` is a clean `1000`, which on
+//     its own means "retry" (#783).
 //
 // Kept out of app.js so the reconnect policy is one readable unit with its own
 // tests, and because app.js sits at its file-length ratchet.
@@ -97,9 +99,10 @@
       offerManualReconnect(
         () => {
           tab.terminal = false;
+          tab.terminalReason = null;
           opts.onRetry();
         },
-        labelFor(tab.terminal),
+        labelFor(tab.terminal, tab.terminalReason),
         opts.cwd,
       ) !== null
     );
@@ -111,8 +114,12 @@
    * ask for. Returns null — there is no delay to schedule.
    */
   function handleTerminalClose(tab, opts) {
-    const label = labelFor(opts.code);
+    const label = labelFor(opts.code, opts.reason);
     tab.terminal = opts.code;
+    // Only consulted while `terminal` is set, and written by the same two
+    // statements that set it: `1000` is terminal on its reason alone (#783), so
+    // the pair has to travel together or `armParkedRetry` reads a bare code.
+    tab.terminalReason = opts.reason ?? null;
     tab.reconnectAttempts = 0;
     // Recorded BEFORE the row is written: the park releases the tab's dead UI,
     // including a running turn's `aria-busy` — and a row appended into a muted
@@ -125,8 +132,7 @@
         label +
         (opts.cwd ? " (" + opts.cwd + ")" : "") +
         " \u2014 this tab will not reconnect on its own. " +
-        hintFor(opts.code) +
-        " Close the tab if the workspace is gone for good.",
+        hintFor(opts.code, opts.reason),
     );
     // A background tab records the reason in its own transcript; its status
     // control is armed when `activateTab` brings the tab forward, so one tab's
@@ -224,9 +230,14 @@
    */
   async function handleClose(tab, evt, opts) {
     const code = evt && typeof evt.code === "number" ? evt.code : 1006;
-    if (classifyClose(code) === "terminal") {
+    // The reason rides the close frame (`CloseEvent.reason`) and is the second
+    // half of the pair for `/quit`: a bare `1000` is transient, a `1000` saying
+    // why it closed is a decision (#783).
+    const reason = evt && typeof evt.reason === "string" ? evt.reason : "";
+    if (classifyClose(code, reason) === "terminal") {
       return handleTerminalClose(tab, {
         code,
+        reason,
         cwd: opts.cwd,
         isActive: opts.isActive,
         setStatus: opts.setStatus,

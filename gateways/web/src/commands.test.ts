@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { isSlashCommand, handleSlashCommand } from "./commands.js";
+import { CLOSE_QUIT, QUIT_REASON } from "./wsReject.js";
 
 function createMockWs() {
   const sent: any[] = [];
@@ -314,5 +315,31 @@ describe("Web Gateway Slash Commands", () => {
       ws.sent[0].data.content,
       /only available in a direct message/,
     );
+  });
+
+  it("`/quit` closes with the (code, reason) pair the client classifies on (#783)", async () => {
+    const closed: Array<{ code?: number; reason?: string }> = [];
+    const ws = {
+      readyState: 1,
+      send() {},
+      close(code?: number, reason?: string) {
+        closed.push({ code, reason });
+      },
+    };
+    const mockIpc = { async request() {} };
+
+    const handled = await handleSlashCommand({
+      prompt: "/quit",
+      ipc: mockIpc as any,
+      ws: ws as any,
+    });
+
+    assert.equal(handled, true);
+    // Behavioural, not a source-text check: a bare `1000` here is the whole of
+    // #783 — the client treats it as a transient drop and the tab comes back a
+    // second after the operator asked it to quit.
+    assert.deepEqual(closed, [{ code: CLOSE_QUIT, reason: QUIT_REASON }]);
+    assert.equal(CLOSE_QUIT, 1000, "a clean close, not an application code");
+    assert.equal(QUIT_REASON, "Quit requested");
   });
 });

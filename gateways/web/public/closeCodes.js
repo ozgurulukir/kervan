@@ -1,8 +1,8 @@
-// Which gateway close codes a retry cannot fix, and the one-line remediation.
+// Which close codes a retry cannot fix, and the one-line remediation.
 //
 // Split out of `reconnect.js` (#779 review) for the same reason `entryAuth.js`
 // was: that file sat at the 300-line cap and the next honest fix had no room. It
-// is pure data plus two pure lookups — no DOM, no socket, no state.
+// is pure data plus three pure lookups — no DOM, no socket, no state.
 //
 // The table MUST match the constants in `src/wsReject.ts`: that module's test
 // enumerates its own `CLOSE_*` exports and asserts this bundle classifies every
@@ -12,18 +12,34 @@
   "use strict";
 
   /**
-   * Every entry is a refusal the OPERATOR can fix but this tab cannot: a
-   * deleted workspace, a refused trust card, a session id the gateway will keep
-   * rejecting, a daemon that cannot issue one. Retrying repeats the refusal.
+   * Every entry is a close a retry cannot fix: a refusal the OPERATOR can fix but
+   * this tab cannot — a deleted workspace, a refused trust card, a session id the
+   * gateway will keep rejecting, a daemon that cannot issue one — plus `/quit`,
+   * which is the operator closing the tab themselves.
+   *
+   * `reasons` narrows an entry to one reason on the wire. `1000` needs it: a
+   * clean close is also what a proxy sends when it hangs up or a page is put
+   * away, so the code alone is not a decision by anyone (#783).
+   *
+   * The `hint` is the whole remediation — the row `reconnect.js` writes ends
+   * there, so an entry that needs a caveat ("close the tab if it is gone for
+   * good") carries it, and an entry it does not apply to does not inherit it.
    */
-  const TERMINAL_CLOSE_LABELS = {
+  const TERMINAL_CLOSES = {
+    // `/quit` (`src/commands.ts`). The reason string is `QUIT_REASON` in
+    // `src/wsReject.ts`; `wsReject.test.ts` asserts the two are the same string.
+    1000: {
+      reasons: ["Quit requested"],
+      label: "Tab quit",
+      hint: "Press Retry to reopen this workspace. Nothing reconnects it until you do.",
+    },
     4401: {
       label: "Session id rejected",
       hint: "Reopen the project from the list, or ask the host to share the home session.",
     },
     4403: {
       label: "Workspace not allowed",
-      hint: "Recreate the folder, or allow its root on the host.",
+      hint: "Recreate the folder, or allow its root on the host. Close the tab if the workspace is gone for good.",
     },
     4404: {
       label: "Workspace trust denied",
@@ -36,24 +52,37 @@
   };
 
   /**
-   * `"terminal"` when a retry would only repeat the refusal; `"transient"` for
-   * everything else a browser reports (1006 abnormal, 1012 restart, 1013 later).
+   * The entry for this close, or null when a retry is the right answer. `reason`
+   * is only consulted by an entry that names `reasons`.
    */
-  function classifyClose(code) {
-    return Object.prototype.hasOwnProperty.call(TERMINAL_CLOSE_LABELS, code)
-      ? "terminal"
-      : "transient";
+  function entryFor(code, reason) {
+    const entry = Object.prototype.hasOwnProperty.call(TERMINAL_CLOSES, code)
+      ? TERMINAL_CLOSES[code]
+      : null;
+    if (!entry) return null;
+    if (entry.reasons && entry.reasons.indexOf(reason || "") === -1)
+      return null;
+    return entry;
   }
 
-  /** The human label for a close code. */
-  function labelFor(code) {
-    const entry = TERMINAL_CLOSE_LABELS[code];
+  /**
+   * `"terminal"` when a retry would only repeat the close; `"transient"` for
+   * everything else a browser reports (a bare 1000, 1006 abnormal, 1012 restart,
+   * 1013 later).
+   */
+  function classifyClose(code, reason) {
+    return entryFor(code, reason) ? "terminal" : "transient";
+  }
+
+  /** The human label for a close, or the generic one for a transient. */
+  function labelFor(code, reason) {
+    const entry = entryFor(code, reason);
     return entry ? entry.label : "Connection refused";
   }
 
-  /** The remediation for a close code, or an empty string for a transient one. */
-  function hintFor(code) {
-    const entry = TERMINAL_CLOSE_LABELS[code];
+  /** The remediation for a close, or an empty string for a transient one. */
+  function hintFor(code, reason) {
+    const entry = entryFor(code, reason);
     return entry ? entry.hint : "";
   }
 
