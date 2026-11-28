@@ -48,8 +48,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.sh": {
-    "max": 347,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 308,
+    "reason": "lowered from 347 by #773: the workspace copy + prune moved into scripts/install-workspace-pkg.sh, so the ceiling shrinks with the file"
   },
   "kervan-core/src/api/client.rs": {
     "max": 923,

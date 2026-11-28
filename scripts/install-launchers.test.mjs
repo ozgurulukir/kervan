@@ -69,6 +69,7 @@ function makeFixture({ unitExecStart = null } = {}) {
   for (const helper of [
     "install-binary.sh",
     "install-ts-deps.sh",
+    "install-workspace-pkg.sh",
     "check-installed-imports.mjs",
   ]) {
     fs.copyFileSync(
@@ -361,4 +362,153 @@ test("installs both Rust binaries 0755 even under umask 002 (#712)", () => {
     if (mode & 0o022) groupWritable.push(`${rel} (0${mode.toString(8)})`);
   }
   assert.deepEqual(groupWritable, []);
+});
+
+test("prunes a workspace file deleted upstream, and says which one (#773)", () => {
+  const fixture = makeFixture();
+  const orphan = "ts-ipc/gateway/orphan.ts";
+  const asset = "gateways/web/public/app.js";
+  for (const [rel, body] of [
+    [orphan, "export const orphan = 1;\n"],
+    [asset, "window.KervanApp = {};\n"],
+    // Package metadata is copied from the workspace root, so it has to be in
+    // the install set too: pruning a deployed package.json would break the
+    // mini-workspace resolution the launchers depend on.
+    ["gateways/web/package.json", '{"name":"kervan-web","version":"0.0.0"}\n'],
+    ["gateways/web/tsconfig.json", '{"extends":"../../tsconfig.base.json"}\n'],
+  ]) {
+    fs.mkdirSync(path.dirname(path.join(fixture.repo, rel)), {
+      recursive: true,
+    });
+    fs.writeFileSync(path.join(fixture.repo, rel), body);
+  }
+
+  runInstaller(fixture);
+  for (const rel of [orphan, asset]) {
+    assert.ok(
+      fs.existsSync(path.join(fixture.installDir, rel)),
+      `${rel} was not installed in the first place`,
+    );
+  }
+
+  // Upstream deletes both files. `cp -r`/`cp` alone would leave the deployed
+  // copies behind forever, and a stale module left in place can satisfy an
+  // import the repo no longer ships.
+  for (const rel of [orphan, asset]) fs.rmSync(path.join(fixture.repo, rel));
+  const result = runInstaller(fixture);
+
+  for (const rel of [orphan, asset]) {
+    assert.ok(
+      !fs.existsSync(path.join(fixture.installDir, rel)),
+      `${rel} survived a reinstall after upstream deleted it`,
+    );
+    assert.match(
+      result.stdout,
+      new RegExp(`pruned stale ${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+      `the prune of ${rel} was not reported:\n${result.stdout}`,
+    );
+  }
+  // The prune must not touch what is still in the install set: one source
+  // file from the TS walk, one from an install subtree.
+  for (const rel of [
+    "ts-ipc/cli.ts",
+    "gateways/whatsapp/scripts/apply-crypto-patch.cjs",
+    "gateways/web/package.json",
+    "gateways/web/tsconfig.json",
+  ]) {
+    assert.ok(
+      fs.existsSync(path.join(fixture.installDir, rel)),
+      `${rel} was pruned even though the repo still ships it`,
+    );
+  }
+});
+
+test("prunes files an older installer copied but this one never will (#773)", () => {
+  const fixture = makeFixture();
+  // Reproduces the deployed tree found on a real machine: an older installer
+  // copied test files and pre-rebrand scripts, so they outlive the change that
+  // stopped shipping them.
+  const leftovers = {
+    "ts-ipc/gateway/legacy.test.ts": "export {};\n",
+    "gateways/web/src/visualizer.ts": "export const visualizer = 1;\n",
+    "ts-ipc/.mimosa/hook-state/session.json": "{}\n",
+  };
+  for (const [rel, body] of Object.entries(leftovers)) {
+    fs.mkdirSync(path.dirname(path.join(fixture.installDir, rel)), {
+      recursive: true,
+    });
+    fs.writeFileSync(path.join(fixture.installDir, rel), body);
+  }
+  // The same class from the other side: a test file the repo *does* have is
+  // not in the install set, so it must never reach the destination either.
+  const upstreamTest = "ts-ipc/gateway/upstream.test.ts";
+  fs.mkdirSync(path.dirname(path.join(fixture.repo, upstreamTest)), {
+    recursive: true,
+  });
+  fs.writeFileSync(path.join(fixture.repo, upstreamTest), "export {};\n");
+
+  runInstaller(fixture);
+
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, upstreamTest)),
+    "a test file was installed",
+  );
+
+  for (const rel of Object.keys(leftovers)) {
+    assert.ok(
+      !fs.existsSync(path.join(fixture.installDir, rel)),
+      `${rel} survived the prune`,
+    );
+  }
+  // A directory the prune emptied goes with it, so no dead shells accumulate.
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, "ts-ipc/.mimosa")),
+    "the emptied directory shell was kept",
+  );
+  // The shared hoisted tree and the mirrored per-workspace tree are outside
+  // the install set by design: pruning them would delete the runtime deps.
+  assert.ok(
+    fs.existsSync(
+      path.join(fixture.installDir, "ts-ipc/node_modules/react/index.js"),
+    ),
+    "the prune ate a mirrored workspace dependency",
+  );
+});
+
+test("never prunes inside the dependency trees (#773)", () => {
+  const fixture = makeFixture();
+  runInstaller(fixture);
+
+  // node_modules is not part of the install set: the root tree is mirrored
+  // from the repo and each workspace tree is mirrored per run, so a prune that
+  // walked into it would delete dependencies whose restore depends on
+  // install-ts-deps.sh noticing they are gone. The prune reports every file it
+  // removes, so the boundary is assertable without reaching into the shell.
+  const result = runInstaller(fixture);
+  assert.doesNotMatch(
+    result.stdout,
+    /pruned stale \S*node_modules\//,
+    `the prune entered a node_modules tree:\n${result.stdout}`,
+  );
+  assert.equal(
+    fs.readFileSync(
+      path.join(fixture.installDir, "ts-ipc/node_modules/react/index.js"),
+      "utf8",
+    ),
+    fs.readFileSync(
+      path.join(fixture.repo, "ts-ipc/node_modules/react/index.js"),
+      "utf8",
+    ),
+  );
+  // The workspace symlinks sit in the same tree and are how every gateway
+  // resolves `kervan-ipc`; a prune that treated them as stale files would take
+  // them out.
+  for (const pkg of ["kervan-ipc", "kervan-web", "kervan-feishu"]) {
+    assert.ok(
+      fs
+        .lstatSync(path.join(fixture.installDir, "node_modules", pkg))
+        .isSymbolicLink(),
+      `${pkg} is no longer a symlink`,
+    );
+  }
 });

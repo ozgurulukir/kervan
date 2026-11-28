@@ -97,52 +97,13 @@ if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
   echo "✓ Rust binary kervan-team → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-team"
 fi
 
-# 5. Copy workspace packages (ts-ipc and gateways)
+# 5. Copy workspace packages (ts-ipc and gateways). The copy rules and the
+# prune that keeps the destination from accumulating files the repo no longer
+# ships live together in scripts/install-workspace-pkg.sh (#773): a stale module
+# left in place can satisfy an import the repo has already deleted.
 copy_workspace_pkg() {
-  local rel="$1"
-  local src="$SCRIPT_DIR/$rel"
-  local dst="$INSTALL_DIR/$rel"
-  [ ! -d "$src" ] && return 0
-  [ -L "$dst" ] && rm -f "$dst"
-  mkdir -p "$dst"
-
-  # Copy all TS/TSX sources while preserving subdirectories (cli, gateway,
-  # protocol, tui, src, etc.), excluding test files and build artifacts.
-  (
-    cd "$src"
-    find . -type f \( -name "*.ts" -o -name "*.tsx" -o -name "*.d.ts" \) \
-      ! -name "*.test.ts" ! -name "*.test.tsx" \
-      ! -path "*/node_modules/*" ! -path "*/dist/*" | while IFS= read -r f; do
-        mkdir -p "$dst/$(dirname "$f")"
-        cp "$f" "$dst/$f"
-      done
-  )
-  # public static assets (web)
-  if [ -d "$src/public" ]; then
-    mkdir -p "$dst/public" && cp -r "$src/public/." "$dst/public/"
-  fi
-  # Gateway-specific install hooks and patch-package patches
-  if [ -d "$src/scripts" ]; then
-    mkdir -p "$dst/scripts" && cp -r "$src/scripts/." "$dst/scripts/"
-  fi
-  if [ -d "$src/patches" ]; then
-    mkdir -p "$dst/patches" && cp -r "$src/patches/." "$dst/patches/"
-  fi
-  # dist bundle directory — cleared before copy so stale artifacts from
-  # older builds (e.g. pre-rebrand outfiles) never persist on destination.
-  if [ -d "$src/dist" ]; then
-    rm -rf "$dst/dist"
-    mkdir -p "$dst/dist" && cp -r "$src/dist/." "$dst/dist/"
-  fi
-  # package metadata
-  cp "$src/package.json" "$dst/" 2>/dev/null || true
-  cp "$src/tsconfig.json" "$dst/" 2>/dev/null || true
-
-  # Dependencies are NOT installed per package: the destination is a mini
-  # workspace root and shares one hoisted node_modules (installed below).
-  rm -rf "$dst/node_modules"
-
-  echo "✓ $rel → $dst"
+  bash "$SCRIPT_DIR/scripts/install-workspace-pkg.sh" \
+    "$SCRIPT_DIR" "$INSTALL_DIR" "$1"
 }
 
 # Clean up legacy flat kervan-* directories or symlinks from earlier installs

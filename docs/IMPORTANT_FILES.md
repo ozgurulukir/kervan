@@ -40,7 +40,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **package.json** — single npm workspaces root for all TS packages.
 - **package-lock.json** — the only Node lockfile.
 - **tsconfig.base.json** — shared strict TypeScript config.
-- **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root.
+- **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root, and prunes installed workspace files the repo no longer ships (`pruned stale …` lines) so a deleted module cannot linger and satisfy an import (#773).
 - **Makefile** — common build/dev tasks.
 - **lint-staged.config.js** + **.husky/** — pre-commit gates: prettier, eslint, per-package `tsc`, and `cargo clippy`/`cargo check` for the Rust core.
 

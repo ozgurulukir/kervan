@@ -678,6 +678,28 @@ rm ~/.local/bin/kervan*
 
 The binaries are installed by `scripts/install-binary.sh`: a staged copy, `chmod 0755`, then a rename, with the replaced file kept as `<binary>.prev`. The mode is fixed rather than derived from your `umask` on purpose — the CLI's `verifyCoreBinary` refuses a group- or other-writable binary and tells you to `chmod go-w` it, so an installer that honoured `umask 002` would ship a tree its own CLI rejects (#712). To roll back, `mv` the `.prev` file over its successor.
 
+### What a reinstall removes, not just rewrites (#773)
+
+`install.sh` copies a package with `cp`/`cp -r`, which merges into the
+destination and has no notion of "this file no longer exists". Left alone, a
+file deleted upstream would survive every future install — and a _module_ that
+survives is not inert: ESM/TS resolution does not consult the repo, so a
+gateway importing a path the repo has already deleted would resolve the
+leftover copy on the installed tree and boot fine, while a fresh checkout could
+not. That fails toward a false green, so the installer now keeps an explicit
+**install set** per workspace package and prunes the rest:
+
+| In the install set                                                 | Not, and therefore pruned from the destination                           |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `*.ts` / `*.tsx` (no `*.test.ts`), `package.json`, `tsconfig.json` | test files a pre-#773 installer or an older layout left behind           |
+| `public/`, `scripts/`, `patches/` — everything they hold           | files deleted upstream, e.g. a retired server module                     |
+| `dist/` (rebuilt from scratch each run)                            | local tool state (`.mimosa/`), pre-rebrand leftovers                     |
+| —                                                                  | `node_modules/` — mirrored by `scripts/install-ts-deps.sh`, never pruned |
+
+Each removal prints `pruned stale <package>/<path>`, so an install log answers
+"why is this file gone". Directories the prune empties are removed too. A
+reinstall after the first one is silent: the set already matches.
+
 ### The skills step
 
 Step 7 no longer `cp -r`s the tree. It runs the same installer the Windows
