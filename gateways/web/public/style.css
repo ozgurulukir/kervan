@@ -515,9 +515,11 @@ body {
   font-size: 12px;
   color: var(--text-dim);
   /* The retry control sits BESIDE the status line (`reconnect.js` appends it to
-     this box), so the column flex must not stack it on its own row. */
+     this box). `.sidebar-section` declares `flex-direction: column`, so the row
+     has to be declared here — and `align-items` must stay off, or the status
+     text centres itself in the sidebar. */
   display: flex;
-  align-items: center;
+  flex-direction: row;
   gap: 6px;
   flex-wrap: wrap;
 }

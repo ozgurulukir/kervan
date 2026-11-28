@@ -189,7 +189,6 @@ function loadReconnect(
       classifyClose: (code: number) => string;
       labelFor: (code: number) => string;
       hintFor: (code: number) => string;
-      TERMINAL_CLOSE_LABELS: Record<string, { label: string; hint: string }>;
     },
     rc: sandbox.KervanReconnect as {
       armParkedRetry: (

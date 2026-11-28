@@ -355,6 +355,62 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
     }
   });
 
+  test("a Retry click says Connecting, not a stale Connected", async () => {
+    // Releasing a control restores the line it found at arm time, which can be a
+    // pre-park "Connected". `connectTab` repaints before the handshake so the
+    // operator never sees green over a socket that is still opening (#779).
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      retryBtn(page)?.click();
+      // Synchronous read: the handshake has not completed at this point.
+      assert.doesNotMatch(statusText(page), /^Connected/);
+      assert.match(statusText(page), /Connecting/);
+      await waitFor(
+        page,
+        "the retry to connect",
+        () =>
+          page.window.eval(
+            `tabs.get(${JSON.stringify(ALPHA)}).ws?.readyState === 1`,
+          ) === true,
+      );
+      assert.match(statusText(page), /Connected/);
+    } finally {
+      page.close();
+    }
+  });
+
+  test("in a parked tab, a socket-needing action says so and a local one stays quiet", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+      const transcript = () =>
+        page.window.document.querySelectorAll(".tab-messages")[0].textContent ??
+        "";
+
+      // A panel RPC paints "Loading…" forever if its frame is dropped, so it has
+      // to say why instead (#779 review, cross-surface).
+      const before = transcript();
+      page.window.eval(`panelRpc("toolHealth")`);
+      await tick();
+      assert.match(transcript(), /press Retry/);
+      assert.notEqual(transcript(), before);
+
+      // `/clear` needs no socket: it must not be explained away as a lost submit.
+      const cleared = page.window.eval(
+        `submitPrompt("/clear", null)`,
+      ) as boolean;
+      assert.equal(cleared, false, "the socket guard still refuses it");
+      assert.doesNotMatch(transcript(), /Still connecting/);
+    } finally {
+      page.close();
+    }
+  });
+
   test("a transient drop still retries on its own", async () => {
     const page = bootPage({ autoTail: false });
     try {

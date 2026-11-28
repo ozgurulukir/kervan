@@ -72,7 +72,8 @@
   // while its socket is dead, with only the console as a witness. Treating every
   // close as terminal is the safe direction: it cannot storm the gateway, and the
   // row names the way out, which is a reload.
-  const DEGRADED = "closeCodes.js did not load \u2014 reload the page";
+  const DEGRADED =
+    "closeCodes.js did not load \u2014 reload the page, and if it still fails reopen the entry URL with a fresh token";
   const CC = window.KervanCloseCodes || {
     classifyClose: () => "terminal",
     labelFor: () => "Close codes unavailable",

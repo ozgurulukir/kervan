@@ -1325,6 +1325,11 @@ function connectTab(cwd) {
     location.host +
     "/" +
     (qs ? "?" + qs : "");
+  // Repaint before the handshake: releasing a retry control restores the line it
+  // found at arm time, and that text can be a stale "Connected" from before the
+  // park. Without this the operator sees green over a socket that is still
+  // handshaking (#779 review).
+  if (tabs.get(activeTab) === tab) setStatus("Connecting\u2026", "");
   const w = new WebSocket(wsUrl);
   tab.ws = w;
   tab.wsOpened = false;
@@ -1599,14 +1604,25 @@ function submitPrompt(t, attachments) {
   if (!t.trim() && !attachments) return false;
   const w = getActiveWs();
   if (!w || w.readyState !== 1) {
-    // A parked tab (#779) will not reconnect on its own, so a submit here must
-    // not vanish: the row and the status line are the only feedback surfaces a
-    // dead socket leaves.
-    if (tabs.get(activeTab)?.terminal) {
-      addSystemMessage(
-        "\u26D4 This tab is not connected \u2014 press Retry in the sidebar to reconnect.",
-      );
-      setStatus("Not connected \u2014 press Retry", "error");
+    // A submit that cannot go must not vanish: the row and the status line are
+    // the only feedback surfaces a dead socket leaves (#779). Two states, told
+    // apart because the remedy differs — parked means only the operator can open
+    // it again; CONNECTING means the Retry click is already in flight.
+    //
+    // A local-only slash command (`/clear`, `/history`, …) needs no socket, so it
+    // is not explained away here; it stays exactly as silent as before.
+    if (!t.startsWith("/")) {
+      if (tabs.get(activeTab)?.terminal) {
+        addSystemMessage(
+          "\u26D4 This tab is not connected \u2014 press Retry in the sidebar to reconnect.",
+        );
+        setStatus("Not connected \u2014 press Retry", "error");
+      } else if (w && w.readyState === 0) {
+        addSystemMessage(
+          "\u231B Still connecting \u2014 try again in a moment.",
+        );
+        setStatus("Connecting\u2026", "");
+      }
     }
     return false;
   }
@@ -2228,7 +2244,21 @@ function panelRpc(method, params, owner) {
   const payload = { action: "rpc", method };
   if (params !== undefined) payload.params = params;
   panelRpcOwners.set(method, owner || "panel");
-  if (w?.readyState === 1) w.send(JSON.stringify(payload));
+  if (w?.readyState === 1) {
+    w.send(JSON.stringify(payload));
+    return;
+  }
+  // Every panel paints "Loading…" when it opens, so a dropped frame here is a
+  // spinner that never resolves. A parked tab (#779) never will: say so instead
+  // of leaving a panel that looks like it is still working.
+  if (tabs.get(activeTab)?.terminal) {
+    setStatus("Not connected \u2014 press Retry", "error");
+    addSystemMessage(
+      "\u26D4 " +
+        method +
+        " needs a connection \u2014 press Retry in the sidebar to reconnect.",
+    );
+  }
 }
 function requestPanelTail(count) {
   panelRpcOwners.set("talkTail", "panel");

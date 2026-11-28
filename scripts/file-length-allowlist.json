@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2670,
-    "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy and the close-code table moved to reconnect.js and closeCodes.js (#779); +52 for releaseDeadTabUi and for submitPrompt explaining a park instead of swallowing it"
+    "max": 2700,
+    "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy and the close-code table moved to reconnect.js and closeCodes.js (#779); +80 for releaseDeadTabUi and for the three places a parked tab has to say why an action cannot go (submitPrompt, panelRpc, connectTab's Connecting repaint)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
