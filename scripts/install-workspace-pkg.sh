@@ -19,6 +19,13 @@ REPO_DIR="$1"
 INSTALL_DIR="$2"
 REL="$3"
 
+# `$REL` names the destination directory; `..` or an absolute path would let the
+# prune walk out of $KERVAN_HOME (the same trap install.sh already guards on the
+# root itself).
+case "$REL" in
+  "" | /* | *..*) echo "install-workspace-pkg: refusing REL '$REL'" >&2; exit 1 ;;
+esac
+
 SRC="$REPO_DIR/$REL"
 DST="$INSTALL_DIR/$REL"
 [ -d "$SRC" ] || exit 0
@@ -37,16 +44,23 @@ trap 'rm -f "$MANIFEST"' EXIT
 
 # Sources, subdirectories preserved (cli, gateway, protocol, tui, src, …), test
 # files and build artifacts excluded.
+# The walk's failure is fatal: a `cd` or `find` error would otherwise present as
+# "this package has no sources" and let the prune delete the installed ones.
+if ! SOURCES="$(cd "$SRC" && find . -type f \
+  \( -name "*.ts" -o -name "*.tsx" \) \
+  ! -name "*.test.ts" ! -name "*.test.tsx" \
+  ! -path "*/node_modules/*" ! -path "*/dist/*")"; then
+  echo "install-workspace-pkg: cannot enumerate sources in $SRC" >&2
+  exit 1
+fi
 COPIED=0
 while IFS= read -r f; do
+  [ -n "$f" ] || continue
   printf '%s\n' "${f#./}" >>"$MANIFEST"
   mkdir -p "$DST/$(dirname "$f")"
   cp "$SRC/$f" "$DST/$f"
   COPIED=$((COPIED + 1))
-done < <(cd "$SRC" && find . -type f \
-  \( -name "*.ts" -o -name "*.tsx" -o -name "*.d.ts" \) \
-  ! -name "*.test.ts" ! -name "*.test.tsx" \
-  ! -path "*/node_modules/*" ! -path "*/dist/*")
+done <<<"$SOURCES"
 
 # Installed wholesale, so the manifest takes whatever the source tree holds:
 # web static assets, gateway install hooks, patch-package patches.
@@ -72,13 +86,14 @@ for meta in package.json tsconfig.json; do
   cp "$SRC/$meta" "$DST/"
 done
 
-# Prune deployed-only files. node_modules is the shared hoisted tree (removed
-# here, mirrored by install-ts-deps.sh) and dist is rebuilt above, so both sit
-# outside the install set by design; they are skipped by literal prefix, not by
-# `find -path`, whose glob syntax a `[` or `*` in KERVAN_HOME would defeat.
-if [ "$COPIED" -gt 0 ] && [ ! -s "$MANIFEST" ]; then
-  echo "install-workspace-pkg: copied $COPIED file(s) but the manifest is empty;" \
-    "refusing to prune $DST" >&2
+# Prune deployed-only files. Two subtrees are outside the install set and left
+# alone: node_modules, whose per-workspace tree is deleted and re-mirrored by
+# install-ts-deps.sh on every install, and dist, which was rebuilt above. Both
+# are skipped by literal prefix rather than by `find -path`, whose glob syntax a
+# `[` or `*` in KERVAN_HOME would defeat.
+if [ ! -s "$MANIFEST" ] && [ -n "$(ls -A "$DST")" ]; then
+  echo "install-workspace-pkg: install set for $REL is empty while $DST is not;" \
+    "refusing to prune it (copied $COPIED source file(s))" >&2
   exit 1
 fi
 
@@ -99,10 +114,6 @@ done < <(find "$DST" \( -type f -o -type l \))
 # accumulate dead directory shells.
 find "$DST" -mindepth 1 -type d -empty ! -name node_modules \
   -delete 2>/dev/null || true
-
-# Dependencies are NOT installed per package: the destination is a mini
-# workspace root and shares one hoisted node_modules (installed by install.sh).
-rm -rf "$DST/node_modules"
 
 if [ "$PRUNED" -gt 0 ]; then
   echo "✓ $REL → $DST (pruned $PRUNED stale file(s))"

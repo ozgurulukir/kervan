@@ -379,6 +379,12 @@ test("prunes a workspace file deleted upstream, and says which one (#773)", () =
     // mini-workspace resolution the launchers depend on.
     ["gateways/web/package.json", '{"name":"kervan-web","version":"0.0.0"}\n'],
     ["gateways/web/tsconfig.json", '{"extends":"../../tsconfig.base.json"}\n'],
+    // A wholesale subtree arm no fixture covered before: `patches/` is live
+    // for the WhatsApp gateway and is installed verbatim.
+    ["gateways/whatsapp/patches/x.patch", "--- a/p\n+++ b/p\n"],
+    // Shares a basename with the stale file planted below, in another
+    // directory, so membership has to match the whole path.
+    ["ts-ipc/src/keep.ts", "export const keep = 1;\n"],
   ]) {
     fs.mkdirSync(path.dirname(path.join(fixture.repo, rel)), {
       recursive: true,
@@ -394,11 +400,38 @@ test("prunes a workspace file deleted upstream, and says which one (#773)", () =
     );
   }
 
+  // A stale root-level `keep.ts`, while the install set holds `src/keep.ts`:
+  // a suffix or basename membership test would keep it.
+  fs.writeFileSync(
+    path.join(fixture.installDir, "ts-ipc/keep.ts"),
+    "export {};\n",
+  );
+
   // Upstream deletes both files. `cp -r`/`cp` alone would leave the deployed
   // copies behind forever, and a stale module left in place can satisfy an
   // import the repo no longer ships.
   for (const rel of [orphan, asset]) fs.rmSync(path.join(fixture.repo, rel));
   const result = runInstaller(fixture);
+
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, "ts-ipc/keep.ts")),
+    "membership matched a suffix instead of the whole relative path",
+  );
+  // The documented operator-facing contract is the whole line, count included:
+  // an unanchored /pruned stale/ match would accept a summary without it.
+  for (const [pkg, count] of [
+    ["ts-ipc", 2],
+    ["gateways/web", 1],
+  ]) {
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `^✓ ${pkg} → \\S+ \\(pruned ${count} stale file\\(s\\)\\)$`,
+        "m",
+      ),
+      `the ${pkg} summary line is wrong:\n${result.stdout}`,
+    );
+  }
 
   for (const rel of [orphan, asset]) {
     assert.ok(
@@ -415,7 +448,9 @@ test("prunes a workspace file deleted upstream, and says which one (#773)", () =
   // file from the TS walk, one from an install subtree.
   for (const rel of [
     "ts-ipc/cli.ts",
+    "ts-ipc/src/keep.ts",
     "gateways/whatsapp/scripts/apply-crypto-patch.cjs",
+    "gateways/whatsapp/patches/x.patch",
     "gateways/web/package.json",
     "gateways/web/tsconfig.json",
   ]) {
@@ -657,4 +692,119 @@ test("a relative TMPDIR cannot empty the manifest and wipe the package (#773)", 
     .readdirSync(fixture.repo, { recursive: true })
     .filter((f) => String(f).startsWith("kervan-manifest."));
   assert.deepEqual(litter, [], "the manifest was written into the repo");
+});
+
+/** Runs the package installer directly, for the guards install.sh cannot reach. */
+function runPackageInstaller(repo, installDir, rel) {
+  return spawnSync(
+    "bash",
+    [
+      path.join(REAL_ROOT, "scripts/install-workspace-pkg.sh"),
+      repo,
+      installDir,
+      rel,
+    ],
+    { encoding: "utf8" },
+  );
+}
+
+function tempTree() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-pkg-"));
+  tmpDirs.push(root);
+  return root;
+}
+
+test("refuses to prune when the sources cannot be enumerated (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  fs.mkdirSync(path.join(installDir, "pkg/src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "pkg/src/a.ts"),
+    "export const a = 1;\n",
+  );
+  fs.chmodSync(path.join(repo, "pkg"), 0o000);
+
+  try {
+    const result = runPackageInstaller(repo, installDir, "pkg");
+    assert.notEqual(
+      result.status,
+      0,
+      `a broken source walk was read as an empty package:\n${result.stdout}`,
+    );
+    // Fail closed: the installed source the operator is running from survives.
+    assert.ok(
+      fs.existsSync(path.join(installDir, "pkg/src/a.ts")),
+      "the prune ran against an enumeration it could not complete",
+    );
+  } finally {
+    fs.chmodSync(path.join(repo, "pkg"), 0o755);
+  }
+});
+
+test("refuses to prune an empty install set into a populated package (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  // Upstream package exists but holds nothing installable.
+  fs.mkdirSync(path.join(repo, "pkg"), { recursive: true });
+  fs.mkdirSync(path.join(installDir, "pkg/src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "pkg/src/a.ts"),
+    "export const a = 1;\n",
+  );
+
+  const result = runPackageInstaller(repo, installDir, "pkg");
+
+  assert.notEqual(
+    result.status,
+    0,
+    `an empty set pruned anyway:\n${result.stdout}`,
+  );
+  assert.match(result.stderr, /refusing to prune/);
+  assert.ok(fs.existsSync(path.join(installDir, "pkg/src/a.ts")));
+});
+
+test("rejects a package path that escapes the install root (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  const victim = path.join(installDir, "keep/victim.txt");
+  fs.mkdirSync(path.dirname(victim), { recursive: true });
+  fs.writeFileSync(victim, "do not delete\n");
+  fs.mkdirSync(path.join(repo, "pkg"), { recursive: true });
+
+  for (const rel of ["..", "/etc", ""]) {
+    const result = runPackageInstaller(repo, installDir, rel);
+    assert.notEqual(result.status, 0, `REL '${rel}' was accepted`);
+    assert.match(result.stderr, /refusing REL/);
+    assert.ok(fs.existsSync(victim), `REL '${rel}' pruned outside the package`);
+  }
+});
+
+test("leaves node_modules alone; the mirror owns that tree (#773)", () => {
+  const root = tempTree();
+  const repo = path.join(root, "repo");
+  const installDir = path.join(root, "install");
+  fs.mkdirSync(path.join(repo, "pkg/src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "pkg/src/a.ts"), "export const a = 1;\n");
+  fs.mkdirSync(path.join(installDir, "pkg/src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "pkg/src/a.ts"),
+    "export const a = 1;\n",
+  );
+  const dep = path.join(installDir, "pkg/node_modules/ink/index.js");
+  fs.mkdirSync(path.dirname(dep), { recursive: true });
+  fs.writeFileSync(dep, "module.exports = {};\n");
+
+  const result = runPackageInstaller(repo, installDir, "pkg");
+
+  assert.equal(result.status, 0, result.stderr);
+  // install-ts-deps.sh re-mirrors this tree on every install, but the package
+  // installer must not be the thing that empties it: an install that stops
+  // between the two steps would leave the destination unimportable.
+  assert.ok(fs.existsSync(dep), "the package installer deleted node_modules");
+  assert.doesNotMatch(result.stdout, /pruned stale pkg\/node_modules\//);
 });

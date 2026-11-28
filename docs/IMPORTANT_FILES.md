@@ -48,9 +48,9 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 - **deploy/** — systemd, launchd, and Windows service units, plus `Dockerfile.sandbox` (Node 24 image).
 - **scripts/build-sandbox.sh** — builds the sandbox image/artifacts.
-- **scripts/install-workspace-pkg.sh** — installs one workspace package into `$KERVAN_HOME` and prunes what the repo no longer ships: it builds an explicit install set while copying, then removes every other file under the package (never `node_modules`), printing `pruned stale <pkg>/<path>` per removal (#773).
 - **scripts/install-binary.sh** — the one binary-install path (`install.sh` and the manual deploy recipe both call it): staged copy, `chmod 0755`, `.prev` backup, rename.
 - **scripts/install-ts-deps.sh** — installs the destination's Node dependencies: the hoisted `node_modules` **and** each workspace's own tree (npm does not hoist everything — the TUI's `ink`/`react` live under `ts-ipc/node_modules`), then fails the install if a launcher entry cannot resolve a package it imports (#743).
+- **scripts/install-workspace-pkg.sh** — installs one workspace package into `$KERVAN_HOME` and prunes everything outside the resulting install set: it builds that set while copying, then removes each remaining file under the package (`node_modules` and `dist` excepted) and prints `pruned stale <pkg>/<path>` per removal (#773).
 - **scripts/check-installed-imports.mjs** — the install-time gate that script ends with: for each launcher entry it resolves every bare import from the entry's own directory, naming `entry: cannot resolve '<pkg>'` instead of letting the operator hit `ERR_MODULE_NOT_FOUND` on first launch (#743).
 
 ### Docs

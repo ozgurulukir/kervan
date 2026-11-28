@@ -699,17 +699,24 @@ removed:
 | `public/`, `scripts/`, `patches/` — copied wholesale, so whatever they hold is in the set (a `*.test.ts` under `scripts/` is therefore installed) | —                                                                                                                                                      |
 | `dist/` — the destination copy is deleted first and rebuilt                                                                                       | a `dist/` the repo has stopped shipping (the launcher prefers `ts-ipc/dist/kervan.mjs` when present, so it would otherwise keep running an old bundle) |
 
-`node_modules/` is outside the set and never pruned: the root tree is mirrored
-from the repo and each workspace tree is mirrored by
-`scripts/install-ts-deps.sh`, and deleting them would drop dependencies whose
-restore is conditional. Scripts that cannot be removed abort the install
-loudly rather than leaving a half-pruned package.
+`node_modules/` is outside the set and the prune never walks into it. The
+per-workspace tree (`ts-ipc/node_modules/ink` and friends) is deleted and
+re-mirrored by `scripts/install-ts-deps.sh` on every install — that mirror is
+unconditional, unlike the root tree's, which is refreshed only when the lockfile
+moved or the tree is missing. So a stale dependency is replaced by the mirror,
+not reported line by line.
 
-Every removal prints `  pruned stale <package>/<path>` (two leading spaces) and
-the package summary becomes `✓ <package> → <dst> (pruned N stale file(s))`, so
-an install log answers "why is this file gone". Directories the prune emptied
-are removed too. A reinstall where nothing changed prints neither: the set and
-the destination already agree.
+A file the prune cannot remove aborts the install loudly, but removals already
+done are not rolled back, and the emptied-directory pass is best effort: treat a
+failed install as needing a re-run, not as a half-applied one. Every removal
+prints `  pruned stale <package>/<path>` (two leading spaces) and the package
+summary becomes `✓ <package> → <dst> (pruned N stale file(s))`, so a log answers
+"why is this file gone". A reinstall where nothing changed prints neither: the
+set and the destination already agree.
+
+What is installed is therefore predictable from one place: anything under a
+workspace package that is _not_ in the table above is absent after an install,
+whether upstream still has it or not.
 
 ### The skills step
 
