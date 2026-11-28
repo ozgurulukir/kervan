@@ -21,6 +21,8 @@ const MODULES = [
   "toolCards.js",
   "attachments.js",
   "panels.js",
+  "graphVisualizer.js",
+  "mailboxPanel.js",
 ];
 
 /**

@@ -524,7 +524,8 @@ describe("drawer wiring (#719)", () => {
     // A z-20 child inside a z-10 surface: if the panel goes but the drawer stays
     // un-hidden, `DISMISSABLE` holds an invisible surface and Escape spends
     // itself clicking a control nobody can see.
-    const app = read("app.js");
+    // #770: the graph panel's handlers moved with its bundle.
+    const app = read("app.js") + "\n" + read("graphVisualizer.js");
     for (const handler of ["btnGraph.onclick", "btnCloseGraph.onclick"]) {
       const at = app.indexOf(handler);
       assert.ok(at > 0, `${handler} must exist`);

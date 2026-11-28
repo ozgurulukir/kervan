@@ -1,8 +1,8 @@
 /**
  * Client module guard (#739).
  *
- * `index.html` loads `app.js` behind its sibling bundles, and `app.js` reads five
- * of them at top level (`create(...)`) plus one static member. A half-deploy — a new
+ * `index.html` loads `app.js` behind its sibling bundles, and `app.js` reads
+ * seven of them at top level (`create(...)`) plus one static member. A half-deploy — a new
  * `app.js` against a sibling that has not landed yet, which is what a tree served
  * mid-copy or a stale browser cache produces — threw on the first such read, so
  * every top-level statement after it never ran: no listeners, no `connectTab`, a
@@ -68,6 +68,10 @@
       requestMcpRefresh: () => {},
       renderTasksPanel: () => {},
     },
+    // Panel bundles (#770) wire themselves through the injected setter; their
+    // factory still returns an object because loadModule needs a truthy API.
+    "graphVisualizer.js": {},
+    "mailboxPanel.js": {},
   };
 
   /** Static members `app.js` reads off a module object, and their absent-file values. */

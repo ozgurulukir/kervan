@@ -1041,7 +1041,8 @@ describe("transport and payload wiring (#715)", () => {
     // Both render paths consume mermaid, and either can be first on a fresh
     // page: the markdown block path and the graph panel. Asserting the call
     // exists somewhere is not enough — count the functions that touch it.
-    const app = publicFile("app.js");
+    // #770: the graph render path lives in its own bundle now.
+    const app = publicFile("app.js") + "\n" + publicFile("graphVisualizer.js");
     const loadSites = app.match(/await KV\.load\("mermaid"\)/g) ?? [];
     assert.equal(
       loadSites.length,

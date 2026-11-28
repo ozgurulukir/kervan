@@ -1,6 +1,6 @@
-// Static tests for gateways/web/public/app.js payloadText() (mailbox pane).
-// app.js is a browser classic script with DOM deps, so we extract the exact
-// shipped payloadText function bytes and evaluate them; build_envelope wraps
+// Static tests for the mailbox pane's payloadText(). #770 moved it out of
+// app.js into mailboxPanel.js — still a browser classic script with DOM deps,
+// so we extract the exact shipped function bytes and evaluate them; build_envelope wraps
 // payload as a real JSON OBJECT {"text": payload}, so the object form must
 // unwrap exactly like the string form (single-key {"text": string} only).
 import { test } from "node:test";
@@ -13,9 +13,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUB = join(__dirname, "..", "public");
 
 async function loadPayloadText() {
-  const src = await readFile(join(PUB, "app.js"), "utf8");
+  const src = await readFile(join(PUB, "mailboxPanel.js"), "utf8");
   const start = src.indexOf("function payloadText(m)");
-  assert.ok(start >= 0, "payloadText must exist in app.js");
+  assert.ok(start >= 0, "payloadText must exist in mailboxPanel.js");
   // Bracket-match to the function's closing brace.
   let depth = 0;
   for (let i = src.indexOf("{", start); i < src.length; i++) {
