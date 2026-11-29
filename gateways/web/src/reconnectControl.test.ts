@@ -40,7 +40,6 @@ function loadControl(opts: { withBar?: boolean } = {}) {
   const barChildren: StubEl[] = [];
   const windowListeners = new Map<string, Set<(evt?: unknown) => void>>();
   const text = { textContent: "Connected", className: "ok" };
-  const clicks: string[] = [];
 
   const makeEl = (tagName: string): StubEl => {
     const handlers: (() => void)[] = [];
@@ -101,7 +100,6 @@ function loadControl(opts: { withBar?: boolean } = {}) {
   return {
     ctl: sandbox.KervanReconnectControl as Control,
     text,
-    clicks,
     /** The one armed control, or null. */
     button: () => barChildren.find((el) => el.tagName === "button") ?? null,
     press: () => barChildren.find((el) => el.tagName === "button")?.click(),

@@ -388,12 +388,13 @@
     </div>
     <script src="stream-ux.js"></script>
     <script src="rpcErrorGuard.js"></script>
-    <!-- Reconnect policy + address-bar token strip; app.js calls into it.
-         `closeCodes.js` (which close codes are terminal + their remediation) and
-         `reconnectControl.js` (the Retry control's DOM protocol) are its two
-         collaborators and MUST precede it: it reads both at eval time, and it
-         degrades ANNOUNCED without either — every close terminal, no control,
-         a park row naming a reload — rather than throwing (#779, #781). -->
+    <!-- The client's connection layer; app.js calls into all three.
+         `entryAuth.js` owns the session secret and the address-bar scrub,
+         `closeCodes.js` which close codes are terminal and their remediation,
+         `reconnectControl.js` (#781) the Retry control's DOM protocol. Both of
+         `reconnect.js`'s collaborators MUST precede it: it reads them at eval
+         time and degrades ANNOUNCED without either — every close terminal, no
+         control, a park row naming a reload — rather than throwing (#779). -->
     <script src="entryAuth.js"></script>
     <script src="closeCodes.js"></script>
     <script src="reconnectControl.js"></script>

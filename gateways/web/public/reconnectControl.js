@@ -61,9 +61,15 @@
     btn.textContent = "Retry";
     let released = false;
     const disarm = () => {
+      // The latch is the whole guard: every path in here (a click, the
+      // listener, a newer arm releasing this one) is at most once, and a second
+      // call would repaint the bar with a `beforeText` that is now a frame late.
       if (released) return;
       released = true;
-      if (armed === disarm) armed = null;
+      // No `armed === disarm` comparison: arming releases the previous control
+      // before installing itself, so a disarming control IS the armed one (#789
+      // review found the comparison unreachable — nothing could falsify it).
+      armed = null;
       window.removeEventListener("kervan:connected", onConnected);
       btn.remove();
       text.textContent = beforeText;

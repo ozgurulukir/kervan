@@ -52,7 +52,15 @@
     tab.reconnectAttempts = (tab.reconnectAttempts || 0) + 1;
     const plan = planReconnect(tab.reconnectAttempts);
     if (!plan) {
-      if (opts.isActive) CTL.offer(opts.onRetry, undefined, opts.cwd);
+      // The offer IS the hand-off: it repaints the bar and leaves a button. With
+      // no control bundle there is nothing to click, so say that instead of
+      // leaving "Reconnecting in 15s…" up forever on a tab with no timer
+      // (#789 review). Switching away and back still revives the tab.
+      if (opts.isActive && !CTL.offer(opts.onRetry, undefined, opts.cwd))
+        opts.setStatus?.(
+          "Disconnected \u2014 switch tabs to try again",
+          "error",
+        );
       return null;
     }
     if (opts.isActive) {
@@ -74,7 +82,7 @@
   // close as terminal is the safe direction: it cannot storm the gateway, and the
   // row names the way out, which is a reload.
   const DEGRADED =
-    "closeCodes.js did not load \\u2014 reload the page, and if it still fails reopen the entry URL with a fresh token";
+    "closeCodes.js did not load \u2014 reload the page, and if it still fails reopen the entry URL with a fresh token";
   const CC = window.KervanCloseCodes || {
     classifyClose: () => "terminal",
     labelFor: () => "Close codes unavailable",
@@ -137,13 +145,13 @@
     // workspace the gateway has already refused.
     opts.onParked?.(tab);
     opts.addSystemMessage?.(
-      "\\u26D4 " +
+      "\u26D4 " +
         label +
         (opts.cwd ? " (" + opts.cwd + ")" : "") +
-        " \\u2014 this tab will not reconnect on its own. " +
+        " \u2014 this tab will not reconnect on its own. " +
         hintFor(opts.code, opts.reason) +
         (CONTROL_MISSING
-          ? " reconnectControl.js did not load \\u2014 reload the page to get the Retry control back."
+          ? " reconnectControl.js did not load \u2014 reload the page to get the Retry control back."
           : ""),
     );
     // A background tab records the reason in its own transcript; its status
@@ -155,7 +163,7 @@
     // guarded because this runs inside an async handler — a throw here would
     // leave a parked tab with no control at all.
     if (!armParkedRetry(tab, opts))
-      opts.setStatus?.(label + " \\u2014 not reconnecting", "error");
+      opts.setStatus?.(label + " \u2014 not reconnecting", "error");
     return null;
   }
   /**

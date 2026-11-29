@@ -23,6 +23,8 @@ function loadReconnect(
     promptReturn?: string | null | (() => string | null);
     withStatusBar?: boolean;
     fetchStatus?: number | null;
+    /** Boot without `reconnectControl.js`, for the half-deploy path (#781). */
+    withoutControl?: boolean;
   } = {},
 ) {
   const assigned: string[] = [];
@@ -178,12 +180,9 @@ function loadReconnect(
   // secret, closeCodes.js which close codes are terminal, reconnectControl.js
   // the retry control's DOM protocol, reconnect.js the state machine (#779/#781
   // splits — one responsibility each, each under the file cap).
-  for (const file of [
-    "entryAuth.js",
-    "closeCodes.js",
-    "reconnectControl.js",
-    "reconnect.js",
-  ]) {
+  const bundles = ["entryAuth.js", "closeCodes.js", "reconnect.js"];
+  if (!opts.withoutControl) bundles.splice(2, 0, "reconnectControl.js");
+  for (const file of bundles) {
     const src = fs.readFileSync(path.join(publicDir, file), "utf-8");
     vm.runInNewContext(src, sandbox, { filename: file });
   }
@@ -584,6 +583,22 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(env.retry(), null);
     assert.equal(env.statusText.textContent, "Reconnecting in 3s…");
     assert.equal(env.statusText.className, "warning");
+  });
+
+  test("a spent budget with no control bundle says so instead of nothing", async () => {
+    // The offer was the only thing that repainted the bar, so a half-deploy
+    // without the control bundle left "Reconnecting in 15s…" standing forever on
+    // a tab with no timer — the exact lie #779 exists to kill (#789 review).
+    const env = loadReconnect({ withStatusBar: true, withoutControl: true });
+    const tab = refusedTab();
+    const o = opts(env);
+    let plan: unknown = "unset";
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      plan = await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(plan, null, "nothing left to schedule");
+    assert.equal(env.retry(), null, "and no control to offer");
+    assert.match(o.status, /Disconnected/);
+    assert.match(o.status, /switch tabs to try again/);
   });
 
   test("the budget-spent and auth controls are scoped to their own tab", async () => {
