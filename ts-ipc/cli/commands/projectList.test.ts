@@ -36,15 +36,10 @@ const project = (over: Partial<ProjectListItem> = {}): ProjectListItem => ({
 });
 
 describe("printProjectRow", () => {
-  it("says Idle for a live project and never says missing", () => {
+  it("says Idle for a project, and an absent exists is openable — not 'gone'", () => {
     const [first] = captured(() => printProjectRow(project(), 0));
     assert.match(first, /1\.\s+kervan/);
     assert.match(first, /🟢 Idle/);
-    assert.doesNotMatch(first, /missing/);
-  });
-
-  it("treats an absent exists as openable, because 'not told' is not 'gone'", () => {
-    const [first] = captured(() => printProjectRow(project(), 0));
     assert.doesNotMatch(first, /missing/);
   });
 

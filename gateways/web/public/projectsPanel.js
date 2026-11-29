@@ -17,9 +17,8 @@
  * restored from `localStorage` (#723) are connected before any `projectsList`
  * reply exists, so those still reach the gateway and are parked there.
  *
- * `exists === undefined` means the daemon predates the field (a stale browser
- * cache against a new app.js, or the reverse): the row stays openable, which is
- * the pre-#788 behaviour and the only honest reading of "not told".
+ * `exists === undefined` keeps the row openable; the rule is stated once, on the
+ * field itself (`ts-ipc/protocol/projects.ts`), not per surface.
  */
 (function () {
   "use strict";

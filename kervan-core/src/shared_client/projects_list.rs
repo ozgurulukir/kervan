@@ -1,10 +1,8 @@
 //! `projectsList`: the registry as the wire wants it (#788).
 
-use futures::future::join_all;
-
 use kervan_core::engine::team::types::TeamStatus;
 use kervan_core::ipc::protocol::RequestId;
-use kervan_core::utils::fs::cwd_exists;
+use kervan_core::utils::fs::cwd_exists_many;
 
 use super::super::WriterRef;
 use crate::{cwd_hash, SharedState};
@@ -17,10 +15,11 @@ use crate::{cwd_hash, SharedState};
 /// registry, and the one that lets a surface say "this one cannot be opened"
 /// before the click instead of after the refusal.
 ///
-/// The stats run concurrently, each bounded by its own budget in [`cwd_exists`],
-/// because this handler is awaited inline in the shared-client message loop: a
-/// sequential walk over a dead network mount would hold up every other RPC on the
-/// same connection, `abort` included.
+/// The stats go through one bounded batch ([`cwd_exists_many`]), because this
+/// handler is awaited inline in the shared-client message loop: a walk over a dead
+/// network mount must cost neither the connection's other RPCs nor more than one
+/// blocked thread daemon-wide. `exists` is omitted for an entry the batch could not
+/// answer for, which the wire already reads as "openable, not told otherwise".
 pub(in crate::shared_client) async fn scm_projects_list(
     shared: &SharedState,
     writer: WriterRef<'_>,
@@ -28,7 +27,7 @@ pub(in crate::shared_client) async fn scm_projects_list(
 ) {
     let projects = shared.project_registry.list().await;
     let all_teams = shared.team_executor.list_teams().await;
-    let exists = join_all(projects.iter().map(|p| cwd_exists(&p.cwd))).await;
+    let exists = cwd_exists_many(projects.iter().map(|p| p.cwd.clone()).collect()).await;
 
     let enriched: Vec<serde_json::Value> = projects
         .iter()
@@ -55,7 +54,9 @@ pub(in crate::shared_client) async fn scm_projects_list(
             let mut v = serde_json::to_value(p).unwrap_or_default();
             v["session_id"] = serde_json::json!(cwd_hash(&p.cwd));
             v["active_teams"] = serde_json::json!(active_teams);
-            v["exists"] = serde_json::json!(exists);
+            if let Some(exists) = exists {
+                v["exists"] = serde_json::json!(exists);
+            }
             v
         })
         .collect();

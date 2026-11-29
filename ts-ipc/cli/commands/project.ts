@@ -32,7 +32,7 @@ export interface ProjectListItem {
   last_accessed?: string | null;
   session_id?: string;
   active_teams?: ActiveTeamInfo[];
-  /** Whether `cwd` still exists on the daemon host (#788); absent = openable. */
+  /** Same rule as `ProjectSummary.exists` in `protocol/projects.ts` (absent ⇒ openable). */
   exists?: boolean;
 }
 

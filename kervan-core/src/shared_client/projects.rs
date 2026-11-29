@@ -7,8 +7,8 @@ use kervan_core::ipc::protocol::RequestId;
 use super::WriterRef;
 use crate::{cwd_hash, switch_shared_client, SharedState};
 
-// The list handler is its own module (#788): it is the one handler here that
-// touches the filesystem, and it needs `join_all` to do that without stalling.
+// The list handler is its own module (#788), and it is declared here rather than in
+// `mod.rs` only because that file sits at its length cap.
 #[path = "projects_list.rs"]
 mod projects_list;
 pub(super) use projects_list::scm_projects_list;
