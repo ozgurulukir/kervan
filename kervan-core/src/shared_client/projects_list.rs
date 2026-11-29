@@ -10,10 +10,10 @@ use crate::{cwd_hash, SharedState};
 /// One registry entry, as the wire wants it.
 ///
 /// The stored fields plus three derived ones: the session key the client tab model
-/// keys on, the teams running in that cwd, and **whether the directory is still
-/// there** — the only fact here that comes from the filesystem rather than the
-/// registry, and the one that lets a surface say "this one cannot be opened"
-/// before the click instead of after the refusal.
+/// keys on, the teams running in that cwd, and **whether the daemon can open it** —
+/// the only fact here that comes from the filesystem rather than the registry, and
+/// the one that lets a surface say "this one cannot be opened" before the click
+/// instead of after the refusal.
 ///
 /// The stats go through one bounded batch ([`cwd_exists_many`]), because this
 /// handler is awaited inline in the shared-client message loop: a walk over a dead

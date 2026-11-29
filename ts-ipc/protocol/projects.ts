@@ -50,12 +50,12 @@ export interface ProjectSummary {
    * after the refusal: the web sidebar greys such a row and stops creating a tab
    * that the gateway could only refuse, and `/project list` marks it in the row.
    *
-   * `false` means "the daemon could not confirm an openable directory", not "the
-   * directory is gone": a missing path, a regular file, a permission or I/O error
-   * and a stat that ran out of budget all end here, because the daemon cannot tell
-   * them apart from its side. Surfaces should word it that way.
+   * `false` means "the daemon asked and could not confirm an openable directory",
+   * not "the directory is gone": a missing path, a regular file, a permission or
+   * I/O error all end here, because the daemon cannot tell them apart from its side.
+   * Surfaces should word it that way.
    *
-   * `undefined` means the daemon did not answer — it predates the field, or the
+   * `undefined` means the daemon did **not** ask — it predates the field, or the
    * batch that stats the registry was busy or out of budget. Treat the project as
    * openable, which is the pre-#788 behaviour and the only honest reading of "not
    * told"; never invent a negative.

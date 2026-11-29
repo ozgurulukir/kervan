@@ -1201,9 +1201,9 @@ function loadProjects() {
     w.send(JSON.stringify({ action: "rpc", method: "projectsList" }));
 }
 
-// Projects sidebar moved to projectsPanel.js (#788): the row list is where a
-// registered project's directory is allowed to be missing, so it owns the rule
-// that a missing one is not offered as a tab.
+// Projects sidebar moved to projectsPanel.js (#788): the row list is where an
+// entry the daemon cannot open appears, so it owns the rule that such a row is
+// not offered as a tab.
 const projectsPanel = moduleGuard.loadModule(
   "projectsPanel.js",
   window.KervanProjectsPanel,

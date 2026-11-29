@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { printMissingWorkspaces, printProjectRow } from "./projectList.js";
+import { printUnopenableWorkspaces, printProjectRow } from "./projectList.js";
 import type { ProjectListItem } from "./project.js";
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -40,7 +40,9 @@ describe("printProjectRow", () => {
     const [first] = captured(() => printProjectRow(project(), 0));
     assert.match(first, /1\.\s+kervan/);
     assert.match(first, /🟢 Idle/);
-    assert.doesNotMatch(first, /missing/);
+    // The badge word, not a word the code no longer emits: asserting `/missing/`
+    // here would pass no matter what `exists` handling did (#788 round 4).
+    assert.doesNotMatch(first, /not openable/);
   });
 
   it("badges a project whose directory is gone", () => {
@@ -74,20 +76,20 @@ describe("printProjectRow", () => {
   });
 });
 
-describe("printMissingWorkspaces", () => {
+describe("printUnopenableWorkspaces", () => {
   const live = project({ id: "live" });
   const dead = project({ id: "dead", exists: false });
 
   it("prints nothing when every entry resolves", () => {
     assert.deepEqual(
-      captured(() => printMissingWorkspaces([live])),
+      captured(() => printUnopenableWorkspaces([live])),
       [],
     );
   });
 
   it("counts once, for a single dead entry among live ones", () => {
     const lines = captured(() =>
-      printMissingWorkspaces([dead, live, live, live]),
+      printUnopenableWorkspaces([dead, live, live, live]),
     );
     assert.equal(lines.length, 1);
     // The same sentence the chat surfaces print for the same data.
@@ -98,7 +100,7 @@ describe("printMissingWorkspaces", () => {
   });
 
   it("pluralises the noun when everything is gone", () => {
-    const lines = captured(() => printMissingWorkspaces([dead, dead]));
+    const lines = captured(() => printUnopenableWorkspaces([dead, dead]));
     assert.match(lines[0], /2 of 2 registered workspaces cannot be opened/);
   });
 });

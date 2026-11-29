@@ -591,19 +591,27 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A registered project whose directory is gone (#788): the row still names the
-   workspace — that is how the operator recognises what to remove — but it is not
-   a control. `cursor: default` and no hover wash, because the row does not
-   respond to a click; the badge says why, in text, not by colour alone. */
+/* A registered project the daemon cannot open (#788): the row still names the
+   workspace — that is how the operator recognises which entry to prune — but it is
+   not a control. `cursor: default` and no hover wash, because the row does not
+   respond to a click.
+
+   Only the name and path are dimmed: dimming the whole row would take the badge to
+   ~2.6:1 against the sidebar, i.e. the one string that explains the row would be
+   the least readable thing on it (`--red` on `--bg-secondary` is 5.75:1, over AA
+   small-text). */
 .project-item.is-unopenable {
   cursor: default;
+}
+.project-item.is-unopenable .proj-name,
+.project-item.is-unopenable .proj-path {
   opacity: 0.55;
 }
 .project-item.is-unopenable:hover {
   background: transparent;
 }
 .project-item .proj-unopenable {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.02em;
   padding: 0 4px;

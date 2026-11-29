@@ -52,7 +52,7 @@
     }
 
     /**
-     * One registered project. A missing directory gets a label and no handler:
+     * One registered project the daemon could not open gets a label and no handler:
      * `aria-disabled` on a `div` is a statement about the row, not a dead control,
      * and nothing here pretends to respond.
      */

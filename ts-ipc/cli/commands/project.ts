@@ -11,7 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
-import { printProjectRow, printMissingWorkspaces } from "./projectList.js";
+import { printProjectRow, printUnopenableWorkspaces } from "./projectList.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 interface ActiveTeamInfo {
@@ -70,7 +70,7 @@ export const projectCommand: CliCommand = {
           );
 
           result.projects.forEach(printProjectRow);
-          printMissingWorkspaces(result.projects);
+          printUnopenableWorkspaces(result.projects);
 
           console.log(
             `  ${DIM}Focus: /project focus <id|idx>  ·  Status: /project status <id|idx>  ·  New: /project new <path> [desc]${RESET}\n`,

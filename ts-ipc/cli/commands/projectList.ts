@@ -20,9 +20,9 @@ import { timeSince } from "../timeSince.js";
 import type { ProjectListItem } from "./project.js";
 
 /**
- * One row of `/project list`. A registered project whose directory is gone cannot
- * be opened by any focus/status path, so the badge says so here rather than
- * letting the next tab die on it (#788).
+ * One row of `/project list`. A registered project the daemon cannot open cannot be
+ * focused or inspected either, so the badge says so here rather than letting the
+ * next tab die on it (#788).
  */
 export function printProjectRow(p: ProjectListItem, idx: number): void {
   const name = p.name || p.id;
@@ -55,11 +55,11 @@ export function printProjectRow(p: ProjectListItem, idx: number): void {
  * support: it covers a gone directory, a path that is not one, and a permission or
  * I/O error, which `exists: false` deliberately does not distinguish.
  */
-export function printMissingWorkspaces(projects: ProjectListItem[]): void {
-  const missing = projects.filter((p) => p.exists === false).length;
-  if (missing === 0) return;
+export function printUnopenableWorkspaces(projects: ProjectListItem[]): void {
+  const unopenable = projects.filter((p) => p.exists === false).length;
+  if (unopenable === 0) return;
   const workspaces = projects.length === 1 ? "workspace" : "workspaces";
   console.log(
-    `  ${FG_RED}⚠${RESET} ${DIM}${missing} of ${projects.length} registered ${workspaces} cannot be opened from this host.${RESET}\n`,
+    `  ${FG_RED}⚠${RESET} ${DIM}${unopenable} of ${projects.length} registered ${workspaces} cannot be opened from this host.${RESET}\n`,
   );
 }

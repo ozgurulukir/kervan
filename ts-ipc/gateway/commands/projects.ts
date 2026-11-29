@@ -26,9 +26,9 @@ export function formatProjectsMarkdown(
     const name = p.name ?? p.id;
     const targetPath = p.cwd ?? p.path ?? "";
 
-    // Two independent facts, both worth saying: a running team, and a workspace
-    // whose directory is gone (#788). The second is the one the operator cannot
-    // see from the chat surface — a registered project that can never be opened.
+    // Two independent facts, both worth saying: a running team, and a workspace the
+    // daemon cannot open (#788). The second is the one the operator cannot see from
+    // the chat surface — a registered project that can never be opened.
     const facts: string[] = [];
     if (p.active_teams && p.active_teams.length > 0) {
       const teamIds = p.active_teams.map((t) => t.id).join(", ");
