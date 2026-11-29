@@ -68,10 +68,16 @@
         (missing ? " is-unopenable" : "");
       div.dataset.cwd = cwd;
       div.innerHTML =
+        // The badge is a *sibling* of .proj-name, never a child: the dim is an
+        // `opacity`, which composites the whole subtree, and a badge inside the
+        // dimmed element is a badge at 55 % (~2.55:1 — below AA). A `color` would
+        // keep it legible but only in the default theme; opacity on a separate box
+        // dims the label without touching the badge, in every theme (#788 round 6).
         '<div class="proj-name">' +
         esc(p.description || p.id) +
-        (missing ? ' <span class="proj-unopenable">not openable</span>' : "") +
-        '</div><div class="proj-path">' +
+        "</div>" +
+        (missing ? '<span class="proj-unopenable">not openable</span>' : "") +
+        '<div class="proj-path">' +
         esc(shorten(cwd)) +
         "</div>";
       if (missing) {

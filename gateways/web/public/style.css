@@ -597,24 +597,25 @@ body {
    respond to a click; an active-but-unopenable row keeps its active tint, because
    the *tab* above is what is focused, not this row.
 
-   Dimming is by `color`, never by `opacity`: the badge is a child of `.proj-name`,
-   and `opacity` composites the whole subtree — it would take the one string that
-   explains the row to ~2.6:1 against the sidebar, below AA. With colour, the
-   badge's own `color: var(--red)` wins over the inherited dim (5.75:1) and only the
-   name and path fade to `--text-dim` (6.03:1). */
+   Dimming is an `opacity` on the name and the path — never on the row, and never on
+   an element that contains the badge, because `opacity` composites the whole
+   subtree. The badge is a *sibling* of `.proj-name` for exactly that reason: inside
+   it, the one string that explains the row renders at 55 % (2.6:1, below AA). A
+   colour would also keep the badge legible, but only in the default theme, where
+   `--text-dim` is 6.03:1; the light theme's is 2.6:1. Opacity on a separate box
+   dims the label without touching the badge, in every theme. */
 .project-item.is-unopenable {
   cursor: default;
 }
-.project-item.is-unopenable .proj-name {
-  color: var(--text-dim);
-}
+.project-item.is-unopenable .proj-name,
 .project-item.is-unopenable .proj-path {
-  color: var(--text-dim);
+  opacity: 0.55;
 }
 .project-item.is-unopenable:hover {
   background: transparent;
 }
 .project-item .proj-unopenable {
+  display: inline-block;
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.02em;

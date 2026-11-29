@@ -29,6 +29,13 @@ const GRACE: Duration = Duration::from_millis(100);
 /// every later list answers "not asked" — deliberately. A cooldown that retried
 /// would buy one more pinned thread per attempt, which is the shape this exists to
 /// avoid; a restart is the only honest recovery.
+///
+/// Ownership is the blocking task's: it is set before the spawn by the only
+/// synchronous stretch in [`batch`], and cleared by the closure on its last line.
+/// Dropping the caller's future cannot strand it, because a future only yields at an
+/// await point and the sole await here comes after the closure owns the flag; the
+/// `timeout` arm that fires early leaves it set on purpose, since the thread is still
+/// pinned. Unwinding is the one gap, and release builds are `panic = "abort"`.
 static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Does each path name a directory? `None` means "not asked".

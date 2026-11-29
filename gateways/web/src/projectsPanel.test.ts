@@ -201,29 +201,55 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
 /**
  * The badge must stay legible, and jsdom cannot compute a contrast ratio (#788).
  *
- * The first attempt at this dimmed the whole row with `opacity`, which composites
- * the entire subtree — including the `<span class="proj-unopenable">` that lives
- * inside `.proj-name` — and took the one string that explains the row to ~2.6:1.
- * No DOM assertion could see that, so the invariant is pinned where it lives:
- * the dim must be a `color` on the name/path, and nothing may add `opacity`.
+ * Two attempts got this wrong before the test existed. The first dimmed the row's
+ * name with `opacity`, which composites the whole subtree — and the badge was a
+ * child of that name — so the one string that explains the row rendered at ~2.55:1.
+ * The second dimmed with `color`, which kept the badge readable but only in the
+ * default theme: the light theme's `--text-dim` is ~2.6:1 on its own sidebar.
+ *
+ * What is actually true is structural, so it is asserted structurally: the dim is
+ * an `opacity` on the label boxes alone, and the badge is a *sibling* of the name,
+ * never inside anything that gets dimmed. The DOM half catches the nesting, the CSS
+ * half catches a dim that reaches a container.
  */
-test("the unopenable row dims by colour, never by opacity", () => {
+test("the badge is outside the dim: a sibling of the name, dimmed by nothing", () => {
+  const { panel, rows } = loadPanel();
+  panel.render([
+    { id: "g", cwd: "/tmp/gone2", description: "Gone", exists: false },
+  ]);
+  const html = rowFor(rows, "/tmp/gone2")!.innerHTML;
+
+  assert.match(
+    html,
+    /class="proj-name">[^<]*<\/div><span class="proj-unopenable"/,
+  );
+  assert.doesNotMatch(
+    html,
+    /class="proj-name">[^<]*<span class="proj-unopenable"/,
+    "inside .proj-name, any dim of the name would composite the badge too",
+  );
+
   const css = fs.readFileSync(
     new URL("../public/style.css", import.meta.url),
     "utf8",
   );
-  const rules = css.slice(
-    css.indexOf(".project-item.is-unopenable"),
+  const region = css.slice(
+    css.indexOf(".project-item {"),
     css.indexOf("/* ── Search ── */"),
   );
-  assert.ok(rules.length > 0, "the is-unopenable rules are still in style.css");
-  assert.doesNotMatch(
-    rules,
-    /opacity/,
-    "opacity composites the badge too — dim the name and path with a colour",
+  assert.ok(
+    region.includes("is-unopenable"),
+    "the rules are still in style.css",
   );
-  assert.match(rules, /\.proj-name\s*\{\s*color:/);
-  assert.match(rules, /\.proj-path\s*\{\s*color:/);
-  // And the badge keeps its own colour, which is what survives the inherited dim.
-  assert.match(rules, /\.proj-unopenable\s*\{[^}]*color: var\(--red\)/);
+  const dimmed = [...region.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, , body]) => /opacity/.test(body))
+    .flatMap(([, selector]) => selector.split(",").map((sel) => sel.trim()));
+  assert.deepEqual(
+    dimmed.sort(),
+    [
+      ".project-item.is-unopenable .proj-name",
+      ".project-item.is-unopenable .proj-path",
+    ],
+    "only the label boxes dim — a container would take the badge with it",
+  );
 });
