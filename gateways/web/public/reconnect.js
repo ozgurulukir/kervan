@@ -54,21 +54,26 @@
     if (!plan) {
       // The offer IS the hand-off: it repaints the bar and leaves a button, so
       // doing nothing here strands the tab on "Reconnecting in 15s…" with no
-      // timer (#789 review). A background tab arms nothing — `activateTab` does
-      // that when it comes forward, the same rule the park follows — but when
-      // even the active tab cannot get a control (the bundle is missing, or the
-      // page has no status bar) the tab would just be dead with no explanation,
-      // so say it. In the TRANSCRIPT as well as the bar: `#status-text` sits in
-      // the sidebar, which is a closed off-canvas drawer on a phone, and a
-      // sentence nobody can see is not a report (#782 files the same gap for the
-      // park path). Switching tabs or reloading revives the tab; both are named
-      // because a one-tab page has no tab to switch to.
+      // timer (#789 review). Two cases reach this line with no control armed,
+      // and they are not the same news:
+      //
+      //  - a BACKGROUND tab arms nothing — there is one bar and the active tab
+      //    owns it — and coming forward reconnects it through `reviveIfDead`, so
+      //    the row says that;
+      //  - the ACTIVE tab cannot get a control at all (the bundle is missing, or
+      //    the page has no status bar), and then nothing would ever happen to it
+      //    until a reload, so the row names both ways out.
+      //
+      // The row, not just the bar: `#status-text` sits in the sidebar, which is
+      // a closed off-canvas drawer on a phone, and a sentence nobody can see is
+      // not a report (#782 files the same gap for the park path).
       const armed = opts.isActive
         ? CTL.offer(opts.onRetry, undefined, opts.cwd)
         : null;
       if (!armed) {
-        const said =
-          "Disconnected \u2014 retry budget spent and no Retry control on this page; switch tabs or reload to reconnect";
+        const said = opts.isActive
+          ? "Disconnected \u2014 retry budget spent and no Retry control on this page; switch tabs or reload to reconnect"
+          : "Disconnected \u2014 retry budget spent; switch back to this tab to reconnect";
         opts.addSystemMessage?.(
           "\u26D4 " + (opts.cwd ? "(" + opts.cwd + ") " : "") + said + ".",
         );
