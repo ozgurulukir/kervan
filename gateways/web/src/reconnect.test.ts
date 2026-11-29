@@ -174,10 +174,16 @@ function loadReconnect(
   };
   sandbox.window = sandbox;
 
-  // Three bundles, one page: closeCodes.js owns which close codes are terminal,
-  // entryAuth.js owns the session secret, reconnect.js the state machine (#779
+  // Four bundles, one page, in index.html order: entryAuth.js owns the session
+  // secret, closeCodes.js which close codes are terminal, reconnectControl.js
+  // the retry control's DOM protocol, reconnect.js the state machine (#779/#781
   // splits — one responsibility each, each under the file cap).
-  for (const file of ["closeCodes.js", "entryAuth.js", "reconnect.js"]) {
+  for (const file of [
+    "entryAuth.js",
+    "closeCodes.js",
+    "reconnectControl.js",
+    "reconnect.js",
+  ]) {
     const src = fs.readFileSync(path.join(publicDir, file), "utf-8");
     vm.runInNewContext(src, sandbox, { filename: file });
   }
@@ -210,11 +216,16 @@ function loadReconnect(
         connectTab: (cwd: string) => void,
       ) => boolean;
       MAX_RECONNECT_ATTEMPTS: number;
-      offerManualReconnect: (
+    },
+    // `#781`: the control is its own bundle with its own state, so the tests can
+    // arm one directly instead of reaching through the policy to do it.
+    ctl: sandbox.KervanReconnectControl as {
+      offer: (
         onRetry: () => void,
         statusText?: string,
         cwd?: string,
       ) => (() => void) | null;
+      release: () => void;
     },
     assigned,
     replaced,
@@ -291,7 +302,7 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
     assert.doesNotMatch(app, /wsParams\.set\(\s*["']token["']/);
   });
 
-  test("offerManualReconnect re-arms auth retry when prompt is cancelled", () => {
+  test("the retry control re-arms auth when the prompt is cancelled", () => {
     const responses: Array<string | null> = [null, "   ", "fresh-token"];
     const env = loadReconnect({
       href: "http://127.0.0.1:4200/",
@@ -299,7 +310,7 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
       promptReturn: () => responses.shift() ?? null,
     });
     const armAuthRetry = () =>
-      env.rc.offerManualReconnect(() => {
+      env.ctl.offer(() => {
         if (!env.ea.promptAndReauthenticate()) armAuthRetry();
       }, "Auth failed");
 
@@ -559,7 +570,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     const env = loadReconnect({ withStatusBar: true });
     env.statusText.textContent = "Reconnecting in 3s…";
     env.statusText.className = "warning";
-    env.rc.offerManualReconnect(() => {}, "Workspace not allowed", "/tmp/gone");
+    env.ctl.offer(() => {}, "Workspace not allowed", "/tmp/gone");
     assert.equal(env.statusText.textContent, "Workspace not allowed");
     assert.ok(env.retry());
 

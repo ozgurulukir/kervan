@@ -23,8 +23,9 @@ import {
 // was previously only a regex over app.js: the persistence filter, the `isActive`
 // computation, `armParkedRetry` on activation, and `tab.terminal = false`.
 //
-// The retry control is a real <button> inside `#status-bar` (`reconnect.js`), so
-// "armed" means "that button exists" and "released" means it is gone.
+// The retry control is a real <button> inside `#status-bar`
+// (`reconnectControl.js`, #781), so "armed" means "that button exists" and
+// "released" means it is gone.
 
 type Page = ReturnType<typeof bootPage>;
 

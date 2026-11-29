@@ -11,7 +11,6 @@
 //  2. **Token in the address bar** — scrubbing it and re-authenticating live in
 //     `entryAuth.js`, which owns the session secret; this file owns the
 //     connection state machine.
-//
 //  3. **A refusal retried forever (#779).** A refusal that lands *after* the
 //     handshake still fires `onopen`, which is where the retry budget resets —
 //     so a bare `close()` there let a tab with a deleted workspace retry it at
@@ -20,6 +19,10 @@
 //     Classification reads the reason too: `/quit` is a clean `1000`, which on
 //     its own means "retry" (#783).
 //
+// The control that button lives in — `offer`/`release`, the create-and-bind DOM
+// protocol — is `reconnectControl.js` (#781). This file decides *whether* a park
+// offers a retry; that file owns the one control that appears when it does.
+//
 // Kept out of app.js so the reconnect policy is one readable unit with its own
 // tests, and because app.js sits at its file-length ratchet.
 (function () {
@@ -27,9 +30,6 @@
 
   /** Consecutive failures tolerated before the operator is asked. */
   const MAX_RECONNECT_ATTEMPTS = 8;
-
-  /** The live click-to-retry control, if one is armed. Released before re-arming. */
-  let releaseArmedControl = null;
 
   /**
    * Delay before the next attempt, or `null` when the budget is spent.
@@ -52,8 +52,7 @@
     tab.reconnectAttempts = (tab.reconnectAttempts || 0) + 1;
     const plan = planReconnect(tab.reconnectAttempts);
     if (!plan) {
-      if (opts.isActive)
-        offerManualReconnect(opts.onRetry, undefined, opts.cwd);
+      if (opts.isActive) CTL.offer(opts.onRetry, undefined, opts.cwd);
       return null;
     }
     if (opts.isActive) {
@@ -75,7 +74,7 @@
   // close as terminal is the safe direction: it cannot storm the gateway, and the
   // row names the way out, which is a reload.
   const DEGRADED =
-    "closeCodes.js did not load \u2014 reload the page, and if it still fails reopen the entry URL with a fresh token";
+    "closeCodes.js did not load \\u2014 reload the page, and if it still fails reopen the entry URL with a fresh token";
   const CC = window.KervanCloseCodes || {
     classifyClose: () => "terminal",
     labelFor: () => "Close codes unavailable",
@@ -83,20 +82,29 @@
   };
   const { classifyClose, labelFor, hintFor } = CC;
 
+  // Same rule for the control bundle (#781). Losing it costs the return path, not
+  // the policy: without a button to offer, `armParkedRetry` reports false and the
+  // caller repaints the status line itself, while the park row names the reload.
+  const CTL = window.KervanReconnectControl || {
+    offer: () => null,
+    release: () => {},
+  };
+  const CONTROL_MISSING = !window.KervanReconnectControl;
+
   /**
-   * Put a parked tab behind the status bar's retry control — the only way back.
-   * Returns whether a control reached the screen.
+   * Put a parked tab behind the retry control — the only way back. Returns
+   * whether a control reached the screen.
    */
   function armParkedRetry(tab, opts) {
     // Released FIRST, even when this tab is not parked: `activateTab` calls this
     // on every switch, and a control left beside the text "Connected" is a live
     // button that spends a refused upgrade per press.
-    if (releaseArmedControl) releaseArmedControl();
+    CTL.release();
     if (!tab.terminal) return false;
     // "Is there a control on screen", not "is the tab parked": false means the
     // caller must repaint the status line itself.
     return (
-      offerManualReconnect(
+      CTL.offer(
         () => {
           tab.terminal = false;
           tab.terminalReason = null;
@@ -129,11 +137,14 @@
     // workspace the gateway has already refused.
     opts.onParked?.(tab);
     opts.addSystemMessage?.(
-      "\u26D4 " +
+      "\\u26D4 " +
         label +
         (opts.cwd ? " (" + opts.cwd + ")" : "") +
-        " \u2014 this tab will not reconnect on its own. " +
-        hintFor(opts.code, opts.reason),
+        " \\u2014 this tab will not reconnect on its own. " +
+        hintFor(opts.code, opts.reason) +
+        (CONTROL_MISSING
+          ? " reconnectControl.js did not load \\u2014 reload the page to get the Retry control back."
+          : ""),
     );
     // A background tab records the reason in its own transcript; its status
     // control is armed when `activateTab` brings the tab forward, so one tab's
@@ -144,7 +155,7 @@
     // guarded because this runs inside an async handler — a throw here would
     // leave a parked tab with no control at all.
     if (!armParkedRetry(tab, opts))
-      opts.setStatus?.(label + " \u2014 not reconnecting", "error");
+      opts.setStatus?.(label + " \\u2014 not reconnecting", "error");
     return null;
   }
   /**
@@ -163,61 +174,6 @@
     tab.reconnectAttempts = 0;
     connectTab(cwd);
     return true;
-  }
-  /**
-   * Offer a one-shot retry control beside the status line. A real `<button>`,
-   * not `role="button"` on the bar: `#status-bar` is the PARENT of the
-   * `role="status"` live region, and `button` makes its children presentational
-   * — the announcement would then depend on AT ignoring that.
-   */
-  function offerManualReconnect(onRetry, statusText, cwd) {
-    // One control, one binding. Arming a second time (another activation of the
-    // same parked tab, or a different tab's refusal) must REPLACE the previous
-    // control: stacking listeners made one click fire N reconnects, and N grew
-    // with every tab switch for the life of the page (#779 review).
-    if (releaseArmedControl) releaseArmedControl();
-    const bar = document.getElementById("status-bar");
-    const text = document.getElementById("status-text");
-    if (!bar || !text) return null;
-    // What the line said before, so a release can put it back: a released
-    // control that leaves "click to retry" on screen is a dead binding, and the
-    // operator clicks it forever (#779 review).
-    const beforeText = text.textContent;
-    const beforeClass = text.className;
-    text.textContent = statusText || "Disconnected";
-    text.className = "error";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "status-retry";
-    btn.textContent = "Retry";
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      if (releaseArmedControl === release) releaseArmedControl = null;
-      window.removeEventListener("kervan:connected", onConnected);
-      btn.remove();
-      text.textContent = beforeText;
-      text.className = beforeClass;
-    };
-    btn.addEventListener("click", () => {
-      release();
-      onRetry();
-    });
-    // A socket that comes back by another route (a tab switch, another tab's
-    // retry click) must not leave a live retry control on a connected page.
-    // Scoped to `cwd` when the caller named one: a DIFFERENT tab reconnecting
-    // must not disarm this tab's control and leave the bar reading "click to
-    // retry" with nothing behind it (#779 review).
-    const onConnected = (evt) => {
-      const connectedCwd = evt && evt.detail ? evt.detail.cwd : undefined;
-      if (cwd && connectedCwd && connectedCwd !== cwd) return;
-      release();
-    };
-    window.addEventListener("kervan:connected", onConnected);
-    bar.appendChild(btn);
-    releaseArmedControl = release;
-    return release;
   }
 
   /**
@@ -267,7 +223,7 @@
               armAuthRetry();
           };
           const armAuthRetry = () =>
-            offerManualReconnect(onAuthRetry, "Auth failed", opts.cwd);
+            CTL.offer(onAuthRetry, "Auth failed", opts.cwd);
           armAuthRetry();
         }
         return null;
@@ -284,6 +240,5 @@
     armParkedRetry,
     handleClose,
     reviveIfDead,
-    offerManualReconnect,
   };
 })();
