@@ -608,6 +608,32 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.match(o.told[0], /switch tabs or reload/);
   });
 
+  test("a background tab that spends its budget still gets the row", async () => {
+    // The park writes its row whether or not the tab is active; the budget path
+    // was silent for a background tab, so a dead tab came forward with no
+    // explanation of what happened to it (#789 review, round 3).
+    const env = loadReconnect({ withStatusBar: true, withoutControl: true });
+    const tab = refusedTab();
+    const o = opts(env, { isActive: false });
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(o.told.length, 1, "one row, in its own transcript");
+    assert.match(o.told[0], /retry budget spent/);
+    assert.equal(o.status, "", "and the active tab's bar is untouched");
+    assert.equal(env.retry(), null, "and no control is armed for it");
+  });
+
+  test("a caller that omits addSystemMessage does not throw on the fallback", async () => {
+    // `app.js` always supplies it, but the optional chain is what keeps the
+    // policy safe for the next caller (#789 review, round 3).
+    const env = loadReconnect({ withStatusBar: true, withoutControl: true });
+    const tab = refusedTab();
+    const value = { ...opts(env).value, addSystemMessage: undefined };
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, value);
+    assert.equal(env.retry(), null);
+  });
+
   test("the budget-spent and auth controls are scoped to their own tab", async () => {
     // Both arming sites used to pass no `cwd`, so ANY tab connecting released
     // them — a "click to retry" nobody could satisfy.
