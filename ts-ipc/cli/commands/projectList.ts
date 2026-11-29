@@ -34,7 +34,7 @@ export function printProjectRow(p: ProjectListItem, idx: number): void {
     const teamIds = activeTeams.map((t) => t.id).join(", ");
     badge = `${FG_CYAN}${BOLD}⏳ Active Team (${teamIds})${RESET}`;
   }
-  if (p.exists === false) badge += ` ${FG_RED}⚠ missing${RESET}`;
+  if (p.exists === false) badge += ` ${FG_RED}⚠ not openable${RESET}`;
 
   console.log(
     `  ${FG_YELLOW}${`${idx + 1}.`.padEnd(3)}${RESET} ${FG_WHITE}${BOLD}${name}${RESET} — ${badge} ${DIM}(${last})${RESET}`,
@@ -50,15 +50,16 @@ export function printProjectRow(p: ProjectListItem, idx: number): void {
 /**
  * The count that makes 24 dead rows read as a problem rather than as noise.
  *
- * Same words as the chat surfaces (`gateway/commands/projects.ts`), including the
- * two plural ternaries: one dead entry must not read "1 of 36 … no longer exist".
+ * Same words as the chat surfaces (`gateway/commands/projects.ts`), pluralised the
+ * same way. "Cannot be opened from this host" is the claim the daemon can actually
+ * support: it covers a gone directory, a path that is not one, and a permission or
+ * I/O error, which `exists: false` deliberately does not distinguish.
  */
 export function printMissingWorkspaces(projects: ProjectListItem[]): void {
   const missing = projects.filter((p) => p.exists === false).length;
   if (missing === 0) return;
   const workspaces = projects.length === 1 ? "workspace" : "workspaces";
-  const verb = missing === 1 ? "exists" : "exist";
   console.log(
-    `  ${FG_RED}⚠${RESET} ${DIM}${missing} of ${projects.length} registered ${workspaces} no longer ${verb} on this host and cannot be opened.${RESET}\n`,
+    `  ${FG_RED}⚠${RESET} ${DIM}${missing} of ${projects.length} registered ${workspaces} cannot be opened from this host.${RESET}\n`,
   );
 }

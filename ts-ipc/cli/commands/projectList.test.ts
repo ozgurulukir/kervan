@@ -47,7 +47,7 @@ describe("printProjectRow", () => {
     const [first] = captured(() =>
       printProjectRow(project({ exists: false }), 0),
     );
-    assert.match(first, /⚠ missing/);
+    assert.match(first, /⚠ not openable/);
   });
 
   it("keeps both facts when a dead workspace also runs a team", () => {
@@ -63,7 +63,7 @@ describe("printProjectRow", () => {
       ),
     );
     assert.match(first, /⏳ Active Team \(team-1\)/);
-    assert.match(first, /⚠ missing/);
+    assert.match(first, /⚠ not openable/);
   });
 
   it("falls back to the id when the registry carries no description", () => {
@@ -85,24 +85,20 @@ describe("printMissingWorkspaces", () => {
     );
   });
 
-  it("counts once, and pluralises the verb for a single dead entry", () => {
+  it("counts once, for a single dead entry among live ones", () => {
     const lines = captured(() =>
       printMissingWorkspaces([dead, live, live, live]),
     );
     assert.equal(lines.length, 1);
-    // "1 of 4 registered workspaces no longer exists" — the same sentence the chat
-    // surfaces print for the same data.
+    // The same sentence the chat surfaces print for the same data.
     assert.match(
       lines[0],
-      /⚠ 1 of 4 registered workspaces no longer exists on this host and cannot be opened\./,
+      /⚠ 1 of 4 registered workspaces cannot be opened from this host\./,
     );
   });
 
-  it("pluralises both the noun and the verb when everything is gone", () => {
+  it("pluralises the noun when everything is gone", () => {
     const lines = captured(() => printMissingWorkspaces([dead, dead]));
-    assert.match(
-      lines[0],
-      /2 of 2 registered workspaces no longer exist on this host/,
-    );
+    assert.match(lines[0], /2 of 2 registered workspaces cannot be opened/);
   });
 });

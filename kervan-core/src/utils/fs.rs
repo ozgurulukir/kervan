@@ -3,40 +3,52 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long one batch of `stat`s may run before the caller gets an "unknown".
+/// How long a batch may spend `stat`-ing before it stops asking about the rest.
+pub const STAT_BUDGET: Duration = Duration::from_millis(250);
+
+/// How much longer the caller waits than the batch's own deadline.
 ///
-/// A `stat` on a mount that has stopped answering cannot be cancelled: `tokio::fs`
-/// runs it on the blocking pool and dropping the future does not stop the thread.
-/// So the budget bounds the *answer*, never the thread — which is why the batch is
-/// also exclusive (see [`BATCH_IN_FLIGHT`]) and reports per-entry, so a caller can
-/// still say something useful about the paths it did reach.
-const STAT_BUDGET: Duration = Duration::from_millis(250);
+/// Without it the caller times out first — its timer starts before the blocking
+/// task does — and throws away the entries the batch already answered.
+const GRACE: Duration = Duration::from_millis(100);
 
 /// Set while a batch is running on the blocking pool.
 ///
-/// Lettable: at most **one** blocked thread may exist daemon-wide, whatever the
-/// mount does. Without this, every `projectsList` (the web sidebar asks once per
-/// tab init) would spawn one more uncancellable `stat` on a dead mount until the
-/// 512-slot blocking pool was full, and then every `spawn_blocking` user in the
-/// daemon — transcripts, memory, the catalog — would queue behind it forever.
+/// A `stat` on a mount that has stopped answering cannot be cancelled: `tokio::fs`
+/// runs it on the blocking pool and dropping the future does not stop the thread.
+/// So this flag is what keeps a dead mount from costing one pool thread per refresh
+/// — without it, the sidebar's per-tab `projectsList` would add an uncancellable
+/// thread each time until tokio's 512-slot pool filled and every `spawn_blocking`
+/// user in the daemon (transcripts, memory, catalog) queued behind the mount.
+///
+/// If that `stat` never returns, the flag stays set for the life of the daemon and
+/// every later list answers "not asked" — deliberately. A cooldown that retried
+/// would buy one more pinned thread per attempt, which is the shape this exists to
+/// avoid; a restart is the only honest recovery.
 static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Does each path name a directory? `None` means "not asked".
 ///
-/// `None` is not a failure of the path, it is a statement about the daemon: either
-/// an earlier batch has not come back (the mount is not answering, and a second
-/// batch would only cost a second thread) or the budget ran out before this entry
-/// was reached. Callers must not read `None` as "gone": the wire shape of this
-/// answer is `exists: Option<bool>`, and an absent field already means "openable,
-/// I was not told otherwise".
-pub async fn cwd_exists_many(paths: Vec<String>) -> Vec<Option<bool>> {
+/// `None` is a statement about the daemon, never about the path: an earlier batch
+/// has not come back (see [`BATCH_IN_FLIGHT`]), the budget ran out before this
+/// entry was reached, or the batch died. Callers must not read it as "gone" — the
+/// wire contract for it is `exists: Option<bool>` (`ts-ipc/protocol/projects.ts`),
+/// and an absent field there means "openable, I was not told otherwise".
+///
+/// The batch runs on **one** blocking thread whichever way the registry is walked,
+/// which is the whole point: `stat` is the one filesystem call here that a hung
+/// mount can pin forever.
+pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option<bool>> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
     let count = paths.len();
     let unknown = || vec![None; count];
-    if BATCH_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+    if BATCH_IN_FLIGHT.swap(true, Ordering::Acquire) {
         return unknown();
     }
     let batch = tokio::task::spawn_blocking(move || {
-        let deadline = Instant::now() + STAT_BUDGET;
+        let deadline = Instant::now() + budget;
         let answers: Vec<Option<bool>> = paths
             .iter()
             .map(|path| {
@@ -49,13 +61,16 @@ pub async fn cwd_exists_many(paths: Vec<String>) -> Vec<Option<bool>> {
         BATCH_IN_FLIGHT.store(false, Ordering::Release);
         answers
     });
-    match tokio::time::timeout(STAT_BUDGET, batch).await {
+    match tokio::time::timeout(budget + GRACE, batch).await {
         Ok(Ok(answers)) => answers,
-        // The batch outlived the budget: its thread is pinned on a `stat` that will
-        // not return, and it clears the flag itself when it finally does.
+        // The batch outlived its budget: its thread is pinned on a `stat` that has
+        // not returned, and clears the flag itself if it ever does.
         Err(_) => unknown(),
-        // The blocking task died (panic or shutdown) before clearing the flag.
-        Ok(Err(_)) => {
+        // Defensive: release builds are `panic = "abort"`, so a `JoinError` here is
+        // a task cancelled by a shutting-down runtime. Clear the flag anyway — a
+        // flag left set would silently disable `exists` for the whole process.
+        Ok(Err(err)) => {
+            eprintln!("projectsList: stat batch ended without an answer: {err}");
             BATCH_IN_FLIGHT.store(false, Ordering::Release);
             unknown()
         }
@@ -66,8 +81,18 @@ pub async fn cwd_exists_many(paths: Vec<String>) -> Vec<Option<bool>> {
 mod tests {
     use super::*;
 
-    /// One test, not five: two of the cases share the process-wide [`BATCH_IN_FLIGHT`]
-    /// flag, and a second test running in parallel would see the poisoned budget.
+    /// Holds [`BATCH_IN_FLIGHT`] for a scope and puts it back on drop — the same
+    /// discipline `brand_home::test_env` applies to env vars, since this flag is
+    /// process-wide state that a panicking test must not leave flipped.
+    struct FlagGuard(bool);
+
+    impl Drop for FlagGuard {
+        fn drop(&mut self) {
+            BATCH_IN_FLIGHT.store(self.0, Ordering::Release);
+        }
+    }
+
+    /// One test, not four: two of these phases touch the process-wide flag.
     #[tokio::test]
     async fn test_cwd_exists_many_answers_what_it_can_and_admits_what_it_cannot() {
         let temp = tempfile::tempdir().unwrap();
@@ -76,14 +101,23 @@ mod tests {
         let file = temp.path().join("not-a-dir");
         std::fs::write(&file, b"x").unwrap();
 
-        // Nothing to ask: no answer, and no batch started.
-        assert!(cwd_exists_many(vec![]).await.is_empty());
+        // Nothing to ask: no answer, and — the part worth asserting — no batch, so
+        // an empty registry cannot deny a concurrent caller its turn.
+        assert!(cwd_exists_many(vec![], STAT_BUDGET).await.is_empty());
+        assert!(
+            !BATCH_IN_FLIGHT.load(Ordering::Acquire),
+            "an empty batch must not take the flag"
+        );
 
-        let answers = cwd_exists_many(vec![
-            live.clone(),
-            gone.clone(),
-            file.to_string_lossy().into(),
-        ])
+        // A generous budget here: this phase is about the answers, not the timer.
+        let answers = cwd_exists_many(
+            vec![
+                live.clone(),
+                gone.clone(),
+                file.to_string_lossy().into_owned(),
+            ],
+            Duration::from_secs(30),
+        )
         .await;
         assert_eq!(
             answers,
@@ -92,10 +126,13 @@ mod tests {
         );
 
         // A batch already outstanding means the mount is not answering: the second
-        // caller is told "unknown" rather than being given a second stuck thread.
+        // caller is told "unknown" rather than being given a second pinned thread.
+        let _guard = FlagGuard(false);
         BATCH_IN_FLIGHT.store(true, Ordering::Release);
-        let unknown = cwd_exists_many(vec![live]).await;
-        BATCH_IN_FLIGHT.store(false, Ordering::Release);
-        assert_eq!(unknown, vec![None], "Unknown is not Gone");
+        assert_eq!(
+            cwd_exists_many(vec![live], Duration::from_secs(30)).await,
+            vec![None],
+            "Unknown is not Gone"
+        );
     }
 }

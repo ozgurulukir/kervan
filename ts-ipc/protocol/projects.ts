@@ -43,16 +43,22 @@ export interface ProjectSummary {
     agent_count?: number;
   }>;
   /**
-   * Whether `cwd` still exists as a directory **on the daemon host** (#788).
+   * Whether the daemon can open `cwd` as a workspace (#788).
    *
-   * A registry entry outlives the directory it names, so every surface that
-   * offers the entry as something to open must say so before the click: the web
-   * sidebar greys the row and stops creating a tab that the gateway could only
-   * refuse, and `/project list` prints a `⚠ missing` marker.
+   * A registry entry outlives the directory it names, so a surface that offers the
+   * entry as *something to open* should say so **before** the click rather than
+   * after the refusal: the web sidebar greys such a row and stops creating a tab
+   * that the gateway could only refuse, and `/project list` marks it in the row.
    *
-   * `undefined` means the daemon predates the field — treat the project as
-   * openable, which is the pre-#788 behaviour and what a version-skewed client
-   * has to do.
+   * `false` means "the daemon could not confirm an openable directory", not "the
+   * directory is gone": a missing path, a regular file, a permission or I/O error
+   * and a stat that ran out of budget all end here, because the daemon cannot tell
+   * them apart from its side. Surfaces should word it that way.
+   *
+   * `undefined` means the daemon did not answer — it predates the field, or the
+   * batch that stats the registry was busy or out of budget. Treat the project as
+   * openable, which is the pre-#788 behaviour and the only honest reading of "not
+   * told"; never invent a negative.
    */
   exists?: boolean;
 }

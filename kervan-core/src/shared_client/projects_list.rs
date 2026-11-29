@@ -2,7 +2,7 @@
 
 use kervan_core::engine::team::types::TeamStatus;
 use kervan_core::ipc::protocol::RequestId;
-use kervan_core::utils::fs::cwd_exists_many;
+use kervan_core::utils::fs::{cwd_exists_many, STAT_BUDGET};
 
 use super::super::WriterRef;
 use crate::{cwd_hash, SharedState};
@@ -18,8 +18,11 @@ use crate::{cwd_hash, SharedState};
 /// The stats go through one bounded batch ([`cwd_exists_many`]), because this
 /// handler is awaited inline in the shared-client message loop: a walk over a dead
 /// network mount must cost neither the connection's other RPCs nor more than one
-/// blocked thread daemon-wide. `exists` is omitted for an entry the batch could not
-/// answer for, which the wire already reads as "openable, not told otherwise".
+/// blocked thread daemon-wide.
+///
+/// `exists` is **omitted** for an entry the batch could not answer for. That is not
+/// a fourth meaning: the field's contract is `Option<bool>` (`ts-ipc/protocol/`
+/// `projects.ts`), where absent means "openable, I was not told otherwise".
 pub(in crate::shared_client) async fn scm_projects_list(
     shared: &SharedState,
     writer: WriterRef<'_>,
@@ -27,7 +30,11 @@ pub(in crate::shared_client) async fn scm_projects_list(
 ) {
     let projects = shared.project_registry.list().await;
     let all_teams = shared.team_executor.list_teams().await;
-    let exists = cwd_exists_many(projects.iter().map(|p| p.cwd.clone()).collect()).await;
+    let exists = cwd_exists_many(
+        projects.iter().map(|p| p.cwd.clone()).collect(),
+        STAT_BUDGET,
+    )
+    .await;
 
     let enriched: Vec<serde_json::Value> = projects
         .iter()

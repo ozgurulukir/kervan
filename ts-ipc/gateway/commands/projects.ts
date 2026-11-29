@@ -34,7 +34,7 @@ export function formatProjectsMarkdown(
       const teamIds = p.active_teams.map((t) => t.id).join(", ");
       facts.push(`⏳ Active Team (${teamIds})`);
     }
-    if (p.exists === false) facts.push("⚠ Missing");
+    if (p.exists === false) facts.push("⚠ Not openable");
     const statusBadge = facts.length > 0 ? facts.join(" · ") : "🟢 Idle";
 
     out += `${i + 1}. ${fmt.bold(name)} (${fmt.code(targetPath)}) — ${statusBadge}${marker}\n`;
@@ -44,7 +44,7 @@ export function formatProjectsMarkdown(
   if (missing > 0) {
     // Named per row above; counted once here, because "24 of 36" is the part
     // that makes the list readable as a problem rather than noise (#788).
-    out += `\n⚠ ${missing} of ${projects.length} registered workspace${projects.length === 1 ? "" : "s"} no longer exist${missing === 1 ? "s" : ""} on this host and cannot be opened.\n`;
+    out += `\n⚠ ${missing} of ${projects.length} registered workspace${projects.length === 1 ? "" : "s"} cannot be opened from this host.\n`;
   }
   out += `\nUse ${fmt.code("/project focus <id|index>")} to switch, or ${fmt.code("/project status <id|index>")} for details.`;
   return fmt.truncate(out.trimEnd());

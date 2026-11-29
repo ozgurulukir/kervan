@@ -595,14 +595,14 @@ body {
    workspace — that is how the operator recognises what to remove — but it is not
    a control. `cursor: default` and no hover wash, because the row does not
    respond to a click; the badge says why, in text, not by colour alone. */
-.project-item.is-missing {
+.project-item.is-unopenable {
   cursor: default;
   opacity: 0.55;
 }
-.project-item.is-missing:hover {
+.project-item.is-unopenable:hover {
   background: transparent;
 }
-.project-item .proj-missing {
+.project-item .proj-unopenable {
   font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.02em;

@@ -17,8 +17,8 @@
  * restored from `localStorage` (#723) are connected before any `projectsList`
  * reply exists, so those still reach the gateway and are parked there.
  *
- * `exists === undefined` keeps the row openable; the rule is stated once, on the
- * field itself (`ts-ipc/protocol/projects.ts`), not per surface.
+ * `exists === undefined` keeps the row openable — see the field's contract in
+ * `ts-ipc/protocol/projects.ts` rather than a copy of it here.
  */
 (function () {
   "use strict";
@@ -65,25 +65,21 @@
       div.className =
         "project-item" +
         (cwd === activeTab ? " active" : "") +
-        (missing ? " is-missing" : "");
+        (missing ? " is-unopenable" : "");
       div.dataset.cwd = cwd;
       div.innerHTML =
         '<div class="proj-name">' +
         esc(p.description || p.id) +
-        (missing
-          ? ' <span class="proj-missing">missing on this host</span>'
-          : "") +
+        (missing ? ' <span class="proj-unopenable">not openable</span>' : "") +
         '</div><div class="proj-path">' +
         esc(shorten(cwd)) +
         "</div>";
       if (missing) {
-        // Say only what is true: the daemon could not reach the directory, and
-        // nothing here can prune the entry (#788 part B is still open).
+        // The daemon answered `false`, which covers "gone", "not a directory" and
+        // "could not be reached" without distinguishing them: say the one thing all
+        // three share. Nothing here can prune the entry (#788 part B is still open).
         div.setAttribute("aria-disabled", "true");
-        div.title =
-          "Not reachable from the daemon: " +
-          cwd +
-          " — this entry cannot be opened";
+        div.title = "Not openable from the daemon: " + cwd;
         return div;
       }
       div.onclick = () => openProject(p);

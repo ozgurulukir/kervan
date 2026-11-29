@@ -118,7 +118,7 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
     ]);
     const row = rowFor(rows, "/live/a");
     assert.ok(row, "the row exists");
-    assert.equal(row.className.includes("is-missing"), false);
+    assert.equal(row.className.includes("is-unopenable"), false);
     assert.match(row.innerHTML, /Alpha/);
     assert.ok(row.onclick, "and it is a control");
     row.onclick?.();
@@ -135,11 +135,11 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
     ]);
     const row = rowFor(rows, "/tmp/gone");
     assert.ok(row);
-    assert.match(row.className, /is-missing/);
+    assert.match(row.className, /is-unopenable/);
     assert.equal(row.attrs["aria-disabled"], "true");
     // The reason, in text: colour alone is not a label, and the operator needs to
     // recognise which entry to remove.
-    assert.match(row.innerHTML, /missing/);
+    assert.match(row.innerHTML, /not openable/);
     assert.match(row.title, /\/tmp\/gone/);
     assert.equal(row.onclick, null, "there is no handler to fire");
     assert.deepEqual(opened, [], "and no tab can be created from it");
@@ -152,7 +152,7 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
     panel.render([{ id: "c", cwd: "/live/c" }]);
     const row = rowFor(rows, "/live/c");
     assert.ok(row);
-    assert.equal(row.className.includes("is-missing"), false);
+    assert.equal(row.className.includes("is-unopenable"), false);
     assert.ok(row.onclick);
   });
 

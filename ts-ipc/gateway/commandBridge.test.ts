@@ -576,12 +576,12 @@ describe("Gateway CommandBridge", () => {
     );
     assert.match(
       listRes!,
-      /\*\*gone\*\* \(`\/tmp\/baoclaw-e2e`\) — ⚠ Missing/,
+      /\*\*gone\*\* \(`\/tmp\/baoclaw-e2e`\) — ⚠ Not openable/,
       "a registered workspace whose directory is gone is marked, not offered",
     );
     assert.match(
       listRes!,
-      /1 of 3 registered workspaces no longer exists on this host/,
+      /1 of 3 registered workspaces cannot be opened from this host/,
       "and counted once, so the list reads as a problem rather than noise",
     );
     assert.match(listRes!, /\/project focus <id\|index>/);

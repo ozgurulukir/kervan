@@ -30,7 +30,7 @@ const rowFor = (page: ReturnType<typeof bootPage>, cwd: string) =>
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 describe("projects sidebar on the real page (#788)", () => {
-  test("a missing workspace is listed, labelled, and opens nothing", async () => {
+  test("a workspace the daemon cannot open is listed, labelled, and opens nothing", async () => {
     const page = bootPage({
       projects: [
         { id: "live-1", cwd: LIVE, description: "Live one", exists: true },
@@ -48,9 +48,9 @@ describe("projects sidebar on the real page (#788)", () => {
         gone,
         "the dead entry is still listed — it names the workspace",
       );
-      assert.match(gone.className, /is-missing/);
+      assert.match(gone.className, /is-unopenable/);
       assert.equal(gone.getAttribute("aria-disabled"), "true");
-      assert.match(gone.textContent ?? "", /missing/);
+      assert.match(gone.textContent ?? "", /not openable/);
       assert.match(
         gone.title,
         /\/projects\/gone/,
@@ -70,7 +70,7 @@ describe("projects sidebar on the real page (#788)", () => {
       // The live one still works — the fix is not "stop rendering the sidebar".
       const live = rowFor(page, LIVE);
       assert.ok(live);
-      assert.equal(live.className.includes("is-missing"), false);
+      assert.equal(live.className.includes("is-unopenable"), false);
       live.click();
       await waitFor(
         page,
