@@ -11,12 +11,8 @@ pub(super) async fn scm_projects_list(shared: &SharedState, writer: WriterRef<'_
     let projects = shared.project_registry.list().await;
     let all_teams = shared.team_executor.list_teams().await;
 
-    // Enrich each project with its session_id and active background teams, and
-    // with whether its directory still exists (#788). That last one is the only
-    // fact here that comes from the filesystem rather than the registry: an entry
-    // outlives the workspace it names, and every surface that offers it as
-    // something to open — the web sidebar, `/project list` — then offers a
-    // refusal. `exists: false` is what lets them say so before the click.
+    // Plus the one fact from the filesystem rather than the registry: whether the
+    // directory still exists (#788). `false` lets a surface say so before the click.
     let mut enriched: Vec<serde_json::Value> = Vec::with_capacity(projects.len());
     for p in projects.iter() {
         let session_key = cwd_hash(&p.cwd);
@@ -41,7 +37,7 @@ pub(super) async fn scm_projects_list(shared: &SharedState, writer: WriterRef<'_
         let mut v = serde_json::to_value(p).unwrap_or_default();
         v["session_id"] = serde_json::json!(session_key);
         v["active_teams"] = serde_json::json!(active_teams);
-        v["exists"] = serde_json::json!(kervan_core::engine::projects::cwd_exists(&p.cwd).await);
+        v["exists"] = serde_json::json!(kervan_core::utils::fs::cwd_exists(&p.cwd).await);
         enriched.push(v);
     }
     let count = enriched.len();

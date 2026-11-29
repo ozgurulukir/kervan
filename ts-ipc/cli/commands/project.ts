@@ -11,6 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
+import { printProjectRow, printMissingWorkspaces } from "./projectList.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 interface ActiveTeamInfo {
@@ -22,7 +23,7 @@ interface ActiveTeamInfo {
   total_cost_usd?: number;
 }
 
-interface ProjectListItem {
+export interface ProjectListItem {
   id: string;
   name?: string;
   cwd: string;
@@ -35,43 +36,6 @@ interface ProjectListItem {
 }
 
 let lastProjectTarget: string | null = null;
-
-/**
- * One row of `/project list`. A registered project whose directory is gone cannot
- * be opened by any focus/status path, so the badge says so here rather than
- * letting the next tab die on it (#788).
- */
-function printProjectRow(p: ProjectListItem, idx: number): void {
-  const name = p.name || p.id;
-  const last = p.last_accessed ? timeSince(p.last_accessed) : "never";
-  const activeTeams = p.active_teams || [];
-
-  let badge = `${FG_GREEN}🟢 Idle${RESET}`;
-  if (activeTeams.length > 0) {
-    const teamIds = activeTeams.map((t) => t.id).join(", ");
-    badge = `${FG_CYAN}${BOLD}⏳ Active Team (${teamIds})${RESET}`;
-  }
-  if (p.exists === false) badge += ` ${FG_RED}⚠ missing${RESET}`;
-
-  console.log(
-    `  ${FG_YELLOW}${`${idx + 1}.`.padEnd(3)}${RESET} ${FG_WHITE}${BOLD}${name}${RESET} — ${badge} ${DIM}(${last})${RESET}`,
-  );
-  console.log(`      ${DIM}ID:${RESET}   ${FG_CYAN}${p.id}${RESET}`);
-  console.log(`      ${DIM}Path:${RESET} ${DIM}${p.cwd}${RESET}`);
-  if (p.description) {
-    console.log(`      ${DIM}Desc:${RESET} ${p.description}`);
-  }
-  console.log();
-}
-
-/** The count that makes 24 dead rows read as a problem rather than as noise. */
-function printMissingWorkspaces(projects: ProjectListItem[]): void {
-  const missing = projects.filter((p) => p.exists === false).length;
-  if (missing === 0) return;
-  console.log(
-    `  ${FG_RED}⚠${RESET} ${DIM}${missing} of ${projects.length} registered workspaces no longer exist on this host and cannot be opened.${RESET}\n`,
-  );
-}
 
 export const projectCommand: CliCommand = {
   name: "/projects",
