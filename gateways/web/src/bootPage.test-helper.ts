@@ -85,7 +85,20 @@ export type FakeWindow = DOMWindow & {
  * put two requests in flight before either is answered. `without` drops a script
  * from the page entirely — the half-deploy that #739 is about.
  */
-export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
+export function bootPage(opts: {
+  autoTail?: boolean;
+  without?: string[];
+  /**
+   * The `projectsList` reply the page boots with (#788). Defaults to none, which
+   * is what most scenarios want; the sidebar tests need rows to click.
+   */
+  projects?: Array<{
+    id: string;
+    cwd: string;
+    description?: string;
+    exists?: boolean;
+  }>;
+}) {
   const sockets: {
     cwd: string;
     sent: string[];
@@ -157,7 +170,7 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
       } else if (msg.method === "session.tokens")
         reply({ current_tokens: 1 }, "session.tokens");
       else if (msg.method === "projectsList")
-        reply({ projects: [] }, "projectsList");
+        reply({ projects: opts.projects ?? [] }, "projectsList");
     }
     close() {
       this.readyState = FakeSocket.CLOSED;
