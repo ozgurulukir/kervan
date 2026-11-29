@@ -13,6 +13,10 @@
  * a row whose directory is gone is rendered unavailable: dimmed, labelled, and
  * with no click handler at all, rather than a button that produces a refusal.
  *
+ * Scope, stated so nobody has to guess: this closes the *sidebar* path. Tabs
+ * restored from `localStorage` (#723) are connected before any `projectsList`
+ * reply exists, so those still reach the gateway and are parked there.
+ *
  * `exists === undefined` means the daemon predates the field (a stale browser
  * cache against a new app.js, or the reverse): the row stays openable, which is
  * the pre-#788 behaviour and the only honest reading of "not told".
@@ -54,25 +58,33 @@
      * and nothing here pretends to respond.
      */
     function projectRow(p, activeTab) {
+      // `cwd` is the only row field a malformed reply could omit, and it is used
+      // three times below: a throw here would take the whole sidebar with it.
+      const cwd = p.cwd || "";
       const missing = p.exists === false;
       const div = document.createElement("div");
       div.className =
         "project-item" +
-        (p.cwd === activeTab ? " active" : "") +
+        (cwd === activeTab ? " active" : "") +
         (missing ? " is-missing" : "");
-      div.dataset.cwd = p.cwd;
+      div.dataset.cwd = cwd;
       div.innerHTML =
         '<div class="proj-name">' +
         esc(p.description || p.id) +
-        (missing ? ' <span class="proj-missing">missing</span>' : "") +
+        (missing
+          ? ' <span class="proj-missing">missing on this host</span>'
+          : "") +
         '</div><div class="proj-path">' +
-        esc(shorten(p.cwd)) +
+        esc(shorten(cwd)) +
         "</div>";
       if (missing) {
-        // Say only what is true: nothing here can prune the entry, so the row
-        // states the fact and the tab is simply not offered (#788).
+        // Say only what is true: the daemon could not reach the directory, and
+        // nothing here can prune the entry (#788 part B is still open).
         div.setAttribute("aria-disabled", "true");
-        div.title = "Directory not found on the host: " + p.cwd;
+        div.title =
+          "Not reachable from the daemon: " +
+          cwd +
+          " — this entry cannot be opened";
         return div;
       }
       div.onclick = () => openProject(p);

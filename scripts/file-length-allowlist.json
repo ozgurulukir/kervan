@@ -588,8 +588,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/projects.rs": {
-    "max": 495,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 458,
+    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the projectsList payload moved out to projects_list.rs (#788)"
   },
   "kervan-core/src/shared_client/session.rs": {
     "max": 418,
@@ -756,8 +756,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 435,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 419,
+    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the `list` renderer moved out to projectList.ts (#788)"
   },
   "ts-ipc/cli/commands/team.ts": {
     "max": 342,
@@ -792,12 +792,12 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 406,
+    "max": 404,
     "reason": "teamSpawnAndRun IPC parity (#398)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1074,
-    "reason": "SessionInfoResult.turn_busy field + its one-line doc (the daemon's turn authority for a reconnecting tab, #741)"
+    "max": 1059,
+    "reason": "SessionInfoResult.turn_busy field + its one-line doc (#741), re-tightened to the file's real size when the Projects payloads moved out to protocol/projects.ts (#788)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,

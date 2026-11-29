@@ -374,9 +374,6 @@ export interface WakeParams {
   id: string;
 }
 
-// Projects payloads live in ./projects.ts (#788) — this file is over the cap.
-export * from "./projects.js";
-
 export interface ExportParams {
   output_path?: string;
 }
@@ -1057,3 +1054,6 @@ export interface MeshPairResult {
   };
   sas_code?: string;
 }
+
+// Projects payloads live in ./projects.ts (#788) — this file is over the cap.
+export * from "./projects.js";

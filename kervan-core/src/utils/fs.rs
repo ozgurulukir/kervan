@@ -1,5 +1,14 @@
 //! Filesystem predicates the daemon asks repeatedly (#788).
 
+use std::time::Duration;
+
+/// How long one `stat` may take before the path counts as gone.
+///
+/// Bounded because the caller (`projectsList`) is awaited *inline* in the
+/// shared-client message loop: an entry on a hung network mount would otherwise
+/// stall every other RPC on that connection, `abort` included.
+const STAT_BUDGET: Duration = Duration::from_millis(250);
+
 /// Does this path name a workspace directory the daemon could open?
 ///
 /// A project registry entry is a pointer, not a guarantee (#788): `projects.json`
@@ -7,14 +16,14 @@
 /// repo, a deleted experiment — so every surface that offers an entry as something
 /// to open has to ask this first, or it offers a refusal instead.
 ///
-/// `await`ed, one call per entry: this is a filesystem fact, and the daemon must
-/// not park a reactor thread on it. A path that cannot be stat'ed, or that is not
-/// a directory, counts as gone — the safe direction, because the caller uses this
-/// to decide whether to promise a workspace that may not be there.
+/// `await`ed on `tokio::fs` so no reactor thread parks on it, and bounded by
+/// [`STAT_BUDGET`]. Anything other than "yes, a directory" — a missing path, a
+/// regular file, a permission or I/O error, a timeout — counts as gone, the safe
+/// direction: the caller uses this to decide whether to promise a workspace.
 pub async fn cwd_exists(cwd: &str) -> bool {
-    match tokio::fs::metadata(cwd).await {
-        Ok(meta) => meta.is_dir(),
-        Err(_) => false,
+    match tokio::time::timeout(STAT_BUDGET, tokio::fs::metadata(cwd)).await {
+        Ok(Ok(meta)) => meta.is_dir(),
+        Ok(Err(_)) | Err(_) => false,
     }
 }
 

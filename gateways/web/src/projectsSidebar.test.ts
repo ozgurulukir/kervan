@@ -38,8 +38,10 @@ describe("projects sidebar on the real page (#788)", () => {
       ],
     });
     try {
-      // Home HQ is pinned first, then the registry's two rows.
+      // Home HQ is pinned first, then the registry's two rows — exactly three: a
+      // registry entry rendered twice would be a second claim on one workspace.
       await waitFor(page, "the project rows", () => rows(page).length >= 3);
+      assert.equal(rows(page).length, 3);
 
       const gone = rowFor(page, GONE);
       assert.ok(

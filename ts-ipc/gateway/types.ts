@@ -16,7 +16,9 @@ export type {
   GitCommitResult,
   GitDiffResult,
   ExportResult,
+  ProjectSummary,
 } from "../protocol/payloads.js";
+import type { ProjectSummary } from "../protocol/payloads.js";
 
 // Gateway-local view type (no canonical RPC payload equivalent).
 export interface HistoryEntry {
@@ -41,22 +43,18 @@ export interface ActiveTeamSummary {
   total_cost_usd?: number;
 }
 
-export interface ProjectInfo {
-  id: string;
-  name?: string;
+/**
+ * A `projectsList` row as the gateway sees it.
+ *
+ * Derived from the wire type so the `exists` rule (#788) is stated once, in
+ * `protocol/projects.ts`; `path` and `cwd` are both tolerated because the chat
+ * surfaces render whichever the daemon filled in.
+ */
+export type ProjectInfo = ProjectSummary & {
   path?: string;
-  description?: string;
   cwd?: string;
-  created_at?: string;
-  last_accessed?: string;
-  session_id?: string;
   active_teams?: ActiveTeamSummary[];
-  /**
-   * Whether `cwd` still exists on the daemon host (#788). `undefined` means the
-   * daemon predates the field, so the project is treated as openable.
-   */
-  exists?: boolean;
-}
+};
 
 export interface CommandDefinition {
   description: string;

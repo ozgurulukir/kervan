@@ -605,8 +605,7 @@ body {
 .project-item .proj-missing {
   font-size: 9px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   padding: 0 4px;
   border: 1px solid var(--red);
   border-radius: 3px;
@@ -3008,8 +3007,7 @@ input#graph-scrub-slider {
   font-size: 11px;
   color: var(--text-dim);
   margin: 10px 0 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 .mailbox-peer {

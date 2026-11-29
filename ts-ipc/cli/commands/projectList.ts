@@ -47,11 +47,18 @@ export function printProjectRow(p: ProjectListItem, idx: number): void {
   console.log();
 }
 
-/** The count that makes 24 dead rows read as a problem rather than as noise. */
+/**
+ * The count that makes 24 dead rows read as a problem rather than as noise.
+ *
+ * Same words as the chat surfaces (`gateway/commands/projects.ts`), including the
+ * two plural ternaries: one dead entry must not read "1 of 36 … no longer exist".
+ */
 export function printMissingWorkspaces(projects: ProjectListItem[]): void {
   const missing = projects.filter((p) => p.exists === false).length;
   if (missing === 0) return;
+  const workspaces = projects.length === 1 ? "workspace" : "workspaces";
+  const verb = missing === 1 ? "exists" : "exist";
   console.log(
-    `  ${FG_RED}⚠${RESET} ${DIM}${missing} of ${projects.length} registered workspaces no longer exist on this host and cannot be opened.${RESET}\n`,
+    `  ${FG_RED}⚠${RESET} ${DIM}${missing} of ${projects.length} registered ${workspaces} no longer ${verb} on this host and cannot be opened.${RESET}\n`,
   );
 }

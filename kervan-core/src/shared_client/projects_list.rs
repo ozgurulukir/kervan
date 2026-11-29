@@ -1,0 +1,71 @@
+//! `projectsList`: the registry as the wire wants it (#788).
+
+use futures::future::join_all;
+
+use kervan_core::engine::team::types::TeamStatus;
+use kervan_core::ipc::protocol::RequestId;
+use kervan_core::utils::fs::cwd_exists;
+
+use super::super::WriterRef;
+use crate::{cwd_hash, SharedState};
+
+/// One registry entry, as the wire wants it.
+///
+/// The stored fields plus three derived ones: the session key the client tab model
+/// keys on, the teams running in that cwd, and **whether the directory is still
+/// there** — the only fact here that comes from the filesystem rather than the
+/// registry, and the one that lets a surface say "this one cannot be opened"
+/// before the click instead of after the refusal.
+///
+/// The stats run concurrently, each bounded by its own budget in [`cwd_exists`],
+/// because this handler is awaited inline in the shared-client message loop: a
+/// sequential walk over a dead network mount would hold up every other RPC on the
+/// same connection, `abort` included.
+pub(in crate::shared_client) async fn scm_projects_list(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let projects = shared.project_registry.list().await;
+    let all_teams = shared.team_executor.list_teams().await;
+    let exists = join_all(projects.iter().map(|p| cwd_exists(&p.cwd))).await;
+
+    let enriched: Vec<serde_json::Value> = projects
+        .iter()
+        .zip(exists)
+        .map(|(p, exists)| {
+            let active_teams: Vec<_> = all_teams
+                .iter()
+                .filter(|t| {
+                    t.status == TeamStatus::Running
+                        && t.cwd
+                            .as_ref()
+                            .map(|c| std::path::Path::new(c) == std::path::Path::new(&p.cwd))
+                            .unwrap_or(false)
+                })
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "task": t.task,
+                        "mode": t.mode.to_string(),
+                        "agent_count": t.agents.len(),
+                    })
+                })
+                .collect();
+            let mut v = serde_json::to_value(p).unwrap_or_default();
+            v["session_id"] = serde_json::json!(cwd_hash(&p.cwd));
+            v["active_teams"] = serde_json::json!(active_teams);
+            v["exists"] = serde_json::json!(exists);
+            v
+        })
+        .collect();
+
+    let count = enriched.len();
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard
+        .send_response(
+            id,
+            serde_json::json!({"projects": enriched, "count": count}),
+        )
+        .await;
+}

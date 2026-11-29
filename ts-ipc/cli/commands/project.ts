@@ -28,7 +28,8 @@ export interface ProjectListItem {
   name?: string;
   cwd: string;
   description?: string;
-  last_accessed?: string;
+  /** `null` when the registry has never seen the project opened, as the wire says. */
+  last_accessed?: string | null;
   session_id?: string;
   active_teams?: ActiveTeamInfo[];
   /** Whether `cwd` still exists on the daemon host (#788); absent = openable. */
