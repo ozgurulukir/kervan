@@ -631,6 +631,21 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(env.retry(), null, "and no control is armed for it");
   });
 
+  test("an active tab with no status bar still says so in the row", async () => {
+    // The other way `offer` returns null with the bundle present: the page has no
+    // `#status-bar`/`#status-text` at all (a stale index.html). Same sentence, and
+    // the row is now the only report there is (#789 review, round 5).
+    const env = loadReconnect();
+    const tab = refusedTab();
+    const o = opts(env);
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(env.retry(), null, "there is no bar to put a control in");
+    assert.equal(o.told.length, 1);
+    assert.match(o.told[0], /no Retry control on this page/);
+    assert.match(o.told[0], /switch tabs or reload/);
+  });
+
   test("a background tab never arms the active tab's control", async () => {
     // One bar, and the active tab owns it: arming a background tab's retry there
     // would put a live button under another tab's status line (#789 review,

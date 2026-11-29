@@ -61,8 +61,8 @@
       //    owns it — and coming forward reconnects it through `reviveIfDead`, so
       //    the row says that;
       //  - the ACTIVE tab cannot get a control at all (the bundle is missing, or
-      //    the page has no status bar), and then nothing would ever happen to it
-      //    until a reload, so the row names both ways out.
+      //    the page has no status bar), so a click is not one of the ways out;
+      //    the row names the two that remain.
       //
       // The row, not just the bar: `#status-text` sits in the sidebar, which is
       // a closed off-canvas drawer on a phone, and a sentence nobody can see is
