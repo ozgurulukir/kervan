@@ -598,7 +598,14 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(plan, null, "nothing left to schedule");
     assert.equal(env.retry(), null, "and no control to offer");
     assert.match(o.status, /Disconnected/);
-    assert.match(o.status, /switch tabs to try again/);
+    assert.match(o.status, /switch tabs or reload/);
+    // A row as well as the bar: `#status-text` is inside the sidebar, which is a
+    // closed off-canvas drawer on a phone, and a sentence nobody can see is not a
+    // report (#789 review, round 2).
+    assert.equal(o.told.length, 1, "exactly one row, not one per attempt");
+    assert.match(o.told[0], /\u26D4/);
+    assert.match(o.told[0], /retry budget spent/);
+    assert.match(o.told[0], /switch tabs or reload/);
   });
 
   test("the budget-spent and auth controls are scoped to their own tab", async () => {

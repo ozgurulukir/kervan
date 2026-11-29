@@ -1,6 +1,6 @@
-// Reconnect policy and entry-URL hygiene for the web gateway client.
+// Reconnect policy for the web gateway client.
 //
-// Two failures live here, both invisible until they bite:
+// Three failures live here, all invisible until they bite:
 //
 //  1. **Unbounded reconnect.** The gateway can refuse a socket for a reason
 //     that retrying cannot fix — a rotated token, the MAX_WS_CLIENTS ceiling —
@@ -52,15 +52,23 @@
     tab.reconnectAttempts = (tab.reconnectAttempts || 0) + 1;
     const plan = planReconnect(tab.reconnectAttempts);
     if (!plan) {
-      // The offer IS the hand-off: it repaints the bar and leaves a button. With
-      // no control bundle there is nothing to click, so say that instead of
-      // leaving "Reconnecting in 15s…" up forever on a tab with no timer
-      // (#789 review). Switching away and back still revives the tab.
-      if (opts.isActive && !CTL.offer(opts.onRetry, undefined, opts.cwd))
-        opts.setStatus?.(
-          "Disconnected \u2014 switch tabs to try again",
-          "error",
+      // The offer IS the hand-off: it repaints the bar and leaves a button, so
+      // doing nothing here strands the tab on "Reconnecting in 15s…" with no
+      // timer (#789 review). When no control can be armed at all — the bundle
+      // is missing, or the page has no status bar — say so, and say it in the
+      // TRANSCRIPT too: `#status-text` sits in the sidebar, which is a closed
+      // off-canvas drawer on a phone, and a sentence nobody can see is not a
+      // report (#782 files the same gap for the park path). Switching tabs or
+      // reloading revives the tab; both are named because a one-tab page has no
+      // tab to switch to.
+      if (opts.isActive && !CTL.offer(opts.onRetry, undefined, opts.cwd)) {
+        const said =
+          "Disconnected \u2014 retry budget spent and no Retry control on this page; switch tabs or reload to reconnect";
+        opts.addSystemMessage?.(
+          "\u26D4 " + (opts.cwd ? "(" + opts.cwd + ") " : "") + said + ".",
         );
+        opts.setStatus?.(said, "error");
+      }
       return null;
     }
     if (opts.isActive) {

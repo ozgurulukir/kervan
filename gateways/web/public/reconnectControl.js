@@ -66,9 +66,10 @@
       // call would repaint the bar with a `beforeText` that is now a frame late.
       if (released) return;
       released = true;
-      // No `armed === disarm` comparison: arming releases the previous control
-      // before installing itself, so a disarming control IS the armed one (#789
-      // review found the comparison unreachable — nothing could falsify it).
+      // No `armed === disarm` comparison (#789 reviews found it unreachable):
+      // the latch above makes each control disarm at most once, and arming
+      // releases the previous control before installing the replacement, so this
+      // cannot clear a newer one.
       armed = null;
       window.removeEventListener("kervan:connected", onConnected);
       btn.remove();
