@@ -594,18 +594,22 @@ body {
 /* A registered project the daemon cannot open (#788): the row still names the
    workspace — that is how the operator recognises which entry to prune — but it is
    not a control. `cursor: default` and no hover wash, because the row does not
-   respond to a click.
+   respond to a click; an active-but-unopenable row keeps its active tint, because
+   the *tab* above is what is focused, not this row.
 
-   Only the name and path are dimmed: dimming the whole row would take the badge to
-   ~2.6:1 against the sidebar, i.e. the one string that explains the row would be
-   the least readable thing on it (`--red` on `--bg-secondary` is 5.75:1, over AA
-   small-text). */
+   Dimming is by `color`, never by `opacity`: the badge is a child of `.proj-name`,
+   and `opacity` composites the whole subtree — it would take the one string that
+   explains the row to ~2.6:1 against the sidebar, below AA. With colour, the
+   badge's own `color: var(--red)` wins over the inherited dim (5.75:1) and only the
+   name and path fade to `--text-dim` (6.03:1). */
 .project-item.is-unopenable {
   cursor: default;
 }
-.project-item.is-unopenable .proj-name,
+.project-item.is-unopenable .proj-name {
+  color: var(--text-dim);
+}
 .project-item.is-unopenable .proj-path {
-  opacity: 0.55;
+  color: var(--text-dim);
 }
 .project-item.is-unopenable:hover {
   background: transparent;

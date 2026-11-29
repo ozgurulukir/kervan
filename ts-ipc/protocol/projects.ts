@@ -55,10 +55,11 @@ export interface ProjectSummary {
    * I/O error all end here, because the daemon cannot tell them apart from its side.
    * Surfaces should word it that way.
    *
-   * `undefined` means the daemon did **not** ask — it predates the field, or the
-   * batch that stats the registry was busy or out of budget. Treat the project as
-   * openable, which is the pre-#788 behaviour and the only honest reading of "not
-   * told"; never invent a negative.
+   * `undefined` means the daemon could not answer — it predates the field, the
+   * batch that stats the registry was busy, the entry was never reached, or the
+   * `stat` did not come back in time. Treat the project as openable, which is the
+   * pre-#788 behaviour and the only honest reading of "not told"; never invent a
+   * negative.
    */
   exists?: boolean;
 }

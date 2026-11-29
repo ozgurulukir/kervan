@@ -39,15 +39,28 @@ static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 /// - **one** blocking thread, whatever the registry holds and however the mount
 ///   behaves (see [`BATCH_IN_FLIGHT`]);
 /// - answers are published **entry by entry**, so a batch pinned on one `stat`
-///   still hands back everything it answered before that entry. A `None` therefore
-///   means exactly "this one was not asked" — the entry after the stuck one, or
-///   every entry when another batch is already outstanding.
+///   still hands back everything it answered before that entry. `None` therefore
+///   means "the daemon could not answer for this entry" — the one that stalled, the
+///   ones after it that were never reached, or every entry when another batch is
+///   already outstanding. It never means "this workspace is gone".
 ///
 /// `None` is a statement about the daemon, never about the path. The wire contract
 /// for it is `exists: Option<bool>` (`ts-ipc/protocol/projects.ts`): the daemon
 /// omits the field and a surface must treat that as "openable, I was not told
 /// otherwise", never as a negative.
 pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option<bool>> {
+    batch(paths, budget, |path| {
+        std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+    })
+    .await
+}
+
+/// The batch, with the `stat` injected so a test can make one entry stall without
+/// needing a hung mount (production always passes [`std::fs::metadata`]).
+async fn batch<F>(paths: Vec<String>, budget: Duration, stat: F) -> Vec<Option<bool>>
+where
+    F: Fn(&str) -> bool + Send + 'static,
+{
     if paths.is_empty() {
         return Vec::new();
     }
@@ -64,7 +77,7 @@ pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option
             if start.elapsed() >= budget {
                 break;
             }
-            let openable = std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+            let openable = stat(path);
             // Poisoning is not an invariant here: a panicked writer leaves behind
             // exactly the answers it had already published, which is what the
             // caller wants to read anyway.
@@ -79,7 +92,7 @@ pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option
         // cancelled by a shutting-down runtime. Clear the flag ourselves, or `exists`
         // would be withheld for the life of the process.
         Ok(Err(err)) => {
-            warn!("projectsList: stat batch ended without an answer: {err}");
+            warn!("projectsList: stat batch ended without finishing: {err}");
             BATCH_IN_FLIGHT.store(false, Ordering::Release);
         }
         // The batch is pinned on a `stat` that has not returned; it clears the flag
@@ -95,24 +108,32 @@ pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option
 mod tests {
     use super::*;
 
-    /// Holds [`BATCH_IN_FLIGHT`] for a scope and puts back the value it found on
-    /// drop — the same discipline `brand_home::test_env` applies to env vars, since
-    /// this is process-wide state a panicking test must not leave flipped.
-    struct FlagGuard(bool);
+    /// Holds [`BATCH_IN_FLIGHT`] for a scope and releases it on drop — the
+    /// `brand_home::test_env` discipline for process-wide state, so a panicking
+    /// test cannot leave `exists` disabled for the rest of the run.
+    struct FlagGuard;
 
     impl FlagGuard {
-        fn take() -> Self {
-            Self(BATCH_IN_FLIGHT.swap(true, Ordering::AcqRel))
+        fn hold() -> Self {
+            // Restoring "whatever was there" would re-store a stale `true` over a
+            // batch that had since finished, so require a clean flag instead.
+            assert!(
+                !BATCH_IN_FLIGHT.swap(true, Ordering::AcqRel),
+                "a batch was already in flight"
+            );
+            Self
         }
     }
 
     impl Drop for FlagGuard {
         fn drop(&mut self) {
-            BATCH_IN_FLIGHT.store(self.0, Ordering::Release);
+            BATCH_IN_FLIGHT.store(false, Ordering::Release);
         }
     }
 
-    /// One test, not five: two of these phases touch the process-wide flag.
+    /// One test, not six: almost every phase here takes the process-wide flag, and
+    /// `#[tokio::test]` runs each test on its own runtime in parallel — two of these
+    /// running at once would see each other as "the mount is not answering".
     #[tokio::test]
     async fn test_cwd_exists_many_answers_what_it_can_and_admits_what_it_cannot() {
         let temp = tempfile::tempdir().unwrap();
@@ -153,7 +174,7 @@ mod tests {
         // A batch already outstanding means the mount is not answering: the second
         // caller is told "unknown" rather than being given a second pinned thread.
         {
-            let _held = FlagGuard::take();
+            let _held = FlagGuard::hold();
             assert_eq!(
                 cwd_exists_many(vec![live], Duration::from_secs(30)).await,
                 vec![None],
@@ -163,6 +184,39 @@ mod tests {
         assert!(
             !BATCH_IN_FLIGHT.load(Ordering::Acquire),
             "the guard puts the flag back"
+        );
+
+        // The headline promise, without a hung mount: an entry that stalls its `stat`
+        // leaves `None` for itself and for everything after it, while the entries
+        // before it still come back.
+        let answers = batch(
+            vec!["live".into(), "stall".into(), "after".into()],
+            Duration::from_millis(50),
+            |path| {
+                if path == "stall" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                true
+            },
+        )
+        .await;
+        assert_eq!(
+            answers,
+            vec![Some(true), None, None],
+            "the answer before the stall survives; the stalled entry and the one \
+             after it are 'could not answer', which is not a negative"
+        );
+
+        // The stalled thread is still pinned; it clears the flag when it returns.
+        for _ in 0..100 {
+            if !BATCH_IN_FLIGHT.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !BATCH_IN_FLIGHT.load(Ordering::Acquire),
+            "the stalled batch released the flag when it finished"
         );
     }
 }
