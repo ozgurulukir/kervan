@@ -51,6 +51,11 @@ export interface ProjectInfo {
   last_accessed?: string;
   session_id?: string;
   active_teams?: ActiveTeamSummary[];
+  /**
+   * Whether `cwd` still exists on the daemon host (#788). `undefined` means the
+   * daemon predates the field, so the project is treated as openable.
+   */
+  exists?: boolean;
 }
 
 export interface CommandDefinition {

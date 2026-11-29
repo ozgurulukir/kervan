@@ -61,6 +61,7 @@ import type {
   PermissionResponseParams,
   ProjectsNewParams,
   ProjectsStatusParams,
+  ProjectsListResult,
   ProjectsSwitchParams,
   ProjectsUpdateDescParams,
   BackgroundTaskPayload,
@@ -189,7 +190,7 @@ export interface IpcMethodMap {
   wakeStatus: { params: void; result: WakeStatusResult };
 
   // ── Projects ──
-  projectsList: { params: void; result: { projects: unknown[] } };
+  projectsList: { params: void; result: ProjectsListResult };
   projectsSwitch: { params: ProjectsSwitchParams; result: unknown };
   projectsNew: { params: ProjectsNewParams; result: unknown };
   projectsUpdateDesc: { params: ProjectsUpdateDescParams; result: unknown };

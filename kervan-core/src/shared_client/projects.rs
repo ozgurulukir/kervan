@@ -11,35 +11,39 @@ pub(super) async fn scm_projects_list(shared: &SharedState, writer: WriterRef<'_
     let projects = shared.project_registry.list().await;
     let all_teams = shared.team_executor.list_teams().await;
 
-    // Enrich each project with its session_id and active background teams
-    let enriched: Vec<serde_json::Value> = projects
-        .iter()
-        .map(|p| {
-            let session_key = cwd_hash(&p.cwd);
-            let active_teams: Vec<_> = all_teams
-                .iter()
-                .filter(|t| {
-                    t.status == kervan_core::engine::team::types::TeamStatus::Running
-                        && t.cwd
-                            .as_ref()
-                            .map(|c| std::path::Path::new(c) == std::path::Path::new(&p.cwd))
-                            .unwrap_or(false)
+    // Enrich each project with its session_id and active background teams, and
+    // with whether its directory still exists (#788). That last one is the only
+    // fact here that comes from the filesystem rather than the registry: an entry
+    // outlives the workspace it names, and every surface that offers it as
+    // something to open — the web sidebar, `/project list` — then offers a
+    // refusal. `exists: false` is what lets them say so before the click.
+    let mut enriched: Vec<serde_json::Value> = Vec::with_capacity(projects.len());
+    for p in projects.iter() {
+        let session_key = cwd_hash(&p.cwd);
+        let active_teams: Vec<_> = all_teams
+            .iter()
+            .filter(|t| {
+                t.status == kervan_core::engine::team::types::TeamStatus::Running
+                    && t.cwd
+                        .as_ref()
+                        .map(|c| std::path::Path::new(c) == std::path::Path::new(&p.cwd))
+                        .unwrap_or(false)
+            })
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "task": t.task,
+                    "mode": t.mode.to_string(),
+                    "agent_count": t.agents.len(),
                 })
-                .map(|t| {
-                    serde_json::json!({
-                        "id": t.id,
-                        "task": t.task,
-                        "mode": t.mode.to_string(),
-                        "agent_count": t.agents.len(),
-                    })
-                })
-                .collect();
-            let mut v = serde_json::to_value(p).unwrap_or_default();
-            v["session_id"] = serde_json::json!(session_key);
-            v["active_teams"] = serde_json::json!(active_teams);
-            v
-        })
-        .collect();
+            })
+            .collect();
+        let mut v = serde_json::to_value(p).unwrap_or_default();
+        v["session_id"] = serde_json::json!(session_key);
+        v["active_teams"] = serde_json::json!(active_teams);
+        v["exists"] = serde_json::json!(kervan_core::engine::projects::cwd_exists(&p.cwd).await);
+        enriched.push(v);
+    }
     let count = enriched.len();
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard

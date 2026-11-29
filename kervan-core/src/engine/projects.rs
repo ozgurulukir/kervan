@@ -18,6 +18,26 @@ pub struct ProjectEntry {
     pub last_accessed: Option<String>,
 }
 
+/// Does the directory this entry names still exist?
+///
+/// A registry entry is a pointer, not a guarantee (#788): `projects.json`
+/// outlives the workspace it names — a `/tmp` checkout after a reboot, a renamed
+/// repo, a deleted experiment — and every surface that offers the entry as
+/// something to open then offers a refusal instead. One `metadata` call per
+/// entry, `await`ed: this is a filesystem fact, and the daemon must not park a
+/// reactor thread on it.
+///
+/// A path that cannot be stat'ed counts as missing, which is the safe direction:
+/// the caller uses this to stop offering a tab that could only be refused
+/// (`gateways/web/public/projectsPanel.js`), and "cannot tell" is not a reason to
+/// promise a workspace that may not be there.
+pub async fn cwd_exists(cwd: &str) -> bool {
+    match tokio::fs::metadata(cwd).await {
+        Ok(meta) => meta.is_dir(),
+        Err(_) => false,
+    }
+}
+
 pub struct ProjectRegistry {
     entries: Mutex<Vec<ProjectEntry>>,
     /// Serializes read-modify-save mutations. A snapshot must be taken and
@@ -382,6 +402,24 @@ mod tests {
 
         let reloaded = ProjectRegistry::new_with_path(file);
         assert_eq!(reloaded.list().await.len(), 20);
+    }
+
+    /// #788: an entry outlives the directory it names, and the surfaces that
+    /// offer it need to know before they offer it.
+    #[tokio::test]
+    async fn test_cwd_exists_reports_a_gone_directory_and_a_live_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let live = temp.path().to_string_lossy().to_string();
+        assert!(cwd_exists(&live).await, "the tempdir is a live directory");
+
+        let gone = temp.path().join("removed").to_string_lossy().to_string();
+        assert!(!cwd_exists(&gone).await, "a path that never existed");
+
+        // A regular FILE is not a workspace either: a tab on it cannot be opened
+        // by the daemon, so the sidebar must not offer one.
+        let file = temp.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!cwd_exists(&file.to_string_lossy()).await);
     }
 
     #[tokio::test]
