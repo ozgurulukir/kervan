@@ -1190,6 +1190,9 @@ function addSystemMessageFor(html, tab) {
     "</div>";
   appendMessageRowFor(target, el);
   if (stick) endStick(stick);
+  // #782: the park's Retry control needs the row it explains, so the caller can
+  // put a reachable button in the transcript when the sidebar is off-canvas.
+  return el;
 }
 function addSystemMessage(html) {
   addSystemMessageFor(html, tabs.get(activeTab));

@@ -134,10 +134,15 @@
         () => {
           tab.terminal = false;
           tab.terminalReason = null;
+          tab.parkRowEl = null;
           opts.onRetry();
         },
         labelFor(tab.terminal, tab.terminalReason),
         opts.cwd,
+        // #782: the row is the surface that stays visible when the sidebar is
+        // off-canvas. It is written when the tab parks and kept on the tab so a
+        // later `activateTab` can arm the same two-surface control.
+        opts.rowEl || tab.parkRowEl,
       ) !== null
     );
   }
@@ -162,7 +167,7 @@
     // The park is persisted, not just remembered: a reload must not restore a
     // workspace the gateway has already refused.
     opts.onParked?.(tab);
-    opts.addSystemMessage?.(
+    const row = opts.addSystemMessage?.(
       "\u26D4 " +
         label +
         (opts.cwd ? " (" + opts.cwd + ")" : "") +
@@ -172,6 +177,10 @@
           ? " reconnectControl.js did not load \u2014 reload the page to get the Retry control back."
           : ""),
     );
+    // Kept on the tab so `activateTab` can arm the row button later (#782): a
+    // park usually arrives in the background, and the phone surface has to be
+    // there when the operator finally brings that tab forward.
+    tab.parkRowEl = row || null;
     // A background tab records the reason in its own transcript; its status
     // control is armed when `activateTab` brings the tab forward, so one tab's
     // refusal never takes over another tab's status line.
@@ -180,7 +189,7 @@
     // itself. The repaint below is only the fallback for a missing bar, and is
     // guarded because this runs inside an async handler — a throw here would
     // leave a parked tab with no control at all.
-    if (!armParkedRetry(tab, opts))
+    if (!armParkedRetry(tab, { ...opts, rowEl: row }))
       opts.setStatus?.(label + " \u2014 not reconnecting", "error");
     return null;
   }

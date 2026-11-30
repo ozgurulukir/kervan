@@ -58,6 +58,11 @@ const rowText = (page: Page, cwd: string) =>
   page.window.eval(
     `tabs.get(${JSON.stringify(cwd)}).msgEl.textContent`,
   ) as string;
+/** The phone-reachable Retry in the park row itself (#782). */
+const rowRetryBtn = (page: Page, cwd: string) =>
+  page.window.eval(
+    `tabs.get(${JSON.stringify(cwd)}).msgEl.querySelector("button.msg-retry")`,
+  ) as HTMLButtonElement | null;
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 /** Longer than the first backoff window (base 1000 ms × 1.5, ±20% ⇒ 1200-1800). */
 const BEYOND_FIRST_RETRY = 2200;
@@ -121,6 +126,77 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       await tick();
       assert.equal(page.socketCount(ALPHA), 2, "the click reconnects once");
       assert.equal(retryBtn(page), null, "the control is spent");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a parked tab keeps one reachable Retry in its transcript row (#782)", async () => {
+    // On a phone the sidebar is off-canvas and `visibility:hidden`, so the
+    // status-bar button is neither visible nor focusable. The park row is the
+    // only surface that is always in the active tab — it must carry a real
+    // button wired to the same one-shot control.
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(ALPHA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+
+      const rowBtn = rowRetryBtn(page, ALPHA);
+      assert.ok(rowBtn, "the park row carries its own Retry button");
+      assert.equal(
+        rowBtn.tagName,
+        "BUTTON",
+        "a real button, keyboard reachable",
+      );
+      assert.equal(rowBtn.textContent, "Retry");
+      assert.equal(rowBtn.disabled, false);
+      // Exactly one live control per surface: the row and the status bar are
+      // the two halves of the same disarm, never two independent bindings.
+      assert.ok(retryBtn(page), "the status-bar twin stays for wide layouts");
+
+      // Clicking the row surface spends both and opens exactly one socket.
+      rowBtn.click();
+      await tick();
+      assert.equal(page.socketCount(ALPHA), 2, "one click, one reconnect");
+      assert.equal(rowRetryBtn(page, ALPHA), null, "row control is spent");
+      assert.equal(retryBtn(page), null, "status control is spent too");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a background park arms the row button when its tab is activated (#782)", async () => {
+    // The common phone flow: the refusal arrives in another tab, then the
+    // operator brings the parked tab forward. `activateTab` must find the row
+    // written at park time and put the reachable control back into it.
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      await ready(page, BETA);
+      page.drop(BETA, CLOSE_WORKSPACE_NOT_ALLOWED);
+      await tick(120);
+
+      // Background park: the reason row is written, but neither surface is
+      // armed — a background tab must not take over another tab's control.
+      assert.match(rowText(page, BETA), /will not reconnect on its own/);
+      assert.equal(
+        retryBtn(page),
+        null,
+        "no status control for a background tab",
+      );
+      assert.equal(rowRetryBtn(page, BETA), null, "no row control either");
+
+      page.window.eval(`activateTab(${JSON.stringify(BETA)})`);
+      await tick();
+      assert.ok(retryBtn(page), "the status control arms on activation");
+      const armedRow = rowRetryBtn(page, BETA);
+      assert.ok(armedRow, "and so does the row button");
+      armedRow?.click();
+      await tick();
+      assert.equal(page.socketCount(BETA), 2, "one click, one reconnect");
+      assert.equal(rowRetryBtn(page, BETA), null);
+      assert.equal(retryBtn(page), null);
     } finally {
       page.close();
     }

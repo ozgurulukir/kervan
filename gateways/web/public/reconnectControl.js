@@ -36,10 +36,13 @@
    * Offer a one-shot retry control beside the status line. `onRetry` runs after
    * the control has disarmed itself, so a click can never leave a dead binding.
    * `statusText` replaces the line (default "Disconnected"), and `cwd` scopes
-   * the automatic release to the tab that reconnected. Returns the disarm
-   * closure, or `null` when the page has no status bar to put it in.
+   * the automatic release to the tab that reconnected. `rowEl`, when given, gets
+   * a second button in the transcript (#782) — the surface that stays visible
+   * when the sidebar is off-canvas on a phone. Both buttons share ONE disarm
+   * closure, so exactly one control is live and pressing either spends both.
+   * Returns the disarm closure, or `null` when the page has no status bar.
    */
-  function offer(onRetry, statusText, cwd) {
+  function offer(onRetry, statusText, cwd, rowEl) {
     // One control, one binding. Arming a second time (another activation of the
     // same parked tab, or a different tab's refusal) must REPLACE the previous
     // control: stacking listeners made one click fire N reconnects, and N grew
@@ -59,6 +62,17 @@
     btn.type = "button";
     btn.className = "status-retry";
     btn.textContent = "Retry";
+    // The phone surface (#782): the status bar lives inside the sidebar, which is
+    // `visibility:hidden` off-canvas below the breakpoint. A real button in the
+    // park row is reachable there; CSS shows one surface per layout, and the
+    // shared `disarm` below keeps them from ever becoming two live controls.
+    let rowBtn = null;
+    if (rowEl && typeof rowEl.appendChild === "function") {
+      rowBtn = document.createElement("button");
+      rowBtn.type = "button";
+      rowBtn.className = "msg-retry";
+      rowBtn.textContent = "Retry";
+    }
     let released = false;
     const disarm = () => {
       // The latch is the whole guard: every path in here (a click, the
@@ -73,13 +87,16 @@
       armed = null;
       window.removeEventListener("kervan:connected", onConnected);
       btn.remove();
+      if (rowBtn) rowBtn.remove();
       text.textContent = beforeText;
       text.className = beforeClass;
     };
-    btn.addEventListener("click", () => {
+    const onPress = () => {
       disarm();
       onRetry();
-    });
+    };
+    btn.addEventListener("click", onPress);
+    if (rowBtn) rowBtn.addEventListener("click", onPress);
     // A socket that comes back by another route (a tab switch, another tab's
     // retry click) must not leave a live retry control on a connected page.
     // Scoped to `cwd` when the caller named one: a DIFFERENT tab reconnecting
@@ -92,6 +109,7 @@
     };
     window.addEventListener("kervan:connected", onConnected);
     bar.appendChild(btn);
+    if (rowBtn) rowEl.appendChild(rowBtn);
     armed = disarm;
     return disarm;
   }
