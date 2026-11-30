@@ -278,18 +278,15 @@ impl ProjectRegistry {
     ///
     /// State only: the directory the entry names is never touched. Refuses a
     /// project with a running team, so neither the tool nor the IPC surface can
-    /// orphan a live run. The team check runs before `save_lock` is taken, and
-    /// the entries lock is released before that await; `save_lock` then spans
-    /// the final removal and its atomic save so no mutation can interleave.
+    /// orphan a live run. The entries lock is released before the team await;
+    /// `save_lock` is held throughout so no registry mutation can interleave
+    /// between the check and the removal.
     pub async fn remove(&self, id_prefix: &str) -> Result<ProjectEntry, String> {
         let prefix = id_prefix.trim();
         if prefix.is_empty() {
             return Err("Project id cannot be empty".to_string());
         }
-        // Resolve under the entries lock only. The save lock is not needed to
-        // read, and the team check below awaits the manager — holding a
-        // registry lock across that await would stall every mutation for an
-        // unrelated subsystem (AGENTS §3.D).
+        let _save_guard = self.save_lock.lock().await;
         let target = {
             let entries = self.entries.lock().await;
             // An exact id wins over prefix matching, so a prefix that happens
@@ -345,9 +342,6 @@ impl ProjectRegistry {
             }
         }
 
-        // Every registry mutation takes `save_lock`, so the entry cannot change
-        // between the check above and the removal below.
-        let _save_guard = self.save_lock.lock().await;
         let mut entries = self.entries.lock().await;
         let index = entries
             .iter()
