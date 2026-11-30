@@ -32,16 +32,16 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/main.rs::handle_client": {
-    "max": 375,
-    "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608"
+    "max": 391,
+    "reason": "lifecycle lines routed through tracing with structured fields (#775); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 832,
-    "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636)"
+    "max": 853,
+    "reason": "lifecycle lines routed through tracing with structured fields (#775); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
-    "max": 912,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B)"
+    "max": 941,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "ts-ipc/cli.ts::<arrow>#4": {
     "max": 447,

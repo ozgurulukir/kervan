@@ -53,6 +53,52 @@ pub fn build_filter(rust_log: Option<&str>) -> EnvFilter {
         .parse_lossy(resolve_filter(rust_log))
 }
 
+/// Emit an operational lifecycle line through `tracing` so it carries a
+/// timestamp and can be correlated with structured context. The message text
+/// is preserved verbatim — operators grep these strings. Callers add context
+/// fields before the message, e.g. `log_lifecycle!(info, session_id = %id,
+/// "Client connected")`.
+///
+/// The helper adds only `kind = "lifecycle"` on its own. Callers add only
+/// identifiers and workspace paths already in scope at the call site; no
+/// credential is ever captured implicitly. Library callers use
+/// `crate::log_lifecycle!`; bin-crate callers use `kervan_core::log_lifecycle!`.
+#[macro_export]
+macro_rules! log_lifecycle {
+    ($level:ident, $($arg:tt)*) => {
+        ::tracing::$level!(kind = "lifecycle", $($arg)*)
+    };
+}
+
+/// Shared formatter builders: `init()` and the behavioral tests must assert
+/// the same wire shape the daemon actually emits.
+fn text_layer<S, W>(writer: W) -> Box<dyn tracing_subscriber::Layer<S> + Send + Sync>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    Box::new(
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(writer),
+    )
+}
+
+fn json_layer<S, W>(writer: W) -> Box<dyn tracing_subscriber::Layer<S> + Send + Sync>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    Box::new(
+        tracing_subscriber::fmt::layer()
+            .json()
+            // Fields at the top level, so `kind` / `session_id` / `client_id`
+            // / `cwd` can be queried without unwrapping a nested object.
+            .flatten_event(true)
+            .with_writer(writer),
+    )
+}
+
 static INIT: Once = Once::new();
 
 /// Install the global subscriber exactly once. Later calls are no-ops, so
@@ -67,20 +113,8 @@ pub fn init() {
         // The `io::stderr` function (not a cached handle) re-resolves fd 2 per
         // event, so logs follow the daemon's stderr redirect to its log file.
         let result = match format {
-            LogFormat::Text => registry
-                .with(
-                    tracing_subscriber::fmt::layer()
-                        .with_ansi(false)
-                        .with_writer(std::io::stderr),
-                )
-                .try_init(),
-            LogFormat::Json => registry
-                .with(
-                    tracing_subscriber::fmt::layer()
-                        .json()
-                        .with_writer(std::io::stderr),
-                )
-                .try_init(),
+            LogFormat::Text => registry.with(text_layer(std::io::stderr)).try_init(),
+            LogFormat::Json => registry.with(json_layer(std::io::stderr)).try_init(),
         };
         // An embedder may already own the global subscriber; our events then
         // flow through theirs, which is a valid outcome — not a startup error.
@@ -91,6 +125,58 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    /// In-memory sink so a test observes the bytes the subscriber actually
+    /// wrote, not the source text of the macro.
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn captured_output(json: bool, emit: impl FnOnce()) -> String {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let writer = {
+            let buf = Arc::clone(&buf);
+            move || CaptureWriter(Arc::clone(&buf))
+        };
+        let subscriber = tracing_subscriber::registry().with(if json {
+            json_layer(writer)
+        } else {
+            text_layer(writer)
+        });
+        tracing::subscriber::with_default(subscriber, emit);
+        let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        String::from_utf8(bytes).expect("subscriber writes UTF-8")
+    }
+
+    /// `YYYY-MM-DDTHH:MM:SS` prefix — the formatter appends fractional seconds
+    /// and `Z`, but the date/time core is what makes lines sortable.
+    fn has_iso_timestamp(line: &str) -> bool {
+        line.as_bytes().windows(19).any(|w| {
+            w[0..4].iter().all(u8::is_ascii_digit)
+                && w[4] == b'-'
+                && w[5..7].iter().all(u8::is_ascii_digit)
+                && w[7] == b'-'
+                && w[8..10].iter().all(u8::is_ascii_digit)
+                && w[10] == b'T'
+                && w[11..13].iter().all(u8::is_ascii_digit)
+                && w[13] == b':'
+                && w[14..16].iter().all(u8::is_ascii_digit)
+                && w[16] == b':'
+                && w[17..19].iter().all(u8::is_ascii_digit)
+        })
+    }
 
     #[test]
     fn json_format_is_selected_only_by_the_json_value() {
@@ -120,6 +206,52 @@ mod tests {
         assert_eq!(
             build_filter(Some("debug")).max_level_hint(),
             Some(LevelFilter::DEBUG)
+        );
+    }
+
+    #[test]
+    fn lifecycle_event_carries_timestamp_and_structured_fields() {
+        let output = captured_output(true, || {
+            crate::log_lifecycle!(
+                info,
+                session_id = %"s-42",
+                client_id = 7u64,
+                cwd = %"/tmp/ws",
+                "Client connecting to session"
+            );
+        });
+        let line = output.trim();
+        let value: serde_json::Value =
+            serde_json::from_str(line).expect("one JSON object per event");
+        assert!(
+            has_iso_timestamp(value["timestamp"].as_str().unwrap_or("")),
+            "missing ISO-8601 timestamp: {line}"
+        );
+        assert_eq!(value["level"], "INFO");
+        assert_eq!(value["kind"], "lifecycle");
+        assert_eq!(value["session_id"], "s-42");
+        assert_eq!(value["client_id"], serde_json::json!(7));
+        assert_eq!(value["cwd"], "/tmp/ws");
+        assert_eq!(value["message"], "Client connecting to session");
+    }
+
+    #[test]
+    fn lifecycle_event_in_text_format_keeps_timestamp_and_wording() {
+        let output = captured_output(false, || {
+            crate::log_lifecycle!(warn, "[daemon] WARNING: could not write daemon meta");
+        });
+        assert!(
+            has_iso_timestamp(&output),
+            "text line has no timestamp: {output}"
+        );
+        assert!(output.contains("WARN"), "missing level: {output}");
+        assert!(
+            output.contains("kind=\"lifecycle\""),
+            "missing kind: {output}"
+        );
+        assert!(
+            output.contains("[daemon] WARNING: could not write daemon meta"),
+            "operator-grepped wording changed: {output}"
         );
     }
 }

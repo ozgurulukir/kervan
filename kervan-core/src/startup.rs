@@ -277,18 +277,24 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
             use engine::sandbox::{SandboxBackend, SandboxConfig};
             let backend = match mode.as_str() {
                 "bwrap" | "bubblewrap" => {
-                    eprintln!("[sandbox] Using Bubblewrap (bwrap) isolation");
+                    kervan_core::log_lifecycle!(
+                        info,
+                        "[sandbox] Using Bubblewrap (bwrap) isolation"
+                    );
                     SandboxBackend::Bubblewrap
                 }
                 "docker" => {
-                    eprintln!("[sandbox] Using Docker container isolation");
+                    kervan_core::log_lifecycle!(info, "[sandbox] Using Docker container isolation");
                     SandboxBackend::Docker {
                         image: std::env::var("KERVAN_SANDBOX_IMAGE")
                             .unwrap_or_else(|_| "kervan-sandbox:latest".into()),
                     }
                 }
                 "none" | "off" => {
-                    eprintln!("[sandbox] Sandbox disabled (direct execution)");
+                    kervan_core::log_lifecycle!(
+                        info,
+                        "[sandbox] Sandbox disabled (direct execution)"
+                    );
                     SandboxBackend::None
                 }
                 _ => unreachable!("sandbox mode validated before parsing"),
@@ -302,11 +308,11 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
             Some(Arc::new(cfg))
         }
         Some(None) => {
-            eprintln!("[sandbox] No mode specified, auto-detecting...");
+            kervan_core::log_lifecycle!(info, "[sandbox] No mode specified, auto-detecting...");
             let mut cfg = engine::sandbox::SandboxConfig::auto_detect();
             cfg.rw_mounts.push(cwd_str.clone());
             mount_state_root(&mut cfg, &cwd_str);
-            eprintln!("[sandbox] Auto-detected: {}", cfg.description());
+            kervan_core::log_lifecycle!(info, "[sandbox] Auto-detected: {}", cfg.description());
             Some(Arc::new(cfg))
         }
         None => None,
@@ -316,7 +322,7 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
         if let Some(err) = cfg.validate() {
             return Err(format!("Sandbox configuration invalid: {}", err).into());
         } else {
-            eprintln!("[sandbox] ✓ Sandbox ready: {}", cfg.description());
+            kervan_core::log_lifecycle!(info, "[sandbox] ✓ Sandbox ready: {}", cfg.description());
         }
     }
 
@@ -392,7 +398,9 @@ pub(super) async fn bind_and_announce(
             }
         }
 
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            info,
+            cwd = %cwd_str,
             "kervan-core daemon started (pid={}, cwd={})",
             std::process::id(),
             cwd_str
@@ -455,13 +463,13 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
         let ambient: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
         let gaps = tools::builtins::bash_tool::env_allowlist_gaps(&ambient);
         if !gaps.addable.is_empty() {
-            eprintln!(
+            kervan_core::log_lifecycle!(warn,
                 "Warning: these environment variables are set for the daemon but are NOT passed to Bash tool children: {}. Add them to \"bash_env_allowlist\" in config.json if builds need them.",
                 gaps.addable.join(", ")
             );
         }
         if !gaps.blocked.is_empty() {
-            eprintln!(
+            kervan_core::log_lifecycle!(warn,
                 "Warning: these credential/loader variables are never passed to Bash tool children: {}. Point the tool at its own config instead (e.g. ~/.kube/config for kubectl).",
                 gaps.blocked.join(", ")
             );
@@ -538,14 +546,16 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
         // An empty key previously passed silently and only surfaced as a
         // bare provider 401 at query time — fail loud here instead.
         if api_key.is_empty() {
-            eprintln!(
+            kervan_core::log_lifecycle!(
+                warn,
                 "{}",
                 missing_api_key_warning(primary_profile_name, &primary_profile.api_type)
             );
         }
         match primary_profile.api_type.as_str() {
             "openai" => {
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    info,
                     "Using OpenAI-compatible API (model: {}, base_url: {})",
                     primary_profile.model,
                     base_url.as_deref().unwrap_or("https://api.openai.com")
@@ -560,7 +570,8 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
             }
             _ => {
                 let api_path = std::env::var("ANTHROPIC_API_PATH").ok();
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    info,
                     "Using Anthropic API (model: {}, base_url: {})",
                     primary_profile.model,
                     base_url.as_deref().unwrap_or("https://api.anthropic.com")
@@ -793,7 +804,7 @@ pub(super) async fn build_engine_registry(
     mcp_manager.attach_registry(registry.clone());
     let published = mcp_manager.boot_and_register().await;
     if published > 0 {
-        eprintln!("MCP tools registered: {published}");
+        kervan_core::log_lifecycle!(info, "MCP tools registered: {published}");
     }
 
     let task_manager = Arc::new(
@@ -815,7 +826,7 @@ pub(super) async fn build_engine_registry(
         Arc::new(TaskTool::new(Arc::clone(&task_manager))),
         Arc::new(ToolSearchTool::with_registry(registry.clone())),
     ]);
-    eprintln!("Total tools registered: {}", registry.len());
+    kervan_core::log_lifecycle!(info, "Total tools registered: {}", registry.len());
 
     (registry, task_manager, skill_trust_cell)
 }
@@ -955,7 +966,8 @@ pub(super) async fn load_prompts_and_memory(
     let profile_manager = Arc::new(engine::user_profile::UserProfileManager::new());
     let profile_prompt = profile_manager.build_prompt_fragment();
     if let Some(ref pp) = profile_prompt {
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            info,
             "Loaded user profile into system prompt ({} chars)",
             pp.len()
         );
@@ -1003,7 +1015,11 @@ pub(super) async fn build_skill_prompts(
     )
     .await;
     if let Some(ref sp) = skill_prompt {
-        eprintln!("Loaded skills into system prompt ({} chars)", sp.len());
+        kervan_core::log_lifecycle!(
+            info,
+            "Loaded skills into system prompt ({} chars)",
+            sp.len()
+        );
     }
 
     // Lean names-only variant for team sub-agents (#141).
@@ -1124,7 +1140,7 @@ pub(super) async fn reseed_skill_catalog(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = combined;
     }
-    eprintln!(
+    kervan_core::log_lifecycle!(info,
         "[skills] re-seeded the trust-gate skill snapshot + catalog prompt for {} (gate enabled: {})",
         shared.workspace_cwd, trust_gate.enabled
     );
@@ -1156,13 +1172,21 @@ fn resolve_session_id_in(sessions_dir: &std::path::Path, cwd_str: &str) -> Strin
             &session_id,
             cwd_str,
         ) {
-            eprintln!(
+            kervan_core::log_lifecycle!(
+                warn,
                 "[session-registry] WARNING: legacy main-session migration skipped: {}",
                 error
             );
         }
     }
-    eprintln!("Session ID: {} (cwd: {})", session_id, cwd_str);
+    kervan_core::log_lifecycle!(
+        info,
+        session_id = %session_id,
+        cwd = %cwd_str,
+        "Session ID: {} (cwd: {})",
+        session_id,
+        cwd_str
+    );
     session_id
 }
 
@@ -1289,7 +1313,8 @@ pub(super) fn bootstrap_home_session_in(
             parent_id: None,
         };
         session_persistence::persist_session_state(sessions_dir, &state)?;
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            info,
             "[session-registry] bootstrapped home base session 'home' (cwd: {})",
             home_cwd.display()
         );
@@ -1483,7 +1508,8 @@ pub(super) async fn assemble_shared_state(
             // instead of silently keeping the controlling terminal.
             if libc::setsid() == -1 {
                 let err = std::io::Error::last_os_error();
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    warn,
                     "[daemon] setsid() failed: {err}; daemon may retain its controlling terminal"
                 );
             }
@@ -1781,7 +1807,7 @@ pub(super) fn start_wake_system(shared: &SharedState) {
         )
     };
     if !wake_enabled {
-        eprintln!("Wake: disabled by config (wake.enabled = false)");
+        kervan_core::log_lifecycle!(info, "Wake: disabled by config (wake.enabled = false)");
         return;
     }
     let wake = Arc::clone(&shared.wake_manager);
@@ -1831,7 +1857,7 @@ pub(super) fn start_wake_system(shared: &SharedState) {
                             .await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        eprintln!("Wake: cron bridge lagged by {n} events");
+                        kervan_core::log_lifecycle!(warn, "Wake: cron bridge lagged by {n} events");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -1880,7 +1906,10 @@ pub(super) fn start_wake_system(shared: &SharedState) {
                             .await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        eprintln!("Wake: fleet bridge lagged by {n} events");
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "Wake: fleet bridge lagged by {n} events"
+                        );
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -1906,17 +1935,23 @@ pub(super) fn start_wake_system(shared: &SharedState) {
                     if let Err(error) =
                         engine::wake_webhook::start_webhook_listener(addr, token, wake).await
                     {
-                        eprintln!("Wake: webhook listener on {addr} failed: {error}");
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "Wake: webhook listener on {addr} failed: {error}"
+                        );
                     }
                 });
             }
             Err(error) => {
-                eprintln!("Wake: invalid wake.webhook_bind '{bind}': {error}");
+                kervan_core::log_lifecycle!(
+                    warn,
+                    "Wake: invalid wake.webhook_bind '{bind}': {error}"
+                );
             }
         }
     }
 
-    eprintln!("Wake: event-driven wake system started");
+    kervan_core::log_lifecycle!(info, "Wake: event-driven wake system started");
 }
 
 /// 24D D1c-ii: load the fixture registry and install the global fixture
@@ -1925,7 +1960,7 @@ pub(super) fn start_wake_system(shared: &SharedState) {
 fn start_fixture_engine(shared: &SharedState) {
     let cfg = shared.kervan_config.read().unwrap();
     if !cfg.fixtures.enabled {
-        eprintln!("[fixture] disabled");
+        kervan_core::log_lifecycle!(info, "[fixture] disabled");
         return;
     }
     let dir = cfg
@@ -1935,14 +1970,15 @@ fn start_fixture_engine(shared: &SharedState) {
         .map(std::path::PathBuf::from)
         .or_else(crate::engine::fixture::default_fixture_dir);
     let Some(dir) = dir else {
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            info,
             "[fixture] no state root (KERVAN_HOME / HOME) and no configured dir — \
              fixtures disabled, nothing loaded"
         );
         return;
     };
     let Ok(registry) = crate::engine::fixture::FixtureRegistry::load(&dir) else {
-        eprintln!("[fixture] WARNING: registry load failed");
+        kervan_core::log_lifecycle!(warn, "[fixture] WARNING: registry load failed");
         return;
     };
     let fixture_count = registry.all().len();
@@ -1990,7 +2026,7 @@ fn start_fixture_engine(shared: &SharedState) {
     engine = engine.with_state_path(dir.join(".state.json"));
     engine.set_enabled(true);
     if let Some(handle) = crate::engine::fixture::install_engine(engine) {
-        eprintln!("[fixture] engine started ({fixture_count} fixtures)");
+        kervan_core::log_lifecycle!(info, "[fixture] engine started ({fixture_count} fixtures)");
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -2029,7 +2065,10 @@ pub(super) async fn graceful_stop(shared: &SharedState) {
 }
 
 async fn graceful_stop_once(shared: &SharedState) {
-    eprintln!("[daemon] graceful shutdown: draining and flushing subsystems...");
+    kervan_core::log_lifecycle!(
+        info,
+        "[daemon] graceful shutdown: draining and flushing subsystems..."
+    );
 
     // Stop the memory-cleanup scheduler and let in-flight client turns finish
     // before we snapshot sessions, so no late write lands after persist_all.
@@ -2043,7 +2082,10 @@ async fn graceful_stop_once(shared: &SharedState) {
     .await
     .is_err()
     {
-        eprintln!("[daemon] client drain timed out; proceeding with shutdown");
+        kervan_core::log_lifecycle!(
+            warn,
+            "[daemon] client drain timed out; proceeding with shutdown"
+        );
     }
 
     // Flush every subsystem whose state is buffered in memory or whose Drop
@@ -2063,7 +2105,7 @@ async fn graceful_stop_once(shared: &SharedState) {
         bridge.flush_peer_seqs().await;
     }
     shared.mcp_manager.shutdown_all().await;
-    eprintln!("[daemon] graceful shutdown: complete");
+    kervan_core::log_lifecycle!(info, "[daemon] graceful shutdown: complete");
 }
 
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
@@ -2111,12 +2153,15 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
                 _ = terminate => {}
             }
 
-            eprintln!("[daemon] received shutdown signal, persisting sessions...");
+            kervan_core::log_lifecycle!(
+                info,
+                "[daemon] received shutdown signal, persisting sessions..."
+            );
             // Stop the accept loop first so no new client is tracked while
             // graceful_stop drains in-flight tasks (#573 finding 4).
             shared.should_exit.store(true, Ordering::Relaxed);
             graceful_stop(&shared).await;
-            eprintln!("[daemon] shutdown complete, exiting");
+            kervan_core::log_lifecycle!(info, "[daemon] shutdown complete, exiting");
             std::process::exit(0);
         });
     }
@@ -2135,10 +2180,13 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if crate::windows_service::is_shutdown_requested() {
-                    eprintln!("[daemon] Windows SCM requested shutdown, persisting sessions...");
+                    kervan_core::log_lifecycle!(
+                        info,
+                        "[daemon] Windows SCM requested shutdown, persisting sessions..."
+                    );
                     shared.should_exit.store(true, Ordering::Relaxed);
                     graceful_stop(&shared).await;
-                    eprintln!("[daemon] shutdown complete, exiting");
+                    kervan_core::log_lifecycle!(info, "[daemon] shutdown complete, exiting");
                     std::process::exit(0);
                 }
             }
@@ -2172,10 +2220,10 @@ pub(super) async fn run_accept_loop(
     let mut consecutive_errors: u32 = 0;
     loop {
         if should_exit.load(Ordering::Relaxed) {
-            eprintln!("should_exit detected — breaking accept loop");
+            kervan_core::log_lifecycle!(info, "should_exit detected — breaking accept loop");
             break;
         }
-        eprintln!("Waiting for client connection...");
+        kervan_core::log_lifecycle!(info, "Waiting for client connection...");
 
         // Use select to race accept against a periodic should_exit check
         // so shutdown actually terminates the daemon promptly
@@ -2194,7 +2242,10 @@ pub(super) async fn run_accept_loop(
 
         match accept_result {
             None => {
-                eprintln!("should_exit watcher fired — breaking accept loop");
+                kervan_core::log_lifecycle!(
+                    info,
+                    "should_exit watcher fired — breaking accept loop"
+                );
                 break;
             }
             Some(Ok(mut conn)) => {
@@ -2202,9 +2253,11 @@ pub(super) async fn run_accept_loop(
                 let permit = match Arc::clone(&client_slots).try_acquire_owned() {
                     Ok(permit) => permit,
                     Err(_) => {
-                        eprintln!(
+                        kervan_core::log_lifecycle!(
+                            warn,
                             "Refusing client: {} connections already active (limit {})",
-                            MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS
+                            MAX_CONCURRENT_CLIENTS,
+                            MAX_CONCURRENT_CLIENTS
                         );
                         // #573 finding 5: tell the client the real cause instead
                         // of dropping the socket to a bare EOF.
@@ -2223,7 +2276,11 @@ pub(super) async fn run_accept_loop(
                         continue;
                     }
                 };
-                eprintln!("Client connected");
+                kervan_core::log_lifecycle!(
+                    info,
+                    cwd = %shared.workspace_cwd,
+                    "Client connected"
+                );
                 let client_shared = shared.clone();
                 let handle = tokio::spawn(async move {
                     // Held for the lifetime of the connection.
@@ -2234,9 +2291,15 @@ pub(super) async fn run_accept_loop(
             }
             Some(Err(e)) => {
                 consecutive_errors += 1;
-                eprintln!("Accept error ({} consecutive): {}", consecutive_errors, e);
+                kervan_core::log_lifecycle!(
+                    warn,
+                    "Accept error ({} consecutive): {}",
+                    consecutive_errors,
+                    e
+                );
                 if consecutive_errors >= ACCEPT_MAX_CONSECUTIVE_ERRORS {
-                    eprintln!(
+                    kervan_core::log_lifecycle!(
+                        error,
                         "Too many consecutive accept errors ({}); stopping daemon",
                         consecutive_errors
                     );
