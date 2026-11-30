@@ -295,3 +295,5 @@ async fn repeated_calls_keep_one_cached_snapshot() {
         "one slot, not one per call"
     );
 }
+
+mod stalled;

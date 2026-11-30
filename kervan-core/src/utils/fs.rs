@@ -37,10 +37,12 @@ const GRACE: Duration = Duration::from_millis(100);
 /// A `stat` on a mount that stopped answering cannot be cancelled: `tokio::fs`
 /// runs it on the blocking pool and dropping the future does not stop the thread.
 /// So the single flight deliberately stays claimed until the worker returns. If
-/// it never does, `exists` is withheld for the life of the daemon — a retry would
-/// buy one more pinned thread each time until tokio's pool filled and every
-/// other `spawn_blocking` user queued behind the mount. A restart is the only
-/// honest recovery.
+/// it never does, the stalled entry and every entry after it stay unreported for
+/// the life of the daemon; entries before the stall keep being served from the
+/// pinned batch's published answers, and once a caller has timed out the batch
+/// later callers no longer wait for it. A retry would buy one more pinned thread
+/// each time until tokio's pool filled and every other `spawn_blocking` user
+/// queued behind the mount. A restart is the only honest recovery.
 ///
 /// `None` means "the daemon could not answer for this entry" — the one that
 /// stalled, the ones after it that were never reached, or every entry when a
@@ -81,8 +83,9 @@ struct Flight {
     paths: Vec<String>,
     /// Answers published by the worker as each `stat` returns.
     answers: Arc<Mutex<Vec<Option<bool>>>>,
-    /// Flipped when the worker leaves its loop, so joiners can wait without
-    /// holding the state lock across an await.
+    /// Flipped when the worker finishes or the owner gives up waiting, so
+    /// joiners can wait without holding the state lock across an await. Once
+    /// flipped, joiners read whatever the worker has published so far.
     done: watch::Sender<bool>,
 }
 
@@ -133,7 +136,7 @@ impl CwdExistsCache {
         {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(answers) = fresh_answers(&inner.cached, &paths, now) {
-                return answers.clone();
+                return answers;
             }
         }
 
@@ -142,7 +145,7 @@ impl CwdExistsCache {
             // A worker may have finished between the check above and this lock;
             // re-read the clock so its just-published answer counts as fresh.
             if let Some(answers) = fresh_answers(&inner.cached, &paths, (self.clock)()) {
-                return answers.clone();
+                return answers;
             }
             match inner.flight.clone() {
                 Some(flight) => (flight, false),
@@ -229,6 +232,11 @@ impl CwdExistsCache {
             // off for the life of the daemon if the mount never answers, so it
             // must be visible — worded for the common case of a late finish.
             Err(_) => {
+                // Release the joiners now: a worker pinned on a `stat` may not
+                // return for the life of the daemon, and each later caller would
+                // otherwise wait out another full budget for answers that are
+                // already published. They read the partial answers instead.
+                flight.done.send_replace(true);
                 warn!(
                     "projectsList: stat batch over budget; entries after the stall stay \
                      unreported until it returns, and until a restart if it never does"
