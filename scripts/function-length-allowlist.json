@@ -7,13 +7,13 @@
     "max": 1078,
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
-  "gateways/web/src/server.ts::<arrow>#10": {
-    "max": 613,
-    "reason": "same websocket message handler (#721; #726); index shifted after moving the team-event relay to module scope, which brought it DOWN from 628 (#741)"
+  "gateways/web/src/server.ts::<arrow>#5": {
+    "max": 593,
+    "reason": "websocket message handler renumbered from <arrow>#10 after the connection body moved into createConnectionHandler (#786)"
   },
-  "gateways/web/src/server.ts::main": {
-    "max": 827,
-    "reason": "the submit catch names the refusal instead of flattening it (#721; main is 924 lines and needs the #726 split)"
+  "gateways/web/src/server.ts::createConnectionHandler": {
+    "max": 702,
+    "reason": "connection body extracted from main() into the injected seam so a real-ws harness can drive refusal routing (#786)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 815,
