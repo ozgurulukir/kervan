@@ -18,6 +18,10 @@ after(() => {
   for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function snapshot(dir) {
   const out = {};
   const walk = (current, rel) => {
@@ -70,6 +74,8 @@ function makeFixture({ unitExecStart = null } = {}) {
     "install-binary.sh",
     "install-ts-deps.sh",
     "install-workspace-pkg.sh",
+    "install-flags.sh",
+    "install-prune.mjs",
     "check-installed-imports.mjs",
   ]) {
     fs.copyFileSync(
@@ -152,14 +158,15 @@ function makeFixture({ unitExecStart = null } = {}) {
 
 function runInstaller(
   fixture,
-  { umask = null, expectFailure = false, env = {} } = {},
+  { umask = null, expectFailure = false, env = {}, args: extraArgs = [] } = {},
 ) {
   const installer = path.join(fixture.repo, "install.sh");
   // `umask` reproduces the desktop default that exposed the 0775 install (#712).
-  const [command, args] = umask
-    ? ["bash", ["-c", `umask ${umask}; exec bash "$0"`, installer]]
-    : ["bash", [installer]];
-  const result = spawnSync(command, args, {
+  // Extra args reach the real flag parser; the -c form forwards them via "$@".
+  const args = umask
+    ? ["-c", `umask ${umask}; exec bash "$0" "$@"`, installer, ...extraArgs]
+    : [installer, ...extraArgs];
+  const result = spawnSync("bash", args, {
     encoding: "utf8",
     env: { ...makeEnv(fixture), ...env },
   });
@@ -1032,4 +1039,153 @@ test("a newline in a leftover name cannot delete outside the package (#773)", ()
     !fs.existsSync(path.join(installDir, "pkg/cli/a\nb.ts")),
     "the leftover with a newline in its name was not pruned",
   );
+});
+
+/** Plants files an older install left behind, plus an optional retired gateway. */
+function plantStale(fixture, rels, { retired = null, neighbour = null } = {}) {
+  for (const rel of rels) {
+    const abs = path.join(fixture.installDir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, "stale\n");
+  }
+  if (retired) {
+    const dir = path.join(fixture.installDir, `gateways/${retired}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      `${JSON.stringify({ name: "kervan-old", version: "0.0.0" })}\n`,
+    );
+    fs.writeFileSync(path.join(dir, "src.ts"), "export {};\n");
+  }
+  if (neighbour) {
+    const dir = path.join(fixture.installDir, `gateways/${neighbour}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      `${JSON.stringify({ name: "operator-custom", version: "0.0.0" })}\n`,
+    );
+  }
+}
+
+test("--dry-run lists every stale file it would prune and removes none (#778)", () => {
+  const fixture = makeFixture();
+  const stale = ["ts-ipc/gateway/orphan.ts", "gateways/web/public/orphan.js"];
+  plantStale(fixture, stale, { retired: "retired" });
+
+  const result = runInstaller(fixture, { args: ["--dry-run"] });
+
+  for (const rel of stale) {
+    assert.ok(
+      fs.existsSync(path.join(fixture.installDir, rel)),
+      `${rel} was deleted by a dry run`,
+    );
+    assert.match(
+      result.stdout,
+      new RegExp(`^ {2}pruned stale ${escapeRegExp(rel)} \\(dry run\\)$`, "m"),
+      `${rel} was not listed as a dry-run prune:\n${result.stdout}`,
+    );
+  }
+  assert.ok(
+    fs.existsSync(path.join(fixture.installDir, "gateways/retired")),
+    "a dry run deleted a retired gateway",
+  );
+  assert.match(
+    result.stdout,
+    /^ {2}pruned stale gateways\/retired \(dry run\)$/m,
+  );
+  assert.match(result.stdout, /Prune totals \(dry run\): 2 stale file\(s\)/);
+  assert.match(result.stdout, /1 retired gateway\(s\) would be removed/);
+});
+
+test("--no-prune reports the would-be count and keeps every stale file (#778)", () => {
+  const fixture = makeFixture();
+  const stale = ["ts-ipc/oldA.ts", "ts-ipc/oldB.ts", "gateways/web/old.ts"];
+  plantStale(fixture, stale, { retired: "retired" });
+
+  const result = runInstaller(fixture, { args: ["--no-prune"] });
+
+  for (const rel of [...stale, "gateways/retired/package.json"]) {
+    assert.ok(
+      fs.existsSync(path.join(fixture.installDir, rel)),
+      `${rel} was changed by --no-prune`,
+    );
+  }
+  // A census, not a listing: no per-file removal lines at all.
+  assert.doesNotMatch(result.stdout, /^ {2}pruned stale /m);
+  assert.match(
+    result.stdout,
+    /^✓ ts-ipc → \S+ \(skipped 2 stale file\(s\)\)$/m,
+  );
+  assert.match(
+    result.stdout,
+    /^✓ gateways\/web → \S+ \(skipped 1 stale file\(s\)\)$/m,
+  );
+  assert.match(
+    result.stdout,
+    /Prune totals \(no prune\): 3 stale file\(s\) skipped/,
+  );
+  assert.match(result.stdout, /1 retired gateway\(s\) skipped/);
+});
+
+test("prunes a retired kervan-* gateway but spares a non-kervan neighbour (#778)", () => {
+  const fixture = makeFixture();
+  plantStale(fixture, [], { retired: "retired", neighbour: "custom" });
+
+  const result = runInstaller(fixture);
+
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, "gateways/retired")),
+    "the retired gateway survived the prune",
+  );
+  assert.ok(
+    fs.existsSync(
+      path.join(fixture.installDir, "gateways/custom/package.json"),
+    ),
+    "a non-kervan gateway was deleted",
+  );
+  assert.match(result.stdout, /^ {2}pruned stale gateways\/retired$/m);
+  assert.doesNotMatch(result.stdout, /pruned stale gateways\/custom/);
+  assert.match(
+    result.stdout,
+    /Prune totals: 0 stale file\(s\) removed, 1 retired gateway\(s\) removed/,
+  );
+});
+
+test("the final banner carries prune totals after Installation complete! (#778)", () => {
+  const fixture = makeFixture();
+  plantStale(fixture, ["ts-ipc/a.ts", "ts-ipc/b.ts", "gateways/web/c.ts"], {
+    retired: "retired",
+  });
+
+  const result = runInstaller(fixture);
+  const banner = result.stdout.slice(
+    result.stdout.indexOf("Installation complete!"),
+  );
+
+  assert.match(banner, /Installation complete!/);
+  assert.match(
+    banner,
+    /Prune totals: 3 stale file\(s\) removed, 1 retired gateway\(s\) removed, 0 could not be removed, 0 unreadable/,
+    `the banner did not carry the totals:\n${banner}`,
+  );
+});
+
+test("rejects an unknown flag with a usage line (#778)", () => {
+  const fixture = makeFixture();
+  const result = runInstaller(fixture, {
+    args: ["--bogus"],
+    expectFailure: true,
+  });
+
+  assert.match(result.stderr, /usage: install\.sh/);
+  assert.ok(
+    !fs.existsSync(path.join(fixture.installDir, "bin/kervan-core")),
+    "the installer kept running after an unknown flag",
+  );
+});
+
+test("still accepts the legacy --force-deps flag (#778)", () => {
+  const fixture = makeFixture();
+  runInstaller(fixture, { args: ["--force-deps"] });
+  assert.ok(fs.existsSync(path.join(fixture.binDir, "kervan")));
 });

@@ -27,14 +27,7 @@ if [ "$INSTALL_DIR" = "$HOME" ] || [ "$INSTALL_DIR" = "$HOME/" ]; then
   exit 1
 fi
 
-FORCE_DEPS=0
-for arg in "$@"; do
-  case "$arg" in
-    --force-deps|--reinstall-deps|-f)
-      FORCE_DEPS=1
-      ;;
-  esac
-done
+source "$SCRIPT_DIR/scripts/install-flags.sh" "$@"
 
 echo "╔═══════════════════════════════════════╗"
 echo "║            Kervan Installer           ║"
@@ -117,6 +110,11 @@ copy_workspace_pkg "gateways/telegram"
 copy_workspace_pkg "gateways/web"
 copy_workspace_pkg "gateways/feishu"
 copy_workspace_pkg "gateways/whatsapp"
+
+# A gateway directory the repo no longer ships is not touched by the five
+# copies above; scripts/install-prune.mjs removes only installer-created ones
+# (package name starts with `kervan-`), never an operator's stray (#778).
+node "$SCRIPT_DIR/scripts/install-prune.mjs" retired "$INSTALL_DIR"
 
 # 6. Turn the destination into a mini workspace root and install its
 # dependencies. Delegated to scripts/install-ts-deps.sh, which mirrors both the
@@ -262,6 +260,7 @@ fi
 echo ""
 echo "═══════════════════════════════════════"
 echo "  Installation complete!"
+node "$SCRIPT_DIR/scripts/install-prune.mjs" banner
 echo ""
 echo "  Quick start:"
 echo "    kervan              # terminal chat & fleet manager (/project, /team)"
