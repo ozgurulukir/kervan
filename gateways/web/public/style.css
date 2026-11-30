@@ -610,8 +610,11 @@ body {
 
    The badge is that cue, so it must not be the least legible string on the row: it is
    `--text` on the surface with a `--red` border, not `--red` text. Red text measures
-   4.46:1 on latte (0.04 short of AA), 3.32:1 on nord and 4.35:1 on gruvbox-light; the
-   border needs only 3:1 as a non-text boundary and clears it in all three.
+   4.46:1 on latte (0.04 short of AA), 4.35:1 on gruvbox-light, 3.32:1 on nord and
+   2.68:1 on tokyo-night-day; a border needs only 3:1 as a non-text boundary, and
+   clears it in the first three. tokyo-night-day fails the border too — that theme's
+   `--text` is 4.03:1 there, so *every* string in that palette is below AA, which is a
+   theme-wide pre-existing problem and not something this row can solve.
 
    `--text-dim` on `.proj-path` predates this and is left alone; it is below AA in
    nine of the thirteen theme states, which is a separate, older problem. */

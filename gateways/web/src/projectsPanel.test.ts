@@ -107,6 +107,9 @@ function loadPanel(opts: { activeTab?: string; homeTab?: boolean } = {}) {
   return { panel, rows, opened, homesLeft: () => homes };
 }
 
+/** Every selector that addresses the unopenable row, by any of its three markers. */
+const ROW_SELECTOR = /is-unopenable|proj-unopenable|\[aria-disabled/i;
+
 const rowFor = (rows: Row[], cwd: string) =>
   rows.find((r) => r.dataset.cwd === cwd);
 
@@ -241,28 +244,33 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
     const rules = cssRules(css);
     assert.ok(rules.length > 200, "the parser still sees the sheet");
 
-    const faded = rules
-      .filter((r) => r.selector.includes("is-unopenable"))
+    // The row is addressed three ways in the DOM — the class on the container, the
+    // badge inside it, and `aria-disabled` on the container — and a guard that only
+    // knows one of them is a guard the other two walk past. (Round 10 proved that:
+    // `opacity: .55` on `.project-item .proj-unopenable` and on
+    // `.project-item[aria-disabled="true"] .proj-name` both passed it.)
+    const rowRules = rules.filter((r) => ROW_SELECTOR.test(r.selector));
+    assert.ok(
+      rowRules.length >= 3,
+      "the row's own rules are still in style.css: the cursor, the hover, the badge",
+    );
+
+    const faded = rowRules
       .filter((r) =>
-        /\bopacity\s*:|filter\s*:[^;}]*\bopacity\s*\(/.test(r.body),
+        /(?:^|[;{\s])opacity\s*:|filter\s*:[^;}]*opacity\s*\(/i.test(r.body),
       )
       .map((r) => r.selector);
     assert.deepEqual(
       faded,
       [],
-      "no rule anywhere may fade the unopenable row — not with `opacity`, not with `filter`, not in a theme block",
+      "no rule may fade the row, its label or its badge — not with `opacity`, not with `filter`, not in a theme block",
     );
 
     // Nor a replacement colour: `--text-dim` is 6.03:1 in the default theme and
-    // 2.63:1 in catppuccin-latte, so a colour dim is only a dim where it is legible.
-    const recoloured = rules
-      .filter((r) => r.selector.includes("is-unopenable"))
-      .filter(
-        (r) =>
-          r.selector.includes(".proj-name") ||
-          r.selector.includes(".proj-path"),
-      )
-      .filter((r) => /\bcolor\s*:/.test(r.body))
+    // 2.63:1 in catppuccin-latte, so a colour dim only dims where it is legible.
+    const recoloured = rowRules
+      .filter((r) => /\.proj-(name|path)/.test(r.selector))
+      .filter((r) => /(?:^|[;{\s])color\s*:/i.test(r.body))
       .map((r) => r.selector);
     assert.deepEqual(
       recoloured,
@@ -270,21 +278,49 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
       "no replacement colour on the label either — it dims only the default theme",
     );
 
-    // The dim was the only thing that could have distinguished hover states, so the
-    // hover rule must not swallow the active tint the sidebar gives the current tab.
-    const hovers = rules
-      .filter(
-        (r) =>
-          r.selector.includes("is-unopenable") && r.selector.includes(":hover"),
-      )
+    // Nor a theme token redefined on the row: `--text: #4a4a4a` dims exactly as well
+    // as `opacity` and says nothing a reader would recognise as a fade.
+    const retokened = rowRules
+      .filter((r) => /(?:^|[;{\s])--[a-z-]+\s*:/i.test(r.body))
       .map((r) => r.selector);
-    for (const selector of hovers) {
+    assert.deepEqual(
+      retokened,
+      [],
+      "no row-scoped custom property: redefining --text on this row is a dim by another name",
+    );
+
+    // The above are all "must not exist", which a deleted rule satisfies. Pin what
+    // has to exist, or the whole feature can be removed and the suite stays green.
+    assert.ok(
+      rowRules.some((r) => /cursor\s*:\s*default/.test(r.body)),
+      "an unopenable row is not a pointer target",
+    );
+    const hovers = rowRules.filter((r) => r.selector.includes(":hover"));
+    assert.ok(hovers.length > 0, "the hover rule is what keeps the wash off");
+    for (const rule of hovers) {
       assert.match(
-        selector,
+        rule.selector,
         /:not\(\.active\)/,
         "an active-but-unopenable row keeps its accent tint, so the hover rule must exclude it",
       );
+      assert.match(rule.body, /background\s*:\s*transparent/);
     }
+
+    // The badge is the only cue left, so its legibility is a property of the sheet,
+    // not a comment: `--text` on the surface with a `--red` boundary. Red *text* is
+    // 4.46:1 on catppuccin-latte and 3.32:1 on nord.
+    const badges = rules.filter((r) => r.selector.includes("proj-unopenable"));
+    assert.equal(badges.length, 1, "the badge has exactly one rule");
+    assert.match(
+      badges[0].body,
+      /(?:^|[;{\s])color\s*:\s*var\(--text\)/,
+      "the badge reads in body text colour, not red text",
+    );
+    assert.match(
+      badges[0].body,
+      /border\s*:[^;}]*var\(--red\)/,
+      "and keeps the red as a border, which needs 3:1 as a non-text boundary",
+    );
   });
 });
 
@@ -305,9 +341,21 @@ function cssRules(source: string): { selector: string; body: string }[] {
       if (text[i] === "{") {
         let depth = 1;
         let j = i + 1;
+        let quote = "";
         while (j < text.length && depth > 0) {
-          if (text[j] === "{") depth += 1;
-          else if (text[j] === "}") depth -= 1;
+          const ch = text[j];
+          // A brace inside a string is content, not structure: `content: "}"` in a
+          // body would otherwise close it early and hide every declaration after it.
+          if (quote) {
+            if (ch === "\\") j += 1;
+            else if (ch === quote) quote = "";
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === "{") {
+            depth += 1;
+          } else if (ch === "}") {
+            depth -= 1;
+          }
           j += 1;
         }
         const selector = text.slice(start, i).trim();
