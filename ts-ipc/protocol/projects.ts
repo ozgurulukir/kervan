@@ -21,6 +21,11 @@ export interface ProjectsUpdateDescParams {
   description: string;
 }
 
+export interface ProjectsRemoveParams {
+  /** Project id or unique id prefix; an exact id wins over a prefix match. */
+  id_prefix: string;
+}
+
 export interface ProjectsStatusParams {
   id_prefix: string;
 }

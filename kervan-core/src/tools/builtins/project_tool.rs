@@ -47,8 +47,8 @@ impl Tool for ProjectTool {
             properties: Some(json!({
                 "operation": {
                     "type": "string",
-                    "enum": ["list", "get", "register", "update"],
-                    "description": "Project operation: 'list' (all projects), 'get' (lookup by query), 'register' (add new workspace), 'update' (edit description)"
+                    "enum": ["list", "get", "register", "update", "remove"],
+                    "description": "Project operation: 'list' (all projects), 'get' (lookup by query), 'register' (add new workspace), 'update' (edit description), 'remove' (unregister by id; never deletes the directory)"
                 },
                 "query": {
                     "type": "string",
@@ -64,7 +64,7 @@ impl Tool for ProjectTool {
                 },
                 "project_id": {
                     "type": "string",
-                    "description": "The project ID or prefix (required for 'update')"
+                    "description": "The project ID or prefix (required for 'update' and 'remove')"
                 }
             })),
             required: Some(vec!["operation".to_string()]),
@@ -78,8 +78,10 @@ impl Tool for ProjectTool {
         "Discover, query, and register multi-workspace projects in Kervan. \
          Use operation 'list' to view all registered workspaces and repositories, \
          'get' to find a project by ID, path, directory name, or description, \
-         'register' to add a new project workspace directory, or 'update' to edit a project's description. \
-         Always use ProjectTool to discover project IDs or paths before dispatching cross-project teams via TeamTool."
+          'register' to add a new project workspace directory, 'update' to edit a project's description, \
+          or 'remove' to unregister a project by id (state only — the directory is never deleted). \
+          'remove' fails closed while the project has a running team. \
+          Always use ProjectTool to discover project IDs or paths before dispatching cross-project teams via TeamTool."
             .to_string()
     }
 
@@ -130,7 +132,7 @@ impl Tool for ProjectTool {
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
                 ToolError::ExecutionFailed(
-                    "Missing 'operation' parameter. Supported operations: 'list', 'get', 'register', 'update'".to_string(),
+                    "Missing 'operation' parameter. Supported operations: 'list', 'get', 'register', 'update', 'remove'".to_string(),
                 )
             })?;
         let operation = raw_operation.trim().to_ascii_lowercase();
@@ -250,8 +252,41 @@ impl Tool for ProjectTool {
                     Err(err) => Err(ToolError::ExecutionFailed(err)),
                 }
             }
+            "remove" => {
+                let project_id = input
+                    .get("project_id")
+                    .or_else(|| input.get("id"))
+                    .or_else(|| input.get("project"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::ExecutionFailed(
+                            "Missing 'project_id' parameter for operation 'remove'.".to_string(),
+                        )
+                    })?;
+
+                let project = self
+                    .registry
+                    .find_project(project_id)
+                    .await
+                    .map_err(ToolError::ExecutionFailed)?;
+
+                // The active-team guard lives in `ProjectRegistry::remove`, so
+                // the tool and the IPC surface cannot disagree about it.
+                match self.registry.remove(&project.id).await {
+                    Ok(removed) => Ok(ToolResult {
+                        data: json!({
+                            "removed": true,
+                            "project": removed,
+                        }),
+                        is_error: false,
+                    }),
+                    Err(err) => Err(ToolError::ExecutionFailed(err)),
+                }
+            }
             other => Err(ToolError::ExecutionFailed(format!(
-                "Unknown operation '{}'. Supported operations: 'list', 'get', 'register', 'update'",
+                "Unknown operation '{}'. Supported operations: 'list', 'get', 'register', 'update', 'remove'",
                 other
             ))),
         }

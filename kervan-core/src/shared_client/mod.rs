@@ -466,6 +466,9 @@ pub(super) async fn handle_shared_client(
                             scm_projects_update_desc(&shared, &writer, id, id_prefix, description)
                                 .await;
                         }
+                        ClientMethod::ProjectsRemove { id_prefix } => {
+                            scm_projects_remove(&shared, &writer, id, id_prefix).await;
+                        }
                         ClientMethod::ProjectsStatus { id_prefix } => {
                             scm_projects_status(&shared, &writer, id, id_prefix).await;
                         }

@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const PROJECTS_FILE: &str = "projects.json";
@@ -26,6 +27,10 @@ pub struct ProjectRegistry {
     /// released before the awaited save; only this lock spans it.
     save_lock: Mutex<()>,
     file_path: PathBuf,
+    /// Set by the daemon once the team manager exists. `remove` consults it so
+    /// a project with a running team cannot be unregistered by any surface
+    /// (IPC or `ProjectTool`) — state-only removal must not orphan a live run.
+    team_manager: std::sync::RwLock<Option<Arc<crate::engine::team::TeamManager>>>,
 }
 
 impl Default for ProjectRegistry {
@@ -44,6 +49,7 @@ impl ProjectRegistry {
             entries: Mutex::new(entries),
             save_lock: Mutex::new(()),
             file_path,
+            team_manager: std::sync::RwLock::new(None),
         }
     }
 
@@ -54,7 +60,14 @@ impl ProjectRegistry {
             entries: Mutex::new(entries),
             save_lock: Mutex::new(()),
             file_path,
+            team_manager: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Attach the daemon's team manager so `remove` can refuse a project with
+    /// a running team. Set once at startup; absent in isolated registry tests.
+    pub fn set_team_manager(&self, teams: Arc<crate::engine::team::TeamManager>) {
+        *self.team_manager.write().unwrap_or_else(|e| e.into_inner()) = Some(teams);
     }
 
     /// List all projects.
@@ -261,6 +274,86 @@ impl ProjectRegistry {
         }
     }
 
+    /// Remove a project from the registry by exact id or unique id prefix.
+    ///
+    /// State only: the directory the entry names is never touched. Refuses a
+    /// project with a running team, so neither the tool nor the IPC surface can
+    /// orphan a live run. The entries lock is released before the team await;
+    /// `save_lock` is held throughout so no registry mutation can interleave
+    /// between the check and the removal.
+    pub async fn remove(&self, id_prefix: &str) -> Result<ProjectEntry, String> {
+        let prefix = id_prefix.trim();
+        if prefix.is_empty() {
+            return Err("Project id cannot be empty".to_string());
+        }
+        let _save_guard = self.save_lock.lock().await;
+        let target = {
+            let entries = self.entries.lock().await;
+            // An exact id wins over prefix matching, so a prefix that happens
+            // to be another project's full id can never remove both.
+            let matches: Vec<ProjectEntry> = entries
+                .iter()
+                .filter(|e| e.id == prefix || e.id.starts_with(prefix))
+                .cloned()
+                .collect();
+            match matches.as_slice() {
+                [] => return Err(format!("No project matching '{}'", prefix)),
+                [only] => only.clone(),
+                many => {
+                    if let Some(exact) = many.iter().find(|e| e.id == prefix) {
+                        exact.clone()
+                    } else {
+                        let ids: Vec<&str> = many.iter().map(|e| e.id.as_str()).collect();
+                        return Err(format!(
+                            "Ambiguous prefix '{}', matches {} projects: {}",
+                            prefix,
+                            many.len(),
+                            ids.join(", ")
+                        ));
+                    }
+                }
+            }
+        };
+
+        let teams = self
+            .team_manager
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(teams) = teams {
+            use crate::engine::team::types::TeamStatus;
+            // The daemon stores a team snapshot before running it, so its
+            // `status` stays `Pending`; the live execution is tracked by the
+            // active handle instead. Consult both or the guard misses every
+            // team launched over IPC.
+            let active_ids: std::collections::HashSet<String> =
+                teams.active_team_ids().await.into_iter().collect();
+            let active = teams.list_teams().await.into_iter().any(|team| {
+                (team.status == TeamStatus::Running || active_ids.contains(&team.id))
+                    && team.cwd.as_ref().is_some_and(|cwd| {
+                        std::path::Path::new(cwd) == std::path::Path::new(&target.cwd)
+                    })
+            });
+            if active {
+                return Err(format!(
+                    "Cannot remove project '{}': it has an active team run. Stop the team first.",
+                    target.id
+                ));
+            }
+        }
+
+        let mut entries = self.entries.lock().await;
+        let index = entries
+            .iter()
+            .position(|e| e.id == target.id)
+            .ok_or_else(|| format!("Project '{}' no longer exists", target.id))?;
+        let removed = entries.remove(index);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.save_atomic(&snapshot).await;
+        Ok(removed)
+    }
+
     /// Auto-register a project if not already registered.
     /// Returns (entry, is_new).
     pub async fn ensure_registered(
@@ -355,105 +448,5 @@ impl ProjectRegistry {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Regression: without a save lock, two concurrent registrations could
-    /// each snapshot the entries after their own mutation but persist in the
-    /// opposite order, leaving only one entry on disk (lost update).
-    #[tokio::test]
-    async fn test_concurrent_registers_persist_every_mutation() {
-        let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("projects.json");
-        let reg = std::sync::Arc::new(ProjectRegistry::new_with_path(file.clone()));
-
-        let mut tasks = Vec::new();
-        for i in 0..20 {
-            let reg = std::sync::Arc::clone(&reg);
-            tasks.push(tokio::spawn(async move {
-                reg.register(format!("/proj/{}", i), format!("Project {}", i))
-                    .await
-                    .unwrap();
-            }));
-        }
-        for task in tasks {
-            task.await.unwrap();
-        }
-
-        let reloaded = ProjectRegistry::new_with_path(file);
-        assert_eq!(reloaded.list().await.len(), 20);
-    }
-
-    #[tokio::test]
-    async fn test_find_project_resolution_variants() {
-        let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("projects.json");
-        let reg = ProjectRegistry::new_with_path(file);
-
-        let p1 = reg
-            .register(
-                "/workspace/apps/backend-api".to_string(),
-                "Backend Core Service".to_string(),
-            )
-            .await
-            .unwrap();
-
-        let _p2 = reg
-            .register(
-                "/workspace/apps/web-client".to_string(),
-                "Frontend React UI".to_string(),
-            )
-            .await
-            .unwrap();
-
-        // 1. Find by ID prefix
-        let found = reg.find_project(&p1.id[..4]).await.unwrap();
-        assert_eq!(found.id, p1.id);
-
-        // 2. Find by directory basename
-        let found_basename = reg.find_project("backend-api").await.unwrap();
-        assert_eq!(found_basename.id, p1.id);
-
-        let found_web = reg.find_project("web-client").await.unwrap();
-        assert_eq!(found_web.description, "Frontend React UI");
-
-        // 3. Find by description substring
-        let found_desc = reg.find_project("React UI").await.unwrap();
-        assert_eq!(found_desc.cwd, "/workspace/apps/web-client");
-
-        // 4. Find by exact CWD
-        let found_cwd = reg
-            .find_project("/workspace/apps/backend-api")
-            .await
-            .unwrap();
-        assert_eq!(found_cwd.id, p1.id);
-
-        // 5. Trailing slash normalization
-        let found_trailing_slash = reg.find_project("backend-api/").await.unwrap();
-        assert_eq!(found_trailing_slash.id, p1.id);
-        let found_cwd_slash = reg
-            .find_project("/workspace/apps/backend-api/")
-            .await
-            .unwrap();
-        assert_eq!(found_cwd_slash.id, p1.id);
-
-        // 6. Query not found
-        let not_found = reg.find_project("non-existent").await;
-        assert!(not_found.is_err());
-        assert!(not_found
-            .unwrap_err()
-            .contains("No registered project matching 'non-existent'"));
-
-        // 6. Ambiguous query error
-        let _p3 = reg
-            .register(
-                "/workspace/libs/backend-common".to_string(),
-                "Backend Utilities".to_string(),
-            )
-            .await
-            .unwrap();
-        let ambig = reg.find_project("Backend").await;
-        assert!(ambig.is_err());
-        assert!(ambig.unwrap_err().contains("Ambiguous project"));
-    }
-}
+#[path = "projects_tests.rs"]
+mod tests;

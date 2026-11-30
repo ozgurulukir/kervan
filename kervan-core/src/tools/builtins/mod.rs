@@ -65,6 +65,7 @@ pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
 pub mod image_gen_tool_tests;
 pub mod memory_tool_tests;
+pub mod project_tool_remove_tests;
 pub mod project_tool_tests;
 // task_tool_tests has top-level imports, so it must stay cfg(test)-gated.
 #[cfg(test)]

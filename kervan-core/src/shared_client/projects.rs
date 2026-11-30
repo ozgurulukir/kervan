@@ -12,6 +12,11 @@ use crate::{cwd_hash, switch_shared_client, SharedState};
 #[path = "projects_list.rs"]
 mod projects_list;
 pub(super) use projects_list::scm_projects_list;
+// The remove handler is its own module (#788 B), for the same reason as the
+// list handler: mod.rs and projects.rs are both at their length caps.
+#[path = "projects_remove.rs"]
+mod projects_remove;
+pub(super) use projects_remove::scm_projects_remove;
 
 pub(super) async fn scm_projects_status(
     shared: &SharedState,

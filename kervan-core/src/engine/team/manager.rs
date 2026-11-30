@@ -119,6 +119,15 @@ impl TeamManager {
         self.teams.read().await.values().cloned().collect()
     }
 
+    /// IDs of teams that currently have a live execution handle.
+    ///
+    /// The stored snapshot keeps the status it was registered with (`Pending`
+    /// for the daemon's per-RPC executors), so callers that need to know
+    /// whether a run is live must consult this, not `status == Running`.
+    pub async fn active_team_ids(&self) -> Vec<String> {
+        self.active_teams.read().await.keys().cloned().collect()
+    }
+
     /// Abort a team (signals active abort handle and marks team status).
     pub async fn abort_team(&self, team_id: &str) -> Option<AgentTeam> {
         if let Some(active) = self.active_teams.read().await.get(team_id) {

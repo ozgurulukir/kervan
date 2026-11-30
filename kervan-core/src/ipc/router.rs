@@ -162,6 +162,8 @@ pub enum ClientMethod {
         id_prefix: String,
         description: String,
     },
+    #[serde(rename = "projectsRemove")]
+    ProjectsRemove { id_prefix: String },
     #[serde(rename = "talkTail")]
     TalkTail {
         #[serde(default = "default_tail_count")]

@@ -63,13 +63,13 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/projects": {
     description: "Manage projects and background fleet",
     usage:
-      "/projects [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
+      "/projects [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>|remove <id|idx>]",
     privileged: true,
   },
   "/project": {
     description: "Manage projects and background fleet",
     usage:
-      "/project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
+      "/project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>|remove <id|idx>]",
     privileged: true,
   },
   "/home": {
