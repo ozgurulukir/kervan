@@ -608,10 +608,11 @@ body {
    not trade against legibility: the badge, `aria-disabled`, the path in the tooltip,
    `cursor: default`, and the absent hover.
 
-   What guards this: `rowPaint.test.ts` renders this row in jsdom, asks
-   `Element.matches()` which rules reach it, forbids the properties that remove or
-   composite ink anywhere it sits, and measures the label's colour and the badge's
-   contrast in all thirteen theme states. That replaced four static guards, each
+   What guards this: `rowPaint.test.ts` renders this row in jsdom inside `index.html`'s
+   real sidebar, asks `Element.matches()` which rules reach it, forbids the properties
+   that remove, clip or composite ink anywhere it sits, and measures the label's colour
+   and the badge's contrast in all thirteen theme states and in both the idle and the
+   active row. That replaced four static guards, each
    defeated in turn by `.project-item > span { opacity }`, `:has(> span)`, red badge
    text on a more specific selector, and a duplicated `color:` in the same rule.
 

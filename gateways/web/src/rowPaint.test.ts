@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import {
-  hoverSelectors,
+  hoverRules,
   normalizeColor,
   themes as cssThemes,
 } from "./cssSheet.test-helper.js";
@@ -47,73 +47,102 @@ test("an unopenable row paints its label and badge without fading either", () =>
     "utf8",
   );
   const themes = cssThemes(css);
-  assert.ok(themes.length >= 10, `every theme is audited (${themes.length})`);
+  // Pinned, not `>= 10`: three theme states could quietly disappear from this audit and
+  // the suite would still pass. Adding a theme means adding it here, deliberately.
+  assert.equal(
+    themes.length,
+    13,
+    `every theme state is audited, including auto/light (${themes.length})`,
+  );
 
+  // Both states: `.project-item.active` competes with the unopenable rules for the
+  // pointer and the tint, and only the active row exercises that tie.
+  const states = [row.className, `${row.className} active`];
   for (const theme of themes) {
-    const {
-      fading,
-      computed,
-      badgeOnSurface,
-      nameOnSurface,
-      nameColor,
-      bodyText,
-    } = auditRow(css, theme, row);
-    assert.deepEqual(
-      fading,
-      [],
-      `${theme.name}: no rule reaching this row may fade, hide, shrink or recolour it`,
-    );
-    for (const [node, style] of Object.entries(computed)) {
-      assert.equal(style.opacity, "1", `${theme.name}: ${node} is not faded`);
+    for (const state of states) {
+      const label = `${theme.name}${state.includes("active") ? " (active)" : ""}`;
+      const {
+        fading,
+        computed,
+        badgeOnSurface,
+        nameOnSurface,
+        nameColor,
+        bodyText,
+        bodyOnSurface,
+      } = auditRow(css, theme, { ...row, className: state });
+      assert.deepEqual(
+        fading,
+        [],
+        `${label}: no rule reaching this row may fade, hide, shrink or recolour it`,
+      );
+      for (const [node, style] of Object.entries(computed)) {
+        assert.equal(style.opacity, "1", `${label}: ${node} is not faded`);
+        assert.equal(
+          style.visibility,
+          "visible",
+          `${label}: ${node} is painted`,
+        );
+        assert.notEqual(style.display, "none", `${label}: ${node} is rendered`);
+      }
+      assert.ok(
+        parseFloat(computed.badge.fontSize) >= 10,
+        `${label}: the badge is not shrunken (${computed.badge.fontSize})`,
+      );
+      assert.ok(
+        parseFloat(computed.name.fontSize) >= 11,
+        `${label}: the label is not shrunken (${computed.name.fontSize})`,
+      );
       assert.equal(
-        style.visibility,
-        "visible",
-        `${theme.name}: ${node} is painted`,
+        computed.row.cursor,
+        "default",
+        `${label}: the row is not a pointer target`,
       );
-      assert.notEqual(
-        style.display,
-        "none",
-        `${theme.name}: ${node} is rendered`,
+      // Deleting the hover rule passes every "must not fade" assertion above, and the
+      // hover wash is exactly what makes a dead row look clickable — so the rule is
+      // required, and required to yield to the active tint.
+      const hover = hoverRules(css, [".project-item.is-unopenable"]);
+      assert.ok(
+        hover.length > 0,
+        `${label}: the row still suppresses its hover wash`,
+      );
+      for (const { selector, body } of hover) {
+        assert.match(
+          selector,
+          /:not\(\.active\)/,
+          `${label}: an active-but-unopenable row keeps its accent tint`,
+        );
+        // The rule has to *do* it: keeping the selector and painting the wash back with a
+        // different value is the same bug with a passing test.
+        assert.match(
+          body,
+          /background\s*:\s*transparent/,
+          `${label}: the hover rule paints no wash (${body.trim()})`,
+        );
+      }
+      // The name must still be painted in the theme's body text. Ordering alone is not
+      // enough — rounds 11 and 12 dimmed the label to `--bg-secondary` (1.00:1) and the
+      // badge/name pair stayed in the right order while the row stopped naming anything.
+      assert.equal(
+        normalizeColor(nameColor),
+        normalizeColor(bodyText),
+        `${label}: the row's name is not dimmed (${nameColor} vs body text ${bodyText})`,
+      );
+      // ...and an absolute floor, measured against what the page itself achieves in this
+      // theme. `background-color: var(--text)` behind the label leaves the colour
+      // untouched and renders it at 1.00:1; ordering alone cannot see that, a floor can.
+      // The floor is the theme's own body text on the same surface, so a palette already
+      // below AA (tokyo-night-day: 4.03:1) is not this row's to fix, while a dim of *this*
+      // row is.
+      assert.ok(
+        nameOnSurface >= bodyOnSurface - 0.01,
+        `${label}: the label reads as well as body text (${nameOnSurface.toFixed(2)}:1 vs ${bodyOnSurface.toFixed(2)}:1)`,
+      );
+      // And the badge, which is the cue, may not be dimmer than the name — whichever
+      // property would have done it.
+      assert.ok(
+        badgeOnSurface >= nameOnSurface - 0.01,
+        `${label}: the badge (${badgeOnSurface.toFixed(2)}:1) is dimmer than the name (${nameOnSurface.toFixed(2)}:1)`,
       );
     }
-    assert.ok(
-      parseFloat(computed.badge.fontSize) >= 10,
-      `${theme.name}: the badge is not shrunken (${computed.badge.fontSize})`,
-    );
-    assert.equal(
-      computed.row.cursor,
-      "default",
-      `${theme.name}: the row is not a pointer target`,
-    );
-    // Deleting the hover rule passes every "must not fade" assertion above, and the
-    // hover wash is exactly what makes a dead row look clickable — so the rule is
-    // required, and required to yield to the active tint.
-    const hover = hoverSelectors(css, [".project-item.is-unopenable"]);
-    assert.ok(
-      hover.length > 0,
-      `${theme.name}: the row still suppresses its hover wash`,
-    );
-    for (const selector of hover) {
-      assert.match(
-        selector,
-        /:not\(\.active\)/,
-        `${theme.name}: an active-but-unopenable row keeps its accent tint`,
-      );
-    }
-    // The name must still be painted in the theme's body text. Ordering alone is not
-    // enough — rounds 11 and 12 dimmed the label to `--bg-secondary` (1.00:1) and the
-    // badge/name pair stayed in the right order while the row stopped naming anything.
-    assert.equal(
-      normalizeColor(nameColor),
-      normalizeColor(bodyText),
-      `${theme.name}: the row's name is not dimmed (${nameColor} vs body text ${bodyText})`,
-    );
-    // And the badge, which is the cue, may not be dimmer than the name — whichever
-    // property would have done it. (tokyo-night-day is 4.03:1 for both: that palette's
-    // `--text` is below AA everywhere, pre-existing, not this row's to fix.)
-    assert.ok(
-      badgeOnSurface >= nameOnSurface - 0.01,
-      `${theme.name}: the badge (${badgeOnSurface.toFixed(2)}:1) is dimmer than the name (${nameOnSurface.toFixed(2)}:1)`,
-    );
   }
 });

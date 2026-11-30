@@ -184,8 +184,10 @@ export function contrast(fg: string, bg: string): number {
   const lum = (rgb: string) => {
     const { r, g, b } = rgba(rgb);
     const [rl, gl, bl] = [r, g, b].map((c) => {
+      // The linearisation is defined on the 0..1 channel. Feeding it 0..255 inflates
+      // every ratio: #e0e0e0 on #16213e reads as 87.96:1 instead of 12.04:1.
       const s = c / 255;
-      return s <= 0.03928 ? s / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
     });
     return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
   };
@@ -193,8 +195,17 @@ export function contrast(fg: string, bg: string): number {
   return (a + 0.05) / (b + 0.05);
 }
 
-/** Every selector in the sheet that styles a `:hover` state of this row. */
-export function hoverSelectors(css: string, rowNodes: string[]): string[] {
+/**
+ * Every rule that styles a `:hover` state of this row, with the body it declares.
+ *
+ * The body matters as much as the selector: a hover rule that *exists* and carries
+ * `:not(.active)` while painting `background: var(--hover-overlay)` puts the wash back,
+ * which is the whole point of the rule being there.
+ */
+export function hoverRules(
+  css: string,
+  rowNodes: string[],
+): { selector: string; body: string }[] {
   return cssRules(css)
     .filter((rule) => rule.selector.includes(":hover"))
     .filter((rule) =>
@@ -202,7 +213,7 @@ export function hoverSelectors(css: string, rowNodes: string[]): string[] {
         unescapeSelector(rule.selector).includes(needle),
       ),
     )
-    .map((rule) => rule.selector);
+    .map((rule) => ({ selector: rule.selector, body: rule.body }));
 }
 
 /** A selector with CSS escapes decoded, so `is-unopen\61 ble` compares as written. */
