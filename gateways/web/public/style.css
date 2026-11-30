@@ -596,25 +596,32 @@ body {
    not a control. `cursor: default`, no hover wash, and an active-but-unopenable row
    keeps its active tint, because the *tab* above is what is focused, not this row.
 
-   Nothing here is dimmed, and that is the measured position, not an omission. Every
-   candidate fade was computed against the sidebar surface: `opacity: .55` on
-   `.proj-path` — which already sits at `--text-dim` — takes 6.03:1 down to 2.79:1 in
-   the default theme and 1.63:1 once `--text-dim` is catppuccin-latte's `#8c8fa1`;
-   the same fade on `.proj-name` is 4.60:1 here but 2.47:1 in latte and 2.05:1 in
-   tokyo-night-day; and dimming by colour instead moves the problem rather than
-   solving it, because `--text-dim` is already 2.63:1 in latte before any dim. A fade
-   that is visible in the default theme is invisible-by-contrast in a light one, and
-   a fade that is invisible is not a cue. So the state is carried by things that do
-   not trade against legibility: the badge, `aria-disabled`, the path in the tooltip,
-   `cursor: default`, and the absent hover.
+   Nothing here is dimmed, and that is the measured position, not an omission. Four
+   candidate fades were computed against this row's surface and none survives:
+   `opacity: .55` on the row takes the label from 12.04:1 to 4.60:1 here; the same
+   fade on `.proj-name` alone is the same number, which is the point — the light
+   themes decide, at 2.47:1 in catppuccin-latte and 2.05:1 in tokyo-night-day;
+   `opacity: .55` on `.proj-path`, which already sits at `--text-dim`, takes 6.03:1
+   down to 2.80:1 here and 1.63:1 in latte; and dimming by colour instead moves the
+   problem rather than solving it, because `--text-dim` is already 2.63:1 in latte
+   before any fade. A fade that is visible in the default theme is
+   invisible-by-contrast in a light one, and a fade that is invisible is not a cue.
+   So the state is carried by things that do not trade against legibility: the badge,
+   `aria-disabled`, the path in the tooltip, `cursor: default`, and the absent hover.
 
    What guards this: `rowPaint.test.ts` renders this row in jsdom inside `index.html`'s
-   real sidebar, asks `Element.matches()` which rules reach it, forbids the properties
-   that remove, clip or composite ink anywhere it sits, and measures the label's colour
-   and the badge's contrast in all thirteen theme states and in both the idle and the
-   active row. That replaced four static guards, each
+   real sidebar, asks `Element.matches()` which rules reach it, and allows the four
+   nodes that carry the label to declare only an allowlisted set of properties — each
+   measured afterwards on the rendered node. That replaced five static guards, each
    defeated in turn by `.project-item > span { opacity }`, `:has(> span)`, red badge
-   text on a more specific selector, and a duplicated `color:` in the same rule.
+   text on a more specific selector, a duplicated `color:` in the same rule, and then
+   by every property name a denylist had not thought of: `scale`, `-webkit-mask`,
+   `backdrop-filter`, `text-indent`, `letter-spacing`, `font-family`,
+   `position: absolute; left: -9999px`, and `max-height: 0; overflow: hidden` one
+   element up. It measures the label's colour and the badge's contrast against a
+   backdrop the *theme* declares — so a row cannot paint its own — and it measures
+   them again with `:hover` simulated, in all thirteen theme states and in both the
+   idle and the active row.
 
    The badge is that cue, so it must not be the least legible string on the row: it is
    `--text` on the surface with a `--red` border, not `--red` text. Red text measures

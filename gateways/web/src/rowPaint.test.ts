@@ -5,18 +5,143 @@
  * is not. This owns the stylesheet: the sidebar labels a dead entry and then has to
  * keep the label legible, and that is a property of CSS, so it is measured against
  * rendered elements rather than asserted on source text. How it does that, and why a
- * static check had to be abandoned, is in `rowPaint.test-helper.ts`.
+ * static check had to be abandoned five times over, is in `rowPaint.test-helper.ts`.
+ *
+ * Every assertion below is applied twice: to the row as it rests, and to the row with
+ * `:hover` simulated. A hover state that dims, recolours or re-washes the row is the
+ * same failure as one that does it at rest, and `:hover` never matches in jsdom — so
+ * the cascade is asked instead of the selector.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import {
-  hoverRules,
   normalizeColor,
+  rgba,
   themes as cssThemes,
 } from "./cssSheet.test-helper.js";
-import { auditRow } from "./rowPaint.test-helper.js";
+import { auditRow, type Reading } from "./rowPaint.test-helper.js";
 import { loadPanel, rowFor } from "./projectsPanelHarness.test-helper.js";
+
+/** A length that erases what it measures: `0`, `0px`, `0%`, `0em`. */
+const isNothing = (value: string) =>
+  /^0(px|em|rem|%|vh|vw)?$/.test(value.trim());
+
+function assertLegible(reading: Reading, label: string) {
+  assert.deepEqual(
+    reading.violations,
+    [],
+    `${label}: no rule reaching this row may fade, hide, clip or recolour it`,
+  );
+  for (const [node, style] of Object.entries(reading.computed)) {
+    assert.equal(style.opacity, "1", `${label}: ${node} is not faded`);
+    assert.equal(style.visibility, "visible", `${label}: ${node} is painted`);
+    assert.notEqual(style.display, "none", `${label}: ${node} is rendered`);
+  }
+  // The containers between the row and the sidebar scroll, or they do nothing. A
+  // `height: 0; overflow: hidden` there hides the row without touching the row.
+  for (const node of reading.containers) {
+    const style = reading.computed[node];
+    assert.ok(
+      !/^(hidden|clip)$/.test(style.overflow) &&
+        !isNothing(style.height) &&
+        !isNothing(style.maxHeight),
+      `${label}: ${node} does not clip the row (${style.overflow}, ${style.height}, ${style.maxHeight})`,
+    );
+  }
+  for (const node of reading.own) {
+    const style = reading.computed[node];
+    // Shrinking is a fade nobody calls a fade: `font-size: 1px` on the label, or on the
+    // row for the label to inherit.
+    const floor = node === "badge" || node === "path" ? 10 : 11;
+    assert.ok(
+      parseFloat(style.fontSize) >= floor,
+      `${label}: ${node} is not shrunken (${style.fontSize})`,
+    );
+    assert.equal(
+      style.backgroundImage,
+      "none",
+      `${label}: ${node} paints no image behind or over its glyphs`,
+    );
+    const spacing = parseFloat(style.letterSpacing);
+    assert.ok(
+      !(spacing < 0) && !(spacing > 1),
+      `${label}: ${node} is not letter-spaced into illegibility (${style.letterSpacing})`,
+    );
+    // The row is the whole surface of this state; a pointer anywhere in it invites the
+    // click the label exists to refuse.
+    if (node === "row") {
+      assert.equal(
+        style.cursor,
+        "default",
+        `${label}: the row is not a pointer`,
+      );
+    }
+    // Nor can it be pushed off the page: `margin: 0 -9999px` moves the row out of a
+    // 240px sidebar while declaring nothing that "removes ink".
+    for (const side of [
+      style.marginTop,
+      style.marginBottom,
+      style.marginLeft,
+      style.marginRight,
+    ]) {
+      assert.ok(
+        Math.abs(parseFloat(side) || 0) <= 48,
+        `${label}: ${node} sits where the list puts it (${side})`,
+      );
+    }
+  }
+  // The cue carries a border rather than red text, so the border is the cue: a
+  // transparent or absent one leaves the badge as a word in the middle of the row.
+  const badge = reading.computed.badge;
+  assert.ok(
+    parseFloat(badge.borderWidth) >= 1 &&
+      badge.borderStyle !== "none" &&
+      rgba(badge.borderColor).a === 1,
+    `${label}: the badge keeps its border (${badge.borderWidth} ${badge.borderStyle} ${badge.borderColor})`,
+  );
+  // The theme's body text, unmodified, is what this row has to read as well as. The
+  // name may not be dimmed — rounds 11 and 12 dimmed it to `--bg-secondary`, 1.00:1,
+  // and the badge/name pair stayed in the right order while the row stopped naming
+  // anything.
+  assert.equal(
+    normalizeColor(reading.nameColor),
+    normalizeColor(reading.bodyText),
+    `${label}: the row's name is not dimmed (${reading.nameColor} vs body text ${reading.bodyText})`,
+  );
+  // The path is the second line and the tooltip's source. Its contrast is a pre-existing
+  // `--text-dim` debt — below AA in nine of thirteen themes, and not this row's to
+  // settle — so it is not held to the name's floor. It is held to being painted in a
+  // text colour: `color: var(--bg-secondary)` leaves a perfectly ordered, invisible
+  // second line, and every contrast comparison here still passes.
+  assert.ok(
+    [reading.bodyText, reading.bodyDim]
+      .map(normalizeColor)
+      .includes(normalizeColor(reading.computed.path.color)),
+    `${label}: the path is painted in a text colour (${reading.computed.path.color})`,
+  );
+  // ...and the backdrop it sits on is the one the theme declares, not one the row
+  // paints. Without this the floor below would be a row compared against itself:
+  // `background: var(--text)` on the row scored 1.00:1 and passed every other check.
+  assert.equal(
+    normalizeColor(reading.surface.measured),
+    normalizeColor(reading.surface.declared),
+    `${label}: the row sits on the sidebar, not on a backdrop of its own (${reading.surface.measured} vs ${reading.surface.declared})`,
+  );
+  // An absolute floor, measured against what the page itself achieves in this theme, so
+  // a palette already below AA (tokyo-night-day: 4.03:1) is not this row's to fix while
+  // a dim of *this* row is.
+  assert.ok(
+    reading.nameOnSurface >= reading.bodyOnSurface - 0.01,
+    `${label}: the label reads as well as body text (${reading.nameOnSurface.toFixed(2)}:1 vs ${reading.bodyOnSurface.toFixed(2)}:1)`,
+  );
+  // And the badge, which is the cue, may not be dimmer than the name — whichever
+  // property would have done it.
+  assert.ok(
+    reading.badgeOnSurface >= reading.nameOnSurface - 0.01,
+    `${label}: the badge (${reading.badgeOnSurface.toFixed(2)}:1) is dimmer than the name (${reading.nameOnSurface.toFixed(2)}:1)`,
+  );
+}
 
 test("an unopenable row paints its label and badge without fading either", () => {
   const { panel, rows } = loadPanel();
@@ -61,88 +186,12 @@ test("an unopenable row paints its label and badge without fading either", () =>
   for (const theme of themes) {
     for (const state of states) {
       const label = `${theme.name}${state.includes("active") ? " (active)" : ""}`;
-      const {
-        fading,
-        computed,
-        badgeOnSurface,
-        nameOnSurface,
-        nameColor,
-        bodyText,
-        bodyOnSurface,
-      } = auditRow(css, theme, { ...row, className: state });
-      assert.deepEqual(
-        fading,
-        [],
-        `${label}: no rule reaching this row may fade, hide, shrink or recolour it`,
-      );
-      for (const [node, style] of Object.entries(computed)) {
-        assert.equal(style.opacity, "1", `${label}: ${node} is not faded`);
-        assert.equal(
-          style.visibility,
-          "visible",
-          `${label}: ${node} is painted`,
-        );
-        assert.notEqual(style.display, "none", `${label}: ${node} is rendered`);
-      }
-      assert.ok(
-        parseFloat(computed.badge.fontSize) >= 10,
-        `${label}: the badge is not shrunken (${computed.badge.fontSize})`,
-      );
-      assert.ok(
-        parseFloat(computed.name.fontSize) >= 11,
-        `${label}: the label is not shrunken (${computed.name.fontSize})`,
-      );
-      assert.equal(
-        computed.row.cursor,
-        "default",
-        `${label}: the row is not a pointer target`,
-      );
-      // Deleting the hover rule passes every "must not fade" assertion above, and the
-      // hover wash is exactly what makes a dead row look clickable — so the rule is
-      // required, and required to yield to the active tint.
-      const hover = hoverRules(css, [".project-item.is-unopenable"]);
-      assert.ok(
-        hover.length > 0,
-        `${label}: the row still suppresses its hover wash`,
-      );
-      for (const { selector, body } of hover) {
-        assert.match(
-          selector,
-          /:not\(\.active\)/,
-          `${label}: an active-but-unopenable row keeps its accent tint`,
-        );
-        // The rule has to *do* it: keeping the selector and painting the wash back with a
-        // different value is the same bug with a passing test.
-        assert.match(
-          body,
-          /background\s*:\s*transparent/,
-          `${label}: the hover rule paints no wash (${body.trim()})`,
-        );
-      }
-      // The name must still be painted in the theme's body text. Ordering alone is not
-      // enough — rounds 11 and 12 dimmed the label to `--bg-secondary` (1.00:1) and the
-      // badge/name pair stayed in the right order while the row stopped naming anything.
-      assert.equal(
-        normalizeColor(nameColor),
-        normalizeColor(bodyText),
-        `${label}: the row's name is not dimmed (${nameColor} vs body text ${bodyText})`,
-      );
-      // ...and an absolute floor, measured against what the page itself achieves in this
-      // theme. `background-color: var(--text)` behind the label leaves the colour
-      // untouched and renders it at 1.00:1; ordering alone cannot see that, a floor can.
-      // The floor is the theme's own body text on the same surface, so a palette already
-      // below AA (tokyo-night-day: 4.03:1) is not this row's to fix, while a dim of *this*
-      // row is.
-      assert.ok(
-        nameOnSurface >= bodyOnSurface - 0.01,
-        `${label}: the label reads as well as body text (${nameOnSurface.toFixed(2)}:1 vs ${bodyOnSurface.toFixed(2)}:1)`,
-      );
-      // And the badge, which is the cue, may not be dimmer than the name — whichever
-      // property would have done it.
-      assert.ok(
-        badgeOnSurface >= nameOnSurface - 0.01,
-        `${label}: the badge (${badgeOnSurface.toFixed(2)}:1) is dimmer than the name (${nameOnSurface.toFixed(2)}:1)`,
-      );
+      const { resting, hovered } = auditRow(css, theme, {
+        ...row,
+        className: state,
+      });
+      assertLegible(resting, label);
+      assertLegible(hovered, `${label} hovered`);
     }
   }
 });

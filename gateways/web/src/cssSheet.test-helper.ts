@@ -4,90 +4,127 @@
  * The rule walker exists because a flat regex is not a parser: `[data-theme="x"] {
  * .row { opacity: .5 } }` is one pseudo-rule to `([^{}]+)\{([^}]*)\}`, which is
  * exactly the shape a per-theme override takes, and `content: "}"` closes a body
- * early. Braces inside strings and `url()` are skipped, and nesting is followed.
+ * early. Braces inside strings and `url()` are skipped, and nesting is followed *and
+ * resolved* — a rule nested under `.project-item.is-unopenable` is that row's rule
+ * and has to be judged as one, or `& { opacity: .2 }` styles the row while matching
+ * no selector at all.
  *
  * The colour maths composites alpha, because a translucent label measured as opaque
- * reported `rgba(224,224,224,.12)` — about 1.6:1 on screen — as 12.04:1.
+ * reported `rgba(224,224,224,.12)` — about 1.36:1 on screen — as 12.04:1. And it
+ * parses, rather than splitting on digits: `rgba("#e0e0e0")` and `rgb(224 224 224 /
+ * 12%)` both used to come back opaque black.
  */
+export type CssRule = { selector: string; body: string; conditional: boolean };
+
+/** Index of the `}` matching the `{` at `open`, skipping strings and `url()`. */
+function endOfBlock(text: string, open: number): number {
+  let depth = 1;
+  let j = open + 1;
+  let quote = "";
+  let url = 0;
+  while (j < text.length && depth > 0) {
+    const c = text[j];
+    // Braces inside a string or an unquoted url() are content, not structure:
+    // `content: "}"` would otherwise close the body early and hide every declaration
+    // after it.
+    if (quote) {
+      if (c === "\\") j += 1;
+      else if (c === quote) quote = "";
+    } else if (url > 0) {
+      if (c === ")") url -= 1;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (text.startsWith("url(", j)) {
+      url += 1;
+      j += 3;
+    } else if (c === "{") {
+      depth += 1;
+    } else if (c === "}") {
+      depth -= 1;
+    }
+    j += 1;
+  }
+  return j - 1;
+}
+
+/** `body` minus its own nested blocks — the declarations, and nothing else. */
+function withoutBlocks(body: string): string {
+  let out = "";
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] === "{") {
+      i = endOfBlock(body, i) + 1;
+    } else if (body[i] === '"' || body[i] === "'") {
+      const end = body.indexOf(body[i], i + 1);
+      out += body.slice(i, end === -1 ? body.length : end + 1);
+      i = end === -1 ? body.length : end + 1;
+    } else {
+      out += body[i];
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/** Commas that separate selectors, not arguments: `:not(.a, .b)` is one selector. */
+function splitTopLevel(selector: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < selector.length; i += 1) {
+    if (selector[i] === "(") depth += 1;
+    else if (selector[i] === ")") depth -= 1;
+    else if (selector[i] === "," && depth === 0) {
+      parts.push(selector.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(selector.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+/** CSS nesting, resolved against the enclosing rule (#788 round 14). */
+function nest(selector: string, parent: string): string {
+  return splitTopLevel(selector)
+    .map((part) =>
+      part.includes("&") ? part.replace(/&/g, parent) : `${parent} ${part}`,
+    )
+    .join(", ");
+}
+
 /**
- * What the sidebar actually paints for an unopenable row (#788).
- *
- * Four static guards came before this one and each was defeated: matching selector
- * *spelling* (`is-unopenable`, `proj-unopenable`, `[aria-disabled]`) misses
- * `.project-item > span`, `[title]` and `:has(> span)`; listing the properties a fade
- * "is" (`opacity`, `filter: opacity()`) misses `-webkit-text-fill-color`,
- * `visibility`, `transform` and `background`; a presence-only assertion on
- * `color: var(--text)` is satisfied by a second `color:` two lines later; and a flat
- * regex cannot see a rule nested in `[data-theme="…"]`.
- *
- * So this asks the DOM instead:
- *
- * 1. the sheet is parsed at every depth (strings and `url()` respected) and
- *    `Element.matches()` decides which rules reach the row, its label, the badge, or
- *    anything they sit inside — no marker list, no spelling to guess;
- * 2. properties that remove or composite ink are forbidden, and a custom property
- *    redefined on the row is refused by name (the sheet's variables are substituted
- *    textually before parsing, so a cascade-level override is invisible otherwise);
- * 3. the rendering is then *measured*: opacity, visibility, display, font-size and
- *    cursor off the cascade, and the label's colour plus the badge's contrast against
- *    whatever is behind its own glyphs, with alpha composited — dropping alpha
- *    reported `rgba(224,224,224,.12)` as 12.04:1.
- *
- * jsdom does not resolve `var()`, so each theme's values are substituted into the
- * sheet first, and the theme is set on the document so that a theme-qualified
- * selector has an ancestor to match.
+ * Rules at every nesting depth with comments stripped, nesting already resolved, and
+ * each `body` holding declarations only.
  */
-/** Rules, at every nesting depth, with comments stripped. */
-export function cssRules(
-  source: string,
-): { selector: string; body: string; conditional: boolean }[] {
+export function cssRules(source: string): CssRule[] {
   const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
-  const out: { selector: string; body: string; conditional: boolean }[] = [];
-  const walk = (text: string, conditional: boolean) => {
+  const out: CssRule[] = [];
+  const scan = (text: string, parent: string, conditional: boolean) => {
     let start = 0;
     let i = 0;
     while (i < text.length) {
-      if (text[i] === "{") {
-        let depth = 1;
-        let j = i + 1;
-        let quote = "";
-        let url = 0;
-        while (j < text.length && depth > 0) {
-          const c = text[j];
-          // Braces inside a string or an unquoted url() are content, not structure:
-          // `content: "}"` would otherwise close the body early and hide every
-          // declaration after it.
-          if (quote) {
-            if (c === "\\") j += 1;
-            else if (c === quote) quote = "";
-          } else if (url > 0) {
-            if (c === ")") url -= 1;
-          } else if (c === '"' || c === "'") {
-            quote = c;
-          } else if (text.startsWith("url(", j)) {
-            url += 1;
-            j += 3;
-          } else if (c === "{") {
-            depth += 1;
-          } else if (c === "}") {
-            depth -= 1;
-          }
-          j += 1;
-        }
-        const selector = text.slice(start, i).trim();
-        const body = text.slice(i + 1, j - 1);
-        if (selector) out.push({ selector, body, conditional });
-        // `@media`/`@supports`/`@layer` bodies hold rules whose conditions are not
-        // evaluated here; they are marked, and judged more narrowly below.
-        walk(body, conditional || selector.startsWith("@"));
-        i = j;
-        start = j;
-        continue;
+      const open = text.indexOf("{", i);
+      if (open === -1) return;
+      const close = endOfBlock(text, open);
+      const head = text.slice(start, open).trim();
+      const body = text.slice(open + 1, close);
+      if (head) {
+        // `@media`/`@supports`/`@layer` are conditions, not selectors: their bodies hold
+        // rules whose conditions are not evaluated here, so they are marked instead.
+        const at = head.startsWith("@");
+        const selector = !at && parent ? nest(head, parent) : head;
+        out.push({
+          selector,
+          body: withoutBlocks(body),
+          conditional: conditional || at,
+        });
+        scan(body, at ? parent : selector, conditional || at);
       }
-      i += 1;
+      i = close + 1;
+      start = i;
     }
   };
-  walk(css, false);
+  scan(css, "", false);
   return out;
 }
 
@@ -142,29 +179,43 @@ export function resolveVars(css: string, vars: Record<string, string>): string {
   return out;
 }
 
-/** `#e0e0e0` and `rgb(224, 224, 224)` are the same colour; compare them as such. */
-export function normalizeColor(value: string): string {
-  if (!value.startsWith("#")) return value.replace(/\s+/g, " ").toLowerCase();
-  const hex = value.slice(1);
-  const full =
-    hex.length === 3
-      ? [...hex].map((c) => c + c).join("")
-      : hex.length === 6
-        ? hex
-        : hex.slice(0, 6);
-  const n = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
-  return `rgb(${n[0]}, ${n[1]}, ${n[2]})`;
+export type Rgba = { r: number; g: number; b: number; a: number };
+
+/**
+ * A colour → channels plus alpha. Parsed, not split on digits: `rgba("#e0e0e0")` used
+ * to come back opaque black (so `contrast("#ffffff", "#000000")` read 1.00 instead of
+ * 21.00), `transparent` came back opaque black, and `rgb(224 224 224 / 12%)` came back
+ * with an alpha of 12. Anything that is not a colour throws, because a silently wrong
+ * colour is a silently wrong contrast ratio.
+ */
+export function rgba(value: string): Rgba {
+  const text = value.trim().toLowerCase();
+  if (text === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+  const hex = /^#([0-9a-f]{3,8})$/.exec(text);
+  if (hex) {
+    const digits =
+      hex[1].length <= 4
+        ? [...hex[1]].map((c) => c + c).join("")
+        : hex[1].slice(0, 8);
+    const [r, g, b] = [0, 2, 4].map((i) =>
+      parseInt(digits.slice(i, i + 2), 16),
+    );
+    const a = digits.length === 8 ? parseInt(digits.slice(6, 8), 16) / 255 : 1;
+    return { r, g, b, a };
+  }
+  const fn = /^rgba?\(([^)]*)\)$/.exec(text);
+  if (!fn) throw new Error(`not a colour: ${value}`);
+  const n = (fn[1].match(/[\d.]+/g) ?? []).map(Number);
+  if (n.length < 3) throw new Error(`not a colour: ${value}`);
+  const percent = /([\d.]+)%\s*(?:\/\s*)?$/.test(fn[1]);
+  const alpha = n.length > 3 ? (percent ? n[3] / 100 : n[3]) : 1;
+  return { r: n[0], g: n[1], b: n[2], a: alpha };
 }
 
-/** `rgb()`/`rgba()` → channels plus alpha, which is 1 when absent. */
-export function rgba(value: string): {
-  r: number;
-  g: number;
-  b: number;
-  a: number;
-} {
-  const n = (value.match(/[\d.]+/g) ?? ["0", "0", "0"]).map(Number);
-  return { r: n[0] ?? 0, g: n[1] ?? 0, b: n[2] ?? 0, a: n[3] ?? 1 };
+/** `#e0e0e0` and `rgb(224, 224, 224)` are the same colour; compare them as such. */
+export function normalizeColor(value: string): string {
+  const { r, g, b, a } = rgba(value);
+  return a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`;
 }
 
 /** `front` painted over `back`, both possibly translucent — sRGB, like a browser. */
@@ -178,7 +229,7 @@ export function over(front: string, back: string): string {
 /**
  * WCAG 2.x contrast, both sides composited first: dropping alpha measures a
  * translucent label as if it were opaque, which reported `rgba(224,224,224,.12)` —
- * painted at about 1.6:1 — as 12.04:1.
+ * painted at about 1.36:1 — as 12.04:1.
  */
 export function contrast(fg: string, bg: string): number {
   const lum = (rgb: string) => {
@@ -193,27 +244,6 @@ export function contrast(fg: string, bg: string): number {
   };
   const [a, b] = [lum(over(fg, bg)), lum(bg)].sort((x, y) => y - x);
   return (a + 0.05) / (b + 0.05);
-}
-
-/**
- * Every rule that styles a `:hover` state of this row, with the body it declares.
- *
- * The body matters as much as the selector: a hover rule that *exists* and carries
- * `:not(.active)` while painting `background: var(--hover-overlay)` puts the wash back,
- * which is the whole point of the rule being there.
- */
-export function hoverRules(
-  css: string,
-  rowNodes: string[],
-): { selector: string; body: string }[] {
-  return cssRules(css)
-    .filter((rule) => rule.selector.includes(":hover"))
-    .filter((rule) =>
-      rowNodes.some((needle) =>
-        unescapeSelector(rule.selector).includes(needle),
-      ),
-    )
-    .map((rule) => ({ selector: rule.selector, body: rule.body }));
 }
 
 /** A selector with CSS escapes decoded, so `is-unopen\61 ble` compares as written. */
