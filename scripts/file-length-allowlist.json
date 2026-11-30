@@ -68,8 +68,8 @@
     "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3265,
-    "reason": "regression test that the audit-line knobs stay global-only, matching the doc claim (#708)"
+    "max": 3350,
+    "reason": "global-only retention knobs plus the regression tests that pin them (#805)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
@@ -292,16 +292,16 @@
     "reason": "regression tests for the no-state-root sentinel (#669)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 2214,
-    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
+    "max": 2318,
+    "reason": "whole-footprint dating and detection so a row with only memory/baseline/tool-results is archived instead of dropped, plus the rollback pin (#805)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 304,
-    "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777)"
+    "max": 388,
+    "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1304,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547; live-session snapshot accessor and async persisted-session listing for sessionsList (#776)"
+    "max": 1366,
+    "reason": "lifecycle guard, retention counters and the live-set acceptance test for the retention pass (#805)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
@@ -455,13 +455,13 @@
     "max": 500,
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
-  "kervan-core/src/main.rs": {
-    "max": 2006,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777)"
-  },
   "kervan-core/src/logging.rs": {
     "max": 403,
     "reason": "lifecycle and crash-artifact test modules from #775 and #777 push the combined file over 300; split tracked"
+  },
+  "kervan-core/src/main.rs": {
+    "max": 2006,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -620,8 +620,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3320,
-    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708); assemble_shared_state constructs the shared CwdExistsCache (#791); attach the team-manager removal guard to the shared registry (#788 B); lifecycle lines routed through tracing with structured fields (#775); started_at initialization for health uptime (#777)"
+    "max": 3335,
+    "reason": "session-registry retention pruner spawned in start_background_tasks (#805)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,
@@ -804,8 +804,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1091,
-    "reason": "SessionInfoResult.turn_busy field + its one-line doc (#741), re-tightened to the file's real size when the Projects payloads moved out to protocol/projects.ts (#788); sessionsList and health result payload types plus persisted_hidden (#776, #777)"
+    "max": 1102,
+    "reason": "retention counters on the health and sessionsList payload types (#805)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,

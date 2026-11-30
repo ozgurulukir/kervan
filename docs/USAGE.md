@@ -517,7 +517,8 @@ ls $env:TEMP\kervan-sockets\kervan.sock
 └── sessions/                     # Session persistence
     ├── registry.json             # session index
     ├── <session-id>.json         # individual session state
-    └── archive/                  # archive for sessions inactive > 7 days
+    └── archive/                  # sessions inactive > session_retention_days (default 7)
+                                  #   moved here whole; never pruned or restored
 ```
 
 ---

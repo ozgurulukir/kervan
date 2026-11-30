@@ -298,6 +298,24 @@ pub struct SessionRegistry {
     lifecycle: Arc<Mutex<()>>,
     /// Directory for session persistence files (~/.kervan/sessions/).
     persistence_dir: PathBuf,
+    /// Running totals from the retention pass, reported by `sessionsList` and
+    /// `health` so the maintenance is observable instead of silent (#805).
+    prune_stats: Mutex<PruneStats>,
+}
+
+/// Outcome counter for the retention pass. Process-scoped, not persisted:
+/// after a restart the registry index is already pruned, so a lifetime total
+/// from an earlier daemon would describe work this process did not do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PruneStats {
+    /// Session ids archived since this daemon started: registry rows removed
+    /// from the index **plus** stale orphan transcripts moved out of the
+    /// sessions directory.
+    pub pruned_total: u64,
+    /// Ids archived by the most recent pass (same definition).
+    pub last_batch: usize,
+    /// RFC 3339 timestamp of the most recent pass; `None` = never ran.
+    pub last_prune_at: Option<String>,
 }
 
 impl SessionRegistry {
@@ -319,6 +337,7 @@ impl SessionRegistry {
             sessions: Mutex::new(HashMap::new()),
             lifecycle: Arc::new(Mutex::new(())),
             persistence_dir,
+            prune_stats: Mutex::new(PruneStats::default()),
         }
     }
 
@@ -516,6 +535,39 @@ impl SessionRegistry {
             .collect()
     }
 
+    /// Session ids this process holds in memory — idle, with attached clients,
+    /// or mid-turn alike. The retention pass takes this set as `keep`: a row on
+    /// disk that shares an id with a live session is a live session's row, and
+    /// age alone must never archive it (#805).
+    pub async fn live_session_ids(&self) -> HashSet<String> {
+        self.sessions.lock().await.keys().cloned().collect()
+    }
+
+    /// Hold the registry lifecycle lock for one maintenance pass.
+    ///
+    /// `get_or_create_with_restore` takes this same lock before it loads a
+    /// snapshot, so a restore cannot interleave with a pass that has already
+    /// snapshotted the live set — a row archived mid-restore would come back
+    /// as an empty session, its history sitting in `archive/` where nothing
+    /// reads it (#805). `pub(crate)`: only maintenance code has a reason to
+    /// hold the lifecycle lock for a whole pass.
+    pub(crate) async fn lifecycle_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lifecycle.lock().await
+    }
+
+    /// Current retention counters (#805).
+    pub async fn prune_stats(&self) -> PruneStats {
+        self.prune_stats.lock().await.clone()
+    }
+
+    /// Record one retention pass: how many rows it removed, and when.
+    pub async fn record_prune(&self, batch: usize, at: String) {
+        let mut stats = self.prune_stats.lock().await;
+        stats.pruned_total += batch as u64;
+        stats.last_batch = batch;
+        stats.last_prune_at = Some(at);
+    }
+
     // ── Persistence Methods ──
 
     /// Persist a session's conversation state to disk (called after each turn).
@@ -617,37 +669,6 @@ impl SessionRegistry {
         } else {
             false
         }
-    }
-
-    /// Archive sessions that have been inactive for more than `max_age_days`.
-    ///
-    /// Moves their JSON files to `archive/` subdirectory and removes them
-    /// from the registry index. In-memory sessions are not evicted (use `remove()`
-    /// for that).
-    ///
-    /// Returns the list of archived session IDs.
-    pub fn archive_stale(&self, max_age_days: u64) -> Vec<String> {
-        match session_persistence::archive_stale_sessions(&self.persistence_dir, max_age_days) {
-            Ok(archived) => {
-                if !archived.is_empty() {
-                    eprintln!(
-                        "[session-registry] Archived {} stale sessions (>{} days inactive)",
-                        archived.len(),
-                        max_age_days
-                    );
-                }
-                archived
-            }
-            Err(e) => {
-                eprintln!("[session-registry] WARNING: archive_stale failed: {}", e);
-                Vec::new()
-            }
-        }
-    }
-
-    /// Archive sessions with the default 7-day threshold.
-    pub fn archive_stale_default(&self) -> Vec<String> {
-        self.archive_stale(7)
     }
 
     /// Get user/home session IDs from the registry index (on disk), ordered by
@@ -1300,5 +1321,46 @@ mod tests {
         let (event, owner) = rx.recv().await.expect("event delivered");
         assert!(matches!(event, EngineEvent::Progress { .. }));
         assert_eq!(owner, None, "background broadcast must stay untagged");
+    }
+
+    /// #805 acceptance: an eight-day-old row that belongs to a session this
+    /// process holds in memory is *not* stale — it is live, and the retention
+    /// pass must leave it (and its files) alone while removing the dead one.
+    #[tokio::test]
+    async fn retention_pass_keeps_the_live_session_and_prunes_the_dead_one() {
+        let (dir, registry, current_cwd, _target) = make_registry();
+        let sessions_dir = registry.persistence_dir().clone();
+        let (session, is_new) = registry
+            .get_or_create("live-1", || make_engine(current_cwd.clone(), "live-1"))
+            .await;
+        assert!(is_new, "fixture: a brand-new in-memory session");
+        let mut stale = make_persisted("live-1", &current_cwd, None);
+        stale.created_at = (chrono::Utc::now() - chrono::Duration::days(8)).to_rfc3339();
+        stale.last_active = stale.created_at.clone();
+        session_persistence::persist_session_state(&sessions_dir, &stale).unwrap();
+        let mut dead = make_persisted("dead-1", &current_cwd, None);
+        dead.created_at = stale.created_at.clone();
+        dead.last_active = stale.last_active.clone();
+        session_persistence::persist_session_state(&sessions_dir, &dead).unwrap();
+        assert_eq!(
+            registry.live_session_ids().await,
+            ["live-1".to_string()].into()
+        );
+        assert_eq!(session.client_count().await, 0, "idle is still live");
+
+        let policy = crate::engine::session_maintenance::PrunePolicy::default();
+        let pruned = crate::engine::session_maintenance::prune_once(&registry, &policy).await;
+
+        assert_eq!(pruned, vec!["dead-1".to_string()]);
+        let index = session_persistence::load_registry(&sessions_dir);
+        let ids: Vec<String> = index
+            .sessions
+            .iter()
+            .map(|e| e.session_id.clone())
+            .collect();
+        assert_eq!(ids, vec!["live-1".to_string()]);
+        assert!(sessions_dir.join("live-1.json").exists());
+        assert_eq!(registry.prune_stats().await.pruned_total, 1);
+        let _ = dir;
     }
 }

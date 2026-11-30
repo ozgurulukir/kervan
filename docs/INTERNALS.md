@@ -1557,9 +1557,76 @@ persisted snapshot. `kervan sessions [--json]` is the CLI surface.
 `health` is served **pre-handshake** through the `RecoveryRpc` allowlist in
 `src/recovery.rs`, alongside `config.reload`, so it answers when the session
 path is wedged. The payload is daemon-wide only (uptime, version, live session
-and attached-client counts) — no cwd, model, session id or config. The
+and attached-client counts, plus the retention counters below) — no cwd, model,
+session id or config. The
 daemon-wide reload rate limiter applies only to `config.reload`, so health
 polling cannot starve the trust-gate remedy.
+
+#### Session-registry retention (#805)
+
+`engine::session_maintenance` is the production caller the archive path never
+had. The archiver existed behind two wrappers, `SessionRegistry::archive_stale`
+and `::archive_stale_default`, which had no callers of their own (both were
+deleted here, along with the unguarded `archive_stale_sessions` entry point);
+nothing outside tests called them, so the registry index grew forever and
+`sessionsList` faithfully reported dead sessions. `spawn_pruner` (from
+`start_background_tasks`) runs one pass immediately — a restart is exactly when
+the index most wants pruning — and then one per `session_prune_interval_hours`,
+re-reading the policy each tick so `config.reload` applies without a restart.
+Each pass runs as its own task, so a panicking pass is logged and the loop
+survives; a pass that _hangs_ is not covered by a watchdog — it would hold the
+registry lifecycle lock and stall session creation until it returned, which is
+the daemon-level watchdog's job (#802), not this module's. The walk itself runs
+on the blocking pool, so no async worker parks on file I/O.
+
+**What "archived" means.** A pass moves the session's whole footprint —
+`<id>.json`, `<id>.jsonl`, `<id>.memory.md`, `<id>.baseline.json` and the tool
+results directory — into `sessions/archive/`, then removes the row from
+`registry.json`. Nothing reads `archive/`: an archived session is no longer
+listed and `--resume` will not find it. That is the retention policy the
+documented window describes, and `archive/` is never pruned itself — deleting
+it by hand is the operator's call.
+
+Age is a heuristic about absence, so a pass holds the registry lifecycle lock
+(the one `get_or_create_with_restore` takes before it loads a snapshot), then
+snapshots `SessionRegistry::live_session_ids()`. Holding it across the walk is
+deliberate: a restore cannot interleave. The price is that session creation
+queues behind the walk — one `stat`/`rename` per row, once per cadence and once
+at startup. A row whose id matches a
+session this process holds in memory — idle, with attached clients, or
+mid-turn — is skipped regardless of its timestamp, and the lifecycle lock is
+what stops a restore from slipping in between the snapshot and the walk (which
+would have archived a row the client was at that moment loading, leaving it
+with an empty session). The same keep set protects orphan `*.jsonl`
+transcripts: an open session whose index row is already gone must not lose its
+transcript either. The set is process-scoped, so this assumes one daemon per
+state root — a second daemon's live sessions are not in this process's map.
+
+Two further rules keep the pass from stalling on its own garbage. A row whose
+id is re-created after archiving (ids are stable: `<cwd-hash>-<client>`) is
+archived into the next free generation (`<id>.1.json`, …) instead of failing on
+`AlreadyExists` forever; the "free" check uses `symlink_metadata`, so a dangling
+link in `archive/` cannot wedge it either. And a row that no timestamp can date
+is **only** dropped when its whole footprint is gone: `memory.md`,
+`baseline.json` and the tool-results directory count as artifacts, because
+dropping the row while leaving those behind would hand the next session with the
+same id the memory of the one just declared dead.
+
+`session_retention_days` (default 7) and `session_prune_interval_hours`
+(default 6) are registered at the `global` and `config.set` tiers only, so a
+workspace config cannot rewrite the window over the daemon's state root. `0` in
+either slot is accepted and substituted with the documented default, and the
+window is clamped to `MAX_RETENTION_DAYS` (10 years) so an absurd `u64` cannot
+reach the archiver's `i64` day arithmetic as a negative duration.
+
+`SessionRegistry::prune_stats()` records `pruned_total`, `last_batch` and
+`last_prune_at`. The count is "session ids archived": registry rows removed
+**plus** stale orphan transcripts moved out of the sessions directory. It is
+process-scoped — after a restart the index is already pruned, so a lifetime
+total would describe work this process did not do — and `last_prune_at` means
+"last attempt", advancing even on a failed pass so `health` can tell "ran,
+archived nothing" from "never ran". Both `health` and `sessionsList` report the
+counters, and `kervan sessions` prints them once something has been archived.
 
 `logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact
 at `<brand state root>/crash/<timestamp>-<pid>.json` on panic: message,

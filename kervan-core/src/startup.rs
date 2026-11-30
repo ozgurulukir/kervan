@@ -2115,6 +2115,21 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
     start_fixture_engine(shared);
 
     // ══════════════════════════════════════════════════════════
+    // Session-registry retention (#805): one pass now, then per cadence.
+    // The pruner holds no lock while it sleeps, skips every session this
+    // process holds in memory, and records its counters for `sessionsList`
+    // / `health` so the pruning is observable rather than silent.
+    // ══════════════════════════════════════════════════════════
+    {
+        let registry = Arc::clone(&shared.session_registry);
+        let config = Arc::clone(&shared.kervan_config);
+        engine::session_maintenance::spawn_pruner(registry, move || {
+            let config = config.read().unwrap_or_else(|e| e.into_inner());
+            engine::session_maintenance::PrunePolicy::from_config(&config)
+        });
+    }
+
+    // ══════════════════════════════════════════════════════════
     // Start memory cleanup scheduler — runs periodic memory maintenance.
     // Applies decay to memories, archives low-importance ones,
     // and cleans up the archive when it exceeds max_entries.

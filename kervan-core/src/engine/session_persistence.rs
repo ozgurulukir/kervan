@@ -29,8 +29,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::message::Message;
 
-/// Maximum age (in days) before a session is archived.
-const DEFAULT_ARCHIVE_AGE_DAYS: u64 = 7;
+/// Age (in days) after which a session row leaves the registry index — the
+/// documented default for `session_retention_days` (#805).
+pub const DEFAULT_ARCHIVE_AGE_DAYS: u64 = 7;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 static PERSISTENCE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -732,24 +733,55 @@ fn resolve_last_active(entry: &RegistryEntry, sessions_dir: &Path) -> Option<Dat
         "[session-persist] WARNING: unparseable created_at '{}' for session {}; trying file mtime",
         entry.created_at, entry.session_id
     );
-    session_artifact_path(sessions_dir, &entry.session_id, "jsonl")
-        .ok()
-        .and_then(|p| file_mtime(&p))
-        .or_else(|| {
-            session_file_path(sessions_dir, &entry.session_id)
-                .ok()
-                .and_then(|p| file_mtime(&p))
-        })
+    // Every artifact of the footprint, not just the two the snapshot uses: a
+    // row can legitimately have only `<id>.memory.md` or a tool-results
+    // directory left, and dating it by nothing would both exempt it from
+    // retention and let the next session with the same id inherit that state.
+    for candidate in [
+        session_artifact_path(sessions_dir, &entry.session_id, "jsonl").ok(),
+        session_file_path(sessions_dir, &entry.session_id).ok(),
+        session_artifact_path(sessions_dir, &entry.session_id, "memory.md").ok(),
+        session_artifact_path(sessions_dir, &entry.session_id, "baseline.json").ok(),
+        session_directory_path(sessions_dir, &entry.session_id).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(modified) = file_mtime(&candidate) {
+            return Some(modified);
+        }
+    }
+    None
+}
+
+/// True when any part of a session's footprint exists on disk. The row must go
+/// through the archive move in that case: dropping the row alone would leave
+/// memory/baseline/tool-results files behind for the next session with the same
+/// id to inherit (#805).
+fn has_session_footprint(sessions_dir: &Path, session_id: &str) -> bool {
+    [
+        session_file_path(sessions_dir, session_id).ok(),
+        session_artifact_path(sessions_dir, session_id, "jsonl").ok(),
+        session_artifact_path(sessions_dir, session_id, "memory.md").ok(),
+        session_artifact_path(sessions_dir, session_id, "baseline.json").ok(),
+        session_directory_path(sessions_dir, session_id).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|path| path.exists())
 }
 
 /// Archive stale `*.jsonl` transcripts that have no registry row ("orphans"),
 /// using the file's mtime as the activity timestamp (#562). Returns the
 /// archived ids and their moves so the caller can roll them back atomically.
+/// `keep` (the caller's live set) wins over age here too: losing the index row
+/// of an open session must not take its transcript with it (#805).
 fn archive_orphan_transcripts(
     sessions_dir: &Path,
     archive: &Path,
     registry_ids: &HashSet<String>,
-    max_age_days: u64,
+    keep: &HashSet<String>,
+    max_age_days: i64,
     now: DateTime<Utc>,
 ) -> (Vec<String>, Vec<(PathBuf, PathBuf)>) {
     let mut archived = Vec::new();
@@ -766,13 +798,16 @@ fn archive_orphan_transcripts(
         let Some(session_id) = name.strip_suffix(".jsonl") else {
             continue;
         };
-        if registry_ids.contains(session_id) || !is_valid_session_id(session_id) {
+        if registry_ids.contains(session_id)
+            || keep.contains(session_id)
+            || !is_valid_session_id(session_id)
+        {
             continue;
         }
         let Some(modified) = file_mtime(&path) else {
             continue;
         };
-        if now.signed_duration_since(modified).num_days() <= max_age_days as i64 {
+        if now.signed_duration_since(modified).num_days() <= max_age_days {
             continue;
         }
         match archive_session_artifacts(sessions_dir, archive, session_id) {
@@ -823,28 +858,40 @@ fn prune_cross_session_index(sessions_dir: &Path, session_ids: &[String]) {
     }
 }
 
-/// Move sessions inactive for more than `max_age_days` to the archive/ subdirectory.
+/// Archive stale sessions, never touching a session named in `keep`.
 ///
-/// This only operates on files on disk — in-memory sessions are not affected
-/// (the caller should handle evicting stale sessions from the registry).
-///
-/// Returns the list of archived session IDs.
-pub fn archive_stale_sessions(sessions_dir: &Path, max_age_days: u64) -> io::Result<Vec<String>> {
+/// `keep` is the caller's live set: sessions this process holds in memory —
+/// idle, with attached clients, or mid-turn. An age check alone is not enough,
+/// because a restored row can look stale while its session is open (a clock
+/// that moved backwards, or a row whose `last_active` was never rewritten).
+/// The file walk therefore honours `keep` for registry rows *and* for orphan
+/// transcripts: a live session whose index row is already gone must not lose
+/// its transcript either.
+pub fn archive_stale_sessions_keeping(
+    sessions_dir: &Path,
+    max_age_days: u64,
+    keep: &HashSet<String>,
+) -> io::Result<Vec<String>> {
     if sessions_dir.as_os_str().is_empty() {
         // No state root: nothing to archive, and certainly no `./archive` (#669).
         return Ok(Vec::new());
     }
     let _guard = persistence_lock().lock().unwrap_or_else(|e| e.into_inner());
-    archive_stale_sessions_unlocked(sessions_dir, max_age_days)
+    archive_stale_sessions_unlocked(sessions_dir, max_age_days, keep)
 }
 
 fn archive_stale_sessions_unlocked(
     sessions_dir: &Path,
     max_age_days: u64,
+    keep: &HashSet<String>,
 ) -> io::Result<Vec<String>> {
     let index = load_registry_unlocked(sessions_dir);
     let now = Utc::now();
     let archive = archive_dir(sessions_dir);
+    // `u64 as i64` maps a huge window to a negative one, which would archive
+    // every row. Callers clamp, but the archiver must not be a footgun for the
+    // next caller either (#805).
+    let max_age_days = i64::try_from(max_age_days).unwrap_or(i64::MAX);
     let mut archived = Vec::new();
     let mut moved_artifacts = Vec::new();
 
@@ -853,27 +900,29 @@ fn archive_stale_sessions_unlocked(
             warn!("[session-persist] WARNING: skipped invalid session ID during archive");
             continue;
         }
+        if keep.contains(&entry.session_id) {
+            // Live in this process: age is not evidence of absence.
+            continue;
+        }
         // last_active → created_at → file mtime; a bad row must not be exempt (#562).
         let Some(last_active) = resolve_last_active(entry, sessions_dir) else {
+            // Nothing parseable and no artifact to date: the row describes a
+            // session with no state on disk. Drop it; leaving it in the index
+            // would exempt it from retention forever.
+            archived.push(entry.session_id.clone());
             continue;
         };
 
         let age = now.signed_duration_since(last_active);
-        if age.num_days() > max_age_days as i64 {
-            let src = match session_file_path(sessions_dir, &entry.session_id) {
-                Ok(path) => path,
-                Err(error) => {
-                    warn!(
-                        "[session-persist] WARNING: rejected session {} during archive: {}",
-                        entry.session_id, error
-                    );
-                    continue;
-                }
-            };
-            let jsonl_src = session_artifact_path(sessions_dir, &entry.session_id, "jsonl").ok();
-            let has_artifacts =
-                src.exists() || jsonl_src.as_ref().map(|p| p.exists()).unwrap_or(false);
-            if has_artifacts {
+        if age.num_days() > max_age_days {
+            if let Err(error) = session_file_path(sessions_dir, &entry.session_id) {
+                warn!(
+                    "[session-persist] WARNING: rejected session {} during archive: {}",
+                    entry.session_id, error
+                );
+                continue;
+            }
+            if has_session_footprint(sessions_dir, &entry.session_id) {
                 match archive_session_artifacts(sessions_dir, &archive, &entry.session_id) {
                     Ok(mut moved) => {
                         moved_artifacts.append(&mut moved);
@@ -896,8 +945,14 @@ fn archive_stale_sessions_unlocked(
         .iter()
         .map(|e| e.session_id.clone())
         .collect();
-    let (orphans, mut orphan_moved) =
-        archive_orphan_transcripts(sessions_dir, &archive, &registry_ids, max_age_days, now);
+    let (orphans, mut orphan_moved) = archive_orphan_transcripts(
+        sessions_dir,
+        &archive,
+        &registry_ids,
+        keep,
+        max_age_days,
+        now,
+    );
     archived.extend(orphans);
     moved_artifacts.append(&mut orphan_moved);
 
@@ -918,6 +973,37 @@ fn archive_stale_sessions_unlocked(
     Ok(archived)
 }
 
+/// Session ids are stable (`<cwd-hash>-<client>`), so an id can be archived,
+/// re-created by the next client connection, and archived again. Failing the
+/// second pass on `AlreadyExists` would keep that row in the index forever and
+/// warn on every pass (#805), so the second generation lands under
+/// `<id>.1`, the third under `<id>.2`, and both are kept.
+fn free_archive_stem(archive: &Path, session_id: &str) -> String {
+    // `symlink_metadata`, not `exists`: a dangling symlink is invisible to
+    // `Path::exists`, and then the mover's own symlink refusal would fail the
+    // pass on the very stem this function just called free — the "stuck row,
+    // warn every pass" symptom in a different doorway.
+    let taken = |path: std::path::PathBuf| fs::symlink_metadata(path).is_ok();
+    let free = |stem: &str| {
+        !taken(archive.join(format!("{stem}.json")))
+            && !taken(archive.join(format!("{stem}.jsonl")))
+            && !taken(archive.join(format!("{stem}.memory.md")))
+            && !taken(archive.join(format!("{stem}.baseline.json")))
+            && !taken(archive.join(stem))
+    };
+    if free(session_id) {
+        return session_id.to_string();
+    }
+    let mut generation = 1u32;
+    loop {
+        let stem = format!("{session_id}.{generation}");
+        if free(&stem) {
+            return stem;
+        }
+        generation += 1;
+    }
+}
+
 fn archive_session_artifacts(
     sessions_dir: &Path,
     archive: &Path,
@@ -925,9 +1011,10 @@ fn archive_session_artifacts(
 ) -> io::Result<Vec<(PathBuf, PathBuf)>> {
     ensure_dir(archive)?;
     let mut moved = Vec::new();
+    let stem = free_archive_stem(archive, session_id);
     let mut artifacts = vec![(
         session_file_path(sessions_dir, session_id)?,
-        archive.join(format!("{}.json", session_id)),
+        archive.join(format!("{stem}.json")),
     )];
     artifacts.extend(
         ["jsonl", "memory.md", "baseline.json"]
@@ -935,18 +1022,23 @@ fn archive_session_artifacts(
             .map(|suffix| -> io::Result<(PathBuf, PathBuf)> {
                 Ok((
                     session_artifact_path(sessions_dir, session_id, suffix)?,
-                    archive.join(format!("{}.{}", session_id, suffix)),
+                    archive.join(format!("{stem}.{suffix}")),
                 ))
             })
             .collect::<io::Result<Vec<_>>>()?,
     );
     let tool_results = session_directory_path(sessions_dir, session_id)?;
     if tool_results.exists() {
-        artifacts.push((tool_results, archive.join(session_id)));
+        artifacts.push((tool_results, archive.join(&stem)));
     }
 
     for (source, destination) in artifacts {
-        reject_existing_symlink(&destination)?;
+        // Mid-loop failures must undo the moves already made: a half-archived
+        // session is worse than an unarchived one.
+        if let Err(error) = reject_existing_symlink(&destination) {
+            rollback_moved_artifacts(&mut moved);
+            return Err(error);
+        }
         if !source.exists() {
             continue;
         }
@@ -982,11 +1074,6 @@ fn rollback_moved_artifacts(moved: &mut Vec<(PathBuf, PathBuf)>) {
             );
         }
     }
-}
-
-/// Convenience: archive sessions with the default 7-day threshold.
-pub fn archive_stale_default(sessions_dir: &Path) -> io::Result<Vec<String>> {
-    archive_stale_sessions(sessions_dir, DEFAULT_ARCHIVE_AGE_DAYS)
 }
 
 /// Archive all sub-agent sessions belonging to a specific team.
@@ -1027,7 +1114,10 @@ fn archive_team_sessions_unlocked(sessions_dir: &Path, team_id: &str) -> io::Res
         sessions_dir,
         &archive,
         &registry_ids,
-        DEFAULT_ARCHIVE_AGE_DAYS,
+        // Team teardown names its own agents explicitly; the periodic
+        // retention pass is where the caller-supplied live set comes from.
+        &HashSet::new(),
+        DEFAULT_ARCHIVE_AGE_DAYS as i64,
         Utc::now(),
     );
     archived.extend(orphans);
@@ -1161,14 +1251,18 @@ pub async fn save_registry_async(
         .map_err(|e| io::Error::other(format!("save registry task panicked: {}", e)))?
 }
 
-/// Asynchronously archive stale sessions inactive for more than `max_age_days`.
+/// Asynchronously archive stale sessions inactive for more than `max_age_days`,
+/// keeping every session named in `keep` (#805).
 pub async fn archive_stale_sessions_async(
     sessions_dir: PathBuf,
     max_age_days: u64,
+    keep: HashSet<String>,
 ) -> io::Result<Vec<String>> {
-    tokio::task::spawn_blocking(move || archive_stale_sessions(&sessions_dir, max_age_days))
-        .await
-        .map_err(|e| io::Error::other(format!("archive task panicked: {}", e)))?
+    tokio::task::spawn_blocking(move || {
+        archive_stale_sessions_keeping(&sessions_dir, max_age_days, &keep)
+    })
+    .await
+    .map_err(|e| io::Error::other(format!("archive task panicked: {}", e)))?
 }
 
 /// Asynchronously archive all sub-agent sessions belonging to a specific team.
@@ -1312,23 +1406,33 @@ mod tests {
     }
 
     #[test]
-    fn test_archive_rolls_back_partial_move() {
+    fn test_rollback_returns_every_partial_move() {
+        // Mid-loop failures (a rename that fails, a symlinked destination the
+        // free-stem check could not see) must put the moved artifacts back: a
+        // half-archived session is worse than an unarchived one. The pre-existing
+        // destination case is no longer reachable — `free_archive_stem` picks a
+        // fresh generation for it — so the helper is pinned directly.
         let dir = make_test_dir();
-        let sessions_dir = dir.path().join("sessions");
-        let archive = sessions_dir.join("archive");
-        ensure_dir(&sessions_dir).unwrap();
-        fs::write(sessions_dir.join("rollback-1.json"), "snapshot").unwrap();
-        fs::write(sessions_dir.join("rollback-1.jsonl"), "transcript").unwrap();
+        let live = dir.path().join("live");
+        let archive = dir.path().join("archive");
+        ensure_dir(&live).unwrap();
         ensure_dir(&archive).unwrap();
-        fs::write(archive.join("rollback-1.jsonl"), "existing").unwrap();
+        fs::write(live.join("a.json"), "a").unwrap();
+        fs::write(live.join("b.jsonl"), "b").unwrap();
+        fs::rename(live.join("a.json"), archive.join("a.json")).unwrap();
+        fs::rename(live.join("b.jsonl"), archive.join("b.jsonl")).unwrap();
+        let mut moved = vec![
+            (live.join("a.json"), archive.join("a.json")),
+            (live.join("b.jsonl"), archive.join("b.jsonl")),
+        ];
 
-        assert!(archive_session_artifacts(&sessions_dir, &archive, "rollback-1").is_err());
-        assert!(sessions_dir.join("rollback-1.json").exists());
-        assert_eq!(
-            fs::read_to_string(archive.join("rollback-1.jsonl")).unwrap(),
-            "existing"
-        );
-        assert!(!archive.join("rollback-1.json").exists());
+        rollback_moved_artifacts(&mut moved);
+
+        assert!(moved.is_empty(), "every move is consumed by the rollback");
+        assert!(live.join("a.json").exists());
+        assert!(live.join("b.jsonl").exists());
+        assert!(!archive.join("a.json").exists());
+        assert!(!archive.join("b.jsonl").exists());
     }
 
     #[test]
@@ -1742,7 +1846,7 @@ mod tests {
         persist_session_state(&sessions_dir, &recent_state).unwrap();
 
         // Archive with 7-day threshold
-        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        let archived = archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
         assert_eq!(archived, vec!["old-1".to_string()]);
 
         // old-1 should be moved to archive/
@@ -2030,7 +2134,7 @@ mod tests {
         fs::write(sessions_dir.join("active-session.json"), "{}").unwrap();
 
         // Archive stale sessions with 7-day threshold
-        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        let archived = archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
         assert_eq!(archived.len(), 2);
         assert!(archived.contains(&"stale-transcript-only".to_string()));
         assert!(archived.contains(&"stale-ghost".to_string()));
@@ -2091,7 +2195,7 @@ mod tests {
         let fresh = sessions_dir.join("fresh-orphan.jsonl");
         fs::write(&fresh, "line\n").unwrap();
 
-        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        let archived = archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
         assert_eq!(archived, vec!["orphan-session".to_string()]);
         assert!(sessions_dir
             .join("archive")
@@ -2118,7 +2222,7 @@ mod tests {
         .unwrap();
         fs::write(sessions_dir.join("bad-last-active.jsonl"), "line\n").unwrap();
 
-        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        let archived = archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
         assert_eq!(archived, vec!["bad-last-active".to_string()]);
         assert!(sessions_dir
             .join("archive")
@@ -2146,7 +2250,7 @@ mod tests {
         fs::write(&path, "line\n").unwrap();
         set_file_mtime(&path, old_time());
 
-        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        let archived = archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
         assert_eq!(archived, vec!["bad-both".to_string()]);
         assert!(sessions_dir.join("archive").join("bad-both.jsonl").exists());
     }
@@ -2186,7 +2290,7 @@ mod tests {
         .unwrap();
         fs::write(sessions_dir.join("pruned-session.jsonl"), "line\n").unwrap();
 
-        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        let archived = archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
         assert_eq!(archived, vec!["pruned-session".to_string()]);
 
         let reopened = CrossSessionDb::with_path(&db_path).unwrap();
@@ -2207,7 +2311,7 @@ mod tests {
         assert!(session_directory_path(empty, "sess").is_err());
         assert!(ensure_session_storage_dir(empty).is_err());
         assert!(upsert_registry_entry(empty, "sess", "/tmp", "t0", "t1").is_err());
-        assert!(archive_stale_sessions(empty, 0)
+        assert!(archive_stale_sessions_keeping(empty, 0, &HashSet::new())
             .unwrap_or_default()
             .is_empty());
     }

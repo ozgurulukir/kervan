@@ -65,6 +65,18 @@ fn default_micro_compact_min_age_secs() -> u64 {
     86_400
 }
 
+/// Default session-registry retention window in days (#805). Mirrors
+/// `session_persistence::DEFAULT_ARCHIVE_AGE_DAYS`; the test below pins them
+/// together so the config default cannot drift from the archiver's.
+fn default_session_retention_days() -> u64 {
+    crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS
+}
+
+/// Default session-registry retention cadence in hours (#805).
+fn default_session_prune_interval_hours() -> u64 {
+    crate::engine::session_maintenance::DEFAULT_PRUNE_INTERVAL_HOURS
+}
+
 /// Default minimum serialized size (chars) a tool result must exceed before
 /// micro-compact may replace it with a placeholder (8 KB).
 fn default_micro_compact_min_chars() -> usize {
@@ -223,6 +235,17 @@ pub struct KervanConfig {
     /// turn; excess requests queue on a semaphore (default 8).
     #[serde(default = "default_max_parallel_tools")]
     pub max_parallel_tools: usize,
+    /// Session-registry retention (#805): a registry row inactive for more
+    /// than this many days is archived out of the index. Registered at
+    /// `global` + `config.set` only — never the project tier — so a workspace
+    /// cannot rewrite the window over the daemon's state root.
+    #[serde(default = "default_session_retention_days")]
+    pub session_retention_days: u64,
+    /// How often the session-registry retention pass runs, in hours (#805).
+    /// Global config only. `0` is accepted but substituted with the documented
+    /// default, since a zero cadence would spin.
+    #[serde(default = "default_session_prune_interval_hours")]
+    pub session_prune_interval_hours: u64,
     /// Micro-compact: a tool result older than this many seconds may be
     /// replaced with a placeholder before each API call (default 86_400 = 24h).
     #[serde(default = "default_micro_compact_min_age_secs")]
@@ -1426,6 +1449,8 @@ impl Default for KervanConfig {
             bash_max_timeout_ms: default_bash_max_timeout_ms(),
             bash_env_allowlist: Vec::new(),
             max_parallel_tools: default_max_parallel_tools(),
+            session_retention_days: default_session_retention_days(),
+            session_prune_interval_hours: default_session_prune_interval_hours(),
             micro_compact_min_age_secs: default_micro_compact_min_age_secs(),
             micro_compact_min_chars: default_micro_compact_min_chars(),
             telemetry_enabled: default_telemetry_enabled(),
@@ -3199,6 +3224,66 @@ pub(crate) mod tests {
         assert_eq!(
             cfg.model_profiles.get("primary").unwrap().context_window,
             64_000
+        );
+    }
+}
+
+#[cfg(test)]
+mod session_retention_config_tests {
+    use super::*;
+    use crate::config_keys::{descriptor_for, TIER_GLOBAL, TIER_PROJECT, TIER_SET};
+
+    #[test]
+    fn defaults_come_from_the_archiver_and_the_pruner() {
+        let config = KervanConfig::default();
+        assert_eq!(
+            config.session_retention_days,
+            crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS
+        );
+        assert_eq!(
+            config.session_prune_interval_hours,
+            crate::engine::session_maintenance::DEFAULT_PRUNE_INTERVAL_HOURS
+        );
+    }
+
+    #[test]
+    fn retention_keys_are_global_and_set_only() {
+        for key in ["session_retention_days", "session_prune_interval_hours"] {
+            let descriptor = descriptor_for(key).expect("registered key");
+            assert_eq!(
+                descriptor.tiers & TIER_PROJECT,
+                0,
+                "{key} must not be project-writable"
+            );
+            assert_ne!(
+                descriptor.tiers & TIER_GLOBAL,
+                0,
+                "{key} must be global-writable"
+            );
+            assert_ne!(
+                descriptor.tiers & TIER_SET,
+                0,
+                "{key} must be config.set-able"
+            );
+        }
+    }
+
+    #[test]
+    fn a_workspace_config_cannot_rewrite_the_retention_window() {
+        // #805: the window governs the daemon's own state root, so an
+        // untrusted workspace must not be able to shorten it to nothing.
+        let mut config = KervanConfig::default();
+        config.merge_project_override(&serde_json::json!({
+            "session_retention_days": 1,
+            "session_prune_interval_hours": 1,
+        }));
+        assert_eq!(
+            config.session_retention_days,
+            crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS
+        );
+        assert_eq!(
+            config.session_prune_interval_hours,
+            crate::engine::session_maintenance::DEFAULT_PRUNE_INTERVAL_HOURS
         );
     }
 }
