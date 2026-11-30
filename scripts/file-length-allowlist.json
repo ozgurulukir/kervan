@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1938,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
+    "max": 1942,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -612,8 +612,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3250,
-    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708)"
+    "max": 3251,
+    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708); assemble_shared_state constructs the shared CwdExistsCache (#791)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,

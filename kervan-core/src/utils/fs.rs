@@ -1,257 +1,297 @@
-//! Filesystem predicates the daemon asks repeatedly (#788).
+//! Filesystem predicates the daemon asks repeatedly (#788, #791).
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
 use tracing::warn;
 
 /// How long a batch may spend `stat`-ing before it stops asking about the rest.
 pub const STAT_BUDGET: Duration = Duration::from_millis(250);
 
+/// How long a completed batch's answers are reused before the registry is
+/// stat-ed again (#791). Long enough to cover a burst of tab restores, short
+/// enough that a removed directory is noticed within half a second.
+pub const CACHE_TTL: Duration = Duration::from_millis(500);
+
 /// How much longer the caller waits than the batch's own budget.
 ///
-/// Answers are published entry by entry (see [`cwd_exists_many`]), so this only
-/// decides whether a batch that is *about* to finish is waited for. It is not what
-/// makes a partial answer possible.
+/// Answers are published entry by entry (see [`CwdExistsCache::cwd_exists_many`]),
+/// so this only decides whether a batch that is *about* to finish is waited for.
 const GRACE: Duration = Duration::from_millis(100);
 
-/// Set while a batch is running on the blocking pool.
+/// Short-TTL cache and single-flight coordinator for registry `stat` batches.
 ///
-/// A `stat` on a mount that has stopped answering cannot be cancelled: `tokio::fs`
-/// runs it on the blocking pool and dropping the future does not stop the thread.
-/// So this flag is what keeps a dead mount from costing one pool thread per refresh
-/// — without it, the sidebar's per-tab `projectsList` would add an uncancellable
-/// thread each time until tokio's 512-slot pool filled and every `spawn_blocking`
-/// user in the daemon (transcripts, memory, catalog) queued behind the mount.
-///
-/// If that `stat` never returns, the flag stays set for the life of the daemon and
-/// every later list answers "not asked" — deliberately. A cooldown that retried
-/// would buy one more pinned thread per attempt, which is the shape this exists to
-/// avoid; a restart is the only honest recovery.
-///
-/// Ownership is the blocking task's: it is set before the spawn and cleared by the
-/// closure on its last line. Dropping the caller's future cannot strand it, because a
-/// future only yields at an await point, the sole await in [`batch`] comes after the
-/// closure owns the flag, and dropping a `JoinHandle` detaches rather than cancels.
-/// The `timeout` arm that fires early leaves it set on purpose, since the thread is
-/// still pinned — that is the documented outcome above, and it warns when it happens.
-///
-/// Two paths can still strand it, both of them faults rather than load: a panic
-/// *between* the swap and the spawn, and a closure that panics *after* the caller has
-/// timed out and stopped waiting (a `JoinError` only exists for someone still
-/// awaiting it). Only an unwinding build reaches either — release builds are
-/// `panic = "abort"` — and both need a restart, like the pinned case.
-static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-
-/// Does each path name a directory? `None` means "not asked".
-///
-/// Two properties matter, and both are load-bearing for `projectsList`, which is
-/// awaited inline in the shared-client message loop:
+/// One instance lives on the daemon's `SharedState`, so every IPC client shares
+/// both the cache and the in-flight batch. Three properties are load-bearing:
 ///
 /// - **one** blocking thread, whatever the registry holds and however the mount
-///   behaves (see [`BATCH_IN_FLIGHT`]);
+///   behaves: a caller arriving while a batch runs joins that batch's answers
+///   instead of starting another (the old behaviour answered "unknown" to every
+///   entry, which made a burst of tab restores render `exists: undefined`);
 /// - answers are published **entry by entry**, so a batch pinned on one `stat`
-///   still hands back everything it answered before that entry. `None` therefore
-///   means "the daemon could not answer for this entry" — the one that stalled, the
-///   ones after it that were never reached, or every entry when another batch is
-///   already outstanding. It never means "this workspace is gone".
+///   still hands back everything it answered before that entry;
+/// - only a **complete** answer is cached. A partial one from a stalled mount is
+///   never frozen into the TTL as if it were truth.
 ///
-/// `None` is a statement about the daemon, never about the path. The wire contract
-/// for it is `exists: Option<bool>` (`ts-ipc/protocol/projects.ts`): the daemon
-/// omits the field and a surface must treat that as "openable, I was not told
-/// otherwise", never as a negative.
+/// A `stat` on a mount that stopped answering cannot be cancelled: `tokio::fs`
+/// runs it on the blocking pool and dropping the future does not stop the thread.
+/// So the single flight deliberately stays claimed until the worker returns. If
+/// it never does, the stalled entry and every entry after it stay unreported for
+/// the life of the daemon; entries before the stall keep being served from the
+/// pinned batch's published answers, and once a caller has timed out the batch
+/// later callers no longer wait for it. A retry would buy one more pinned thread
+/// each time until tokio's pool filled and every other `spawn_blocking` user
+/// queued behind the mount. A restart is the only honest recovery.
 ///
-/// `false` is any `stat` that came back without a directory: ENOENT, ENOTDIR, EACCES,
-/// EIO — and, because it is collapsed here rather than matched by kind, a transient
-/// EMFILE too. That is why the surfaces word it "cannot be opened from this host"
-/// rather than "does not exist".
-pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option<bool>> {
-    batch(paths, budget, |path| {
-        std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
-    })
-    .await
+/// `None` means "the daemon could not answer for this entry" — the one that
+/// stalled, the ones after it that were never reached, or every entry when a
+/// batch for a different registry shape is outstanding. It never means "this
+/// workspace is gone". The wire contract is `exists: Option<bool>`
+/// (`ts-ipc/protocol/projects.ts`): absent means "openable, I was not told
+/// otherwise". `false` is any `stat` that came back without a directory (ENOENT,
+/// ENOTDIR, EACCES, EIO — and a transient EMFILE, collapsed here rather than
+/// matched by kind).
+#[derive(Clone)]
+pub struct CwdExistsCache {
+    inner: Arc<Mutex<Inner>>,
+    /// Injected so a TTL test can advance time without sleeping.
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
-/// The batch, with the `stat` injected so a test can make one entry stall without
-/// needing a hung mount (production always passes [`std::fs::metadata`]).
-async fn batch<F>(paths: Vec<String>, budget: Duration, stat: F) -> Vec<Option<bool>>
-where
-    F: Fn(&str) -> bool + Send + 'static,
-{
-    if paths.is_empty() {
-        return Vec::new();
+impl Default for CwdExistsCache {
+    fn default() -> Self {
+        Self::new()
     }
-    let count = paths.len();
-    let unknown = || vec![None; count];
-    if BATCH_IN_FLIGHT.swap(true, Ordering::Acquire) {
-        return unknown();
+}
+
+/// One cached batch: the cwd vector it answered, the answers, and the stamp.
+type CachedAnswer = (Vec<String>, Vec<Option<bool>>, Instant);
+
+struct Inner {
+    /// Last complete answer, keyed by the registry's cwd vector. At most one —
+    /// the cache cannot grow with the number of calls.
+    cached: Option<CachedAnswer>,
+    /// The one outstanding batch, if any.
+    flight: Option<Arc<Flight>>,
+}
+
+struct Flight {
+    /// The registry shape this batch is answering. A caller with a different
+    /// shape must not reuse these answers (a newly registered project must
+    /// never be served the old shape), nor start a second blocking thread.
+    paths: Vec<String>,
+    /// Answers published by the worker as each `stat` returns.
+    answers: Arc<Mutex<Vec<Option<bool>>>>,
+    /// Flipped when the worker finishes or the owner gives up waiting, so
+    /// joiners can wait without holding the state lock across an await. Once
+    /// flipped, joiners read whatever the worker has published so far.
+    done: watch::Sender<bool>,
+}
+
+impl Flight {
+    fn new(paths: Vec<String>) -> Self {
+        let count = paths.len();
+        Self {
+            paths,
+            answers: Arc::new(Mutex::new(vec![None; count])),
+            done: watch::Sender::new(false),
+        }
     }
-    let answers = Arc::new(Mutex::new(vec![None; count]));
-    let sink = Arc::clone(&answers);
-    let batch = tokio::task::spawn_blocking(move || {
-        let start = Instant::now();
-        for (index, path) in paths.iter().enumerate() {
-            if start.elapsed() >= budget {
-                break;
+}
+
+impl CwdExistsCache {
+    pub fn new() -> Self {
+        Self::with_clock(Instant::now)
+    }
+
+    fn with_clock(clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                cached: None,
+                flight: None,
+            })),
+            clock: Arc::new(clock),
+        }
+    }
+
+    /// Does each path name a directory? `None` means "not asked".
+    pub async fn cwd_exists_many(&self, paths: Vec<String>, budget: Duration) -> Vec<Option<bool>> {
+        self.run_with(paths, budget, |path| {
+            std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+        })
+        .await
+    }
+
+    /// The batch with the `stat` injected so a test can stall one entry without
+    /// needing a hung mount (production always passes [`std::fs::metadata`]).
+    async fn run_with<F>(&self, paths: Vec<String>, budget: Duration, stat: F) -> Vec<Option<bool>>
+    where
+        F: Fn(&str) -> bool + Send + Sync + 'static,
+    {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let now = (self.clock)();
+        {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(answers) = fresh_answers(&inner.cached, &paths, now) {
+                return answers;
             }
-            let openable = stat(path);
-            // Poisoning is not an invariant here: a panicked writer leaves behind
-            // exactly the answers it had already published, which is what the
-            // caller wants to read anyway.
-            let mut slot = sink.lock().unwrap_or_else(|e| e.into_inner());
-            slot[index] = Some(openable);
         }
-        BATCH_IN_FLIGHT.store(false, Ordering::Release);
-    });
-    match tokio::time::timeout(budget.saturating_add(GRACE), batch).await {
-        Ok(Ok(())) => {}
-        // Defensive: release builds abort on panic, so a `JoinError` here is a task
-        // cancelled by a shutting-down runtime. Clear the flag ourselves, or `exists`
-        // would be withheld for the life of the process.
-        Ok(Err(err)) => {
-            warn!("projectsList: stat batch ended without finishing: {err}");
-            BATCH_IN_FLIGHT.store(false, Ordering::Release);
+
+        let (flight, is_owner) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // A worker may have finished between the check above and this lock;
+            // re-read the clock so its just-published answer counts as fresh.
+            if let Some(answers) = fresh_answers(&inner.cached, &paths, (self.clock)()) {
+                return answers;
+            }
+            match inner.flight.clone() {
+                Some(flight) => (flight, false),
+                None => {
+                    let flight = Arc::new(Flight::new(paths.clone()));
+                    inner.flight = Some(Arc::clone(&flight));
+                    (flight, true)
+                }
+            }
+        };
+
+        if is_owner {
+            return self.run_flight(flight, budget, stat).await;
         }
-        // The batch is pinned on a `stat` that has not returned; it clears the flag
-        // if it ever does. Whatever it already answered is in the slot below. This is
-        // also the arm that turns `exists` off for the life of the daemon if the mount
-        // never answers, so it must be visible — worded for the common case, a batch
-        // that finishes late and recovers, without hiding the one that never does.
-        Err(_) => {
-            warn!(
-                "projectsList: stat batch over budget; entries after the stall stay \
-                 unreported until it returns, and until a restart if it never does"
-            )
+        if flight.paths != paths {
+            // A different shape cannot be answered by this batch, and a second
+            // blocking thread must not be bought for it. Serve our own last
+            // snapshot if there is one, otherwise admit we did not ask.
+            return self.last_snapshot_or_unknown(&paths);
+        }
+        if !wait_for(&flight, budget).await {
+            warn!("projectsList: joined stat batch over budget; entries after the stall stay unreported");
+        }
+        read_answers(&flight)
+    }
+
+    async fn run_flight<F>(
+        &self,
+        flight: Arc<Flight>,
+        budget: Duration,
+        stat: F,
+    ) -> Vec<Option<bool>>
+    where
+        F: Fn(&str) -> bool + Send + Sync + 'static,
+    {
+        let answers = Arc::clone(&flight.answers);
+        let inner = Arc::clone(&self.inner);
+        let clock = Arc::clone(&self.clock);
+        let done = flight.done.clone();
+        let paths = flight.paths.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
+            for (index, path) in paths.iter().enumerate() {
+                if start.elapsed() >= budget {
+                    break;
+                }
+                let openable = stat(path);
+                // Poisoning is not an invariant here: a panicked writer leaves
+                // the answers it had already published, which is what a caller
+                // wants to read anyway.
+                answers.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(openable);
+            }
+            let published = answers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            {
+                let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                // A stalled batch is not truth: never freeze a partial answer.
+                if published.iter().all(|answer| answer.is_some()) {
+                    guard.cached = Some((paths, published, (clock)()));
+                }
+                guard.flight = None;
+            }
+            done.send_replace(true);
+        });
+
+        match tokio::time::timeout(budget.saturating_add(GRACE), handle).await {
+            Ok(Ok(())) => {}
+            // Defensive: release builds abort on panic, so a `JoinError` here is
+            // a task cancelled by a shutting-down runtime. Clear the flight, or
+            // `exists` would be withheld for the life of the process.
+            Ok(Err(err)) => {
+                warn!("projectsList: stat batch ended without finishing: {err}");
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard
+                    .flight
+                    .as_ref()
+                    .is_some_and(|f| Arc::ptr_eq(f, &flight))
+                {
+                    guard.flight = None;
+                }
+                flight.done.send_replace(true);
+            }
+            // The batch is pinned on a `stat` that has not returned; it clears
+            // the flight if it ever does. This is the arm that turns `exists`
+            // off for the life of the daemon if the mount never answers, so it
+            // must be visible — worded for the common case of a late finish.
+            Err(_) => {
+                // Release the joiners now: a worker pinned on a `stat` may not
+                // return for the life of the daemon, and each later caller would
+                // otherwise wait out another full budget for answers that are
+                // already published. They read the partial answers instead.
+                flight.done.send_replace(true);
+                warn!(
+                    "projectsList: stat batch over budget; entries after the stall stay \
+                     unreported until it returns, and until a restart if it never does"
+                );
+            }
+        }
+        read_answers(&flight)
+    }
+
+    fn last_snapshot_or_unknown(&self, paths: &[String]) -> Vec<Option<bool>> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match &inner.cached {
+            Some((key, answers, _)) if key == paths => answers.clone(),
+            _ => vec![None; paths.len()],
         }
     }
-    // Bound before returning: a temporary in tail position outlives `answers`.
-    let published = answers.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    published
+}
+
+fn fresh_answers(
+    cached: &Option<CachedAnswer>,
+    paths: &[String],
+    now: Instant,
+) -> Option<Vec<Option<bool>>> {
+    match cached {
+        Some((key, answers, created))
+            if key == paths
+                && matches!(now.checked_duration_since(*created), Some(age) if age < CACHE_TTL) =>
+        {
+            Some(answers.clone())
+        }
+        _ => None,
+    }
+}
+
+async fn wait_for(flight: &Flight, budget: Duration) -> bool {
+    // Subscribe *before* reading: a check-then-subscribe can miss a `done` sent
+    // in between, leaving the joiner waiting a full budget for a batch that
+    // already finished. `borrow_and_update` marks the current value seen, so a
+    // `changed()` below only waits for a genuinely later completion.
+    let mut receiver = flight.done.subscribe();
+    if *receiver.borrow_and_update() {
+        return true;
+    }
+    tokio::time::timeout(budget.saturating_add(GRACE), receiver.changed())
+        .await
+        .is_ok()
+}
+
+fn read_answers(flight: &Flight) -> Vec<Option<bool>> {
+    flight
+        .answers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Holds [`BATCH_IN_FLIGHT`] for a scope and releases it on drop — the
-    /// `brand_home::test_env` discipline for process-wide state, so a panicking
-    /// test cannot leave `exists` disabled for the rest of the run.
-    struct FlagGuard;
-
-    impl FlagGuard {
-        fn hold() -> Self {
-            // Restoring "whatever was there" would re-store a stale `true` over a
-            // batch that had since finished, so require a clean flag instead.
-            assert!(
-                !BATCH_IN_FLIGHT.swap(true, Ordering::AcqRel),
-                "a batch was already in flight"
-            );
-            Self
-        }
-    }
-
-    impl Drop for FlagGuard {
-        fn drop(&mut self) {
-            BATCH_IN_FLIGHT.store(false, Ordering::Release);
-        }
-    }
-
-    /// One test, not six: almost every phase here takes the process-wide flag, and
-    /// `#[tokio::test]` runs each test on its own runtime in parallel — two of these
-    /// running at once would see each other as "the mount is not answering".
-    #[tokio::test]
-    async fn test_cwd_exists_many_answers_what_it_can_and_admits_what_it_cannot() {
-        let temp = tempfile::tempdir().unwrap();
-        let live = temp.path().to_string_lossy().into_owned();
-        let gone = temp.path().join("removed").to_string_lossy().into_owned();
-        let file = temp.path().join("not-a-dir");
-        std::fs::write(&file, b"x").unwrap();
-
-        // Nothing to ask: no answer, and — the part worth asserting — no batch, so an
-        // empty registry cannot deny a concurrent caller its turn.
-        assert!(cwd_exists_many(vec![], STAT_BUDGET).await.is_empty());
-        assert!(
-            !BATCH_IN_FLIGHT.load(Ordering::Acquire),
-            "an empty batch must not take the flag"
-        );
-
-        // A generous budget here: this phase is about the answers, not the timer.
-        let answers = cwd_exists_many(
-            vec![live.clone(), gone, file.to_string_lossy().into_owned()],
-            Duration::from_secs(30),
-        )
-        .await;
-        assert_eq!(
-            answers,
-            vec![Some(true), Some(false), Some(false)],
-            "a live directory, a path that never existed, and a regular file"
-        );
-
-        // A budget already spent answers nothing, and says so per entry rather than
-        // guessing: this is the shape a pinned batch produces.
-        let exhausted = cwd_exists_many(vec![live.clone()], Duration::ZERO).await;
-        assert_eq!(
-            exhausted,
-            vec![None],
-            "an unanswered entry is not a negative"
-        );
-
-        // A batch already outstanding means the mount is not answering: the second
-        // caller is told "unknown" rather than being given a second pinned thread.
-        // The zero-budget batch above returns before its closure is guaranteed to
-        // have run, so wait for the flag the way the stall phase does — `hold()`
-        // asserts it is clear, and a congested blocking pool is not a bug.
-        for _ in 0..300 {
-            if !BATCH_IN_FLIGHT.load(Ordering::Acquire) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        {
-            let _held = FlagGuard::hold();
-            assert_eq!(
-                cwd_exists_many(vec![live], Duration::from_secs(30)).await,
-                vec![None],
-                "Unknown is not Gone"
-            );
-        }
-        assert!(
-            !BATCH_IN_FLIGHT.load(Ordering::Acquire),
-            "the guard puts the flag back"
-        );
-
-        // The headline promise, without a hung mount: an entry that stalls its `stat`
-        // leaves `None` for itself and for everything after it, while the entries
-        // before it still come back.
-        let answers = batch(
-            vec!["live".into(), "stall".into(), "after".into()],
-            Duration::from_millis(50),
-            |path| {
-                if path == "stall" {
-                    std::thread::sleep(Duration::from_millis(400));
-                }
-                true
-            },
-        )
-        .await;
-        assert_eq!(
-            answers,
-            vec![Some(true), None, None],
-            "the answer before the stall survives; the stalled entry and the one \
-             after it are 'could not answer', which is not a negative"
-        );
-
-        // The stalled thread is still pinned; it clears the flag when it returns.
-        for _ in 0..300 {
-            if !BATCH_IN_FLIGHT.load(Ordering::Acquire) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            !BATCH_IN_FLIGHT.load(Ordering::Acquire),
-            "the stalled batch released the flag when it finished"
-        );
-    }
-}
+mod tests;
