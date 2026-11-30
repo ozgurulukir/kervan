@@ -23,8 +23,9 @@ import {
 // was previously only a regex over app.js: the persistence filter, the `isActive`
 // computation, `armParkedRetry` on activation, and `tab.terminal = false`.
 //
-// The retry control is a real <button> inside `#status-bar` (`reconnect.js`), so
-// "armed" means "that button exists" and "released" means it is gone.
+// The retry control is a real <button> inside `#status-bar`
+// (`reconnectControl.js`, #781), so "armed" means "that button exists" and
+// "released" means it is gone.
 
 type Page = ReturnType<typeof bootPage>;
 
@@ -89,6 +90,12 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       assert.ok(btn, "a Retry control must be offered");
       assert.equal(btn.textContent, "Retry");
       assert.match(rowText(page, ALPHA), /will not reconnect on its own/);
+      // The row is the operator-facing artefact, so pin its glyph and pin that a
+      // healthy deploy never claims a bundle is missing: a doubled `\u26D4`
+      // escape shipped green once, because every assertion matched ASCII only
+      // (#789 review).
+      assert.match(rowText(page, ALPHA), /\u26D4 /);
+      assert.doesNotMatch(rowText(page, ALPHA), /reconnectControl\.js/);
       assert.match(
         rowText(page, ALPHA),
         new RegExp(ALPHA.replace(/\//g, "\\/")),

@@ -23,6 +23,8 @@ function loadReconnect(
     promptReturn?: string | null | (() => string | null);
     withStatusBar?: boolean;
     fetchStatus?: number | null;
+    /** Boot without `reconnectControl.js`, for the half-deploy path (#781). */
+    withoutControl?: boolean;
   } = {},
 ) {
   const assigned: string[] = [];
@@ -174,10 +176,13 @@ function loadReconnect(
   };
   sandbox.window = sandbox;
 
-  // Three bundles, one page: closeCodes.js owns which close codes are terminal,
-  // entryAuth.js owns the session secret, reconnect.js the state machine (#779
+  // Four bundles, one page, in index.html order: entryAuth.js owns the session
+  // secret, closeCodes.js which close codes are terminal, reconnectControl.js
+  // the retry control's DOM protocol, reconnect.js the state machine (#779/#781
   // splits — one responsibility each, each under the file cap).
-  for (const file of ["closeCodes.js", "entryAuth.js", "reconnect.js"]) {
+  const bundles = ["entryAuth.js", "closeCodes.js", "reconnect.js"];
+  if (!opts.withoutControl) bundles.splice(2, 0, "reconnectControl.js");
+  for (const file of bundles) {
     const src = fs.readFileSync(path.join(publicDir, file), "utf-8");
     vm.runInNewContext(src, sandbox, { filename: file });
   }
@@ -210,11 +215,16 @@ function loadReconnect(
         connectTab: (cwd: string) => void,
       ) => boolean;
       MAX_RECONNECT_ATTEMPTS: number;
-      offerManualReconnect: (
+    },
+    // `#781`: the control is its own bundle with its own state, so the tests can
+    // arm one directly instead of reaching through the policy to do it.
+    ctl: sandbox.KervanReconnectControl as {
+      offer: (
         onRetry: () => void,
         statusText?: string,
         cwd?: string,
       ) => (() => void) | null;
+      release: () => void;
     },
     assigned,
     replaced,
@@ -291,7 +301,7 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
     assert.doesNotMatch(app, /wsParams\.set\(\s*["']token["']/);
   });
 
-  test("offerManualReconnect re-arms auth retry when prompt is cancelled", () => {
+  test("the retry control re-arms auth when the prompt is cancelled", () => {
     const responses: Array<string | null> = [null, "   ", "fresh-token"];
     const env = loadReconnect({
       href: "http://127.0.0.1:4200/",
@@ -299,7 +309,7 @@ describe("public/reconnect.js cookie-only client hygiene (#733)", () => {
       promptReturn: () => responses.shift() ?? null,
     });
     const armAuthRetry = () =>
-      env.rc.offerManualReconnect(() => {
+      env.ctl.offer(() => {
         if (!env.ea.promptAndReauthenticate()) armAuthRetry();
       }, "Auth failed");
 
@@ -559,7 +569,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     const env = loadReconnect({ withStatusBar: true });
     env.statusText.textContent = "Reconnecting in 3s…";
     env.statusText.className = "warning";
-    env.rc.offerManualReconnect(() => {}, "Workspace not allowed", "/tmp/gone");
+    env.ctl.offer(() => {}, "Workspace not allowed", "/tmp/gone");
     assert.equal(env.statusText.textContent, "Workspace not allowed");
     assert.ok(env.retry());
 
@@ -573,6 +583,103 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(env.retry(), null);
     assert.equal(env.statusText.textContent, "Reconnecting in 3s…");
     assert.equal(env.statusText.className, "warning");
+  });
+
+  test("a spent budget with no control bundle says so instead of nothing", async () => {
+    // The offer was the only thing that repainted the bar, so a half-deploy
+    // without the control bundle left "Reconnecting in 15s…" standing forever on
+    // a tab with no timer — the exact lie #779 exists to kill (#789 review).
+    const env = loadReconnect({ withStatusBar: true, withoutControl: true });
+    const tab = refusedTab();
+    const o = opts(env);
+    let plan: unknown = "unset";
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      plan = await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(plan, null, "nothing left to schedule");
+    assert.equal(env.retry(), null, "and no control to offer");
+    assert.match(o.status, /Disconnected/);
+    assert.match(o.status, /switch tabs or reload/);
+    // A row as well as the bar: `#status-text` is inside the sidebar, which is a
+    // closed off-canvas drawer on a phone, and a sentence nobody can see is not a
+    // report (#789 review, round 2).
+    assert.equal(o.told.length, 1, "exactly one row, not one per attempt");
+    assert.match(o.told[0], /\u26D4/);
+    assert.match(o.told[0], /retry budget spent/);
+    assert.match(o.told[0], /switch tabs or reload/);
+  });
+
+  test("a background tab that spends its budget still gets the row", async () => {
+    // The park writes its row whether or not the tab is active; the budget path
+    // was silent for a background tab, so a dead tab came forward with no
+    // explanation of what happened to it (#789 review, round 3). What brings it
+    // back is activation (`reviveIfDead` reconnects; `armParkedRetry` returns
+    // early for a tab that is not parked), so the row says exactly that.
+    const env = loadReconnect({ withStatusBar: true, withoutControl: true });
+    const tab = refusedTab();
+    const o = opts(env, { isActive: false });
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(o.told.length, 1, "one row, in its own transcript");
+    assert.match(o.told[0], /retry budget spent/);
+    assert.match(o.told[0], /switch back to this tab/);
+    assert.doesNotMatch(
+      o.told[0],
+      /no Retry control on this page/,
+      "and does not claim the page has no control when it may",
+    );
+    assert.equal(o.status, "", "and the active tab's bar is untouched");
+    assert.equal(env.retry(), null, "and no control is armed for it");
+  });
+
+  test("an active tab with no status bar still says so in the row", async () => {
+    // The other way `offer` returns null with the bundle present: the page has no
+    // `#status-bar`/`#status-text` at all (a stale index.html). Same sentence, and
+    // the row is now the only report there is (#789 review, round 5).
+    const env = loadReconnect();
+    const tab = refusedTab();
+    const o = opts(env);
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(env.retry(), null, "there is no bar to put a control in");
+    assert.equal(o.told.length, 1);
+    assert.match(o.told[0], /no Retry control on this page/);
+    assert.match(o.told[0], /switch tabs or reload/);
+  });
+
+  test("a background tab never arms the active tab's control", async () => {
+    // One bar, and the active tab owns it: arming a background tab's retry there
+    // would put a live button under another tab's status line (#789 review,
+    // round 4 caught the guard this pins).
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const o = opts(env, { isActive: false });
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, o.value);
+    assert.equal(env.retry(), null);
+    assert.equal(o.status, "");
+    assert.equal(o.told.length, 1, "and its own transcript still says why");
+    assert.match(o.told[0], /switch back to this tab/);
+  });
+
+  test("a caller that omits setStatus does not throw on a scheduled retry", async () => {
+    // `app.js` always supplies it; the optional chain is what keeps the policy
+    // safe for the next caller (#789 review, round 4).
+    const env = loadReconnect({ withStatusBar: true });
+    const tab = refusedTab();
+    const value = { ...opts(env).value, setStatus: undefined };
+    const plan = await env.rc.handleClose(tab, { code: 1006 }, value);
+    assert.equal(typeof plan?.delayMs, "number", "a retry was scheduled");
+  });
+
+  test("a caller that omits addSystemMessage does not throw on the fallback", async () => {
+    // `app.js` always supplies it, but the optional chain is what keeps the
+    // policy safe for the next caller (#789 review, round 3).
+    const env = loadReconnect({ withStatusBar: true, withoutControl: true });
+    const tab = refusedTab();
+    const value = { ...opts(env).value, addSystemMessage: undefined };
+    for (let i = 0; i <= env.rc.MAX_RECONNECT_ATTEMPTS; i += 1)
+      await env.rc.handleClose(tab, { code: 1006 }, value);
+    assert.equal(env.retry(), null);
   });
 
   test("the budget-spent and auth controls are scoped to their own tab", async () => {

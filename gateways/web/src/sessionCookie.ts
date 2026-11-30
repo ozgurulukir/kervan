@@ -1,7 +1,7 @@
 /**
  * Reload-safe session cookie for the token-gated web gateway surfaces (#731, #733).
  *
- * The address-bar scrub in `public/reconnect.js` removes `?token=` from the
+ * The address-bar scrub in `public/entryAuth.js` removes `?token=` from the
  * URL, so a plain browser navigation, `/api/auth` probe, or WebSocket upgrade
  * has no query parameter to present. The `HttpOnly; SameSite=Strict` cookie
  * set on the first valid entry load authenticates all three surfaces without

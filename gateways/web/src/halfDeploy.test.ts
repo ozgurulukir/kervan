@@ -112,6 +112,53 @@ describe("half-deploy: a refusal bundle did not land (#779)", () => {
   });
 });
 
+describe("half-deploy: the retry control did not land (#781)", () => {
+  test("the park still parks, names the bundle, and says what to do", async () => {
+    // `reconnectControl.js` is not a `moduleGuard` module either: `reconnect.js`
+    // reads it at eval time, and it is the only surface a parked tab can be
+    // retried from. Losing it must cost the return path, not the policy.
+    const page = bootPage({ without: ["reconnectControl.js"] });
+    try {
+      await waitFor(
+        page,
+        "a socket for the restored tab",
+        () =>
+          page.window.eval(
+            `tabs.get(${JSON.stringify(ALPHA)})?.ws?.readyState === 1`,
+          ) === true,
+      );
+      assert.equal(
+        page.window.eval("typeof window.KervanReconnect"),
+        "object",
+        "the reconnect policy still exists",
+      );
+      assert.equal(
+        page.window.eval("typeof window.KervanReconnectControl"),
+        "undefined",
+        "the control really is absent",
+      );
+
+      page.drop(ALPHA, 4403);
+      await waitFor(page, "the bundle to be named", () =>
+        says(page, "reconnectControl.js"),
+      );
+      assert.equal(says(page, "reload"), true, "and says what to do about it");
+      // Nothing can be armed, so the status line carries the fallback repaint
+      // and the tab is parked rather than retried.
+      assert.equal(says(page, "not reconnecting"), true);
+      assert.equal(
+        page.window.eval(
+          `tabs.get(${JSON.stringify(ALPHA)}).terminal === false ? "not parked" : "parked"`,
+        ),
+        "parked",
+      );
+      assert.deepEqual(page.errors, [], "and nothing threw on the way here");
+    } finally {
+      page.close();
+    }
+  });
+});
+
 describe("half-deploy: guard AND a module missing (#739)", () => {
   test("the page does not boot - the pre-#739 behaviour, documented not fixed", async () => {
     // No guard can guard itself. If both files are missing the page is back to where
