@@ -460,8 +460,8 @@
     "reason": "lifecycle and crash-artifact test modules from #775 and #777 push the combined file over 300; split tracked"
   },
   "kervan-core/src/main.rs": {
-    "max": 2006,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777)"
+    "max": 2007,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -620,8 +620,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3335,
-    "reason": "session-registry retention pruner spawned in start_background_tasks (#805)"
+    "max": 3345,
+    "reason": "session-registry retention pruner spawned in start_background_tasks (#805); boot-path crash report announce and mark-reported block (#807)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,
@@ -744,8 +744,8 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608)"
   },
   "ts-ipc/cli.ts": {
-    "max": 1446,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433); sessions one-shot CLI dispatch (#776)"
+    "max": 1451,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433); sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
   },
   "ts-ipc/cli/commandTable.ts": {
     "max": 301,
@@ -804,8 +804,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1102,
-    "reason": "retention counters on the health and sessionsList payload types (#805)"
+    "max": 1117,
+    "reason": "retention counters on the health and sessionsList payload types (#805); CrashSummary and three health-payload fields for the boot crash report (#807)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,

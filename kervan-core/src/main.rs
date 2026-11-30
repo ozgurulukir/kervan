@@ -67,6 +67,7 @@ struct SharedState {
     /// Process start time backing `health.uptime_s`; set once when SharedState
     /// is built, so a late first health call still reports real uptime.
     started_at: std::time::Instant,
+    crash_report: engine::crash_report::CrashReport, // #807: sampled once at startup
     /// Append-system-prompt catalog fragment (skill list + user profile +
     /// team guidance). Behind a lock so a `config reload` / `trust add` /
     /// `trust revoke` can re-seed it in place (#329) — the next engine built

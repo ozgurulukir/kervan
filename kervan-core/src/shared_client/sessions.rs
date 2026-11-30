@@ -13,7 +13,12 @@ use crate::SharedState;
 pub(crate) async fn health_reply(shared: &SharedState) -> serde_json::Value {
     let snapshot =
         session_snapshot::sample(&shared.session_registry, shared.started_at, false).await;
-    session_snapshot::health_payload(&snapshot)
+    let mut payload = session_snapshot::health_payload(&snapshot);
+    // The daemon-wide crash summary rides along: "did my daemon die, and of
+    // what?" is the question `health` exists to answer, and it needs no
+    // workspace detail, so it is safe pre-handshake (#807).
+    kervan_core::engine::crash_report::extend_payload(&mut payload, &shared.crash_report);
+    payload
 }
 
 pub(super) async fn scm_health(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {

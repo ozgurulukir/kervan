@@ -8,6 +8,7 @@ pub use abort_helpers::{cleanup_orphan_tool_uses, wait_for_abort};
 pub mod catalog;
 pub mod compact;
 pub mod cost_tracker;
+pub mod crash_report;
 pub mod cron;
 mod cron_schedule;
 pub mod failover;

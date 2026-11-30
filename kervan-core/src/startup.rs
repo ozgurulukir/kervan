@@ -1589,6 +1589,9 @@ pub(super) async fn assemble_shared_state(
         shutdown_done: Arc::new(tokio::sync::OnceCell::new()),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
         started_at: std::time::Instant::now(),
+        // Sampled once: the crash directory describes *previous* runs, and a
+        // second scan would see the same files (#807).
+        crash_report: engine::crash_report::scan(),
         // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
         // prompt in place after a config reload / trust mutation.
         skill_prompt: Arc::new(std::sync::RwLock::new(combined_append_prompt)),
@@ -2113,6 +2116,13 @@ async fn graceful_stop_once(shared: &SharedState) {
 /// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows).
 pub(super) fn start_background_tasks(shared: &SharedState) {
     start_fixture_engine(shared);
+
+    // Previous-run crash report (#807): say it once, then mark the artifacts
+    // reported so the next boot can tell new ones apart. They are never deleted.
+    engine::crash_report::announce(&shared.crash_report);
+    if let Some(dir) = engine::crash_report::crash_dir() {
+        engine::crash_report::mark_reported(&dir, &shared.crash_report);
+    }
 
     // ══════════════════════════════════════════════════════════
     // Session-registry retention (#805): one pass now, then per cadence.

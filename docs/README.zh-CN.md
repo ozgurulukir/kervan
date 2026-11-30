@@ -260,6 +260,7 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 - `health` RPC：无需握手即可调用，仅返回运行时间、版本、活跃会话数、客户端数与保留期计数（`pruned_total`、`last_prune_at`），不包含工作区路径或会话详情，因此会话路径卡住时仍能诊断。
 - 会话注册表保留期（`session_retention_days`，默认 7 天；`session_prune_interval_hours`，默认 6 小时）：守护进程启动时执行一次、之后按周期执行，把长期不活跃的行连同其全部文件（快照、转录、记忆、基线、工具结果目录）移入 `sessions/archive/` 并从 `registry.json` 中移除；本进程内存中的会话（空闲、已连接、正在执行）永不归档。计数同时出现在 `kervan sessions` 输出中，归档动作因此可见而非静默。
 - 发生 panic 时，`logging.rs` 会在状态根目录的 `crash/` 下写入 JSON 崩溃记录（消息、回溯、版本、进程号、时间），路径由 `brand_home::state_path` 解析；消息与回溯先经凭证脱敏，文件仅操作者可读。
+- 下一次启动时 `engine/crash_report.rs`（#807）读取该目录：`scan()` 在构建 `SharedState` 时只运行一次，`start_background_tasks` 在日志里播报最新一条崩溃（一行 `WARN`，只含首行消息），把文件名写入 `<crash 目录>/.reported.json` 以便下次区分“新”崩溃，并通过 `health` 与 `kervan status` 上报摘要（时间、进程号、版本、首行消息，最多 240 字符）。三条规则：**有界且不递归**（一次 `read_dir`、最多 256 项、只认普通文件，用 `symlink_metadata` 跳过符号链接）、**绝不破坏**（只写标记文件，从不删除或改写崩溃文件，标记本身只保留最新 64 个名字）、**体积小**（回溯留在磁盘上）。目录缺失、为空或不可读即为静默，`last_crash` 会显式返回 `null`。
 
 ## 内部机制：引擎工作原理
 

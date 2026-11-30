@@ -186,12 +186,27 @@ export interface SessionsListResult {
   last_prune_at: string | null;
 }
 
+/** One crash artifact, reduced to what names the fault (#807). */
+export interface CrashSummary {
+  /** RFC 3339 timestamp recorded by the panic hook. */
+  timestamp: string;
+  pid: number;
+  version: string;
+  /** First line of the panic message, capped. */
+  message: string;
+}
+
 /** Pre-handshake-safe daemon counts: no per-session workspace data (#777). */
 export interface HealthResult {
   uptime_s: number;
   version: string;
   live_sessions: number;
   attached_clients: number;
+  /** Newest artifact from a previous process; null = nothing crashed (#807). */
+  last_crash: CrashSummary | null;
+  /** Artifacts on disk (bounded scan) and how many are news to this boot. */
+  crash_artifacts: number;
+  crash_unreported: number;
   /** #805 retention counters: daemon-level facts, so they survive the trust gate. */
   pruned_total: number;
   /** Time of the last retention *attempt*; null = not yet run. */

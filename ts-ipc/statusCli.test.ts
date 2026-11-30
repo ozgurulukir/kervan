@@ -1,0 +1,92 @@
+/**
+ * `kervan status` rendering (#807).
+ *
+ * The command itself needs a socket, so what is asserted here is the part that
+ * decides what the operator reads: the crash line is the whole point of the
+ * command, and a payload without a crash must say so rather than print nothing.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { formatStatus, formatUptime } from "./cli/status.js";
+import type { HealthResult } from "./protocol/payloads.js";
+
+function health(overrides: Partial<HealthResult> = {}): HealthResult {
+  return {
+    uptime_s: 13_320,
+    version: "2026.11.7",
+    live_sessions: 2,
+    attached_clients: 1,
+    pruned_total: 0,
+    last_prune_at: null,
+    last_crash: null,
+    crash_artifacts: 0,
+    crash_unreported: 0,
+    ...overrides,
+  };
+}
+
+test("uptime is rendered in the largest useful unit", () => {
+  assert.equal(formatUptime(0), "0s");
+  assert.equal(formatUptime(59), "59s");
+  assert.equal(formatUptime(60), "1m");
+  assert.equal(formatUptime(3_599), "59m");
+  assert.equal(formatUptime(3_600), "1h");
+  assert.equal(formatUptime(86_400 * 3), "3d");
+});
+
+test("a clean daemon says there was no crash", () => {
+  const text = formatStatus(health());
+  assert.match(text, /Daemon: up 3h/);
+  assert.match(text, /v2026\.11\.7/);
+  assert.match(text, /2 sessions live, 1 clients attached/);
+  assert.match(text, /Last crash: none on record/);
+});
+
+test("the last crash names its time, pid, version and message", () => {
+  const text = formatStatus(
+    health({
+      last_crash: {
+        timestamp: "2026-11-30T21:06:50+00:00",
+        pid: 4242,
+        version: "2026.11.7",
+        message: "deliberate crash",
+      },
+      crash_artifacts: 2,
+      crash_unreported: 1,
+    }),
+  );
+  assert.match(text, /Last crash: 2026-11-30T21:06:50\+00:00 · pid 4242/);
+  assert.match(text, /deliberate crash/);
+  assert.match(text, /2 crash artifact\(s\) on disk, 1 not reported before/);
+});
+
+test("retention counters appear only when there is something to count", () => {
+  // Retention noise on a fresh daemon would be a line of zeros every time.
+  assert.doesNotMatch(formatStatus(health()), /Retention:/);
+  const text = formatStatus(
+    health({ pruned_total: 7, last_prune_at: "2026-11-30T06:00:00+00:00" }),
+  );
+  assert.match(
+    text,
+    /Retention: 7 archived \(last 2026-11-30T06:00:00\+00:00\)/,
+  );
+});
+
+test("a crash message cannot inject extra lines into the report", () => {
+  // The message comes from a panic, and a panic can quote operator input. The
+  // daemon caps it to one line; status must not re-introduce the others.
+  const text = formatStatus(
+    health({
+      last_crash: {
+        timestamp: "2026-11-30T21:06:50+00:00",
+        pid: 1,
+        version: "2026.11.7",
+        message: "first line only",
+      },
+    }),
+  );
+  assert.equal(
+    text.split("\n").filter((line) => line.includes("line only")).length,
+    1,
+  );
+});

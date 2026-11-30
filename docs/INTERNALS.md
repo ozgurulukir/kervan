@@ -1539,7 +1539,7 @@ renders the `Domain Skills & Modular Guidelines` bullet from
 all (no dangling `Skill(skill: "...")` references, which is what a
 skill-less Windows install used to emit).
 
-### Runtime observability: `sessionsList`, `health`, crash artifacts (#776/#777)
+### Runtime observability: `sessionsList`, `health`, crash artifacts (#776/#777/#807)
 
 `kervan-core/src/engine/session_snapshot.rs` is the single sampling point for
 both new RPCs. `sample()` snapshots `SessionRegistry::live_sessions()` once per
@@ -1557,7 +1557,8 @@ persisted snapshot. `kervan sessions [--json]` is the CLI surface.
 `health` is served **pre-handshake** through the `RecoveryRpc` allowlist in
 `src/recovery.rs`, alongside `config.reload`, so it answers when the session
 path is wedged. The payload is daemon-wide only (uptime, version, live session
-and attached-client counts, plus the retention counters below) — no cwd, model,
+and attached-client counts, plus the retention counters and the crash summary
+below) — no cwd, model,
 session id or config. The
 daemon-wide reload rate limiter applies only to `config.reload`, so health
 polling cannot starve the trust-gate remedy.
@@ -1635,8 +1636,31 @@ backtrace, version, pid and timestamp. The path comes from
 hook never unwraps, runs the message and backtrace through the wire credential
 scrubber, writes the artifact with operator-only permissions, and still calls
 the previous hook. Persisted rows are bounded; a crash artifact is one file per
-panic and is not rotated. No signal-based task dump, `console-subscriber` or
-next-boot incident reporting is part of this slice.
+panic and is not rotated. No signal-based task dump or `console-subscriber` is
+part of this slice.
+
+`engine/crash_report.rs` is the reader (#807): the hook wrote these files and for
+a while nothing on the next boot looked at them. `scan()` runs **once**, when
+`SharedState` is built, and `start_background_tasks` then announces the newest
+artifact in the journal — one `WARN` carrying the fault's first line, and only
+the first time this boot counts it as news, so one old crash is not re-warned on
+every restart — records the file names in a `<crash dir>/.reported.json` marker
+so the next boot can say how many are _new_, and reports the summary through `health` via `extend_payload` and
+`kervan status`. Three rules: **bounded and shallow** (one `read_dir`, at most
+256 entries, regular files only — `symlink_metadata`, so a symlink an operator
+left behind is skipped rather than followed out of the directory),
+**never destructive** (reporting writes a marker; it never deletes, truncates or
+rewrites an artifact, and the marker itself is clamped to the newest 64 names),
+and **small** (timestamp, pid, version and a 240-character first line, which is
+re-run through `WireScrubber` on the way out — the hook already scrubbed it on
+the way in, but the journal and the pre-handshake `health` reply are read as safe
+channels, so an artifact this daemon did not write gets no second chance to leak
+a key; the backtrace stays on disk where it is worth reading). A missing, empty or
+unreadable crash directory is silence, not an error — nothing crashed is the
+normal case, and `last_crash` is then an explicit `null` rather than an absent
+key. Everything is derived from the file name (`<timestamp>-<pid>.json`, whose
+fixed width sorts chronologically) when the body is unparseable, so a corrupted
+artifact still names a time and a pid.
 
 ### 📏 File-Length Ratchet (`scripts/check-file-length.mjs`)
 
