@@ -596,16 +596,25 @@ body {
    not a control. `cursor: default`, no hover wash, and an active-but-unopenable row
    keeps its active tint, because the *tab* above is what is focused, not this row.
 
-   Nothing here is dimmed, and that is the considered position, not an omission. Two
-   attempts to dim it were measured and both failed on contrast: `opacity: .55` on
-   the name composites it to 4.31:1, and on `.proj-path` — which already sits at
-   `--text-dim` — 6.03:1 falls to 2.79:1 (1.63:1 once `--text-dim` is the light
-   theme's `#8c8fa1`). Dimming with a colour instead is legible but only in the
-   default theme, where `--text-dim` is 6.03:1; the light theme's is 2.63:1 before
-   any dim. There is no amount of fade that stays above AA in every theme, and a fade
-   that cannot be seen is not a cue. So the state is carried by things that do not
-   trade against legibility: the badge's text, `aria-disabled`, the pointer, and the
-   absent hover. `--text-dim` on `.proj-path` predates this and is left alone. */
+   Nothing here is dimmed, and that is the measured position, not an omission. Every
+   candidate fade was computed against the sidebar surface: `opacity: .55` on
+   `.proj-path` — which already sits at `--text-dim` — takes 6.03:1 down to 2.79:1 in
+   the default theme and 1.63:1 once `--text-dim` is catppuccin-latte's `#8c8fa1`;
+   the same fade on `.proj-name` is 4.60:1 here but 2.47:1 in latte and 2.05:1 in
+   tokyo-night-day; and dimming by colour instead moves the problem rather than
+   solving it, because `--text-dim` is already 2.63:1 in latte before any dim. A fade
+   that is visible in the default theme is invisible-by-contrast in a light one, and
+   a fade that is invisible is not a cue. So the state is carried by things that do
+   not trade against legibility: the badge, `aria-disabled`, the path in the tooltip,
+   `cursor: default`, and the absent hover.
+
+   The badge is that cue, so it must not be the least legible string on the row: it is
+   `--text` on the surface with a `--red` border, not `--red` text. Red text measures
+   4.46:1 on latte (0.04 short of AA), 3.32:1 on nord and 4.35:1 on gruvbox-light; the
+   border needs only 3:1 as a non-text boundary and clears it in all three.
+
+   `--text-dim` on `.proj-path` predates this and is left alone; it is below AA in
+   nine of the thirteen theme states, which is a separate, older problem. */
 .project-item.is-unopenable {
   cursor: default;
 }
@@ -620,7 +629,7 @@ body {
   padding: 0 4px;
   border: 1px solid var(--red);
   border-radius: 3px;
-  color: var(--red);
+  color: var(--text);
 }
 
 /* ── Search ── */
@@ -3018,7 +3027,8 @@ input#graph-scrub-slider {
   font-size: 11px;
   color: var(--text-dim);
   margin: 10px 0 6px;
-  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .mailbox-peer {

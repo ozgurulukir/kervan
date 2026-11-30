@@ -200,17 +200,17 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
   /**
    * The badge must stay legible, and jsdom cannot compute a contrast ratio (#788).
    *
-   * Three shapes were tried and two were measured failing. `opacity: .55` on the row
-   * as a whole took the badge — a child of `.proj-name` — to 2.55:1. Dimming by
-   * colour instead kept the badge but only in the default theme, where `--text-dim`
-   * is 6.03:1; the light theme's `#8c8fa1` is 2.63:1 before any dim. Moving the badge
-   * out and fading the label with `opacity` then took `.proj-path` from 6.03:1 to
-   * 2.79:1 and 1.63:1. So the row is not dimmed at all, and the state is carried by
-   * the badge's text, `aria-disabled` and the absent click.
+   * Four shapes were tried and three were measured failing. `opacity: .55` on the row
+   * took the badge — then a child of `.proj-name` — to 2.60:1. Dimming by colour kept
+   * the badge but only in the default theme (`--text-dim` is 6.03:1 there, 2.63:1 in
+   * catppuccin-latte). Fading the label with `opacity` instead took `.proj-path` from
+   * 6.03:1 to 2.79:1 and 1.63:1. So the row is not dimmed at all, and the state is
+   * carried by the badge, `aria-disabled`, the tooltip and the absent click.
    *
    * Two things are therefore asserted where they live: the badge is not inside the
-   * label (so a future fade cannot composite it), and no rule in the row's own block
-   * declares `opacity` or a replacement `color` for the label.
+   * label (so a future fade cannot composite it), and no rule anywhere declares a
+   * fade for this row — in any section, in any theme, and whether it fades with
+   * `opacity` or with `filter: opacity()`.
    */
   test("nothing in an unopenable row is faded, and the badge sits outside the label", () => {
     const { panel, rows } = loadPanel();
@@ -234,57 +234,93 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
       new URL("../public/style.css", import.meta.url),
       "utf8",
     );
-    // Bounded by the next section banner rather than that banner's exact wording,
-    // so renaming a heading cannot silently widen the region to the whole file.
-    const start = css.indexOf(".project-item {");
-    const rest = css.slice(css.indexOf("\n", start));
-    const end = rest.search(/^\/\* ── .* ── \*\/$/m);
-    assert.ok(
-      start > 0 && end > 0,
-      "the .project-item block is still in style.css",
-    );
-    const region = rest.slice(0, end);
-    assert.ok(
-      region.includes("is-unopenable"),
-      "and still rules the unopenable row",
-    );
+    // Every rule, at every nesting depth. A flat `([^{}]+)\{([^}]*)\}` regex cannot
+    // do this: `[data-theme="x"] { .row { opacity: .5 } }` is one pseudo-rule whose
+    // selector is the theme, so a nested fade is invisible to it — which is exactly
+    // the shape a per-theme override takes.
+    const rules = cssRules(css);
+    assert.ok(rules.length > 200, "the parser still sees the sheet");
 
-    // Comments carry `opacity` in prose (the block above explains why it is absent),
-    // so they are stripped before the selectors are collected — otherwise a doc edit
-    // fails the test and a real fade hidden next to a comment could pass.
-    const rules = [
-      ...region
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .matchAll(/([^{}]+)\{([^}]*)\}/g),
-    ];
     const faded = rules
-      .filter(([, , body]) => /\bopacity\s*:/.test(body))
-      .flatMap(([, selectors]) => selectors.split(",").map((s2) => s2.trim()));
+      .filter((r) => r.selector.includes("is-unopenable"))
+      .filter((r) =>
+        /\bopacity\s*:|filter\s*:[^;}]*\bopacity\s*\(/.test(r.body),
+      )
+      .map((r) => r.selector);
     assert.deepEqual(
       faded,
       [],
-      "no fade: there is none that clears AA in every theme (see the CSS comment)",
-    );
-    assert.doesNotMatch(
-      region,
-      /\.is-unopenable \.proj-name\b[^{]*\{[^}]*color\s*:/,
-      "nor a replacement colour on the label, which dims only the default theme",
+      "no rule anywhere may fade the unopenable row — not with `opacity`, not with `filter`, not in a theme block",
     );
 
-    // ...and the same question asked of the whole file, because a rule for this row
-    // appended in a later section — or inside a `[data-theme=...]` block — is outside
-    // the region above and would dim exactly as well. The row's state must not be
-    // expressed as a fade anywhere, in any theme.
-    const anywhere = [
-      ...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g),
-    ]
-      .filter(([, selectors]) => selectors.includes("is-unopenable"))
-      .filter(([, , body]) => /\bopacity\s*:/.test(body))
-      .map(([, selectors]) => selectors.trim());
+    // Nor a replacement colour: `--text-dim` is 6.03:1 in the default theme and
+    // 2.63:1 in catppuccin-latte, so a colour dim is only a dim where it is legible.
+    const recoloured = rules
+      .filter((r) => r.selector.includes("is-unopenable"))
+      .filter(
+        (r) =>
+          r.selector.includes(".proj-name") ||
+          r.selector.includes(".proj-path"),
+      )
+      .filter((r) => /\bcolor\s*:/.test(r.body))
+      .map((r) => r.selector);
     assert.deepEqual(
-      anywhere,
+      recoloured,
       [],
-      "no rule anywhere may fade the unopenable row — including one added later or per-theme",
+      "no replacement colour on the label either — it dims only the default theme",
     );
+
+    // The dim was the only thing that could have distinguished hover states, so the
+    // hover rule must not swallow the active tint the sidebar gives the current tab.
+    const hovers = rules
+      .filter(
+        (r) =>
+          r.selector.includes("is-unopenable") && r.selector.includes(":hover"),
+      )
+      .map((r) => r.selector);
+    for (const selector of hovers) {
+      assert.match(
+        selector,
+        /:not\(\.active\)/,
+        "an active-but-unopenable row keeps its accent tint, so the hover rule must exclude it",
+      );
+    }
   });
 });
+
+/**
+ * Every `selector { body }` pair in a stylesheet, including nested ones.
+ *
+ * Comments are stripped first: the comment above the rule explains why there is no
+ * `opacity`, and a scan that counts prose would fail on a doc edit and pass on a fade
+ * hidden under one.
+ */
+function cssRules(source: string): { selector: string; body: string }[] {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const out: { selector: string; body: string }[] = [];
+  const walk = (text: string) => {
+    let start = 0;
+    let i = 0;
+    while (i < text.length) {
+      if (text[i] === "{") {
+        let depth = 1;
+        let j = i + 1;
+        while (j < text.length && depth > 0) {
+          if (text[j] === "{") depth += 1;
+          else if (text[j] === "}") depth -= 1;
+          j += 1;
+        }
+        const selector = text.slice(start, i).trim();
+        const body = text.slice(i + 1, j - 1);
+        if (selector) out.push({ selector, body });
+        walk(body);
+        i = j;
+        start = j;
+        continue;
+      }
+      i += 1;
+    }
+  };
+  walk(css);
+  return out;
+}

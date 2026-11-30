@@ -47,8 +47,10 @@ export interface ProjectSummary {
    *
    * A registry entry outlives the directory it names, so a surface that offers the
    * entry as *something to open* should say so **before** the click rather than
-   * after the refusal: the web sidebar greys such a row and stops creating a tab
-   * that the gateway could only refuse, and `/project list` marks it in the row.
+   * after the refusal: the web sidebar labels such a row `not openable` and stops
+   * creating a tab that the gateway could only refuse, and `/project list` marks it
+   * in the row. Nothing is greyed out: a fade dark enough to read as a cue is below
+   * AA in the light themes, so the label carries the state instead.
    *
    * `false` means "the daemon asked and could not confirm an openable directory",
    * not "the directory is gone": a missing path, a regular file, a permission or

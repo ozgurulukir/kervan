@@ -10,8 +10,10 @@
  * checkout after a reboot, a renamed repo, a deleted experiment — and the gateway
  * refuses such a workspace *after* the handshake, so the old row created a tab
  * that could only park. `projectsList` now reports `exists` per entry (#788), and
- * a row whose directory is gone is rendered unavailable: dimmed, labelled, and
- * with no click handler at all, rather than a button that produces a refusal.
+ * a row whose directory is gone is rendered unavailable: labelled in text, given
+ * `aria-disabled` and the path as its tooltip, and given no click handler at all,
+ * rather than a button that produces a refusal. It is deliberately *not* faded —
+ * no fade clears AA in every theme, and the measured reasons are in `style.css`.
  *
  * Scope, stated so nobody has to guess: this closes the *sidebar* path. Tabs
  * restored from `localStorage` (#723) are connected before any `projectsList`
