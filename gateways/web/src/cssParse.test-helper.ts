@@ -117,13 +117,13 @@ export function cssRules(source: string): CssRule[] {
       const body = text.slice(open + 1, close);
       if (head) {
         // An at-rule is not a selector: its body holds rules whose conditions are not
-        // evaluated here, so they are marked instead. Only `@media` and `@supports` are
-        // conditions a browser resolves the same way at every viewport — `@container`,
-        // `@layer` and `@scope` are either always-on or query a box jsdom does not
-        // measure, and jsdom does not apply them at all, so a rule inside one is
-        // invisible to every measurement below.
+        // evaluated here, so they are marked instead. `@media` is the only one that can
+        // be judged: jsdom applies a matching query and skips a non-matching one, which
+        // is what the drawer needs. `@supports` is never evaluated (it would `apply`
+        // unconditionally and be measured nowhere), and `@container`, `@layer` and
+        // `@scope` are not conditions at all, so a rule inside one of those is refused.
         const at = head.startsWith("@");
-        const conditional = at && /^@(media|supports)\b/i.test(head);
+        const conditional = at && /^@media\b/i.test(head);
         const unresolved = at && !conditional;
         const selector = !at && parent ? nest(head, parent) : head;
         out.push({
@@ -147,17 +147,43 @@ export function cssRules(source: string): CssRule[] {
   return out;
 }
 
+/** `body` contains another block — a nested rule — and not just a `{` in a string. */
+function hasBlock(body: string): boolean {
+  let i = 0;
+  while (i < body.length) {
+    const c = body[i];
+    if (c === '"' || c === "'") {
+      const end = body.indexOf(c, i + 1);
+      i = end === -1 ? body.length : end + 1;
+    } else if (body.startsWith("url(", i)) {
+      i = body.indexOf(")", i) + 1;
+      if (i === 0) return false;
+    } else if (c === "{") {
+      return true;
+    } else {
+      i += 1;
+    }
+  }
+  return false;
+}
+
 /**
- * The sheet with every rule head rewritten and every body left alone (#788).
+ * The sheet with every *style-rule* head rewritten and every body left alone (#788).
  *
  * Rewriting the raw text instead was defeated by one escape — `:hove\\72` is `:hover`
  * to a browser and nothing to a regex — so the heads are decoded first and the
- * structure is re-emitted rather than patched in place.
+ * structure re-emitted. Two things must not be touched, and both cost a round to
+ * learn: an at-rule prelude (`@media (hover: hover)` becomes an unparseable query if
+ * `:hover` is rewritten inside it), and a comment (a `{` in one shifts every block
+ * boundary and produced a sheet four braces out of balance, which jsdom rejected
+ * outright — so the second pass was measuring a truncated stylesheet and reporting
+ * from it).
  */
 export function rewriteHeads(
   source: string,
   rewrite: (head: string) => string,
 ): string {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
   const scan = (text: string): string => {
     let out = "";
     let i = 0;
@@ -167,12 +193,12 @@ export function rewriteHeads(
       const close = endOfBlock(text, open);
       const head = text.slice(i, open);
       const body = text.slice(open + 1, close);
-      // A body holding another block is a nested rule (@media) or CSS nesting; either
-      // way its heads need rewriting too, and a body of declarations must not be.
-      out += `${rewrite(head)}{${body.includes("{") ? scan(body) : body}}`;
+      const at = head.trim().startsWith("@");
+      const inner = hasBlock(body) ? scan(body) : body;
+      out += `${at ? head : rewrite(head)}{${inner}}`;
       i = close + 1;
     }
     return out;
   };
-  return scan(source);
+  return scan(css);
 }

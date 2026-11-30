@@ -106,11 +106,25 @@ export function rgba(value: string): Rgba {
   // `rgba("#e0e0e0")` is not a colour anyone meant: harvesting its digits gave opaque
   // black, which is how `contrast("#ffffff", "#000000")` read 1.00.
   if (!fn || fn[1].includes("#")) throw new Error(`not a colour: ${value}`);
-  const n = (fn[1].match(/[\d.]+/g) ?? []).map(Number);
-  if (n.length < 3) throw new Error(`not a colour: ${value}`);
-  const percent = /([\d.]+)%\s*(?:\/\s*)?$/.test(fn[1]);
-  const alpha = n.length > 3 ? (percent ? n[3] / 100 : n[3]) : 1;
-  return { r: n[0], g: n[1], b: n[2], a: alpha };
+  // Split into tokens, not into digits: `rgb(90% 90% 90%)` is 229 on every channel,
+  // and reading the percentages as 0..255 gave 90 — a colour nobody declared. Each
+  // token carries its own unit, so `/ 50%` is half and `/ 0.5` is half too.
+  const parts = fn[1].split(/[\s,/]+/).filter(Boolean);
+  if (parts.length < 3) throw new Error(`not a colour: ${value}`);
+  const channel = (token: string) => {
+    const n = parseFloat(token);
+    if (Number.isNaN(n)) throw new Error(`not a colour: ${value}`);
+    return token.endsWith("%") ? (n * 255) / 100 : n;
+  };
+  const [r, g, b] = [channel(parts[0]), channel(parts[1]), channel(parts[2])];
+  const raw = parts[3];
+  const a =
+    raw === undefined
+      ? 1
+      : raw.endsWith("%")
+        ? parseFloat(raw) / 100
+        : parseFloat(raw);
+  return { r, g, b, a };
 }
 
 /** `#e0e0e0` and `rgb(224, 224, 224)` are the same colour; compare them as such. */

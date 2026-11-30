@@ -20,7 +20,9 @@
  *    cursor, letter-spacing and border off the cascade, the label's colour against the
  *    theme's own body text, the badge against whatever is behind its own glyphs, and
  *    the row's backdrop against the one the theme declares for the sidebar;
- * 4. the whole audit runs a second time with `:hover`, `:active`, `:focus`,
+ * 4. the stylesheet it measured has to be one the DOM engine *accepted* — jsdom
+ *    truncates a sheet it cannot parse and then answers questions about the prefix —
+ *    and the whole audit runs a second time with `:hover`, `:active`, `:focus`,
  *    `:focus-visible` and `:focus-within` rewritten to a class nothing carries, because
  *    a dead row must look the same in every state — those pseudo-classes are false for
  *    `matches()` and invisible to spelling alike, so only the cascade can answer.
@@ -38,45 +40,22 @@ import {
   rgba,
   unescapeSelector,
 } from "./cssSheet.test-helper.js";
-import { boot, keyOf, type Spec } from "./rowPaintDom.test-helper.js";
+import {
+  boot,
+  keyOf,
+  readStyle,
+  type Spec,
+  type Style,
+} from "./rowPaintDom.test-helper.js";
+import { declared } from "./rowPaintAllowlist.test-helper.js";
 import {
   INTERACTIVE,
   STATE_PROBE,
-  declared,
   judgeRules,
   type Node as NodeKey,
 } from "./rowPaintRules.test-helper.js";
 
 type Theme = { name: string; vars: Record<string, string> };
-
-export type Style = {
-  opacity: string;
-  color: string;
-  visibility: string;
-  display: string;
-  fontSize: string;
-  cursor: string;
-  letterSpacing: string;
-  fontFamily: string;
-  backgroundImage: string;
-  borderWidth: string;
-  borderStyle: string;
-  borderColor: string;
-  borderLeftWidth: string;
-  borderRightWidth: string;
-  overflow: string;
-  width: string;
-  height: string;
-  maxHeight: string;
-  marginTop: string;
-  marginBottom: string;
-  marginLeft: string;
-  marginRight: string;
-  paddingTop: string;
-  paddingBottom: string;
-  paddingLeft: string;
-  paddingRight: string;
-};
 
 /** One rendering of the row: the same measurements, taken once per cascade state. */
 export type Reading = {
@@ -97,6 +76,8 @@ export type Reading = {
   /** The theme's two text colours: the name must still be painted in the first. */
   bodyText: string;
   bodyDim: string;
+  /** Anything the DOM engine refused to parse out of the sheet it was given. */
+  sheetErrors: string[];
   /** The page's declared font stack, which the label must not be swapped out of. */
   bodyFont: string;
   nameColor: string;
@@ -107,11 +88,8 @@ export type RowAudit = { resting: Reading; interactive: Reading };
 function audit(css: string, theme: Theme, spec: Spec): Reading {
   // jsdom does not resolve `var()`, and this sheet is nothing but variables.
   const sheet = resolveVars(css, theme.vars);
-  const { document, getComputedStyle, row, name, path, badge } = boot(
-    sheet,
-    theme,
-    spec,
-  );
+  const { document, getComputedStyle, row, name, path, badge, sheetErrors } =
+    boot(sheet, theme, spec);
   const own: Record<NodeKey, HTMLElement> = { row, name, path, badge };
   const ownKeys: NodeKey[] = ["row", "name", "path", "badge"];
 
@@ -154,40 +132,10 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
     own: ownKeys.filter((k) => reaches(selector, [own[k]])),
     crowded: reaches(selector, crowded),
     container: reaches(selector, containerNodes),
+    // The frame, judged on its declared text: jsdom resolves no layout for `body`.
+    frame: reaches(selector, [document.body, document.documentElement]),
   });
   const violations = judgeRules(cssRules(sheet), reach);
-
-  const read = (node: HTMLElement): Style => {
-    const style = getComputedStyle(node);
-    return {
-      opacity: style.opacity,
-      color: style.color,
-      visibility: style.visibility,
-      display: style.display,
-      fontSize: style.fontSize,
-      cursor: style.cursor,
-      letterSpacing: style.letterSpacing,
-      fontFamily: style.fontFamily,
-      backgroundImage: style.backgroundImage,
-      borderWidth: style.borderWidth,
-      borderStyle: style.borderStyle,
-      borderColor: style.borderColor,
-      borderLeftWidth: style.borderLeftWidth,
-      borderRightWidth: style.borderRightWidth,
-      overflow: style.overflow,
-      width: style.width,
-      height: style.height,
-      maxHeight: style.maxHeight,
-      marginTop: style.marginTop,
-      marginBottom: style.marginBottom,
-      marginLeft: style.marginLeft,
-      marginRight: style.marginRight,
-      paddingTop: style.paddingTop,
-      paddingBottom: style.paddingBottom,
-      paddingLeft: style.paddingLeft,
-      paddingRight: style.paddingRight,
-    };
-  };
 
   // Whatever is actually behind the glyphs: the badge may carry its own background (a
   // filled `--red` chip puts body text on red at 2.10:1), and the active row's tint is
@@ -241,12 +189,13 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
 
   const computed: Record<string, Style> = {};
   const seen = new Set<string>(ownKeys);
-  for (const node of ownKeys) computed[node] = read(own[node]);
+  for (const node of ownKeys)
+    computed[node] = readStyle(own[node], getComputedStyle(own[node]));
   for (const up of watched) {
     const key = keyOf(up);
     if (seen.has(key)) continue;
     seen.add(key);
-    computed[key] = read(up);
+    computed[key] = readStyle(up, getComputedStyle(up));
   }
 
   return {
@@ -255,16 +204,23 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
     own: ownKeys,
     containers,
     surface: { measured: surfaceBehind(row), declared: declaredSurface },
-    badgeOnSurface: contrast(read(badge).color, surfaceBehind(badge)),
-    nameOnSurface: contrast(read(name).color, surfaceBehind(name)),
+    badgeOnSurface: contrast(
+      readStyle(badge, getComputedStyle(badge)).color,
+      surfaceBehind(badge),
+    ),
+    nameOnSurface: contrast(
+      readStyle(name, getComputedStyle(name)).color,
+      surfaceBehind(name),
+    ),
     bodyOnSurface: contrast(
       normalizeColor(theme.vars["--text"] ?? "#000000"),
       declaredSurface,
     ),
+    sheetErrors,
     bodyText: theme.vars["--text"] ?? "#000000",
     bodyDim: theme.vars["--text-dim"] ?? "#000000",
     bodyFont,
-    nameColor: read(name).color,
+    nameColor: readStyle(name, getComputedStyle(name)).color,
   };
 }
 

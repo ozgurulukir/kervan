@@ -20,14 +20,85 @@ import {
   rgba,
   themes as cssThemes,
 } from "./cssSheet.test-helper.js";
+import type { Style } from "./rowPaintDom.test-helper.js";
 import { auditRow, type Reading } from "./rowPaint.test-helper.js";
 import { loadPanel, rowFor } from "./projectsPanelHarness.test-helper.js";
 
-/** A length that erases what it measures: `0`, `0px`, `0%`, `0em`. */
-const isNothing = (value: string) =>
-  /^0(px|em|rem|%|vh|vw)?$/.test(value.trim());
+/** A length in px/em/vh/... — `auto`, `none` and `""` are not lengths. */
+const length = (value: string) => {
+  const match = /^(-?[\d.]+)(px|em|rem|vh|vw|%)?$/.exec(value.trim());
+  return match ? parseFloat(match[1]) : null;
+};
+
+/** The sides that can push a box out of a 240px sidebar. */
+const DISPLACEMENT = [
+  "marginTop",
+  "marginBottom",
+  "marginLeft",
+  "marginRight",
+  "paddingTop",
+  "paddingBottom",
+  "paddingLeft",
+  "paddingRight",
+  "borderTopWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "borderRightWidth",
+] as const;
+
+/** Nothing may displace a box by more than one row. */
+function assertPlaced(style: Style, node: string, label: string) {
+  for (const side of DISPLACEMENT) {
+    assert.ok(
+      Math.abs(parseFloat(style[side]) || 0) <= 48,
+      `${label}: ${node} sits where the layout puts it (${side}: ${style[side]})`,
+    );
+  }
+  // An outline is a ring drawn outside the border box, which is why it is allowlisted
+  // — but an outline thick enough to cover the row is a box, and it is painted above
+  // the descendants it covers.
+  assert.ok(
+    (parseFloat(style.outlineWidth) || 0) <= 4,
+    `${label}: ${node} draws no slab over the row (outline-width: ${style.outlineWidth})`,
+  );
+}
+
+/** Typography is measured rather than named, so `line-height: 1.5` passes and `0` does not. */
+function assertTypography(style: Style, node: string, label: string) {
+  const size = parseFloat(style.fontSize) || 0;
+  const declared = style.lineHeight.trim();
+  // A line-height is a length or a multiplier; both are the same number once the
+  // font-size is known, and `1.5` has to pass while `0` does not.
+  const height =
+    declared === "normal"
+      ? size * 1.2
+      : /^[\d.]+$/.test(declared)
+        ? size * parseFloat(declared)
+        : parseFloat(declared);
+  assert.ok(
+    (Number.isNaN(height) ? size * 1.2 : height) >= size * 0.9,
+    `${label}: ${node} has room for its lines (line-height: ${style.lineHeight} on ${style.fontSize})`,
+  );
+  assert.ok(
+    Math.abs(parseFloat(style.wordSpacing) || 0) <= size,
+    `${label}: ${node} is not word-spaced apart (${style.wordSpacing})`,
+  );
+  const spacing = parseFloat(style.letterSpacing);
+  assert.ok(
+    !(spacing < 0) && !(spacing > 1),
+    `${label}: ${node} is not letter-spaced into illegibility (${style.letterSpacing})`,
+  );
+}
 
 function assertLegible(reading: Reading, label: string) {
+  // The sheet the audit measured has to be one the DOM engine accepted: a stylesheet it
+  // rejects is one it silently truncates, and everything below would then be a claim
+  // about whatever prefix survived.
+  assert.deepEqual(
+    reading.sheetErrors,
+    [],
+    `${label}: the engine parsed the stylesheet it was given`,
+  );
   assert.deepEqual(
     reading.violations,
     [],
@@ -37,26 +108,32 @@ function assertLegible(reading: Reading, label: string) {
     assert.equal(style.opacity, "1", `${label}: ${node} is not faded`);
     assert.equal(style.visibility, "visible", `${label}: ${node} is painted`);
     assert.notEqual(style.display, "none", `${label}: ${node} is rendered`);
-    // Nor is anything on the way down collapsed: a sidebar of zero width, a list of
-    // zero height, a `max-height: 0` one element up. jsdom has no layout, so the
-    // computed lengths are what stands in for one.
-    assert.ok(
-      !isNothing(style.width) &&
-        !isNothing(style.height) &&
-        !isNothing(style.maxHeight),
-      `${label}: ${node} keeps its box (${style.width} × ${style.height}, max ${style.maxHeight})`,
-    );
-  }
-  // The containers between the row and the sidebar scroll, or they do nothing. A
-  // `height: 0; overflow: hidden` there hides the row without touching the row.
-  for (const node of reading.containers) {
-    const style = reading.computed[node];
-    assert.ok(
-      !/^(hidden|clip)$/.test(style.overflow) &&
-        !isNothing(style.height) &&
-        !isNothing(style.maxHeight),
-      `${label}: ${node} does not clip the row (${style.overflow}, ${style.height}, ${style.maxHeight})`,
-    );
+    // Nothing on the way down is collapsed either: a sidebar of zero width, a list of
+    // zero height, a `max-height: 1px` sliver. jsdom has no layout, so the computed
+    // lengths stand in for one, and the floor is the height of a single row.
+    for (const [side, value] of [
+      ["width", style.width],
+      ["height", style.height],
+      ["max-height", style.maxHeight],
+    ] as [string, string][]) {
+      const size = length(value);
+      assert.ok(
+        size === null || size >= 48,
+        `${label}: ${node} keeps its box (${side}: ${value || "auto"})`,
+      );
+    }
+    // Scrollbars belong to the sidebar. A container that scrolls on one axis while a
+    // pixel tall clips the row, and `overflow-y` never appears in the `overflow`
+    // shorthand — jsdom does not fold it — so all three are read.
+    if (reading.containers.includes(node)) {
+      for (const value of [style.overflow, style.overflowX, style.overflowY]) {
+        assert.ok(
+          !/^(hidden|clip)$/.test(value),
+          `${label}: ${node} does not clip the row (${value})`,
+        );
+      }
+    }
+    assertPlaced(style, node, label);
   }
   for (const node of reading.own) {
     const style = reading.computed[node];
@@ -72,11 +149,7 @@ function assertLegible(reading: Reading, label: string) {
       "none",
       `${label}: ${node} paints no image behind or over its glyphs`,
     );
-    const spacing = parseFloat(style.letterSpacing);
-    assert.ok(
-      !(spacing < 0) && !(spacing > 1),
-      `${label}: ${node} is not letter-spaced into illegibility (${style.letterSpacing})`,
-    );
+    assertTypography(style, node, label);
     // The row is the whole surface of this state; a pointer anywhere in it invites the
     // click the label exists to refuse.
     if (node === "row") {
@@ -84,26 +157,6 @@ function assertLegible(reading: Reading, label: string) {
         style.cursor,
         "default",
         `${label}: the row is not a pointer`,
-      );
-    }
-    // Nor can it be pushed off the page: `margin: 0 -9999px` moves the row out of a
-    // 240px sidebar while declaring nothing that "removes ink", and `padding: 0 2000px`
-    // does the same from the inside.
-    for (const side of [
-      style.marginTop,
-      style.marginBottom,
-      style.marginLeft,
-      style.marginRight,
-      style.paddingTop,
-      style.paddingBottom,
-      style.paddingLeft,
-      style.paddingRight,
-      style.borderLeftWidth,
-      style.borderRightWidth,
-    ]) {
-      assert.ok(
-        Math.abs(parseFloat(side) || 0) <= 48,
-        `${label}: ${node} sits where the list puts it (${side})`,
       );
     }
     // And in the page's own font: a symbol font renders the label as shapes nobody reads.

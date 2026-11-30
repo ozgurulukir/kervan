@@ -623,7 +623,10 @@ body {
    backdrop the *theme* declares — so a row cannot paint its own — and it measures
    them again with every interactive state simulated (`:hover`, `:active`, `:focus`,
    `:focus-visible`, `:focus-within`), in all thirteen theme states and in both the
-   idle and the active row.
+   idle and the active row. Everything from `#sidebar` down is measured, containers
+   included; the page frame — `<html>`, `<body>` — is judged on its declared text, since
+   jsdom resolves no layout there and the shell itself declares `100vh` and overflow. A
+   frame too short to hold a panel, or one shifted off the page, is still refused.
 
    The badge is that cue, so it must not be the least legible string on the row: it is
    `--text` on the surface with a `--red` border, not `--red` text. Red text measures

@@ -1,0 +1,186 @@
+/**
+ * The tables (#788): what each node that carries the label may declare at all.
+ *
+ * Rounds 11–13 refused ink by *name* — `opacity`, `filter`, `mask` — and each round the
+ * next name was found: `scale`, `translate`, `-webkit-mask`, `backdrop-filter`,
+ * `text-indent`, `letter-spacing`, `font-family`, `position: absolute; left: -9999px`,
+ * and `max-height: 0; overflow: hidden` one element up. A denylist is a list of every
+ * idea someone has had so far, so it cannot be finished. This is the other direction:
+ * the four nodes that carry the label may declare only these, and each is *measured* on
+ * the rendered node, *bounded* (`margin` and `padding` against `DISPLACEMENT`), or
+ * *inert*.
+ *
+ * `font-weight` is accepted rather than settled: it is a legibility knob the sheet
+ * itself turns (the name is 500, the badge 600) and any numeric bound would be invented
+ * here.
+ *
+ * The page frame — `html`, `body` — is judged on its declared text instead of measured:
+ * jsdom resolves no layout for it, and the shell itself declares `height: 100vh;
+ * overflow: hidden` there, so neither can be refused by name. Two things on the frame are
+ * refused by value — one too short to hold a panel, and one shifted off the page —
+ * because either clips every panel, this row included.
+ *
+ * Typography is deliberately absent from `CUTS_INK`: `line-height: 1.5` on `body` is
+ * ordinary good practice, and refusing it by name made it fail as though the row had
+ * been faded. Those are measured on the label instead, which tells `1.5` from `0`.
+ */
+
+/**
+ * Present on every node: the sheet's universal reset, and the global `:focus-visible`
+ * ring. A focus ring is drawn outside the border box and never reduces the contrast of
+ * the text it marks, which is all this audit is about.
+ */
+export const RESET = [
+  "margin",
+  "padding",
+  "box-sizing",
+  "outline",
+  "outline-color",
+  "outline-offset",
+  "outline-style",
+  "outline-width",
+];
+
+/** Animated, never painted: the row's `transition`, the reduced-motion reset. */
+export const MOTION = new Set(["transition", "animation", "scroll-behavior"]);
+
+/**
+ * A container *inside* the sidebar — `#project-list`, `.sidebar-section` — has no
+ * business being restyled by an at-rule at all: the drawer is `#sidebar` leaving the
+ * flow, and everything inside it travels with it. Spacing is the one thing worth
+ * allowing, because a narrower drawer tightens its padding.
+ */
+export const CONTAINER_IN_AT_RULE = new Set(RESET);
+
+/**
+ * A container inside the sidebar — `#project-list`, `.sidebar-section` — lays rows out
+ * and nothing else. It may not clip, scroll, position or resize itself; whatever it
+ * declares must be one of these, at rest and under an at-rule alike.
+ */
+export const CONTAINER = new Set([
+  ...RESET,
+  "display",
+  "flex",
+  "flex-direction",
+  "flex-wrap",
+  "flex-flow",
+  "gap",
+  "row-gap",
+  "column-gap",
+  "align-items",
+  "justify-content",
+]);
+
+export type Node = "row" | "name" | "path" | "badge";
+
+export const ALLOWED: Record<Node, Set<string>> = {
+  row: new Set([
+    ...RESET,
+    "display",
+    "flex",
+    "flex-direction",
+    "flex-wrap",
+    "align-items",
+    "justify-content",
+    "gap",
+    "color",
+    "font-size",
+    "cursor",
+    "background",
+    "background-color",
+    "border-left",
+    "border-left-color",
+    "border-radius",
+    "transition",
+  ]),
+  name: new Set([...RESET, "display", "color", "font-weight"]),
+  path: new Set([
+    ...RESET,
+    "display",
+    "color",
+    "font-size",
+    "overflow",
+    "text-overflow",
+    "white-space",
+  ]),
+  badge: new Set([
+    ...RESET,
+    "color",
+    "display",
+    "font-size",
+    "font-weight",
+    "letter-spacing",
+    "border",
+    "border-color",
+    "border-style",
+    "border-width",
+    "border-radius",
+  ]),
+};
+
+/**
+ * Behind `@media`/`@supports`, an *ancestor* may legitimately be moved or hidden: the
+ * sidebar becomes an off-canvas drawer under a width query, which is not a fade of this
+ * row. Painting it, or clipping it once it is on screen, is never that.
+ */
+export const MOVES = new Set([
+  ...MOTION,
+  ...RESET,
+  "position",
+  "top",
+  "bottom",
+  "left",
+  "right",
+  "z-index",
+  "width",
+  "height",
+  "transform",
+  "visibility",
+  "overscroll-behavior",
+  "-webkit-overflow-scrolling",
+  "-webkit-text-size-adjust",
+  "padding-top",
+]);
+
+/**
+ * Names that composite, move or clip ink wherever they land — the net for *ancestors*,
+ * which are too general to allowlist (`body` and `#sidebar` declare a dozen properties
+ * each and gain more over time).
+ *
+ * Typography is deliberately absent. `line-height`, `word-spacing`, `letter-spacing`
+ * and `white-space` on `body` are ordinary good practice, and refusing them by name
+ * made `line-height: 1.5` fail as though the row had been faded. They are *measured*
+ * on the label instead, which tells `1.5` from `0`. Geometry is absent for the same
+ * reason: `body` owns the viewport's height, `#sidebar` owns its own width, and those
+ * are the page frame's business. The containers *inside* the sidebar are allowlisted
+ * separately — see `CONTAINER` — and every node's box is measured.
+ */
+export const CUTS_INK =
+  /^(opacity|filter|backdrop-filter|visibility|transform|scale|rotate|translate|zoom|mix-blend-mode|background-blend-mode|text-shadow|box-shadow|clip-path|clip|mask|mask-image|-webkit-mask|mask-mode|mask-composite|content-visibility|text-indent|text-fill-color|-webkit-text-fill-color|-webkit-text-stroke|background-image|position|inset|top|right|bottom|left|float|order)$/i;
+
+export type Declaration = { prop: string; value: string };
+
+/**
+ * A body → its declarations, property names lowercased. CSS property names are
+ * case-insensitive, so `OPACITY: .2` is `opacity: .2` and has to be read as such.
+ */
+export function declared(body: string): Declaration[] {
+  return body
+    .split(";")
+    .map((decl) => {
+      const colon = decl.indexOf(":");
+      if (colon === -1) return null;
+      const prop = decl.slice(0, colon).trim().toLowerCase();
+      const value = decl.slice(colon + 1).trim();
+      return prop && value ? { prop, value } : null;
+    })
+    .filter((decl): decl is Declaration => decl !== null);
+}
+
+/**
+ * A class no element carries, so `:not(.kervan-interactive-state)` matches everything — and
+ * `:not()` takes its argument's specificity, so the rewritten state resolves through the
+ * cascade exactly as the real one would. Without the dot it is a *type* selector,
+ * `:not(kervan-hover-probe)`, worth (0,0,1): a hover rule would silently lose to the
+ * rule it is meant to override and the second pass would measure the at-rest styles.
+ */

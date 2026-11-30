@@ -1,177 +1,38 @@
+import { unescapeSelector } from "./cssSheet.test-helper.js";
+import {
+  ALLOWED,
+  CONTAINER,
+  CONTAINER_IN_AT_RULE,
+  CUTS_INK,
+  MOTION,
+  MOVES,
+  declared,
+  type Node,
+} from "./rowPaintAllowlist.test-helper.js";
+
+export type { Node };
+
 /**
- * Which declarations may reach an unopenable row, and why the rest may not (#788).
+ * The rules pass (#788): every rule that reaches the row or what it sits in, judged
+ * against the tables in `rowPaintAllowlist.test-helper.ts`.
  *
- * Rounds 11–13 refused ink by *name* — `opacity`, `filter`, `mask` — and each round
- * the next name was found: `scale`, `translate`, `-webkit-mask`, `backdrop-filter`,
- * `text-indent`, `letter-spacing`, `font-family`, `position: absolute; left: -9999px`,
- * `max-height: 0; overflow: hidden` one element up. A denylist is a list of every idea
- * someone has had so far, so it cannot be finished.
+ * The tables are allowlists, so the only question here is *which* list applies — the
+ * node the rule touches (measured by the DOM, not by its spelling), or the one area it
+ * sits in: the four labelled nodes, a container inside the sidebar, the drawer itself
+ * under an at-rule, or an ancestor loose enough that only `CUTS_INK` can judge it.
  *
- * This is the other direction. The four nodes that carry the label may declare only
- * the properties below, and each of those is one of three things:
- *
- * - **measured afterwards** on the rendered node — `opacity`, `visibility`, `display`,
- *   `color`, `background`/`background-color`, `font-size`, `font-family`, `cursor`,
- *   `border*`, `letter-spacing` — so a rule that declares it is checked by what it
- *   produced, not by what it said;
- * - **bounded**: `margin`, `padding` and the border sides may move the box, and the
- *   test refuses any displacement over 48px, because a label pushed out of a 240px
- *   sidebar is a label nobody reads; or
- * - **inert**: `box-sizing`, `border-radius`, `transition`, `text-overflow`,
- *   `white-space` on the path (its pre-existing ellipsis) and the global focus
- *   `outline`, none of which can take ink out of the text.
- *
- * One property is accepted rather than settled: `font-weight`. It is a legibility knob
- * the sheet itself turns (the name is 500, the badge 600), and any numeric bound on it
- * would be invented here.
- *
- * Everything else fails as a property that is not on the list — including whatever the
- * next round thinks of.
+ * `conditional` rules are the drawer: under a width query the sidebar leaves the flow,
+ * so an ancestor may be moved — but only with properties that move it.
  */
 
-/**
- * Present on every node: the sheet's universal reset, and the global `:focus-visible`
- * ring. A focus ring is drawn outside the border box and never reduces the contrast of
- * the text it marks, which is all this audit is about.
- */
-const RESET = [
-  "margin",
-  "padding",
-  "box-sizing",
-  "outline",
-  "outline-color",
-  "outline-offset",
-  "outline-style",
-  "outline-width",
-];
-
-/** Animated, never painted: the row's `transition`, the reduced-motion reset. */
-const MOTION = new Set(["transition", "animation", "scroll-behavior"]);
-
-/**
- * A container *inside* the sidebar — `#project-list`, `.sidebar-section` — has no
- * business being restyled by an at-rule at all: the drawer is `#sidebar` leaving the
- * flow, and everything inside it travels with it. Spacing is the one thing worth
- * allowing, because a narrower drawer tightens its padding.
- */
-const CONTAINER_IN_AT_RULE = new Set(RESET);
-
-export type Node = "row" | "name" | "path" | "badge";
-
-const ALLOWED: Record<Node, Set<string>> = {
-  row: new Set([
-    ...RESET,
-    "color",
-    "font-size",
-    "cursor",
-    "background",
-    "background-color",
-    "border-left",
-    "border-left-color",
-    "border-radius",
-    "transition",
-  ]),
-  name: new Set([...RESET, "color", "font-weight"]),
-  path: new Set([
-    ...RESET,
-    "color",
-    "font-size",
-    "overflow",
-    "text-overflow",
-    "white-space",
-  ]),
-  badge: new Set([
-    ...RESET,
-    "color",
-    "display",
-    "font-size",
-    "font-weight",
-    "letter-spacing",
-    "border",
-    "border-color",
-    "border-style",
-    "border-width",
-    "border-radius",
-  ]),
-};
-
-/**
- * Behind `@media`/`@supports`, an *ancestor* may legitimately be moved or hidden: the
- * sidebar becomes an off-canvas drawer under a width query, which is not a fade of this
- * row. Painting it, or clipping it once it is on screen, is never that.
- */
-const MOVES = new Set([
-  ...MOTION,
-  ...RESET,
-  "position",
-  "top",
-  "bottom",
-  "left",
-  "right",
-  "z-index",
-  "width",
-  "height",
-  "transform",
-  "visibility",
-  "overscroll-behavior",
-  "-webkit-overflow-scrolling",
-  "-webkit-text-size-adjust",
-  "padding-top",
-]);
-
-/**
- * Names that composite or remove ink wherever they land — the net for *ancestors*,
- * which are too general to allowlist (`body` and `#sidebar` declare a dozen properties
- * each and gain more over time). Vague on purpose: anything here on the way up is
- * refused first and argued about afterwards.
- */
-const CUTS_INK =
-  /^(opacity|filter|backdrop-filter|visibility|transform|scale|rotate|translate|zoom|mix-blend-mode|background-blend-mode|text-shadow|box-shadow|clip-path|clip|mask|mask-image|-webkit-mask|mask-mode|mask-composite|content-visibility|text-indent|text-fill-color|-webkit-text-fill-color|-webkit-text-stroke|color-scheme|forced-color-adjust|background-image|position|inset|top|right|bottom|left|float|order|line-height|word-spacing|font-style|text-transform|text-decoration|writing-mode|direction|unicode-bidi|white-space|letter-spacing)$/i;
-
-export type Declaration = { prop: string; value: string };
-
-/**
- * A body → its declarations, property names lowercased. CSS property names are
- * case-insensitive, so `OPACITY: .2` is `opacity: .2` and has to be read as such.
- */
-export function declared(body: string): Declaration[] {
-  return body
-    .split(";")
-    .map((decl) => {
-      const colon = decl.indexOf(":");
-      if (colon === -1) return null;
-      const prop = decl.slice(0, colon).trim().toLowerCase();
-      const value = decl.slice(colon + 1).trim();
-      return prop && value ? { prop, value } : null;
-    })
-    .filter((decl): decl is Declaration => decl !== null);
-}
-
-/**
- * A class no element carries, so `:not(.kervan-interactive-state)` matches everything — and
- * `:not()` takes its argument's specificity, so the rewritten state resolves through the
- * cascade exactly as the real one would. Without the dot it is a *type* selector,
- * `:not(kervan-hover-probe)`, worth (0,0,1): a hover rule would silently lose to the
- * rule it is meant to override and the second pass would measure the at-rest styles.
- */
-export const STATE_PROBE = ".kervan-interactive-state";
-
-/** The interactive states a browser reaches without a class: all of them are rendered. */
-export const INTERACTIVE =
-  /:(hover|active|focus-within|focus-visible|focus)\b/gi;
-
-const PSEUDO_AT =
-  "::?(before|after|first-line|first-letter|selection|backdrop|marker|placeholder|file-selector-button)\\b";
-const PSEUDO = new RegExp(PSEUDO_AT, "gi");
-const IS_PSEUDO = new RegExp(PSEUDO_AT, "i");
-
-/** What a selector turned out to touch, decided by the DOM rather than by spelling. */
 export type Reach = {
   watched: boolean;
   own: Node[];
   crowded: boolean;
   /** A container *inside* the sidebar — the part of the drawer that must not move. */
   container: boolean;
+  /** `html` or `body`: the page frame, judged on its declared text alone. */
+  frame: boolean;
 };
 
 /**
@@ -194,7 +55,7 @@ export function judgeRules(
     // Decode first: `::befor\\65` is `::before` to a browser, and testing the raw text
     // for a pseudo-element while stripping them from the decoded text let one escape
     // land in a branch that had already decided this rule was not about a pseudo.
-    const selector = unescape(rule.selector);
+    const selector = unescapeSelector(rule.selector);
     const pseudo = IS_PSEUDO.test(selector);
     // A bare `::first-line` names no owner and belongs to every element, so an empty
     // base is the universal selector rather than "no node reached".
@@ -210,6 +71,22 @@ export function judgeRules(
     // query at all — so a rule inside one is neither measured nor safely exempt.
     if (rule.unknown && props.length) {
       note("sits in an at-rule this audit cannot evaluate");
+      continue;
+    }
+
+    // An outline is a ring outside the border box — and jsdom computes the shorthand to
+    // `medium`, so the one thing that cannot be measured is how thick it was declared.
+    const slab = decls.find(
+      (d) =>
+        /^outline(-width|-offset)?$/i.test(d.prop) &&
+        // A *length*: `outline: 2px solid #7aa2f7` must not be read as a slab because
+        // its colour happens to contain digits.
+        [...d.value.matchAll(/(-?[\d.]+)(px|em|rem)\b/g)].some(
+          (m) => Math.abs(parseFloat(m[1])) > 4,
+        ),
+    );
+    if (slab) {
+      note(`draws a slab over the row (outline: ${slab.value})`);
       continue;
     }
 
@@ -232,6 +109,30 @@ export function judgeRules(
       if (painted.length && touched.watched)
         note(`paints a pseudo-element with ${painted.join(", ")}`);
       continue;
+    }
+    if (touched.container && !touched.own.length) {
+      const extra = [...new Set(props.filter((p) => !CONTAINER.has(p)))];
+      if (extra.length) note(`a container may not declare ${extra.join(", ")}`);
+      continue;
+    }
+    // The frame is otherwise out of scope, and this is the part that is not: jsdom
+    // resolves no layout for `html` or `body`, but a frame too short to hold a panel, or
+    // one shifted off the page, hides the row no matter what the row declares — and both
+    // are readable from the declared text. Judged before the at-rule branches, because
+    // `@media (min-height: 1px) { body { height: 40px } }` needs no viewport to be fatal.
+    if (touched.frame) {
+      const short = decls.find(
+        (d) =>
+          /^(height|max-height|min-height)$/i.test(d.prop) &&
+          belowPanel(d.value),
+      );
+      if (short) note(`the page frame is ${short.value} tall`);
+      const shifted = decls.find(
+        (d) =>
+          /^margin(-(top|bottom|left|right))?$/i.test(d.prop) &&
+          shiftedBy(d.value),
+      );
+      if (shifted) note(`the page frame is displaced (${shifted.value})`);
     }
     if (rule.conditional && !touched.own.length) {
       // The drawer is `#sidebar` leaving the flow. A container *inside* it is not the
@@ -266,9 +167,39 @@ export function judgeRules(
   return violations;
 }
 
-/** CSS escapes decoded, so `is-unopen\\61 ble` is the class a browser sees. */
-function unescape(selector: string): string {
-  return selector.replace(/\\\\([0-9a-f]{1,6})\\s?/gi, (_, hex: string) =>
-    String.fromCodePoint(parseInt(hex, 16)),
+/**
+ * A frame height a panel can live in. `vh`, `dvh` and a percentage are the viewport, so
+ * they are never this rule's business; a length is, and `40px` or `10rem` is smaller
+ * than any panel — the whole app, this row included, is then clipped by the shell's own
+ * `overflow: hidden`.
+ */
+const FRAME_FLOOR = 200;
+
+function belowPanel(value: string): boolean {
+  const text = value.trim().toLowerCase();
+  if (/^0(px|em|rem|%)?$/.test(text)) return true;
+  const match = /^(-?[\d.]+)(px|em|rem)$/.exec(text);
+  if (!match) return false;
+  const scale = match[2] === "px" ? 1 : 16;
+  return Math.abs(parseFloat(match[1])) * scale < FRAME_FLOOR;
+}
+
+/** The row's own bound, one box up: a frame moved by more than a row is off the page. */
+function shiftedBy(value: string): boolean {
+  return [...value.matchAll(/(-?[\d.]+)(px|em|rem|vh|vw)\b/g)].some(
+    (match) => Math.abs(parseFloat(match[1])) > 48,
   );
 }
+
+export const STATE_PROBE = ".kervan-interactive-state";
+
+/** The interactive states a browser reaches without a class: all of them are rendered. */
+export const INTERACTIVE =
+  /:(hover|active|focus-within|focus-visible|focus)\b/gi;
+
+const PSEUDO_AT =
+  "::?(before|after|first-line|first-letter|selection|backdrop|marker|placeholder|file-selector-button)\\b";
+const PSEUDO = new RegExp(PSEUDO_AT, "gi");
+const IS_PSEUDO = new RegExp(PSEUDO_AT, "i");
+
+/** What a selector turned out to touch, decided by the DOM rather than by spelling. */

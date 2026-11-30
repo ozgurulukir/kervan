@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { JSDOM } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 
 export type Spec = {
   className: string;
@@ -52,11 +52,16 @@ export function boot(
   const attrs = Object.entries(spec.attrs ?? {})
     .map(([k, v]) => ` ${k}="${v}"`)
     .join("");
+  // A stylesheet the DOM engine rejects is a stylesheet it will silently truncate, and
+  // an audit over the surviving prefix is an audit of the wrong page.
+  const sheetErrors: string[] = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on("jsdomError", (error) => sheetErrors.push(error.message));
   const dom = new JSDOM(
     `<!doctype html><html><head><style>${sheet}</style></head>` +
       `<body>${markup()}<div class="${spec.className}" id="__row"${attrs}>` +
       `${spec.html}</div></body></html>`,
-    { pretendToBeVisual: true },
+    { pretendToBeVisual: true, virtualConsole },
   );
   const { document, getComputedStyle } = dom.window;
   // A theme is an ancestor attribute, and `Element.matches()` needs it present: without
@@ -82,5 +87,82 @@ export function boot(
       "the row lost one of .proj-name / .proj-path / .proj-unopenable",
     );
   }
-  return { document, getComputedStyle, row, name, path, badge };
+  return { document, getComputedStyle, row, name, path, badge, sheetErrors };
+}
+
+export type Style = {
+  opacity: string;
+  color: string;
+  visibility: string;
+  display: string;
+  fontSize: string;
+  cursor: string;
+  letterSpacing: string;
+  fontFamily: string;
+  backgroundImage: string;
+  borderWidth: string;
+  borderStyle: string;
+  borderColor: string;
+  borderLeftWidth: string;
+  borderRightWidth: string;
+  borderTopWidth: string;
+  borderBottomWidth: string;
+  overflow: string;
+  overflowX: string;
+  overflowY: string;
+  outlineWidth: string;
+  lineHeight: string;
+  wordSpacing: string;
+  width: string;
+  height: string;
+  maxHeight: string;
+  marginTop: string;
+  marginBottom: string;
+  marginLeft: string;
+  marginRight: string;
+  paddingTop: string;
+  paddingBottom: string;
+  paddingLeft: string;
+  paddingRight: string;
+};
+
+export function readStyle(
+  node: HTMLElement,
+  style: CSSStyleDeclaration,
+): Style {
+  return {
+    opacity: style.opacity,
+    color: style.color,
+    visibility: style.visibility,
+    display: style.display,
+    fontSize: style.fontSize,
+    cursor: style.cursor,
+    letterSpacing: style.letterSpacing,
+    fontFamily: style.fontFamily,
+    backgroundImage: style.backgroundImage,
+    borderWidth: style.borderWidth,
+    borderStyle: style.borderStyle,
+    borderColor: style.borderColor,
+    borderLeftWidth: style.borderLeftWidth,
+    borderRightWidth: style.borderRightWidth,
+    borderTopWidth: style.borderTopWidth,
+    borderBottomWidth: style.borderBottomWidth,
+    overflow: style.overflow,
+    overflowX: style.overflowX,
+    overflowY: style.overflowY,
+    outlineWidth: style.outlineWidth,
+    lineHeight: style.lineHeight,
+    wordSpacing: style.wordSpacing,
+    width: style.width,
+    height: style.height,
+    maxHeight: style.maxHeight,
+    marginTop: style.marginTop,
+    marginBottom: style.marginBottom,
+    marginLeft: style.marginLeft,
+    marginRight: style.marginRight,
+    paddingTop: style.paddingTop,
+    paddingBottom: style.paddingBottom,
+    paddingLeft: style.paddingLeft,
+    paddingRight: style.paddingRight,
+  };
 }
