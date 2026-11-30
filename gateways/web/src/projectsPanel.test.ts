@@ -270,5 +270,21 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
       /\.is-unopenable \.proj-name\b[^{]*\{[^}]*color\s*:/,
       "nor a replacement colour on the label, which dims only the default theme",
     );
+
+    // ...and the same question asked of the whole file, because a rule for this row
+    // appended in a later section — or inside a `[data-theme=...]` block — is outside
+    // the region above and would dim exactly as well. The row's state must not be
+    // expressed as a fade anywhere, in any theme.
+    const anywhere = [
+      ...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g),
+    ]
+      .filter(([, selectors]) => selectors.includes("is-unopenable"))
+      .filter(([, , body]) => /\bopacity\s*:/.test(body))
+      .map(([, selectors]) => selectors.trim());
+    assert.deepEqual(
+      anywhere,
+      [],
+      "no rule anywhere may fade the unopenable row — including one added later or per-theme",
+    );
   });
 });

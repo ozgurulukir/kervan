@@ -30,16 +30,18 @@ const GRACE: Duration = Duration::from_millis(100);
 /// would buy one more pinned thread per attempt, which is the shape this exists to
 /// avoid; a restart is the only honest recovery.
 ///
-/// Ownership is the blocking task's: it is set immediately before the spawn and
-/// cleared by the closure on its last line. Dropping the caller's future cannot
-/// strand it, because a future only yields at an await point, the sole await in
-/// [`batch`] comes after the closure owns the flag, and dropping a `JoinHandle`
-/// detaches rather than cancels. The `timeout` arm that fires early leaves it set on
-/// purpose, since the thread is still pinned — that is the documented outcome above,
-/// and it now warns when it happens. A closure that panics while the caller still
-/// awaits it surfaces as a `JoinError` and clears the flag; the real gap is a panic
-/// *between* the swap and the spawn, which only an unwinding build can reach, and
-/// release builds are `panic = "abort"`.
+/// Ownership is the blocking task's: it is set before the spawn and cleared by the
+/// closure on its last line. Dropping the caller's future cannot strand it, because a
+/// future only yields at an await point, the sole await in [`batch`] comes after the
+/// closure owns the flag, and dropping a `JoinHandle` detaches rather than cancels.
+/// The `timeout` arm that fires early leaves it set on purpose, since the thread is
+/// still pinned — that is the documented outcome above, and it warns when it happens.
+///
+/// Two paths can still strand it, both of them faults rather than load: a panic
+/// *between* the swap and the spawn, and a closure that panics *after* the caller has
+/// timed out and stopped waiting (a `JoinError` only exists for someone still
+/// awaiting it). Only an unwinding build reaches either — release builds are
+/// `panic = "abort"` — and both need a restart, like the pinned case.
 static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Does each path name a directory? `None` means "not asked".
@@ -108,10 +110,14 @@ where
         }
         // The batch is pinned on a `stat` that has not returned; it clears the flag
         // if it ever does. Whatever it already answered is in the slot below. This is
-        // the arm that turns `exists` off for the life of the daemon if the mount
-        // never answers, so it is the one that must be visible in the log.
+        // also the arm that turns `exists` off for the life of the daemon if the mount
+        // never answers, so it must be visible — worded for the common case, a batch
+        // that finishes late and recovers, without hiding the one that never does.
         Err(_) => {
-            warn!("projectsList: stat batch over budget; `exists` is unreported until it returns")
+            warn!(
+                "projectsList: stat batch over budget; entries after the stall stay \
+                 unreported until it returns, and until a restart if it never does"
+            )
         }
     }
     // Bound before returning: a temporary in tail position outlives `answers`.
@@ -191,7 +197,7 @@ mod tests {
         // The zero-budget batch above returns before its closure is guaranteed to
         // have run, so wait for the flag the way the stall phase does — `hold()`
         // asserts it is clear, and a congested blocking pool is not a bug.
-        for _ in 0..100 {
+        for _ in 0..300 {
             if !BATCH_IN_FLIGHT.load(Ordering::Acquire) {
                 break;
             }
@@ -232,7 +238,7 @@ mod tests {
         );
 
         // The stalled thread is still pinned; it clears the flag when it returns.
-        for _ in 0..100 {
+        for _ in 0..300 {
             if !BATCH_IN_FLIGHT.load(Ordering::Acquire) {
                 break;
             }
