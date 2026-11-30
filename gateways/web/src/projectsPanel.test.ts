@@ -18,6 +18,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vm from "vm";
 import { fileURLToPath } from "url";
+import { auditRow, themes as cssThemes } from "./rowPaint.test-helper.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../public");
@@ -106,9 +107,6 @@ function loadPanel(opts: { activeTab?: string; homeTab?: boolean } = {}) {
 
   return { panel, rows, opened, homesLeft: () => homes };
 }
-
-/** Every selector that addresses the unopenable row, by any of its three markers. */
-const ROW_SELECTOR = /is-unopenable|proj-unopenable|\[aria-disabled/i;
 
 const rowFor = (rows: Row[], cwd: string) =>
   rows.find((r) => r.dataset.cwd === cwd);
@@ -201,27 +199,34 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
   });
 
   /**
-   * The badge must stay legible, and jsdom cannot compute a contrast ratio (#788).
+   * What the unopenable row actually paints (#788).
    *
-   * Four shapes were tried and three were measured failing. `opacity: .55` on the row
-   * took the badge — then a child of `.proj-name` — to 2.60:1. Dimming by colour kept
-   * the badge but only in the default theme (`--text-dim` is 6.03:1 there, 2.63:1 in
-   * catppuccin-latte). Fading the label with `opacity` instead took `.proj-path` from
-   * 6.03:1 to 2.79:1 and 1.63:1. So the row is not dimmed at all, and the state is
-   * carried by the badge, `aria-disabled`, the tooltip and the absent click.
+   * The static version of this guard was defeated four rounds running, always the
+   * same way: it decided which rules were "about this row" by matching selector
+   * *spelling* and which declarations were "a fade" by listing property names. Round
+   * 11 got a 2.00:1 badge past it with `.project-item > span { opacity: .25 }`, a
+   * whole-row fade past it with `:has(> span)`, and red badge text past it with
+   * `.project-item.is-unopenable span { color: var(--red) }`.
    *
-   * Two things are therefore asserted where they live: the badge is not inside the
-   * label (so a future fade cannot composite it), and no rule anywhere declares a
-   * fade for this row — in any section, in any theme, and whether it fades with
-   * `opacity` or with `filter: opacity()`.
+   * So it no longer guesses: the row is rendered in jsdom, `Element.matches()` says
+   * which rules reach it, the properties that remove or composite ink are forbidden
+   * on anything it sits inside, and the badge's contrast is *measured* against its
+   * real surface in every theme and required not to be worse than the row's name.
    */
-  test("nothing in an unopenable row is faded, and the badge sits outside the label", () => {
+  test("an unopenable row paints its label and badge without fading either", () => {
     const { panel, rows } = loadPanel();
     panel.render([
       { id: "g", cwd: "/tmp/gone2", description: "Gone", exists: false },
     ]);
-    const html = rowFor(rows, "/tmp/gone2")!.innerHTML;
+    const rendered = rowFor(rows, "/tmp/gone2")!;
+    const html = rendered.innerHTML;
+    const row = {
+      className: rendered.className,
+      html,
+      attrs: { ...rendered.attrs, title: rendered.title },
+    };
 
+    // The badge must not be *inside* the label: a fade on the label composites it.
     assert.match(
       html,
       /class="proj-name">[^<]*<\/div><span class="proj-unopenable"/,
@@ -230,145 +235,46 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
     assert.doesNotMatch(
       html,
       /class="proj-name">[^<]*<span class="proj-unopenable"/,
-      "inside .proj-name, any fade of the name would composite the badge too",
     );
 
     const css = fs.readFileSync(
       new URL("../public/style.css", import.meta.url),
       "utf8",
     );
-    // Every rule, at every nesting depth. A flat `([^{}]+)\{([^}]*)\}` regex cannot
-    // do this: `[data-theme="x"] { .row { opacity: .5 } }` is one pseudo-rule whose
-    // selector is the theme, so a nested fade is invisible to it — which is exactly
-    // the shape a per-theme override takes.
-    const rules = cssRules(css);
-    assert.ok(rules.length > 200, "the parser still sees the sheet");
+    const themes = cssThemes(css);
+    assert.ok(themes.length >= 10, `every theme is audited (${themes.length})`);
 
-    // The row is addressed three ways in the DOM — the class on the container, the
-    // badge inside it, and `aria-disabled` on the container — and a guard that only
-    // knows one of them is a guard the other two walk past. (Round 10 proved that:
-    // `opacity: .55` on `.project-item .proj-unopenable` and on
-    // `.project-item[aria-disabled="true"] .proj-name` both passed it.)
-    const rowRules = rules.filter((r) => ROW_SELECTOR.test(r.selector));
-    assert.ok(
-      rowRules.length >= 3,
-      "the row's own rules are still in style.css: the cursor, the hover, the badge",
-    );
-
-    const faded = rowRules
-      .filter((r) =>
-        /(?:^|[;{\s])opacity\s*:|filter\s*:[^;}]*opacity\s*\(/i.test(r.body),
-      )
-      .map((r) => r.selector);
-    assert.deepEqual(
-      faded,
-      [],
-      "no rule may fade the row, its label or its badge — not with `opacity`, not with `filter`, not in a theme block",
-    );
-
-    // Nor a replacement colour: `--text-dim` is 6.03:1 in the default theme and
-    // 2.63:1 in catppuccin-latte, so a colour dim only dims where it is legible.
-    const recoloured = rowRules
-      .filter((r) => /\.proj-(name|path)/.test(r.selector))
-      .filter((r) => /(?:^|[;{\s])color\s*:/i.test(r.body))
-      .map((r) => r.selector);
-    assert.deepEqual(
-      recoloured,
-      [],
-      "no replacement colour on the label either — it dims only the default theme",
-    );
-
-    // Nor a theme token redefined on the row: `--text: #4a4a4a` dims exactly as well
-    // as `opacity` and says nothing a reader would recognise as a fade.
-    const retokened = rowRules
-      .filter((r) => /(?:^|[;{\s])--[a-z-]+\s*:/i.test(r.body))
-      .map((r) => r.selector);
-    assert.deepEqual(
-      retokened,
-      [],
-      "no row-scoped custom property: redefining --text on this row is a dim by another name",
-    );
-
-    // The above are all "must not exist", which a deleted rule satisfies. Pin what
-    // has to exist, or the whole feature can be removed and the suite stays green.
-    assert.ok(
-      rowRules.some((r) => /cursor\s*:\s*default/.test(r.body)),
-      "an unopenable row is not a pointer target",
-    );
-    const hovers = rowRules.filter((r) => r.selector.includes(":hover"));
-    assert.ok(hovers.length > 0, "the hover rule is what keeps the wash off");
-    for (const rule of hovers) {
-      assert.match(
-        rule.selector,
-        /:not\(\.active\)/,
-        "an active-but-unopenable row keeps its accent tint, so the hover rule must exclude it",
+    for (const theme of themes) {
+      const { fading, computed, badgeOnSurface, nameOnSurface } = auditRow(
+        css,
+        theme,
+        row,
       );
-      assert.match(rule.body, /background\s*:\s*transparent/);
+      assert.deepEqual(
+        fading,
+        [],
+        `${theme.name}: no rule reaching this row may fade, hide, shrink or recolour it`,
+      );
+      for (const [node, style] of Object.entries(computed)) {
+        assert.equal(style.opacity, "1", `${theme.name}: ${node} is not faded`);
+        assert.equal(
+          style.visibility,
+          "visible",
+          `${theme.name}: ${node} is painted`,
+        );
+      }
+      assert.ok(
+        parseFloat(computed.badge.fontSize) >= 10,
+        `${theme.name}: the badge is not shrunken (${computed.badge.fontSize})`,
+      );
+      // The badge is the cue, so it may not be dimmer than the row's own name. Equal
+      // is the shipped state; worse is the regression this catches, whichever property
+      // produced it. (tokyo-night-day is 4.03:1 for both — that palette's `--text` is
+      // below AA everywhere, which is pre-existing and not this row's to fix.)
+      assert.ok(
+        badgeOnSurface >= nameOnSurface - 0.01,
+        `${theme.name}: the badge (${badgeOnSurface.toFixed(2)}:1) is dimmer than the name (${nameOnSurface.toFixed(2)}:1)`,
+      );
     }
-
-    // The badge is the only cue left, so its legibility is a property of the sheet,
-    // not a comment: `--text` on the surface with a `--red` boundary. Red *text* is
-    // 4.46:1 on catppuccin-latte and 3.32:1 on nord.
-    const badges = rules.filter((r) => r.selector.includes("proj-unopenable"));
-    assert.equal(badges.length, 1, "the badge has exactly one rule");
-    assert.match(
-      badges[0].body,
-      /(?:^|[;{\s])color\s*:\s*var\(--text\)/,
-      "the badge reads in body text colour, not red text",
-    );
-    assert.match(
-      badges[0].body,
-      /border\s*:[^;}]*var\(--red\)/,
-      "and keeps the red as a border, which needs 3:1 as a non-text boundary",
-    );
   });
 });
-
-/**
- * Every `selector { body }` pair in a stylesheet, including nested ones.
- *
- * Comments are stripped first: the comment above the rule explains why there is no
- * `opacity`, and a scan that counts prose would fail on a doc edit and pass on a fade
- * hidden under one.
- */
-function cssRules(source: string): { selector: string; body: string }[] {
-  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
-  const out: { selector: string; body: string }[] = [];
-  const walk = (text: string) => {
-    let start = 0;
-    let i = 0;
-    while (i < text.length) {
-      if (text[i] === "{") {
-        let depth = 1;
-        let j = i + 1;
-        let quote = "";
-        while (j < text.length && depth > 0) {
-          const ch = text[j];
-          // A brace inside a string is content, not structure: `content: "}"` in a
-          // body would otherwise close it early and hide every declaration after it.
-          if (quote) {
-            if (ch === "\\") j += 1;
-            else if (ch === quote) quote = "";
-          } else if (ch === '"' || ch === "'") {
-            quote = ch;
-          } else if (ch === "{") {
-            depth += 1;
-          } else if (ch === "}") {
-            depth -= 1;
-          }
-          j += 1;
-        }
-        const selector = text.slice(start, i).trim();
-        const body = text.slice(i + 1, j - 1);
-        if (selector) out.push({ selector, body });
-        walk(body);
-        i = j;
-        start = j;
-        continue;
-      }
-      i += 1;
-    }
-  };
-  walk(css);
-  return out;
-}
