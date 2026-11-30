@@ -132,7 +132,7 @@ pub async fn lc_session_close(
                         crate::log_lifecycle!(
                             info,
                             session_id = %session_id,
-                            client_id = %client_id,
+                            client_id = client_id,
                             cwd = %hook_cwd,
                             "Session close: generating heuristic session memory ({} messages)",
                             messages_clone.len()
@@ -147,7 +147,7 @@ pub async fn lc_session_close(
                         crate::log_lifecycle!(
                             info,
                             session_id = %session_id,
-                            client_id = %client_id,
+                            client_id = client_id,
                             cwd = %hook_cwd,
                             "Session memory saved on close ({} chars)",
                             sm.get().len()
@@ -195,7 +195,7 @@ pub async fn lc_session_close(
                         crate::log_lifecycle!(
                             warn,
                             session_id = %session_id,
-                            client_id = %client_id,
+                            client_id = client_id,
                             cwd = %hook_cwd,
                             "Telemetry record_session failed: {e}"
                         );
@@ -224,7 +224,7 @@ pub async fn lc_session_close(
                         crate::log_lifecycle!(
                             warn,
                             session_id = %session_id,
-                            client_id = %client_id,
+                            client_id = client_id,
                             cwd = %hook_cwd,
                             "[cross-session] WARNING: session summary not indexed: {e}"
                         );
@@ -242,7 +242,7 @@ pub async fn lc_session_close(
                     crate::log_lifecycle!(
                         info,
                         session_id = %session_id,
-                        client_id = %client_id,
+                        client_id = client_id,
                         cwd = %hook_cwd,
                         "Shared session '{session_id}' removed (last client disconnected)"
                     );
@@ -250,7 +250,7 @@ pub async fn lc_session_close(
                     crate::log_lifecycle!(
                         info,
                         session_id = %session_id,
-                        client_id = %client_id,
+                        client_id = client_id,
                         cwd = %hook_cwd,
                         "Home session 'home' persisted and kept resident in memory (persistent)"
                     );
@@ -259,7 +259,7 @@ pub async fn lc_session_close(
             Err(error) => crate::log_lifecycle!(
                 warn,
                 session_id = %session_id,
-                client_id = %client_id,
+                client_id = client_id,
                 cwd = %hook_cwd,
                 "[daemon] WARNING: keeping session '{session_id}' in memory because final persistence failed: {error}"
             ),

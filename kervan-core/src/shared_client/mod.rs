@@ -116,7 +116,7 @@ pub(super) async fn handle_shared_client(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     kervan_core::log_lifecycle!(
                         warn,
-                        client_id = %client_id,
+                        client_id = client_id,
                         "Cron result receiver lagged by {} events",
                         n
                     );
@@ -157,7 +157,7 @@ pub(super) async fn handle_shared_client(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     kervan_core::log_lifecycle!(
                         warn,
-                        client_id = %client_id,
+                        client_id = client_id,
                         "Wake result receiver lagged by {} events",
                         n
                     );
@@ -183,7 +183,7 @@ pub(super) async fn handle_shared_client(
                     kervan_core::log_lifecycle!(
                         info,
                         session_id = %session_id,
-                        client_id = %client_id,
+                        client_id = client_id,
                         cwd = %work_cwd.display(),
                         "Shared client {} disconnected",
                         client_id
@@ -194,7 +194,7 @@ pub(super) async fn handle_shared_client(
                     kervan_core::log_lifecycle!(
                         warn,
                         session_id = %session_id,
-                        client_id = %client_id,
+                        client_id = client_id,
                         cwd = %work_cwd.display(),
                         "Shared client {} IPC error: {}",
                         client_id,
@@ -214,7 +214,7 @@ pub(super) async fn handle_shared_client(
             kervan_core::log_lifecycle!(
                 info,
                 session_id = %session_id,
-                client_id = %client_id,
+                client_id = client_id,
                 cwd = %work_cwd.display(),
                 "Shared client {} sent a non-request frame; replying invalid-request",
                 client_id

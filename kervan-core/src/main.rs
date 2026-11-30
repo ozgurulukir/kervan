@@ -943,7 +943,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         kervan_core::log_lifecycle!(
             info,
             session_id = %session_id_clone,
-            client_id = %client_id,
+            client_id = client_id,
             "Shared client {} session ended",
             client_id
         );

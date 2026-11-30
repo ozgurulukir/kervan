@@ -33,11 +33,11 @@
   },
   "kervan-core/src/main.rs::handle_client": {
     "max": 391,
-    "reason": "lifecycle lines routed through tracing with structured fields (#775); lifecycle lines routed through tracing with structured fields (#775)"
+    "reason": "lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/main.rs::main": {
     "max": 853,
-    "reason": "lifecycle lines routed through tracing with structured fields (#775); lifecycle lines routed through tracing with structured fields (#775)"
+    "reason": "lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
     "max": 941,
