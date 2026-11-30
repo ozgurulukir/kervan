@@ -37,6 +37,15 @@ function assertLegible(reading: Reading, label: string) {
     assert.equal(style.opacity, "1", `${label}: ${node} is not faded`);
     assert.equal(style.visibility, "visible", `${label}: ${node} is painted`);
     assert.notEqual(style.display, "none", `${label}: ${node} is rendered`);
+    // Nor is anything on the way down collapsed: a sidebar of zero width, a list of
+    // zero height, a `max-height: 0` one element up. jsdom has no layout, so the
+    // computed lengths are what stands in for one.
+    assert.ok(
+      !isNothing(style.width) &&
+        !isNothing(style.height) &&
+        !isNothing(style.maxHeight),
+      `${label}: ${node} keeps its box (${style.width} × ${style.height}, max ${style.maxHeight})`,
+    );
   }
   // The containers between the row and the sidebar scroll, or they do nothing. A
   // `height: 0; overflow: hidden` there hides the row without touching the row.
@@ -78,18 +87,31 @@ function assertLegible(reading: Reading, label: string) {
       );
     }
     // Nor can it be pushed off the page: `margin: 0 -9999px` moves the row out of a
-    // 240px sidebar while declaring nothing that "removes ink".
+    // 240px sidebar while declaring nothing that "removes ink", and `padding: 0 2000px`
+    // does the same from the inside.
     for (const side of [
       style.marginTop,
       style.marginBottom,
       style.marginLeft,
       style.marginRight,
+      style.paddingTop,
+      style.paddingBottom,
+      style.paddingLeft,
+      style.paddingRight,
+      style.borderLeftWidth,
+      style.borderRightWidth,
     ]) {
       assert.ok(
         Math.abs(parseFloat(side) || 0) <= 48,
         `${label}: ${node} sits where the list puts it (${side})`,
       );
     }
+    // And in the page's own font: a symbol font renders the label as shapes nobody reads.
+    assert.equal(
+      style.fontFamily.replace(/\s+/g, " ").toLowerCase(),
+      reading.bodyFont.replace(/\s+/g, " ").toLowerCase(),
+      `${label}: ${node} is set in the page's font (${style.fontFamily})`,
+    );
   }
   // The cue carries a border rather than red text, so the border is the cue: a
   // transparent or absent one leaves the badge as a word in the middle of the row.
@@ -186,12 +208,12 @@ test("an unopenable row paints its label and badge without fading either", () =>
   for (const theme of themes) {
     for (const state of states) {
       const label = `${theme.name}${state.includes("active") ? " (active)" : ""}`;
-      const { resting, hovered } = auditRow(css, theme, {
+      const { resting, interactive } = auditRow(css, theme, {
         ...row,
         className: state,
       });
       assertLegible(resting, label);
-      assertLegible(hovered, `${label} hovered`);
+      assertLegible(interactive, `${label} while hovered, focused or pressed`);
     }
   }
 });

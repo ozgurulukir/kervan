@@ -1,4 +1,17 @@
 /**
+ * Reading the theme out of `style.css`, and the colour maths over it (#788).
+ *
+ * The parse lives in `cssParse.test-helper.ts`; this is what the values mean. Alpha is
+ * composited, because a translucent label measured as opaque reported
+ * `rgba(224,224,224,.12)` — about 1.36:1 on screen — as 12.04:1. And colours are
+ * parsed rather than split on digits: `rgba("#e0e0e0")` and `rgb(224 224 224 / 12%)`
+ * both used to come back opaque black.
+ */
+import { cssRules } from "./cssParse.test-helper.js";
+
+export type { CssRule } from "./cssParse.test-helper.js";
+
+/**
  * Reading `style.css` in a test (#788).
  *
  * The rule walker exists because a flat regex is not a parser: `[data-theme="x"] {
@@ -14,120 +27,6 @@
  * parses, rather than splitting on digits: `rgba("#e0e0e0")` and `rgb(224 224 224 /
  * 12%)` both used to come back opaque black.
  */
-export type CssRule = { selector: string; body: string; conditional: boolean };
-
-/** Index of the `}` matching the `{` at `open`, skipping strings and `url()`. */
-function endOfBlock(text: string, open: number): number {
-  let depth = 1;
-  let j = open + 1;
-  let quote = "";
-  let url = 0;
-  while (j < text.length && depth > 0) {
-    const c = text[j];
-    // Braces inside a string or an unquoted url() are content, not structure:
-    // `content: "}"` would otherwise close the body early and hide every declaration
-    // after it.
-    if (quote) {
-      if (c === "\\") j += 1;
-      else if (c === quote) quote = "";
-    } else if (url > 0) {
-      if (c === ")") url -= 1;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (text.startsWith("url(", j)) {
-      url += 1;
-      j += 3;
-    } else if (c === "{") {
-      depth += 1;
-    } else if (c === "}") {
-      depth -= 1;
-    }
-    j += 1;
-  }
-  return j - 1;
-}
-
-/** `body` minus its own nested blocks — the declarations, and nothing else. */
-function withoutBlocks(body: string): string {
-  let out = "";
-  let i = 0;
-  while (i < body.length) {
-    if (body[i] === "{") {
-      i = endOfBlock(body, i) + 1;
-    } else if (body[i] === '"' || body[i] === "'") {
-      const end = body.indexOf(body[i], i + 1);
-      out += body.slice(i, end === -1 ? body.length : end + 1);
-      i = end === -1 ? body.length : end + 1;
-    } else {
-      out += body[i];
-      i += 1;
-    }
-  }
-  return out;
-}
-
-/** Commas that separate selectors, not arguments: `:not(.a, .b)` is one selector. */
-function splitTopLevel(selector: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < selector.length; i += 1) {
-    if (selector[i] === "(") depth += 1;
-    else if (selector[i] === ")") depth -= 1;
-    else if (selector[i] === "," && depth === 0) {
-      parts.push(selector.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  parts.push(selector.slice(start).trim());
-  return parts.filter(Boolean);
-}
-
-/** CSS nesting, resolved against the enclosing rule (#788 round 14). */
-function nest(selector: string, parent: string): string {
-  return splitTopLevel(selector)
-    .map((part) =>
-      part.includes("&") ? part.replace(/&/g, parent) : `${parent} ${part}`,
-    )
-    .join(", ");
-}
-
-/**
- * Rules at every nesting depth with comments stripped, nesting already resolved, and
- * each `body` holding declarations only.
- */
-export function cssRules(source: string): CssRule[] {
-  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
-  const out: CssRule[] = [];
-  const scan = (text: string, parent: string, conditional: boolean) => {
-    let start = 0;
-    let i = 0;
-    while (i < text.length) {
-      const open = text.indexOf("{", i);
-      if (open === -1) return;
-      const close = endOfBlock(text, open);
-      const head = text.slice(start, open).trim();
-      const body = text.slice(open + 1, close);
-      if (head) {
-        // `@media`/`@supports`/`@layer` are conditions, not selectors: their bodies hold
-        // rules whose conditions are not evaluated here, so they are marked instead.
-        const at = head.startsWith("@");
-        const selector = !at && parent ? nest(head, parent) : head;
-        out.push({
-          selector,
-          body: withoutBlocks(body),
-          conditional: conditional || at,
-        });
-        scan(body, at ? parent : selector, conditional || at);
-      }
-      i = close + 1;
-      start = i;
-    }
-  };
-  scan(css, "", false);
-  return out;
-}
-
 const valuesIn = (body: string) =>
   Object.fromEntries(
     [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)].map(([, k, v]) => [
@@ -204,7 +103,9 @@ export function rgba(value: string): Rgba {
     return { r, g, b, a };
   }
   const fn = /^rgba?\(([^)]*)\)$/.exec(text);
-  if (!fn) throw new Error(`not a colour: ${value}`);
+  // `rgba("#e0e0e0")` is not a colour anyone meant: harvesting its digits gave opaque
+  // black, which is how `contrast("#ffffff", "#000000")` read 1.00.
+  if (!fn || fn[1].includes("#")) throw new Error(`not a colour: ${value}`);
   const n = (fn[1].match(/[\d.]+/g) ?? []).map(Number);
   if (n.length < 3) throw new Error(`not a colour: ${value}`);
   const percent = /([\d.]+)%\s*(?:\/\s*)?$/.test(fn[1]);

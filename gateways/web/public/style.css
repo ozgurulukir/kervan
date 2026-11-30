@@ -611,8 +611,9 @@ body {
 
    What guards this: `rowPaint.test.ts` renders this row in jsdom inside `index.html`'s
    real sidebar, asks `Element.matches()` which rules reach it, and allows the four
-   nodes that carry the label to declare only an allowlisted set of properties — each
-   measured afterwards on the rendered node. That replaced five static guards, each
+   nodes that carry the label to declare only an allowlisted set of properties —
+   measured afterwards on the rendered node, bounded (no side may displace the box by
+   more than 48px), or inert. That replaced five static guards, each
    defeated in turn by `.project-item > span { opacity }`, `:has(> span)`, red badge
    text on a more specific selector, a duplicated `color:` in the same rule, and then
    by every property name a denylist had not thought of: `scale`, `-webkit-mask`,
@@ -620,7 +621,8 @@ body {
    `position: absolute; left: -9999px`, and `max-height: 0; overflow: hidden` one
    element up. It measures the label's colour and the badge's contrast against a
    backdrop the *theme* declares — so a row cannot paint its own — and it measures
-   them again with `:hover` simulated, in all thirteen theme states and in both the
+   them again with every interactive state simulated (`:hover`, `:active`, `:focus`,
+   `:focus-visible`, `:focus-within`), in all thirteen theme states and in both the
    idle and the active row.
 
    The badge is that cue, so it must not be the least legible string on the row: it is

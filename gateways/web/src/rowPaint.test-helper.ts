@@ -13,23 +13,25 @@
  *
  * 1. `Element.matches()` decides which rules reach the row, its label, its badge, or
  *    anything they sit inside — no marker list, no spelling to guess;
- * 2. those rules may declare only the properties in `rowPaintRules.test-helper.ts`, so
- *    a name nobody thought of fails by default rather than passing by default;
+ * 2. those rules may declare only the properties in `rowPaintRules.test-helper.ts` —
+ *    measured, bounded or inert, and named as such there — so a name nobody thought of
+ *    fails by default rather than passing by default;
  * 3. the rendering is then *measured*: opacity, visibility, display, font-size,
  *    cursor, letter-spacing and border off the cascade, the label's colour against the
  *    theme's own body text, the badge against whatever is behind its own glyphs, and
  *    the row's backdrop against the one the theme declares for the sidebar;
- * 4. the whole audit runs a second time with `:hover` rewritten to a pseudo-class that
- *    matches, because hovering must change nothing — a hover rule is invisible to
- *    `matches()` and to spelling alike, so only the cascade can answer what it paints.
+ * 4. the whole audit runs a second time with `:hover`, `:active`, `:focus`,
+ *    `:focus-visible` and `:focus-within` rewritten to a class nothing carries, because
+ *    a dead row must look the same in every state — those pseudo-classes are false for
+ *    `matches()` and invisible to spelling alike, so only the cascade can answer.
  *
  * jsdom does not resolve `var()`, so each theme's values are substituted into the sheet
  * first, and the theme is set on the document so a theme-qualified selector has an
  * ancestor to match.
  */
+import { cssRules, rewriteHeads } from "./cssParse.test-helper.js";
 import {
   contrast,
-  cssRules,
   normalizeColor,
   over,
   resolveVars,
@@ -38,7 +40,9 @@ import {
 } from "./cssSheet.test-helper.js";
 import { boot, keyOf, type Spec } from "./rowPaintDom.test-helper.js";
 import {
-  HOVER_PROBE,
+  INTERACTIVE,
+  STATE_PROBE,
+  declared,
   judgeRules,
   type Node as NodeKey,
 } from "./rowPaintRules.test-helper.js";
@@ -53,18 +57,25 @@ export type Style = {
   fontSize: string;
   cursor: string;
   letterSpacing: string;
-  background: string;
+  fontFamily: string;
   backgroundImage: string;
   borderWidth: string;
   borderStyle: string;
   borderColor: string;
+  borderLeftWidth: string;
+  borderRightWidth: string;
   overflow: string;
+  width: string;
   height: string;
   maxHeight: string;
   marginTop: string;
   marginBottom: string;
   marginLeft: string;
   marginRight: string;
+  paddingTop: string;
+  paddingBottom: string;
+  paddingLeft: string;
+  paddingRight: string;
 };
 
 /** One rendering of the row: the same measurements, taken once per cascade state. */
@@ -86,10 +97,12 @@ export type Reading = {
   /** The theme's two text colours: the name must still be painted in the first. */
   bodyText: string;
   bodyDim: string;
+  /** The page's declared font stack, which the label must not be swapped out of. */
+  bodyFont: string;
   nameColor: string;
 };
 
-export type RowAudit = { resting: Reading; hovered: Reading };
+export type RowAudit = { resting: Reading; interactive: Reading };
 
 function audit(css: string, theme: Theme, spec: Spec): Reading {
   // jsdom does not resolve `var()`, and this sheet is nothing but variables.
@@ -106,13 +119,14 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
   // Everything the label sits in is watched, because a fade on an ancestor composites
   // the badge just as surely. Only what sits *inside* the sidebar is a container this
   // row needs to be scrolled — `body` clips to the viewport by design.
-  const containers: string[] = [];
+  const containerNodes: HTMLElement[] = [];
   const sidebar = document.querySelector<HTMLElement>("#sidebar");
   let up = row.parentElement;
   for (; up && up !== sidebar; up = up.parentElement) {
     watched.push(up);
-    containers.push(keyOf(up));
+    containerNodes.push(up);
   }
+  const containers = containerNodes.map(keyOf);
   for (; up; up = up.parentElement) watched.push(up);
   const root = document.documentElement;
   // Everything the label can inherit from, except the element the theme blocks live on.
@@ -139,6 +153,7 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
     watched: reaches(selector, watched),
     own: ownKeys.filter((k) => reaches(selector, [own[k]])),
     crowded: reaches(selector, crowded),
+    container: reaches(selector, containerNodes),
   });
   const violations = judgeRules(cssRules(sheet), reach);
 
@@ -152,18 +167,25 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
       fontSize: style.fontSize,
       cursor: style.cursor,
       letterSpacing: style.letterSpacing,
-      background: style.backgroundColor,
+      fontFamily: style.fontFamily,
       backgroundImage: style.backgroundImage,
       borderWidth: style.borderWidth,
       borderStyle: style.borderStyle,
       borderColor: style.borderColor,
+      borderLeftWidth: style.borderLeftWidth,
+      borderRightWidth: style.borderRightWidth,
       overflow: style.overflow,
+      width: style.width,
       height: style.height,
       maxHeight: style.maxHeight,
       marginTop: style.marginTop,
       marginBottom: style.marginBottom,
       marginLeft: style.marginLeft,
       marginRight: style.marginRight,
+      paddingTop: style.paddingTop,
+      paddingBottom: style.paddingBottom,
+      paddingLeft: style.paddingLeft,
+      paddingRight: style.paddingRight,
     };
   };
 
@@ -173,7 +195,15 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
   const surfaceBehind = (node: HTMLElement) => {
     const layers: string[] = [];
     for (let up: HTMLElement | null = node; up; up = up.parentElement) {
-      const bg = getComputedStyle(up).backgroundColor;
+      const style = getComputedStyle(up);
+      // A gradient or an image cannot be composited here, so a backdrop made of one is
+      // refused instead of measured as if it were not there.
+      if (style.backgroundImage && style.backgroundImage !== "none") {
+        violations.push(
+          `${keyOf(up)} — paints an image behind the row (${style.backgroundImage})`,
+        );
+      }
+      const bg = style.backgroundColor;
       if (!bg || bg === "transparent") continue;
       if (rgba(bg).a > 0) layers.push(bg);
     }
@@ -201,6 +231,14 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
     : "transparent";
   const declaredSurface = over(tint, sidebarSurface);
 
+  // The page's own font stack, so a rule that swaps the label to a symbol font is
+  // measured against the text the rest of the page is set in rather than against itself.
+  const bodyFont =
+    declared(
+      cssRules(sheet).find((r) => r.selector === "body" && !r.conditional)
+        ?.body ?? "",
+    ).find((d) => d.prop === "font-family")?.value ?? "";
+
   const computed: Record<string, Style> = {};
   const seen = new Set<string>(ownKeys);
   for (const node of ownKeys) computed[node] = read(own[node]);
@@ -225,6 +263,7 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
     ),
     bodyText: theme.vars["--text"] ?? "#000000",
     bodyDim: theme.vars["--text-dim"] ?? "#000000",
+    bodyFont,
     nameColor: read(name).color,
   };
 }
@@ -236,9 +275,15 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
  * simulated rather than guessed.
  */
 export function auditRow(css: string, theme: Theme, spec: Spec): RowAudit {
-  const hoveredSheet = css.replace(/:hover\b/gi, `:not(${HOVER_PROBE})`);
+  // Every interactive state at once: `Element.matches()` is false for all of them, so
+  // no selector walk can tell what they paint, and the cascade can — if they are
+  // rewritten to a class no element carries, which keeps both the match and the
+  // specificity.
+  const interactiveSheet = rewriteHeads(css, (head) =>
+    unescapeSelector(head).replace(INTERACTIVE, `:not(${STATE_PROBE})`),
+  );
   return {
     resting: audit(css, theme, spec),
-    hovered: audit(hoveredSheet, theme, spec),
+    interactive: audit(interactiveSheet, theme, spec),
   };
 }

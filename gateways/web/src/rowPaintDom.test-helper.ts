@@ -82,5 +82,5 @@ export function boot(
       "the row lost one of .proj-name / .proj-path / .proj-unopenable",
     );
   }
-  return { document, getComputedStyle, row, name, path, badge, list };
+  return { document, getComputedStyle, row, name, path, badge };
 }
