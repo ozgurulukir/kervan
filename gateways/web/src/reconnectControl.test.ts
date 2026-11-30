@@ -32,6 +32,7 @@ type Control = {
     onRetry: () => void,
     statusText?: string,
     cwd?: string,
+    rowEl?: StubEl,
   ) => (() => void) | null;
   release: () => void;
 };
@@ -40,6 +41,12 @@ function loadControl(opts: { withBar?: boolean } = {}) {
   const barChildren: StubEl[] = [];
   const windowListeners = new Map<string, Set<(evt?: unknown) => void>>();
   const text = { textContent: "Connected", className: "ok" };
+  /** The transcript row the park writes into (#782), as a DOM-ish stub. */
+  const rowEl = {
+    appendChild(el: StubEl) {
+      barChildren.push(el);
+    },
+  } as unknown as StubEl;
 
   const makeEl = (tagName: string): StubEl => {
     const handlers: (() => void)[] = [];
@@ -100,8 +107,12 @@ function loadControl(opts: { withBar?: boolean } = {}) {
   return {
     ctl: sandbox.KervanReconnectControl as Control,
     text,
+    rowEl,
     /** The one armed control, or null. */
     button: () => barChildren.find((el) => el.tagName === "button") ?? null,
+    /** The phone-surface button in the transcript row (#782). */
+    rowButton: () =>
+      barChildren.find((el) => el.className === "msg-retry") ?? null,
     press: () => barChildren.find((el) => el.tagName === "button")?.click(),
     listenerCount: (type: string) => windowListeners.get(type)?.size ?? 0,
     fire: (evt: { type: string; detail?: unknown }) => {
@@ -189,5 +200,54 @@ describe("reconnectControl: the one control a parked tab exposes (#781)", () => 
     assert.equal(env.listenerCount("kervan:connected"), 0);
     // Releasing with nothing armed is what `activateTab` does on every switch.
     env.ctl.release();
+  });
+
+  test("the row button is a second surface for the SAME one-shot control (#782)", () => {
+    const env = loadControl({ withBar: true });
+    let retries = 0;
+    env.ctl.offer(
+      () => (retries += 1),
+      "Workspace not allowed",
+      "/gone",
+      env.rowEl,
+    );
+    const rowBtn = env.rowButton();
+    assert.ok(rowBtn, "the transcript row gets a reachable Retry button");
+    assert.equal(rowBtn.className, "msg-retry");
+    assert.equal(rowBtn.textContent, "Retry");
+    assert.ok(env.button(), "the status-bar button stays for wide layouts");
+    // Both surfaces are buttons (keyboard reachable), and one listener still
+    // owns them — not two bindings waiting to fire two reconnects.
+    assert.equal(env.listenerCount("kervan:connected"), 1);
+
+    // Pressing the ROW surface spends both: arming once must never leave a live
+    // control behind on the other surface.
+    rowBtn.click();
+    assert.equal(retries, 1, "one click is one reconnect");
+    assert.equal(env.button(), null, "the status-bar twin is disarmed too");
+    assert.equal(env.rowButton(), null, "the row button is gone");
+    assert.equal(env.listenerCount("kervan:connected"), 0);
+    assert.equal(
+      env.text.textContent,
+      "Connected",
+      "the line is restored once",
+    );
+  });
+
+  test("arming a second time releases both surfaces of the first (#782)", () => {
+    const env = loadControl({ withBar: true });
+    let first = 0;
+    let second = 0;
+    env.ctl.offer(() => (first += 1), "Auth failed", "/gone", env.rowEl);
+    env.ctl.offer(() => (second += 1), "Auth failed", "/gone", env.rowEl);
+    assert.equal(env.listenerCount("kervan:connected"), 1);
+    assert.equal(
+      env.rowButton()?.textContent,
+      "Retry",
+      "exactly one row control is live",
+    );
+    env.rowButton()?.click();
+    assert.equal(first, 0, "the replaced control's binding is gone");
+    assert.equal(second, 1);
   });
 });

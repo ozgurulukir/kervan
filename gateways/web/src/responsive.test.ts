@@ -273,6 +273,22 @@ describe("mobile-first layout (#719)", () => {
     assert.match(narrow, /#sidebar-backdrop \{[^}]*position: fixed/);
   });
 
+  test("the park's Retry is reachable in the transcript when the drawer is shut (#782)", () => {
+    // The status-bar twin lives inside the drawer, which is `visibility:hidden`
+    // when closed, so it cannot be focused or tapped on a phone. The row button
+    // must be hidden on desktop (one control per layout) and shown here.
+    assert.match(
+      style,
+      /\.msg-retry \{[^}]*display: none/,
+      "the transcript button is hidden above the breakpoint",
+    );
+    assert.match(
+      narrow,
+      /\.msg-retry \{[^}]*display: inline-flex/,
+      "and shown below it, where the status bar is unreachable",
+    );
+  });
+
   test("controls grow to a thumb-sized target, and every selector resolves", () => {
     assert.match(narrow, /min-height: 44px/);
     // Structural, not textual: the list is a multi-selector group, so a

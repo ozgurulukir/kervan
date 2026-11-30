@@ -553,6 +553,22 @@ body {
 .status-retry:hover {
   background: var(--hover-overlay);
 }
+/* #782: on a phone the status bar lives in the off-canvas, visibility:hidden
+   sidebar, so the only Retry control is unreachable. The park row carries a
+   second button for that layout; both share one disarm closure, and CSS shows
+   exactly one surface per viewport. Hidden above the breakpoint by default. */
+.msg-retry {
+  display: none;
+  margin-left: 8px;
+  padding: 1px 8px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--red);
+  background: transparent;
+  border: 1px solid var(--red);
+  border-radius: 4px;
+  cursor: pointer;
+}
 #session-info {
   font-size: 11px;
   color: var(--text-dim);
@@ -3145,6 +3161,12 @@ body,
 }
 
 @media (max-width: 52rem) {
+  /* The park row's Retry is the only reachable control while the sidebar is a
+     closed drawer (#782); the status-bar twin is hidden along with the drawer. */
+  .msg-retry {
+    display: inline-flex;
+  }
+
   /* The drawer button: a fixed affordance over the transcript, because
      #chat-area is the scroll region that has to keep its full height. */
   #chat-area > .narrow-only {
