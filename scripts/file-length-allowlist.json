@@ -460,7 +460,7 @@
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777)"
   },
   "kervan-core/src/logging.rs": {
-    "max": 400,
+    "max": 403,
     "reason": "lifecycle and crash-artifact test modules from #775 and #777 push the combined file over 300; split tracked"
   },
   "kervan-core/src/mcp/client.rs": {
