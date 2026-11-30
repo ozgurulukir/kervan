@@ -515,7 +515,7 @@ describe("Gateway CommandBridge", () => {
                 exists: false,
               },
             ],
-            count: 2,
+            count: 3,
           };
         }
         if (method === "projectsStatus") {
