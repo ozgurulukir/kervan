@@ -129,7 +129,11 @@ pub async fn lc_session_close(
                 let engine = session.engine_read().await;
                 if let Some(ref sm) = engine.get_session_memory() {
                     if !sm.is_available() && messages_clone.len() >= 4 {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            info,
+                            session_id = %session_id,
+                            client_id = client_id,
+                            cwd = %hook_cwd,
                             "Session close: generating heuristic session memory ({} messages)",
                             messages_clone.len()
                         );
@@ -140,7 +144,14 @@ pub async fn lc_session_close(
                             estimated_cost,
                         );
                         sm.update(summary).await;
-                        eprintln!("Session memory saved on close ({} chars)", sm.get().len());
+                        crate::log_lifecycle!(
+                            info,
+                            session_id = %session_id,
+                            client_id = client_id,
+                            cwd = %hook_cwd,
+                            "Session memory saved on close ({} chars)",
+                            sm.get().len()
+                        );
                     }
                 }
             }
@@ -181,7 +192,13 @@ pub async fn lc_session_close(
                         tools_total as u64,
                         0,
                     ) {
-                        eprintln!("Telemetry record_session failed: {e}");
+                        crate::log_lifecycle!(
+                            warn,
+                            session_id = %session_id,
+                            client_id = client_id,
+                            cwd = %hook_cwd,
+                            "Telemetry record_session failed: {e}"
+                        );
                     }
                 }
 
@@ -204,7 +221,13 @@ pub async fn lc_session_close(
                         cost_usd: estimated_cost,
                     };
                     if let Err(e) = db.index_session(summary) {
-                        eprintln!("[cross-session] WARNING: session summary not indexed: {e}");
+                        crate::log_lifecycle!(
+                            warn,
+                            session_id = %session_id,
+                            client_id = client_id,
+                            cwd = %hook_cwd,
+                            "[cross-session] WARNING: session summary not indexed: {e}"
+                        );
                     }
                 }
             }
@@ -216,16 +239,28 @@ pub async fn lc_session_close(
                     deps.session_registry
                         .remove_after_last_client_cleanup(session_id)
                         .await;
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        info,
+                        session_id = %session_id,
+                        client_id = client_id,
+                        cwd = %hook_cwd,
                         "Shared session '{session_id}' removed (last client disconnected)"
                     );
                 } else {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        info,
+                        session_id = %session_id,
+                        client_id = client_id,
+                        cwd = %hook_cwd,
                         "Home session 'home' persisted and kept resident in memory (persistent)"
                     );
                 }
             }
-            Err(error) => eprintln!(
+            Err(error) => crate::log_lifecycle!(
+                warn,
+                session_id = %session_id,
+                client_id = client_id,
+                cwd = %hook_cwd,
                 "[daemon] WARNING: keeping session '{session_id}' in memory because final persistence failed: {error}"
             ),
         }

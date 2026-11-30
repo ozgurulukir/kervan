@@ -1403,6 +1403,29 @@ sides. The TypeScript logger mirrors the span-union algorithm and adds two
 shape-only rules for bare chat bot / app tokens (no keyword prefix); the Rust
 side stays keyword- and credential-shape driven.
 
+### 17. 📝 Structured Operational Logging (`src/logging.rs`)
+
+Daemon lifecycle lines — client connect/disconnect, session close, shutdown,
+accept errors — are emitted through `tracing` via the `log_lifecycle!` macro
+(`kind = "lifecycle"`), not bare `eprintln!`. The macro preserves the
+operator-grepped message verbatim and adds `session_id`, `client_id` and `cwd`
+where the call site has them; it never captures credentials. `logging::init()`
+installs one process-wide subscriber at both entry points (`main.rs`,
+`kervan-team.rs`), reading `RUST_LOG` (default `info`) and `KERVAN_LOG_FORMAT`
+once. Text lines carry a `YYYY-MM-DDTHH:MM:SS.ssssssZ` prefix; JSON lines
+flatten fields to the top level so `kind` / `session_id` / `client_id` / `cwd`
+are directly queryable. Both layers write to stderr, which daemon mode
+redirects to its log file; stdout program output is untouched. The shipped
+systemd unit and launchd plist set `KERVAN_LOG_FORMAT=json`.
+
+`logging.rs` tests install a thread-local subscriber with an in-memory writer
+and assert the emitted bytes — timestamp, level, `kind`, structured fields and
+verbatim wording — rather than inspecting macro source text.
+
+CLI error paths that report a command result to the operator (bad flags,
+trust refusal, service-install errors) stay on `eprintln!`: they are program
+output, not lifecycle telemetry, and would be lost behind a `RUST_LOG` filter.
+
 ## See also
 
 - [Mesh mailbox interim-state (PR #129 fold-in)](mesh-mailbox-interim-state.md)

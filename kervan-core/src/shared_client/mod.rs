@@ -114,7 +114,12 @@ pub(super) async fn handle_shared_client(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    eprintln!("Cron result receiver lagged by {} events", n);
+                    kervan_core::log_lifecycle!(
+                        warn,
+                        client_id = client_id,
+                        "Cron result receiver lagged by {} events",
+                        n
+                    );
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -150,7 +155,12 @@ pub(super) async fn handle_shared_client(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    eprintln!("Wake result receiver lagged by {} events", n);
+                    kervan_core::log_lifecycle!(
+                        warn,
+                        client_id = client_id,
+                        "Wake result receiver lagged by {} events",
+                        n
+                    );
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -170,11 +180,26 @@ pub(super) async fn handle_shared_client(
             match reader.recv_message().await {
                 Ok(msg) => msg,
                 Err(IpcError::ConnectionClosed) => {
-                    eprintln!("Shared client {} disconnected", client_id);
+                    kervan_core::log_lifecycle!(
+                        info,
+                        session_id = %session_id,
+                        client_id = client_id,
+                        cwd = %work_cwd.display(),
+                        "Shared client {} disconnected",
+                        client_id
+                    );
                     break;
                 }
                 Err(e) => {
-                    eprintln!("Shared client {} IPC error: {}", client_id, e);
+                    kervan_core::log_lifecycle!(
+                        warn,
+                        session_id = %session_id,
+                        client_id = client_id,
+                        cwd = %work_cwd.display(),
+                        "Shared client {} IPC error: {}",
+                        client_id,
+                        e
+                    );
                     break;
                 }
             }
@@ -186,7 +211,11 @@ pub(super) async fn handle_shared_client(
         // are now answered with an invalid-request error (id null per
         // JSON-RPC) and logged.
         if !matches!(msg, JsonRpcMessage::Request(_)) {
-            eprintln!(
+            kervan_core::log_lifecycle!(
+                info,
+                session_id = %session_id,
+                client_id = client_id,
+                cwd = %work_cwd.display(),
                 "Shared client {} sent a non-request frame; replying invalid-request",
                 client_id
             );

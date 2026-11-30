@@ -18,6 +18,8 @@
     <dict>
         <key>RUST_LOG</key>
         <string>info</string>
+        <key>KERVAN_LOG_FORMAT</key>
+        <string>json</string>
         <key>KERVAN_DAEMON_MODE</key>
         <string>1</string>
     </dict>

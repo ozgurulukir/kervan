@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1942,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791)"
+    "max": 1997,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,
@@ -580,8 +580,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 982,
-    "reason": "register the session_info module extracted from the capped history.rs (#741); projectsRemove dispatch arm (#788 B)"
+    "max": 1011,
+    "reason": "register the session_info module extracted from the capped history.rs (#741); projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 318,
@@ -612,8 +612,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3256,
-    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708); assemble_shared_state constructs the shared CwdExistsCache (#791); attach the team-manager removal guard to the shared registry (#788 B)"
+    "max": 3319,
+    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708); assemble_shared_state constructs the shared CwdExistsCache (#791); attach the team-manager removal guard to the shared registry (#788 B); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,

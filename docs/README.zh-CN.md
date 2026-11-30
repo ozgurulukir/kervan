@@ -734,7 +734,7 @@ kervan
 - `ANTHROPIC_MODEL` — 覆盖配置中的模型（当 `KERVAN_MODEL` 未设置时回退）
 - `ANTHROPIC_BASE_URL` — OpenAI 兼容 API 地址
 - `BRAVE_SEARCH_API_KEY` — Web 搜索 API 密钥
-- `KERVAN_LOG_FORMAT` — 设置为 `json` 时，TS 端（CLI/TUI/网关）与 Rust 核心守护进程均输出结构化 JSON 日志行；默认输出文本格式
+- `KERVAN_LOG_FORMAT` — 设置为 `json` 时，TS 端（CLI/TUI/网关）与 Rust 核心守护进程均输出结构化 JSON 日志行；默认输出文本格式。随附的 systemd unit 与 launchd plist 已设为 `json`；Rust 核心的两种格式都会为每行加上 ISO-8601 时间戳（`YYYY-MM-DDTHH:MM:SS.ssssssZ`）。守护进程生命周期日志（客户端连接/断开、会话关闭、关停、accept 错误）改由 `tracing` 输出，携带 `kind="lifecycle"` 以及可得时的 `session_id`、`client_id`、`cwd`；人类可读文案保持不变，原有 grep 仍然有效
 - `RUST_LOG` — Rust 核心日志的追踪过滤指令（例如 `debug` 或 `kervan_core=trace,warn`）；未设置或为空时默认 `info`。与 `KERVAN_LOG_FORMAT=json` 配合可输出结构化日志；CLI/TUI 在 stdout 上的程序输出不受影响。宽泛的 `debug` 等指令也会开启依赖库的详细日志，建议用 `kervan_core=debug` 限定范围
 - `KERVAN_DEBUG` — 设置为任意非空且非 `0` 的值以启用 Rust API 客户端的诊断性 stderr 日志（端点 URL 构造与请求形态）；默认不设置，请求内部信息不会进入日志
 

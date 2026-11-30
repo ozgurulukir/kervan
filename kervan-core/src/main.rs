@@ -276,7 +276,8 @@ fn write_meta(socket_path: &std::path::Path, cwd: &str, session_id: &str) {
         &meta_path,
         serde_json::to_string_pretty(&meta).unwrap_or_default(),
     ) {
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            warn,
             "[daemon] WARNING: could not write daemon meta {}: {}",
             meta_path.display(),
             e
@@ -287,7 +288,11 @@ fn write_meta(socket_path: &std::path::Path, cwd: &str, session_id: &str) {
 fn cleanup_meta(socket_path: &std::path::Path) {
     if let Err(e) = std::fs::remove_file(socket_path.with_extension("json")) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("[daemon] WARNING: could not remove daemon meta: {}", e);
+            kervan_core::log_lifecycle!(
+                warn,
+                "[daemon] WARNING: could not remove daemon meta: {}",
+                e
+            );
         }
     }
 }
@@ -300,16 +305,19 @@ fn render_loop_header(turn_id: u32, agent_label: Option<&str>) {
         Some(label) => format!(" ({})", label),
         None => String::new(),
     };
-    eprintln!("── Loop {}{} ──", turn_id, label_part);
+    kervan_core::log_lifecycle!(info, "── Loop {}{} ──", turn_id, label_part);
 }
 
 /// Update the Loop Header with statistics when a turn ends.
 /// Outputs a formatted line like: `── Loop 1 ── tools: 3, 2.1s ──`
 fn update_loop_header(turn_id: u32, tool_count: u32, duration_ms: u64) {
     let duration_secs = duration_ms as f64 / 1000.0;
-    eprintln!(
+    kervan_core::log_lifecycle!(
+        info,
         "── Loop {} ── tools: {}, {:.1}s ──",
-        turn_id, tool_count, duration_secs
+        turn_id,
+        tool_count,
+        duration_secs
     );
 }
 
@@ -525,7 +533,7 @@ async fn switch_shared_client(
         )
         .await
     {
-        eprintln!("client_id_changed notification failed: {e}");
+        kervan_core::log_lifecycle!(warn, "client_id_changed notification failed: {e}");
     }
     // #571: do NOT re-scope a daemon-wide store here — the engine was built
     // with the store for `target_cwd`; every other session keeps its own.
@@ -593,7 +601,8 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 .checked_sub(pre_handshake_started.elapsed())
                 .unwrap_or(std::time::Duration::ZERO);
             if remaining.is_zero() {
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    warn,
                     "Refusing client: pre-handshake phase exceeded {}s",
                     PRE_HANDSHAKE_TOTAL_TIMEOUT.as_secs()
                 );
@@ -620,7 +629,8 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 Err(_) => {
                     // Tell the client rather than dropping the socket silently:
                     // the recovery-cap path below does the same.
-                    eprintln!(
+                    kervan_core::log_lifecycle!(
+                        warn,
                         "Refusing client: no request within {}s of connecting",
                         PRE_HANDSHAKE_IDLE_TIMEOUT.as_secs()
                     );
@@ -640,7 +650,8 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             if let Some(rpc) = recovery::RecoveryRpc::from_method(&method) {
                 recovery_served += 1;
                 if recovery_served > MAX_PRE_HANDSHAKE_RECOVERY_RPCS {
-                    eprintln!(
+                    kervan_core::log_lifecycle!(
+                        warn,
                         "Refusing client: exceeded {} pre-handshake recovery requests",
                         MAX_PRE_HANDSHAKE_RECOVERY_RPCS
                     );
@@ -661,7 +672,10 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                     MAX_DAEMON_PRE_HANDSHAKE_RELOADS,
                     RELOAD_RATE_WINDOW,
                 ) {
-                    eprintln!("Refusing client: daemon-wide pre-handshake reload budget exhausted");
+                    kervan_core::log_lifecycle!(
+                        warn,
+                        "Refusing client: daemon-wide pre-handshake reload budget exhausted"
+                    );
                     let _ = conn
                         .send_error(
                             Some(req.id),
@@ -786,13 +800,17 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 &session_id_clone,
                 &work_cwd.to_string_lossy(),
             ) {
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    warn,
                     "[session-registry] WARNING: legacy migration skipped: {}",
                     error
                 );
             }
         }
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            info,
+            session_id = %session_id_clone,
+            cwd = %work_cwd.display(),
             "Client connecting to session '{}' (cwd: {})",
             session_id_clone,
             work_cwd.display()
@@ -922,12 +940,18 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         )
         .await;
 
-        eprintln!("Shared client {} session ended", client_id);
+        kervan_core::log_lifecycle!(
+            info,
+            session_id = %session_id_clone,
+            client_id = client_id,
+            "Shared client {} session ended",
+            client_id
+        );
         return;
     }
 
     // All clients use shared mode.
-    eprintln!("Client disconnected: no shared_session_id provided");
+    kervan_core::log_lifecycle!(warn, "Client disconnected: no shared_session_id provided");
     let _ = conn
         .send_error(
             Some(init_id),
@@ -951,14 +975,15 @@ pub fn run_daemon_main_with_shutdown_check() {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[service] Cannot find current exe: {}", e);
+            kervan_core::log_lifecycle!(warn, "[service] Cannot find current exe: {}", e);
             return;
         }
     };
 
     let cwd = std::env::current_dir().unwrap_or_default();
 
-    eprintln!(
+    kervan_core::log_lifecycle!(
+        info,
         "[service] Launching daemon subprocess: {} --daemon",
         exe.display()
     );
@@ -974,7 +999,7 @@ pub fn run_daemon_main_with_shutdown_check() {
     {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("[service] Failed to spawn daemon subprocess: {}", e);
+            kervan_core::log_lifecycle!(warn, "[service] Failed to spawn daemon subprocess: {}", e);
             return;
         }
     };
@@ -983,13 +1008,17 @@ pub fn run_daemon_main_with_shutdown_check() {
     loop {
         // Check if SCM requested shutdown
         if windows_service::is_shutdown_requested() {
-            eprintln!("[service] SCM requested shutdown, stopping daemon...");
+            kervan_core::log_lifecycle!(
+                info,
+                "[service] SCM requested shutdown, stopping daemon..."
+            );
             // Kill child — the daemon's own SIGTERM handler will persist sessions.
             // On Windows, kill() sends a TerminateProcess which is forceful;
             // for graceful shutdown we'd need CTRL_BREAK_EVENT, but the daemon's
             // session persistence is also handled by its periodic save logic.
             if let Err(e) = child.kill() {
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    warn,
                     "[daemon] WARNING: could not kill engine child: {} (may have already exited)",
                     e
                 );
@@ -1001,7 +1030,7 @@ pub fn run_daemon_main_with_shutdown_check() {
         match child.try_wait() {
             Ok(Some(_status)) => {
                 // Child exited
-                eprintln!("[service] Daemon subprocess exited");
+                kervan_core::log_lifecycle!(info, "[service] Daemon subprocess exited");
                 break;
             }
             Ok(None) => {
@@ -1009,7 +1038,7 @@ pub fn run_daemon_main_with_shutdown_check() {
                 std::thread::sleep(std::time::Duration::from_millis(SERVICE_CHILD_POLL_MS));
             }
             Err(e) => {
-                eprintln!("[service] Error waiting for daemon: {}", e);
+                kervan_core::log_lifecycle!(warn, "[service] Error waiting for daemon: {}", e);
                 break;
             }
         }
@@ -1017,7 +1046,7 @@ pub fn run_daemon_main_with_shutdown_check() {
 
     // Ensure child is reaped; failure here would leak a zombie — surface it.
     if let Err(e) = child.wait() {
-        eprintln!("[daemon] WARNING: child wait failed: {}", e);
+        kervan_core::log_lifecycle!(warn, "[daemon] WARNING: child wait failed: {}", e);
     }
 }
 
@@ -1029,7 +1058,10 @@ pub fn run_daemon_main_with_shutdown_check() {
 /// than scanning a cwd-relative `./sessions` (#669).
 fn backfill_cross_session_index(is_daemon: bool) {
     let Some(sessions_dir) = engine::session_persistence::default_sessions_dir() else {
-        eprintln!("[cross-session] no state root (KERVAN_HOME / HOME) — snapshot backfill skipped");
+        kervan_core::log_lifecycle!(
+            info,
+            "[cross-session] no state root (KERVAN_HOME / HOME) — snapshot backfill skipped"
+        );
         return;
     };
     if !is_daemon {
@@ -1040,13 +1072,15 @@ fn backfill_cross_session_index(is_daemon: bool) {
             Ok(db) => {
                 let (sessions, messages) = db.backfill_from_snapshots(&sessions_dir);
                 if sessions > 0 {
-                    eprintln!(
+                    kervan_core::log_lifecycle!(
+                        info,
                         "[cross-session] backfill: imported {} historical session(s) ({} messages)",
-                        sessions, messages
+                        sessions,
+                        messages
                     );
                 }
             }
-            Err(e) => eprintln!("[cross-session] backfill skipped: {}", e),
+            Err(e) => kervan_core::log_lifecycle!(warn, "[cross-session] backfill skipped: {}", e),
         },
     );
 }
@@ -1060,13 +1094,13 @@ fn bootstrap_home_session(model: &str) {
             if let Err(e) =
                 startup::bootstrap_home_session_in(&sessions_dir, &home_dir, model)
             {
-                eprintln!(
+                kervan_core::log_lifecycle!(warn,
                     "[session-registry] WARNING: failed to bootstrap home session: {}",
                     e
                 );
             }
         }
-        None => eprintln!(
+        None => kervan_core::log_lifecycle!(warn,
             "[session-registry] WARNING: no state root (KERVAN_HOME / HOME) — home session bootstrap skipped"
         ),
     }
@@ -1216,7 +1250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(Arc::new(c))
         }
         Err(e) => {
-            eprintln!("Telemetry disabled (DB open failed): {}", e);
+            kervan_core::log_lifecycle!(warn, "Telemetry disabled (DB open failed): {}", e);
             None
         }
     };
@@ -1249,18 +1283,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match engine::catalog::CatalogStore::open(&catalog_path).await {
             Ok(store) => store,
             Err(err) => {
-                eprintln!(
+                kervan_core::log_lifecycle!(error,
                 "[catalog] ERROR: cannot open catalog at {}: {err}. Preserving the file and rebuilding a persistent catalog.",
                 catalog_path.display()
             );
                 let backup = catalog_path.with_extension(format!("corrupt-{}", std::process::id()));
                 if let Err(rename_err) = tokio::fs::rename(&catalog_path, &backup).await {
-                    eprintln!("[catalog] ERROR: could not preserve corrupt catalog: {rename_err}");
+                    kervan_core::log_lifecycle!(
+                        error,
+                        "[catalog] ERROR: could not preserve corrupt catalog: {rename_err}"
+                    );
                 }
                 engine::catalog::CatalogStore::open(&catalog_path)
                     .await
                     .unwrap_or_else(|fatal| {
-                        eprintln!("[catalog] FATAL: cannot create a persistent catalog: {fatal}");
+                        kervan_core::log_lifecycle!(
+                            error,
+                            "[catalog] FATAL: cannot create a persistent catalog: {fatal}"
+                        );
                         engine::catalog::CatalogStore::new_in_memory()
                     })
             }
@@ -1438,10 +1478,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|s| s.project_scope && !s.disabled)
                 .collect();
             for s in &gated {
-                eprintln!("[mcp] NOT starting project-scope server '{}' from {} — untrusted workspace (#458). Run `kervan trust add` or set mcp_allow_project_scope=true in global config.", s.name, s.config_path);
+                kervan_core::log_lifecycle!(warn, "[mcp] NOT starting project-scope server '{}' from {} — untrusted workspace (#458). Run `kervan trust add` or set mcp_allow_project_scope=true in global config.", s.name, s.config_path);
             }
             if !gated.is_empty() {
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    info,
                     "[mcp] {} project-scope server(s) withheld; user-scope servers start normally.",
                     gated.len()
                 );
@@ -1483,7 +1524,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // logs the key or seed itself.
                 let resolved_id_path =
                     std::fs::canonicalize(&id_path).unwrap_or_else(|_| id_path.clone());
-                eprintln!(
+                kervan_core::log_lifecycle!(
+                    info,
                     "[mesh] identity: file={} urn={} pubkey_fp={}",
                     resolved_id_path.display(),
                     identity.node_urn,
@@ -1492,13 +1534,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match kervan_core::mesh::PeerRegistry::load_or_create(&peers_path) {
                     Ok(registry) => (Some(identity), Some(registry)),
                     Err(e) => {
-                        eprintln!("[mesh] Failed to initialize peer registry: {}", e);
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "[mesh] Failed to initialize peer registry: {}",
+                            e
+                        );
                         (None, None)
                     }
                 }
             }
             Err(e) => {
-                eprintln!("[mesh] Failed to load node identity: {}", e);
+                kervan_core::log_lifecycle!(warn, "[mesh] Failed to load node identity: {}", e);
                 (None, None)
             }
         }
@@ -1743,7 +1789,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await
                 {
                     Ok(srv) => {
-                        eprintln!(
+                        kervan_core::log_lifecycle!(
+                            info,
                             "[mesh] Fleet Mesh TCP listener active on {}",
                             srv.local_addr
                         );
@@ -1752,7 +1799,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Some(Arc::new(srv))
                     }
                     Err(e) => {
-                        eprintln!("[mesh] Failed to bind mesh listener: {}", e);
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "[mesh] Failed to bind mesh listener: {}",
+                            e
+                        );
                         None
                     }
                 };
@@ -1767,7 +1818,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     Ok(disc) => Some(disc),
                     Err(e) => {
-                        eprintln!("[mesh-discovery] Failed to start discovery manager: {}", e);
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "[mesh-discovery] Failed to start discovery manager: {}",
+                            e
+                        );
                         None
                     }
                 };
@@ -1902,7 +1957,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cleanup_meta(&socket_path);
     startup::graceful_stop(&shared).await;
     drop(server);
-    eprintln!("kervan-core shutdown complete");
+    kervan_core::log_lifecycle!(info, "kervan-core shutdown complete");
     Ok(())
 }
 
