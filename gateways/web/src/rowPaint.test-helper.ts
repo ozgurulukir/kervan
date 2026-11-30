@@ -39,6 +39,7 @@ import {
 } from "./cssParse.test-helper.js";
 import {
   contrast,
+  declaredSurfaceBehind,
   normalizeColor,
   over,
   resolveVars,
@@ -55,12 +56,15 @@ import {
 } from "./rowPaintDom.test-helper.js";
 import { POSITIONAL, declared } from "./rowPaintAllowlist.test-helper.js";
 import {
-  INTERACTIVE,
-  STATE_PROBE,
   judgeRules,
-  positionAnchor,
   type Node as NodeKey,
 } from "./rowPaintRules.test-helper.js";
+import {
+  INTERACTIVE,
+  KEYFRAME_STEP,
+  STATE_PROBE,
+  positionAnchor,
+} from "./rowPaintSelectors.test-helper.js";
 
 type Theme = { name: string; vars: Record<string, string> };
 
@@ -143,7 +147,21 @@ function audit(
       try {
         return nodes.some((node) => node.matches(part));
       } catch {
-        return false;
+        // A selector this engine cannot parse is not evidence that the rule is harmless:
+        // `:has(+ .x)` threw here, `reaches` said "no", and the rule was never judged at
+        // all (#788 round 18). Ask the anchor; if that is unreadable too, fail closed —
+        // but only for a positional selector, since a `@keyframes` step (`0%`, `to`) is
+        // not a selector at all and cannot reach anything.
+        if (KEYFRAME_STEP.test(part)) return false;
+        const anchor = positionAnchor(part);
+        if (anchor && anchor !== part) {
+          try {
+            return nodes.some((node) => node.matches(anchor));
+          } catch {
+            /* the anchor is unreadable as well */
+          }
+        }
+        return POSITIONAL.test(part);
       }
     });
 
@@ -187,25 +205,7 @@ function audit(
     return surface;
   };
 
-  // The surface the theme *declares* for this row, composited in paint order from the
-  // page colour up: body's `--bg`, the sidebar's `--bg-secondary`, and — only on the
-  // active row — the translucent `--accent-overlay`. This is the part of the backdrop
-  // the row does not control, which is what makes the floor below absolute rather than
-  // a comparison of the row against itself.
-  const page = over(
-    normalizeColor(theme.vars["--bg"] ?? "#ffffff"),
-    "rgb(255, 255, 255)",
-  );
-  const sidebarSurface = over(
-    normalizeColor(theme.vars["--bg-secondary"] ?? "#ffffff"),
-    page,
-  );
-  const active = spec.className.split(/\s+/).includes("active");
-  const tint = active
-    ? (theme.vars["--accent-overlay"] ?? "transparent")
-    : "transparent";
-  const declaredSurface = over(tint, sidebarSurface);
-
+  const declaredSurface = declaredSurfaceBehind(theme, spec.className);
   // The page's own font stack, so a rule that swaps the label to a symbol font is
   // measured against the text the rest of the page is set in rather than against itself.
   const bodyFont =

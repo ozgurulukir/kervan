@@ -153,3 +153,31 @@ export function unescapeSelector(selector: string): string {
     String.fromCodePoint(parseInt(hex, 16)),
   );
 }
+
+/**
+ * The surface a theme *declares* for the sidebar row, composited in paint order from the
+ * page colour up: body's `--bg`, the sidebar's `--bg-secondary`, and — only on the active
+ * row — the translucent `--accent-overlay` (#788).
+ *
+ * This is the part of the backdrop the row does not control, which is what makes the
+ * audit's floor absolute rather than a comparison of the row against itself: a row that
+ * paints its own background scores 1.00:1 against itself and passes everything.
+ */
+export function declaredSurfaceBehind(
+  theme: { name: string; vars: Record<string, string> },
+  className: string,
+): string {
+  const page = over(
+    normalizeColor(theme.vars["--bg"] ?? "#ffffff"),
+    "rgb(255, 255, 255)",
+  );
+  const sidebar = over(
+    normalizeColor(theme.vars["--bg-secondary"] ?? "#ffffff"),
+    page,
+  );
+  const active = className.split(/\s+/).includes("active");
+  const tint = active
+    ? (theme.vars["--accent-overlay"] ?? "transparent")
+    : "transparent";
+  return over(tint, sidebar);
+}

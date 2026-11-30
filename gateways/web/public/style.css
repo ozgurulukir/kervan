@@ -637,7 +637,8 @@ body {
    theme-wide pre-existing problem and not something this row can solve.
 
    `--text-dim` on `.proj-path` predates this and is left alone; it is below AA in
-   nine of the thirteen theme states, which is a separate, older problem. */
+   nine of the thirteen theme states, which is a separate, older problem. The count is
+   asserted in `rowPaint.test.ts`, so it cannot drift from this paragraph. */
 .project-item.is-unopenable {
   cursor: default;
 }

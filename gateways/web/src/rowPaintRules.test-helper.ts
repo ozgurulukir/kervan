@@ -1,4 +1,5 @@
 import { unescapeSelector } from "./cssSheet.test-helper.js";
+import { IS_PSEUDO, PSEUDO } from "./rowPaintSelectors.test-helper.js";
 import {
   ALLOWED,
   POSITIONAL,
@@ -8,7 +9,7 @@ import {
   CUTS_INK,
   MOTION,
   MOVES,
-  MOVES_ONLY,
+  onlyTranslates,
   declared,
   type Node,
 } from "./rowPaintAllowlist.test-helper.js";
@@ -45,10 +46,31 @@ export function judgeRules(
     body: string;
     conditional: boolean;
     unknown: boolean;
+    condition: string;
   }[],
   reach: (selector: string) => Reach,
 ): string[] {
   const violations: string[] = [];
+  // `#sidebar { visibility: hidden }` is undone by `#sidebar.drawer-open { visibility:
+  // visible }`, and that pair is looked for in the sheet rather than assumed.
+  const undone = (selector: string, condition: string) => {
+    const base =
+      selector
+        .trim()
+        .split(/[\s>]+/)
+        .pop() ?? "";
+    // The reversal has to live in the *same* query: `#sidebar { visibility: hidden }` at
+    // one breakpoint is undone by `.drawer-open` at that breakpoint, and a `.drawer-open`
+    // at another breakpoint restores nothing where the hide applies.
+    return rules.some(
+      (rule) =>
+        Boolean(base) &&
+        rule.conditional &&
+        rule.condition === condition &&
+        rule.selector.startsWith(`${base}.`) &&
+        /(^|[;\s])visibility\s*:\s*visible/i.test(rule.body),
+    );
+  };
   for (const rule of rules) {
     // Decode first: `::befor\\65` is `::before` to a browser, and testing the raw text
     // for a pseudo-element while stripping them from the decoded text let one escape
@@ -167,10 +189,21 @@ export function judgeRules(
       // A translation moves a drawer; anything else in `transform` is a fade with extra
       // steps, and jsdom will not evaluate the query it hides behind.
       const away = decls.find(
-        (d) => /^transform$/i.test(d.prop) && !MOVES_ONLY.test(d.value.trim()),
+        (d) => /^transform$/i.test(d.prop) && !onlyTranslates(d.value),
       );
       if (away)
         note(`a media query transforms an ancestor away (${away.value})`);
+      // A hide is allowed only where the sheet shows how it is undone: the drawer is
+      // `#sidebar { visibility: hidden }` at one breakpoint and
+      // `#sidebar.drawer-open { visibility: visible }` beside it. Nothing else may hide
+      // an ancestor, because the audit never evaluates the query it hides behind.
+      const hidden = decls.find(
+        (d) =>
+          /^visibility$/i.test(d.prop) &&
+          /^(hidden|collapse)$/i.test(d.value.trim()),
+      );
+      if (hidden && !undone(selector, rule.condition))
+        note(`a media query hides an ancestor with nothing in it to undo it`);
       // A resize is a drawer; a collapse is a fade. `width: 0` needs no layout to be
       // fatal, and jsdom never evaluates the query it hides behind.
       const collapsed = decls
@@ -219,27 +252,3 @@ function shiftedBy(value: string): boolean {
     (match) => Math.abs(parseFloat(match[1])) > 48,
   );
 }
-
-/**
- * The selector without what made it positional: `:nth-child(n + 6)` → nothing, and
- * everything from the first `+`/`~` on is dropped, so the question becomes whether the
- * anchor reaches the row at all. `:nth-child` is stripped before the split because its
- * own argument contains a `+`.
- */
-export function positionAnchor(selector: string): string {
-  const stripped = selector
-    .replace(/:(nth|first|last|only)-(child|of-type)\([^)]*\)/gi, "")
-    .replace(/:(first|last|only)-(child|of-type)\b/gi, "");
-  return stripped.split(/[+~]/)[0].trim();
-}
-
-export const STATE_PROBE = ".kervan-interactive-state";
-
-/** The interactive states a browser reaches without a class: all of them are rendered. */
-export const INTERACTIVE =
-  /:(hover|active|focus-within|focus-visible|focus)\b/gi;
-
-const PSEUDO_AT =
-  "::?(before|after|first-line|first-letter|selection|backdrop|marker|placeholder|file-selector-button)\\b";
-const PSEUDO = new RegExp(PSEUDO_AT, "gi");
-const IS_PSEUDO = new RegExp(PSEUDO_AT, "i");

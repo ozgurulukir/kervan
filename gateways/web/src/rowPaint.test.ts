@@ -189,7 +189,8 @@ function assertLegible(reading: Reading, label: string) {
   );
   // The path is the second line and the tooltip's source. Its contrast is a pre-existing
   // `--text-dim` debt — below AA in nine of thirteen themes, and not this row's to
-  // settle — so it is not held to the name's floor. It is held to being painted in a
+  // settle — so it is not held to the name's floor. That count is asserted at the end of
+  // this file, because the same paragraph appears in `style.css`. It is held to being painted in a
   // text colour: `color: var(--bg-secondary)` leaves a perfectly ordered, invisible
   // second line, and every contrast comparison here still passes.
   assert.ok(

@@ -16,6 +16,12 @@ export type CssRule = {
   conditional: boolean;
   /** Inside an at-rule this audit cannot evaluate — `@container`, `@layer`, `@scope`. */
   unknown: boolean;
+  /**
+   * The `@media` prelude this rule sits in, verbatim, or `""`. Two rules pair only inside
+   * the *same* query: `#sidebar { visibility: hidden }` at one breakpoint is undone by
+   * `.drawer-open` at that breakpoint, not by one at another (#788 round 18).
+   */
+  condition: string;
 };
 
 /** Index of the `}` matching the `{` at `open`, skipping strings and `url()`. */
@@ -106,6 +112,7 @@ export function cssRules(source: string): CssRule[] {
     parent: string,
     known: boolean,
     unknown: boolean,
+    condition: string,
   ) => {
     let start = 0;
     let i = 0;
@@ -125,25 +132,36 @@ export function cssRules(source: string): CssRule[] {
         const at = head.startsWith("@");
         const conditional = at && /^@media\b/i.test(head);
         const unresolved = at && !conditional;
-        const selector = !at && parent ? nest(head, parent) : head;
+        // Native nesting: `@media` inside a style rule carries that rule's declarations.
+        // `.proj-name { @media all { color: … } }` is the label recoloured on every screen,
+        // and reading it as a rule whose *selector* is `@media all` lost the declaration
+        // entirely — the parent had no declarations left to judge and the synthetic rule
+        // reached nothing (#788 round 18).
+        const selector = at
+          ? parent || head
+          : parent
+            ? nest(head, parent)
+            : head;
         out.push({
           selector,
           body: withoutBlocks(body),
           conditional: known || conditional,
           unknown: unknown || unresolved,
+          condition: conditional ? head : condition,
         });
         scan(
           body,
           at ? parent : selector,
           known || conditional,
           unknown || unresolved,
+          conditional ? head : condition,
         );
       }
       i = close + 1;
       start = i;
     }
   };
-  scan(css, "", false, false);
+  scan(css, "", false, false, "");
   return out;
 }
 
@@ -218,15 +236,18 @@ export function rewriteHeads(
       const head = text.slice(i, open);
       const body = text.slice(open + 1, close);
       const at = head.trim().startsWith("@");
-      // A head is a prelude and cannot contain a brace. One that does means this scan
-      // lost a block boundary, and jsdom will keep the rule while quietly matching it
-      // against nothing — which is how four stray `}` made half of this audit inert
-      // (#788 round 16). It raises no event and the rule count never changes, so the
-      // only place this can be caught is here, before it is emitted.
-      if (/[{}]/.test(head))
-        throw new Error(`a rule head cannot contain a brace: ${head.trim()}`);
+      const emitted = at ? head : rewrite(head);
+      // A head is a prelude and cannot contain a brace. One that does means this scan —
+      // or the rewrite it feeds — lost a block boundary, and jsdom will keep the rule
+      // while quietly matching it against nothing, which is how four stray `}` made half
+      // of this audit inert (#788 round 16). It raises no event and the rule count never
+      // changes, so the only place this can be caught is on the text being emitted.
+      if (/[{}]/.test(emitted))
+        throw new Error(
+          `a rule head cannot contain a brace: ${emitted.trim()}`,
+        );
       const inner = hasBlock(body) ? scan(body) : body;
-      out += `${at ? head : rewrite(head)}{${inner}}`;
+      out += `${emitted}{${inner}}`;
       i = close + 1;
     }
     return out;
@@ -235,13 +256,15 @@ export function rewriteHeads(
 }
 
 /**
- * `rewriteHeads`, then the check that it changed heads and nothing else (#788 round 17).
+ * `rewriteHeads`, then the check that it left the sheet's structure alone (#788 rounds
+ * 17–18): same number of rules, same order, the same declarations and the same at-rule
+ * flags. Heads are what the rewrite is *for*, so they are not compared here — a head that
+ * carries a brace is refused before it is emitted instead.
  *
- * jsdom will not say whether that held: it reports nothing for a stylesheet it cannot
- * parse, and it answers with the same rule count for one it mis-parses — which is how
- * four stray `}` in round 16 left the interactive half of the audit reading a sheet in
- * which part of the rules had quietly gone inert. So the comparison that can fail is
- * this one: same number of rules, same order, same declarations, same at-rule flags.
+ * jsdom will not say whether any of that held: it reports nothing for the shape that
+ * matters (a rule whose head carries a brace is kept, and matches nothing) and answers
+ * with the same rule count either way, which is how four stray `}` in round 16 left the
+ * interactive half of the audit reading a sheet in which part of the rules had gone inert.
  */
 export function rewriteSelectors(
   source: string,

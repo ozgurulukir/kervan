@@ -80,12 +80,14 @@ export const CONTAINER = new Set([
  * declare anything that can fade or remove the row's ink; what a list *divider* needs —
  * spacing, borders, the inert set — stays open.
  */
-export const POSITIONAL = /:(nth-|first-|last-|only-)(child|of-type)\b|[+~]/;
+export const POSITIONAL = /:(nth|first|last|only)-[a-z-]*\b|[+~]|:has\(/i;
 
 /** What a positional selector may still declare: it moves a box or draws a border. */
 export const POSITIONAL_OK = new Set([
   ...RESET,
-  ...MOTION,
+  // `transition` only, not all of `MOTION`: an `animation` runs by itself and `forwards`
+  // keeps the last frame, so a positional rule could fade the row with no state at all.
+  "transition",
   "border",
   "border-top",
   "border-bottom",
@@ -97,6 +99,15 @@ export const POSITIONAL_OK = new Set([
   "border-radius",
   "border-collapse",
   "gap",
+  // Longhands of `RESET`'s shorthands: a list row declares `margin-bottom`, not `margin`.
+  "margin-top",
+  "margin-right",
+  "margin-bottom",
+  "margin-left",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
   "text-overflow",
   "white-space",
   "font-weight",
@@ -104,15 +115,33 @@ export const POSITIONAL_OK = new Set([
 
 /**
  * What a `transform` may be when an at-rule is allowed to move an ancestor: a
- * translation, and nothing else (#788 round 17).
+ * translation, and nothing else (#788 rounds 17–18).
  *
- * jsdom does not evaluate every media query — `@media (min-width: 0)` matches nothing
- * there, which is exactly the `always` idiom — so a conditional rule has to be judged on
- * its text. The drawer is a *translation*; a `scale`, a `rotate` or a `matrix` with a
- * zero removes the row on a screen size the audit never renders.
+ * jsdom evaluates no `min-width` query at all — `@media (min-width: 0)`, the `always`
+ * idiom, matches nothing there — so a conditional rule has to be judged on its text. The
+ * drawer is a *translation*; anything else in the list removes the row on a screen size
+ * the audit never renders. Parsed, not prefix-matched: `translate3d(0, 0, 0) scale(0)`
+ * starts with a translation and is a fade, which is what a prefix test said was fine.
  */
-export const MOVES_ONLY =
-  /^(none$|(translate|translateX|translateY|translate3d)\(|matrix\(1, 0, 0, 1,)/i;
+export function onlyTranslates(value: string): boolean {
+  const text = value.trim().toLowerCase();
+  if (text === "none") return true;
+  const calls = [...text.matchAll(/([a-z0-9]+)\(([^)]*)\)/g)];
+  if (!calls.length) return false;
+  if (text.replace(/([a-z0-9]+)\(([^)]*)\)/g, "").replace(/[\s,]/g, ""))
+    return false;
+  return calls.every(([, name, list]) => {
+    if (/^translate(x|y|3d|z)?$/.test(name)) return true;
+    if (name !== "matrix") return false;
+    const n = list
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map(Number);
+    return (
+      n.length === 6 && n[0] === 1 && n[1] === 0 && n[2] === 0 && n[3] === 1
+    );
+  });
+}
 
 export type Node = "row" | "name" | "path" | "badge";
 
@@ -202,7 +231,7 @@ export const MOVES = new Set([
  * node's box is measured.
  */
 export const CUTS_INK =
-  /^(opacity|filter|backdrop-filter|visibility|transform|scale|rotate|translate|zoom|mix-blend-mode|background-blend-mode|text-shadow|box-shadow|clip-path|clip|mask|mask-image|-webkit-mask|mask-mode|mask-composite|content-visibility|text-indent|text-fill-color|-webkit-text-fill-color|-webkit-text-stroke|background-image|position|inset|top|right|bottom|left|float|order)$/i;
+  /^(animation|animation-name|opacity|filter|backdrop-filter|visibility|transform|scale|rotate|translate|zoom|mix-blend-mode|background-blend-mode|text-shadow|box-shadow|clip-path|clip|mask|mask-image|-webkit-mask|mask-mode|mask-composite|content-visibility|text-indent|text-fill-color|-webkit-text-fill-color|-webkit-text-stroke|background-image|position|inset|top|right|bottom|left|float|order)$/i;
 
 type Declaration = { prop: string; value: string };
 
@@ -222,11 +251,3 @@ export function declared(body: string): Declaration[] {
     })
     .filter((decl): decl is Declaration => decl !== null);
 }
-
-/**
- * A class no element carries, so `:not(.kervan-interactive-state)` matches everything — and
- * `:not()` takes its argument's specificity, so the rewritten state resolves through the
- * cascade exactly as the real one would. Without the dot it is a *type* selector,
- * `:not(kervan-hover-probe)`, worth (0,0,1): a hover rule would silently lose to the
- * rule it is meant to override and the second pass would measure the at-rest styles.
- */

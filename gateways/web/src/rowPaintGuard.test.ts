@@ -52,6 +52,46 @@ const REFUSED: [string, string, string][] = [
     "an at-rule this audit cannot render declares opacity",
   ],
   [
+    "a declaration nested inside the label's own rule",
+    ".project-item.is-unopenable .proj-name { @media all { color: var(--bg); } }",
+    "an at-rule this audit cannot render declares color",
+  ],
+  [
+    "a fade spelled after a translation",
+    "@media (min-width: 0) { #sidebar { transform: translate3d(0, 0, 0) scale(0) } }",
+    "transforms an ancestor away",
+  ],
+  [
+    "a fade spelled after an identity matrix",
+    "@media (min-width: 0) { #sidebar { transform: matrix(1, 0, 0, 1, 0, 0) scale(0) } }",
+    "transforms an ancestor away",
+  ],
+  [
+    "an ancestor hidden at a breakpoint that cannot undo it",
+    "@media (max-width: 900px) { #sidebar { visibility: hidden } }",
+    "hides an ancestor with nothing in it to undo it",
+  ],
+  [
+    "a row hidden by its place from the end",
+    "#project-list .project-item:nth-last-child(2) { opacity: 0.5 }",
+    "describes the row's position in the list",
+  ],
+  [
+    "a row hidden by its type from the end",
+    "#project-list .project-item:nth-last-of-type(2) { display: none }",
+    "describes the row's position in the list",
+  ],
+  [
+    "a row faded when it has a sibling after it",
+    "#project-list .project-item:has(+ .project-item) { opacity: 0.65 }",
+    "describes the row's position in the list",
+  ],
+  [
+    "an animation that fades the row by position",
+    "#project-list .project-item + .project-item { animation: vanish 1s forwards }",
+    "declares animation",
+  ],
+  [
     "a label recoloured behind a query jsdom never evaluates",
     "@media (min-width: 0) { .project-item.is-unopenable .proj-name { color: var(--bg) } }",
     "an at-rule this audit cannot render",
