@@ -997,8 +997,14 @@ describe("transport and payload wiring (#715)", () => {
     );
     // The guard is installed on the socket itself and must be the FIRST thing
     // the connection handler does — a single missed call site was the failure
-    // mode this design removes, so the install point is what is pinned.
-    const handler = server.slice(server.indexOf('wss.on("connection"'));
+    // mode this design removes, so the install point is what is pinned. The
+    // handler now lives in the exported seam (#786); slice from its returned
+    // function, not from a call site or a doc comment that mentions the event.
+    const handler = server.slice(
+      server.indexOf(
+        "return async (ws: WebSocket, req: http.IncomingMessage) => {",
+      ),
+    );
     const guardAt = handler.indexOf("hardenSocket(ws");
     const firstSend = handler.indexOf("ws.send(");
     assert.ok(guardAt > 0, "the connection handler must harden the socket");

@@ -67,7 +67,7 @@ import {
 } from "./sessionCookie.js";
 import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
-import { createRejectionLog } from "./rejectionLog.js";
+import { createRejectionLog, type RejectionLog } from "./rejectionLog.js";
 import {
   admitCwd,
   refuseDaemonIncompatible,
@@ -77,6 +77,7 @@ import {
 } from "./wsReject.js";
 import { createUpgradeHandler } from "./wsUpgrade.js";
 export { createUpgradeHandler } from "./wsUpgrade.js";
+import { createShutdownHandler } from "./gracefulShutdown.js";
 import { sanitizeAttachments } from "./attachments.js";
 import {
   ALLOWED_ROOTS_ENV,
@@ -388,7 +389,10 @@ const TEAM_EVENT_METHODS = [
 ];
 
 /** Relay them to this tab, as `teamEvent` frames. */
-function forwardTeamEvents(ipc: IpcClient, ws: WebSocket): void {
+function forwardTeamEvents(
+  ipc: Pick<ConnectionIpc, "onNotification">,
+  ws: WebSocket,
+): void {
   for (const method of TEAM_EVENT_METHODS) {
     ipc.onNotification(method, (params) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -411,7 +415,7 @@ function stopTurnHooks(stops: Set<() => void>): void {
  * page reconnects (#741 review). Watch the daemon and settle it.
  */
 export function watchBusySettle(
-  ipc: IpcClient,
+  ipc: Pick<ConnectionIpc, "request">,
   ws: WebSocket,
   intervalMs?: number,
 ): () => void {
@@ -426,102 +430,62 @@ export function watchBusySettle(
   });
 }
 
-async function main() {
-  const cfg = loadConfig();
-  const args = process.argv.slice(2);
-  const hostIdx =
-    args.indexOf("--host") !== -1
-      ? args.indexOf("--host")
-      : args.indexOf("--bind");
-  const host =
-    hostIdx >= 0 && args[hostIdx + 1]
-      ? args[hostIdx + 1]
-      : (process.env.KERVAN_WEB_HOST ?? cfg.web?.host ?? DEFAULT_WEB_HOST);
-  const portIdx = args.indexOf("--port");
-  const port =
-    portIdx >= 0 && args[portIdx + 1]
-      ? parseInt(args[portIdx + 1], 10)
-      : (cfg.web?.port ?? DEFAULT_WEB_PORT);
-  const cwd = process.cwd();
-  const expectedToken = loadExpectedToken();
-  const allowedRoots = loadAllowedRoots(
-    process.env[ALLOWED_ROOTS_ENV],
-    cwd,
-    (message) => logger.warn(`[web] ${message}`),
-  );
-  logger.info(`Allowed workspace roots: ${allowedRoots.join(", ")}`);
-  // A tab that cannot know retrying is hopeless retries once per second
-  // (#779): one line per value per minute, suppressed count folded in.
-  const rejectionLog = createRejectionLog({ warn: (m) => logger.warn(m) });
+/**
+ * The IPC surface one connection lifecycle needs. A factory is injected so a
+ * harness can drive the post-handshake refusal routing over a real WebSocket
+ * with a fake IPC client and no daemon (#786).
+ */
+export interface ConnectionIpc {
+  connect(socketPath: string): Promise<void>;
+  request<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+  ): Promise<T>;
+  onNotification(method: string, handler: (params: unknown) => void): void;
+  onDisconnect(handler: (error: Error) => void): void;
+  disconnect(): Promise<void>;
+}
 
-  // ── Crash containment (#421) ──
-  // One socket error or one malformed header must not kill the gateway and
-  // drop every live session. Log loudly and stay up: no supervision exists on
-  // the default path (kervan-core never spawns this gateway; only the opt-in
-  // systemd unit sets Restart=on-failure).
-  process.on("uncaughtException", (err) => {
-    logger.error(`UNCAUGHT: ${String(err)}`);
-  });
-  process.on("unhandledRejection", (err) => {
-    logger.error(`UNHANDLED REJECTION: ${String(err)}`);
-  });
+/** The control-channel surface the lifecycle needs. */
+export interface ConnectionControl {
+  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  close(): Promise<void> | void;
+}
 
-  // Find daemon
-  const daemons = discoverDaemons();
-  const daemon = selectNewestDaemon(daemons);
-  if (!daemon) {
-    logger.error("No Kervan daemon found. Start one first with: kervan");
-    process.exit(1);
-  }
-  logger.info(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
+/** Everything a connection needs from the gateway's bootstrap. */
+export interface ConnectionHandlerDeps {
+  log: {
+    info(message: string): void;
+    warn(message: string): void;
+    error(message: string): void;
+  };
+  rejectionLog: RejectionLog;
+  /** cwd used when the tab did not ask for one. */
+  cwd: string;
+  allowedRoots: readonly string[];
+  daemon: { socket: string; pid: number };
+  sessionTurns: SessionTurnRegistry;
+  /** Factory for the per-connection IPC client (a fake in the harness). */
+  makeIpc: () => ConnectionIpc;
+  /** Control-channel attacher, injected for the same reason. */
+  attachControl: (opts: {
+    socketPath: string;
+    initParams: Record<string, unknown>;
+    fallbackClient: ConnectionIpc;
+    onDisconnect?: (error: Error) => void;
+  }) => Promise<ConnectionControl>;
+}
 
-  // HTTP server — loopback Host check + token-gated entry document (#468).
-  const server = http.createServer(
-    createHttpHandler(undefined, { expectedToken, boundHost: host }),
-  );
-
-  // Surface listen failures (e.g. port already in use) instead of letting the
-  // unhandled 'error' event crash with a raw stack trace.
-  server.on("error", (err: Error) => {
-    logger.error(`Failed to start Kervan Web gateway: ${err.message}`);
-    process.exit(1);
-  });
-
-  // Malformed client requests (parse errors, aborted connections) must not
-  // crash the process — respond 400 and move on.
-  server.on("clientError", (err: Error, socket) => {
-    logger.warn(`[web] client error: ${err.message}`);
-    if (socket.writable) {
-      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-    }
-  });
-
-  // WebSocket server. maxPayload is explicit: browser messages carry JSON
-  // actions including base64 image attachments, so 1 MiB would break the
-  // feature — 20 MiB covers those while still cutting the ws default (100
-  // MiB) by 5x. Oversized frames now emit a controlled 'error' event instead
-  // of an unbounded allocation.
-  const MAX_WS_PAYLOAD_BYTES = 20 * 1024 * 1024;
-  const MAX_WS_CLIENTS = 32;
-  server.maxConnections = 128;
-  const wss = new WebSocketServer({
-    noServer: true,
-    maxPayload: MAX_WS_PAYLOAD_BYTES,
-  });
-
-  wss.on("error", (err: Error) => {
-    logger.error(`[web] websocket server error: ${err.message}`);
-  });
-  startHeartbeat(wss, { warn: (m) => logger.warn(m) });
-
-  server.on(
-    "upgrade",
-    createUpgradeHandler(wss, {
-      host,
-      expectedToken,
-      maxClients: MAX_WS_CLIENTS,
-    }),
-  );
+/**
+ * Build the `wss.on("connection")` handler. Extracted from main() (#786) so
+ * every post-handshake refusal (cwd, session, trust card, daemon mismatch) is
+ * reachable from a test that accepts a real `ws` connection.
+ */
+export function createConnectionHandler(
+  deps: ConnectionHandlerDeps,
+): (ws: WebSocket, req: http.IncomingMessage) => Promise<void> {
+  const { log, rejectionLog, cwd, allowedRoots, daemon, sessionTurns } = deps;
 
   /**
    * Trust-card wait loop (Phase 2). The daemon refused `initialize` with a
@@ -559,7 +523,7 @@ async function main() {
       const onClose = () => finish();
       const armIdle = () => {
         idleTimer = setTimeout(() => {
-          logger.warn(`[trust] card idle timeout (session=${session})`);
+          log.warn(`[trust] card idle timeout (session=${session})`);
           if (ws.readyState === WebSocket.OPEN) ws.close();
           finish();
         }, TRUST_CARD_IDLE_MS);
@@ -581,13 +545,13 @@ async function main() {
         try {
           // #435: the grant rides its own connection (the deny closed the
           // original); `initialize` must come first — trust.add stays gated.
-          const res = await grantWorkspaceTrust(new IpcClient(), {
+          const res = await grantWorkspaceTrust(deps.makeIpc(), {
             socketPath: daemonSocket,
             cwd,
             path: grantPath,
             scope: choice,
           });
-          logger.info(
+          log.info(
             `[trust] granted ${choice} via web card (session=${session}, path=${grantPath}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
           );
           if (ws.readyState === WebSocket.OPEN) {
@@ -602,7 +566,7 @@ async function main() {
           // and re-handshakes into the now-admitted workspace.
           ws.close();
         } catch (err: any) {
-          logger.error(`[trust] trust.add failed: ${err?.message || err}`);
+          log.error(`[trust] trust.add failed: ${err?.message || err}`);
           // #435: a failed grant is a VISIBLE outcome, not a silent loop.
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
@@ -625,25 +589,19 @@ async function main() {
     });
   }
 
-  // Per-session turn state that outlives websocket connections (#651): the
-  // browser's busy flag is client-only, so without a server-side record a
-  // tab that dropped mid-turn reconnected with a stale busy nothing could
-  // contradict. Keyed by shared session id ("home" / "web").
-  const sessionTurns = new SessionTurnRegistry();
-
-  wss.on("connection", async (ws: WebSocket, req: http.IncomingMessage) => {
+  return async (ws: WebSocket, req: http.IncomingMessage) => {
     // A receiver error on this socket (oversized frame per maxPayload,
     // invalid UTF-8, protocol violation) must not reach uncaughtException —
     // log and let the close handler clean up the IPC connection.
-    hardenSocket(ws, { warn: (m) => logger.warn(m) });
+    hardenSocket(ws, { warn: (m) => log.warn(m) });
     ws.on("error", (err: Error) =>
-      logger.warn(`[web] client websocket error: ${err.message}`),
+      log.warn(`[web] client websocket error: ${err.message}`),
     );
 
     // Extract cwd from query parameter: ws://host/?cwd=/path/to/project
     const reqUrl = parseRequestUrl(req.url, req.headers.host);
     if (!reqUrl) {
-      logger.error("[web] connection with unparseable request URL — closing");
+      log.error("[web] connection with unparseable request URL — closing");
       ws.close();
       return;
     }
@@ -667,7 +625,7 @@ async function main() {
     // dispatch in flight began under, so a `/projects` switch cannot orphan it.
     let turnKey = `${wsCwd}\u0000${sharedSessionId}`;
     let runKey = turnKey;
-    logger.info(
+    log.info(
       `WebSocket client connected (cwd: ${wsCwd}, session: ${sharedSessionId})`,
     );
 
@@ -691,12 +649,12 @@ async function main() {
 
     // Each WS connection gets its own IPC client to the daemon — and thus
     // its own shared-session client id. Two tabs never share a stream.
-    const ipc = new IpcClient();
+    const ipc = deps.makeIpc();
     let initResult: WebInitializeResult;
     try {
-      logger.info(`Connecting to daemon socket: ${daemon.socket}`);
+      log.info(`Connecting to daemon socket: ${daemon.socket}`);
       await ipc.connect(daemon.socket);
-      logger.info("IPC connected, sending initialize...");
+      log.info("IPC connected, sending initialize...");
       initResult = await ipc.request<WebInitializeResult>(
         "initialize",
         initParams,
@@ -722,7 +680,7 @@ async function main() {
           refuseTrustCard(ws, rejectionLog, refusedCard);
           return;
         }
-        logger.warn(
+        log.warn(
           `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${cardPath}`,
         );
         if (ws.readyState === WebSocket.OPEN) {
@@ -731,7 +689,7 @@ async function main() {
         await runTrustCardFlow(ws, daemon.socket, cardPath, sharedSessionId);
         return;
       }
-      logger.error(`IPC init failed: ${err.message}`);
+      log.error(`IPC init failed: ${err.message}`);
       failInit(ws, "Failed to connect to daemon; see gateway log.");
       return;
     }
@@ -755,7 +713,7 @@ async function main() {
     // in initialize still gets one chance to name it here.
     const probe = await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS);
     if (!initResult.session_id && probe.sessionId) turnKey = probe.sessionId;
-    logger.info(
+    log.info(
       `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`,
     );
     // This tab's in-flight turns (submit/compact RPCs not yet resolved) —
@@ -784,7 +742,7 @@ async function main() {
       // left to observe, release the connection now.
       teardownIpc();
       if (ws.readyState === WebSocket.OPEN) {
-        logger.error(`[web] daemon IPC disconnected: ${err.message}`);
+        log.error(`[web] daemon IPC disconnected: ${err.message}`);
         ws.send(
           JSON.stringify({
             type: "error",
@@ -820,7 +778,7 @@ async function main() {
       if (
         !mayForwardTerminalEvent(params, ownClientId, pendingTurns.hasPending())
       ) {
-        logger.info(
+        log.info(
           `[ownership] dropped terminal stream event with no in-flight turn (client_id=${ownClientId})`,
         );
         return;
@@ -854,7 +812,7 @@ async function main() {
     ipc.onNotification("client_id_changed", (params) => {
       const next = (params as { client_id?: number } | null)?.client_id;
       if (typeof next === "number") {
-        logger.info(
+        log.info(
           `Daemon switched this connection to client_id=${next} (session=${sharedSessionId})`,
         );
         ownClientId = next;
@@ -864,7 +822,7 @@ async function main() {
         void daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS).then((p) => {
           if (p.sessionId) turnKey = p.sessionId;
           else
-            logger.warn(
+            log.warn(
               "[web] could not re-key this connection after a project switch; its turn record stays on the previous session",
             );
         });
@@ -883,7 +841,7 @@ async function main() {
 
     // Abort/permission ride a dedicated control channel — the daemon's
     // serial main-connection loop is parked while a turn is in flight.
-    const control = await attachControlChannel({
+    const control = await deps.attachControl({
       socketPath: daemon.socket,
       initParams,
       fallbackClient: ipc,
@@ -1010,7 +968,7 @@ async function main() {
               params: msg.params,
               ipc,
               ws,
-              warn: (m) => logger.warn(m),
+              warn: (m) => log.warn(m),
             });
             break;
           }
@@ -1049,7 +1007,7 @@ async function main() {
               mailboxData,
               warnings,
             );
-            for (const warning of warnings) logger.warn(warning);
+            for (const warning of warnings) log.warn(warning);
             ws.send(
               JSON.stringify({
                 type: "mailboxResult",
@@ -1106,7 +1064,7 @@ async function main() {
               const pending = pendingPermissions.take(toolUseId);
               const derived = derivePermissionRule(pending?.toolName);
               if (!pending || !derived) {
-                logger.warn(
+                log.warn(
                   `[web-auth] refused allow_always without a daemon pending ask (tool_use_id redacted)`,
                 );
                 ws.send(
@@ -1138,7 +1096,7 @@ async function main() {
             );
         }
       } catch (err: any) {
-        logger.error(`[web] message handler failed: ${err?.message || err}`);
+        log.error(`[web] message handler failed: ${err?.message || err}`);
         ws.send(
           JSON.stringify({
             type: "error",
@@ -1149,7 +1107,7 @@ async function main() {
     });
 
     ws.on("close", () => {
-      logger.info("WebSocket client disconnected");
+      log.info("WebSocket client disconnected");
       closeDataWatchers(ws);
       stopTurnHooks(turnStops);
       // Only an in-flight dispatch of THIS connection justifies staying
@@ -1170,7 +1128,7 @@ async function main() {
           turns: sessionTurns,
           release: teardownIpc,
           session: sharedSessionId,
-          warn: (m) => logger.warn(m),
+          warn: (m) => log.warn(m),
         },
         DETACHED_TURN_CAP_MS,
       );
@@ -1203,10 +1161,10 @@ async function main() {
       isLive: () => ws.readyState === WebSocket.OPEN,
       probe: async () =>
         (await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS)).busy,
-      warn: (m) => logger.warn(m),
+      warn: (m) => log.warn(m),
     });
     turnStops.add(turnInit.stop);
-    logger.info("Initialize done, sending to browser");
+    log.info("Initialize done, sending to browser");
     // The daemon probe above widened this window: a tab that closed meanwhile
     // must not get a send on a dead socket, and the tap/watch armed for it must
     // not outlive it.
@@ -1223,6 +1181,141 @@ async function main() {
         daemon: { pid: daemon.pid },
       }),
     );
+  };
+}
+
+async function main() {
+  const cfg = loadConfig();
+  const args = process.argv.slice(2);
+  const hostIdx =
+    args.indexOf("--host") !== -1
+      ? args.indexOf("--host")
+      : args.indexOf("--bind");
+  const host =
+    hostIdx >= 0 && args[hostIdx + 1]
+      ? args[hostIdx + 1]
+      : (process.env.KERVAN_WEB_HOST ?? cfg.web?.host ?? DEFAULT_WEB_HOST);
+  const portIdx = args.indexOf("--port");
+  const port =
+    portIdx >= 0 && args[portIdx + 1]
+      ? parseInt(args[portIdx + 1], 10)
+      : (cfg.web?.port ?? DEFAULT_WEB_PORT);
+  const cwd = process.cwd();
+  const expectedToken = loadExpectedToken();
+  const allowedRoots = loadAllowedRoots(
+    process.env[ALLOWED_ROOTS_ENV],
+    cwd,
+    (message) => logger.warn(`[web] ${message}`),
+  );
+  logger.info(`Allowed workspace roots: ${allowedRoots.join(", ")}`);
+  // A tab that cannot know retrying is hopeless retries once per second
+  // (#779): one line per value per minute, suppressed count folded in.
+  const rejectionLog = createRejectionLog({ warn: (m) => logger.warn(m) });
+
+  // ── Crash containment (#421) ──
+  // One socket error or one malformed header must not kill the gateway and
+  // drop every live session. Log loudly and stay up: no supervision exists on
+  // the default path (kervan-core never spawns this gateway; only the opt-in
+  // systemd unit sets Restart=on-failure).
+  process.on("uncaughtException", (err) => {
+    logger.error(`UNCAUGHT: ${String(err)}`);
+  });
+  process.on("unhandledRejection", (err) => {
+    logger.error(`UNHANDLED REJECTION: ${String(err)}`);
+  });
+
+  // Find daemon
+  const daemons = discoverDaemons();
+  const daemon = selectNewestDaemon(daemons);
+  if (!daemon) {
+    logger.error("No Kervan daemon found. Start one first with: kervan");
+    process.exit(1);
+  }
+  logger.info(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
+
+  // HTTP server — loopback Host check + token-gated entry document (#468).
+  const server = http.createServer(
+    createHttpHandler(undefined, { expectedToken, boundHost: host }),
+  );
+
+  // Surface listen failures (e.g. port already in use) instead of letting the
+  // unhandled 'error' event crash with a raw stack trace.
+  server.on("error", (err: Error) => {
+    logger.error(`Failed to start Kervan Web gateway: ${err.message}`);
+    process.exit(1);
+  });
+
+  // Malformed client requests (parse errors, aborted connections) must not
+  // crash the process — respond 400 and move on.
+  server.on("clientError", (err: Error, socket) => {
+    logger.warn(`[web] client error: ${err.message}`);
+    if (socket.writable) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    }
+  });
+
+  // WebSocket server. maxPayload is explicit: browser messages carry JSON
+  // actions including base64 image attachments, so 1 MiB would break the
+  // feature — 20 MiB covers those while still cutting the ws default (100
+  // MiB) by 5x. Oversized frames now emit a controlled 'error' event instead
+  // of an unbounded allocation.
+  const MAX_WS_PAYLOAD_BYTES = 20 * 1024 * 1024;
+  const MAX_WS_CLIENTS = 32;
+  server.maxConnections = 128;
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
+  });
+
+  wss.on("error", (err: Error) => {
+    logger.error(`[web] websocket server error: ${err.message}`);
+  });
+  startHeartbeat(wss, { warn: (m) => logger.warn(m) });
+
+  server.on(
+    "upgrade",
+    createUpgradeHandler(wss, {
+      host,
+      expectedToken,
+      maxClients: MAX_WS_CLIENTS,
+    }),
+  );
+
+  // Per-session turn state that outlives websocket connections (#651): the
+  // browser's busy flag is client-only, so without a server-side record a
+  // tab that dropped mid-turn reconnected with a stale busy nothing could
+  // contradict. Keyed by shared session id ("home" / "web").
+  const sessionTurns = new SessionTurnRegistry();
+
+  const handleConnection = createConnectionHandler({
+    log: logger,
+    rejectionLog,
+    cwd,
+    allowedRoots,
+    daemon,
+    sessionTurns,
+    makeIpc: () => new IpcClient(),
+    attachControl: (opts) =>
+      attachControlChannel({
+        ...opts,
+        // The real client satisfies the injected surface; only the unused
+        // `call` member makes the structural cast necessary at this seam.
+        fallbackClient: opts.fallbackClient as IpcClient,
+      }),
+  });
+  wss.on("connection", (ws, req) => {
+    void handleConnection(ws, req);
+  });
+
+  // A deliberate stop must drain sockets with a transient close code and
+  // report success to systemd (#787). No IPC teardown here: a turn may still
+  // be in flight, and the reconnect re-derives its state from `init`.
+  createShutdownHandler({
+    wss,
+    httpServer: server,
+    log: logger,
+    exit: (code) => process.exit(code),
+    register: (signal, handler) => process.on(signal, handler),
   });
 
   server.listen(port, host, () => {
