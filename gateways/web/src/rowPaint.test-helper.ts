@@ -1,174 +1,84 @@
 /**
  * What the sidebar actually paints for an unopenable row (#788).
  *
- * The static version of this check was wrong four rounds running, each time for the
- * same reason: it asked "which rules look like they are about this row?" by matching
- * selector *spelling* (`is-unopenable`, `proj-unopenable`, `[aria-disabled]`) and by
- * listing the properties a fade "is" (`opacity`, `filter: opacity()`). Round 11 then
- * got a real 2.00:1 badge past it with `.project-item > span { opacity: .25 }`, a
- * whole-row fade past it with `:has(> span)`, red badge text past it with
- * `.project-item.is-unopenable span { color: var(--red) }` — which wins on specificity
- * — and a second `color:` in the same body past a presence-only assertion.
+ * Four static guards came before this one and each was defeated: matching selector
+ * *spelling* (`is-unopenable`, `proj-unopenable`, `[aria-disabled]`) misses
+ * `.project-item > span`, `[title]` and `:has(> span)`; listing the properties a fade
+ * "is" (`opacity`, `filter: opacity()`) misses `-webkit-text-fill-color`,
+ * `visibility`, `transform` and `background`; a presence-only assertion on
+ * `color: var(--text)` is satisfied by a second `color:` two lines later; and ordering
+ * the badge against the name lets the *name* be dimmed to 1.00:1 while both sink.
  *
- * Enumerating spellings cannot converge, so this asks the DOM instead:
+ * So this renders the row and asks the DOM:
  *
- * 1. every rule in the sheet is parsed, nested or not, and `Element.matches()` decides
- *    whether it reaches the row, its label or the badge — no marker list;
- * 2. the properties that remove or composite ink are forbidden on anything the row
- *    sits inside, so a fade is caught by what it does, not by what it is called;
- * 3. the badge's colour is *measured* against its real background in every theme and
- *    required to be no worse than the row's own name, so `--text-dim`, a duplicated
- *    `color:` or a filled background cannot pass while the assertion is satisfied.
+ * 1. `Element.matches()` decides which rules reach the row, its label, the badge, or
+ *    anything they sit inside — no marker list, no spelling to guess;
+ * 2. properties that remove or composite ink are forbidden, and a custom property
+ *    redefined on the row is refused by name (the sheet's variables are substituted
+ *    textually, so a cascade-level override is invisible otherwise);
+ * 3. the rendering is then *measured*: opacity, visibility, display, font-size and
+ *    cursor off the cascade, the label's colour against the theme's own body text,
+ *    and the badge's contrast against whatever is behind its own glyphs.
  *
- * jsdom does not resolve `var()`, so each theme's tokens are substituted into the
- * sheet before it is parsed. Everything else (`opacity`, `visibility`, `font-size`,
- * computed colour) is read back from the live cascade.
+ * jsdom does not resolve `var()`, so each theme's values are substituted into the
+ * sheet first, and the theme is set on the document so a theme-qualified selector has
+ * an ancestor to match.
  */
 import { JSDOM } from "jsdom";
+import {
+  contrast,
+  cssRules,
+  over,
+  resolveVars,
+  rgba,
+  unescapeSelector,
+} from "./cssSheet.test-helper.js";
 
-/** Rules, at every nesting depth, with comments stripped. */
-export function cssRules(
-  source: string,
-): { selector: string; body: string; conditional: boolean }[] {
-  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
-  const out: { selector: string; body: string; conditional: boolean }[] = [];
-  const walk = (text: string, conditional: boolean) => {
-    let start = 0;
-    let i = 0;
-    while (i < text.length) {
-      const ch = text[i];
-      if (ch === "{") {
-        let depth = 1;
-        let j = i + 1;
-        let quote = "";
-        let url = 0;
-        while (j < text.length && depth > 0) {
-          const c = text[j];
-          // Braces inside a string or an unquoted url() are content, not structure:
-          // `content: "}"` and `url(data:image/svg+xml,<svg/>)` would otherwise close
-          // the body early and hide every declaration after them.
-          if (quote) {
-            if (c === "\\") j += 1;
-            else if (c === quote) quote = "";
-          } else if (url > 0) {
-            if (c === ")") url -= 1;
-          } else if (c === '"' || c === "'") {
-            quote = c;
-          } else if (text.startsWith("url(", j)) {
-            url += 1;
-            j += 3;
-          } else if (c === "{") {
-            depth += 1;
-          } else if (c === "}") {
-            depth -= 1;
-          }
-          j += 1;
-        }
-        const selector = text.slice(start, i).trim();
-        const body = text.slice(i + 1, j - 1);
-        // `@media`/`@supports`/`@layer` bodies hold rules whose conditions are not
-        // evaluated here. Those are scanned over the row's own nodes only: an
-        // unrelated mobile rule for an ancestor (`#sidebar` goes off-canvas under a
-        // width query) must not be read as a fade of this row, while a fade of the
-        // row hidden behind a media query still counts.
-        const grouped = selector.startsWith("@");
-        if (selector)
-          out.push({ selector, body, conditional: conditional || grouped });
-        walk(body, conditional || grouped);
-        i = j;
-        start = j;
-        continue;
-      }
-      i += 1;
-    }
-  };
-  walk(css, false);
-  return out;
-}
-
-/** One entry per theme: `:root` alone, then each `[data-theme="…"]` over its root. */
-export function themes(
-  css: string,
-): { name: string; vars: Record<string, string> }[] {
-  const rules = cssRules(css);
-  const tokensIn = (body: string) =>
-    Object.fromEntries(
-      [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)].map(([, k, v]) => [
-        k,
-        v.trim(),
-      ]),
-    );
-  const root = rules.find((r) => r.selector === ":root");
-  const base = tokensIn(root?.body ?? "");
-  const named = rules
-    .filter((r) => /^\[data-theme="[a-z-]+"\]$/.test(r.selector))
-    .map((r) => ({
-      name: r.selector.replace(/^\[data-theme="|"\]$/g, ""),
-      vars: { ...base, ...tokensIn(r.body) },
-    }));
-  return [{ name: "default", vars: base }, ...named];
-}
-
-/** `var(--x)` and `var(--x, fallback)` replaced by the theme's literal value. */
-export function resolveVars(css: string, vars: Record<string, string>): string {
-  let out = css;
-  for (let pass = 0; pass < 4; pass += 1) {
-    const next = out.replace(
-      /var\(\s*(--[a-z0-9-]+)\s*(?:,\s*([^()]*))?\)/gi,
-      (whole, key: string, fallback?: string) => vars[key] ?? fallback ?? whole,
-    );
-    if (next === out) break;
-    out = next;
-  }
-  return out;
-}
-
-/** Properties that lighten, hide, shrink or recolor ink rather than place it. */
 /**
  * Declarations that remove or composite ink wherever they land. `font-size` and
  * `display` are deliberately absent: they are ordinary here (the badge is
  * `inline-block`, the path is 10 px), and shrinking or hiding is caught by the
- * computed values instead — which is the point, because those are read off the
- * cascade rather than guessed from a property name.
+ * computed values instead — read off the cascade rather than guessed from a name.
  */
 const CUTS_INK =
-  /^(opacity|filter|visibility|transform|mix-blend-mode|text-shadow|clip-path|mask|mask-image|-webkit-text-fill-color|-webkit-text-stroke)$/i;
+  /^(opacity|filter|visibility|transform|mix-blend-mode|text-shadow|clip-path|mask|mask-image|content-visibility|-webkit-text-fill-color|-webkit-text-stroke)$/i;
 
-/** WCAG 2.x relative luminance ratio between two `rgb()` strings. */
-export function contrast(fg: string, bg: string): number {
-  const lum = (rgb: string) => {
-    const [r, g, b] = (rgb.match(/[\d.]+/g) ?? ["0", "0", "0"])
-      .slice(0, 3)
-      .map(Number)
-      .map((c) => {
-        const s = c / 255;
-        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-      });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
-  return (a + 0.05) / (b + 0.05);
-}
+/**
+ * Behind an `@media`/`@supports`, an ancestor may legitimately be *moved or hidden*:
+ * the sidebar goes off-canvas under a width query, which is not a fade of this row.
+ * Fading a surface — compositing ink — is never that, so those stay forbidden.
+ */
+const FADES_NOT_MOVES =
+  /^(opacity|filter|mix-blend-mode|text-shadow|content-visibility|clip-path|mask|mask-image|-webkit-text-fill-color|-webkit-text-stroke)$/i;
 
 export type RowAudit = {
-  /** Rules that reach the row, its label, its path or the badge and cut ink. */
+  /** Rules that reach the row or what it sits inside and cut ink. */
   fading: string[];
-  /** `opacity`/`visibility`/`font-size` read back off the cascade for those nodes. */
+  /** Read back off the cascade for the row, its label, its path and its badge. */
   computed: Record<
     string,
-    { opacity: string; visibility: string; fontSize: string }
+    {
+      opacity: string;
+      visibility: string;
+      display: string;
+      fontSize: string;
+      cursor: string;
+    }
   >;
-  /** Contrast of the badge's text, and of the row's name, against the surface. */
+  /** Contrast of the badge's text and of the row's name, against their surfaces. */
   badgeOnSurface: number;
   nameOnSurface: number;
+  /** The theme's own body-text colour, which the name must still be painted in. */
+  bodyText: string;
+  /** The colour the name actually resolves to. */
+  nameColor: string;
 };
 
 /**
  * Boot a minimal page holding one real unopenable row and audit it under `theme`.
  *
- * The row markup is supplied by the caller (it comes from `projectsPanel.js`), so
- * this cannot drift from the module: a row that stops carrying the badge, or grows a
- * wrapper, is audited as it is.
+ * The markup comes from `projectsPanel.js`, so this cannot drift from the module: a
+ * row that stops carrying the badge, or grows a wrapper, is audited as it is.
  */
 export function auditRow(
   css: string,
@@ -176,9 +86,6 @@ export function auditRow(
   spec: { className: string; html: string; attrs?: Record<string, string> },
 ): RowAudit {
   const sheet = resolveVars(css, theme.vars);
-  // The row is rebuilt with the attributes the page gives it, because a rule can key
-  // on any of them: `[aria-disabled]` and `[title]` are both set on this row in
-  // production, and a guard that only knows the class would miss them.
   const attrs = Object.entries(spec.attrs ?? {})
     .map(([k, v]) => ` ${k}="${v}"`)
     .join("");
@@ -190,9 +97,15 @@ export function auditRow(
     { pretendToBeVisual: true },
   );
   const { document, getComputedStyle } = dom.window;
-  const item = document.querySelector<HTMLElement>(".project-item");
-  if (!item) throw new Error(`no .project-item rendered for ${spec.className}`);
-  const row = item;
+  // A theme is an ancestor attribute, and `Element.matches()` needs it present: without
+  // this, `[data-theme="catppuccin-latte"] .is-unopenable { … }` — the flat spelling,
+  // which is how nearly every rule in this sheet is written — matches nothing.
+  if (theme.name !== "default" && theme.name !== "auto-light") {
+    document.documentElement.dataset.theme = theme.name;
+  }
+
+  const row = document.querySelector<HTMLElement>(".project-item");
+  if (!row) throw new Error(`no .project-item rendered for ${spec.className}`);
   const name = row.querySelector<HTMLElement>(".proj-name");
   const path = row.querySelector<HTMLElement>(".proj-path");
   const badge = row.querySelector<HTMLElement>(".proj-unopenable");
@@ -204,40 +117,63 @@ export function auditRow(
 
   // The nodes whose legibility this row depends on, plus everything it sits inside:
   // a fade on an ancestor composites the badge just as surely as one on the badge.
-  const watched: HTMLElement[] = [row, name, path, badge];
+  const owns = [row, name, path, badge];
+  const watched: HTMLElement[] = [...owns];
   for (let up = row.parentElement; up; up = up.parentElement) watched.push(up);
 
-  const owns = [row, name, path, badge];
   // A selector may spell a class with a CSS escape (`is-unopen\61 ble`), which is the
-  // same class to a browser. jsdom's selector engine does not decode them, so they are
-  // decoded here — otherwise a fade is one backslash away from being invisible.
-  const unescape = (selector: string) =>
-    selector.replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) =>
-      String.fromCodePoint(parseInt(hex, 16)),
-    );
-
-  const reaches = (selector: string, nodes: HTMLElement[]) => {
-    const parts = unescape(selector)
+  // same class to a browser. jsdom's selector engine does not decode them.
+  const reaches = (selector: string, nodes: HTMLElement[]) =>
+    unescapeSelector(selector)
       .split(",")
-      .map((s) => s.trim());
-    return parts.some((part) => {
-      if (!part || part.startsWith("@")) return false;
-      try {
-        return nodes.some((node) => node.matches(part));
-      } catch {
-        return false;
-      }
-    });
-  };
+      .map((s) => s.trim())
+      .some((part) => {
+        if (!part || part.startsWith("@")) return false;
+        try {
+          return nodes.some((node) => node.matches(part));
+        } catch {
+          return false;
+        }
+      });
+
+  const propsIn = (body: string) =>
+    body
+      .split(";")
+      .map((decl) => decl.split(":")[0]?.trim() ?? "")
+      .filter(Boolean);
 
   const fading = cssRules(sheet)
-    .filter((rule) => reaches(rule.selector, rule.conditional ? owns : watched))
-    .filter((rule) =>
-      rule.body
-        .split(";")
-        .map((decl) => decl.split(":")[0]?.trim() ?? "")
-        .some((prop) => CUTS_INK.test(prop)),
-    )
+    .filter((rule) => {
+      // A pseudo-element is never returned by `Element.matches()`, so it is resolved by
+      // its owner: a rule that paints a layer over the row is a rule about the row.
+      const base = rule.selector.replace(
+        /::?(before|after|first-line|first-letter|selection|backdrop)\b/gi,
+        "",
+      );
+      // A pseudo-element is judged by its owner, so the base selector is what has to
+      // reach the row. Ancestors are always in scope: a fade behind a media query on
+      // `#sidebar` is a fade of this row, and it is the *property* set that narrows for
+      // conditional rules (below), because behind one an ancestor may legitimately be
+      // moved or hidden — the off-canvas drawer — but never faded.
+      return reaches(base, watched);
+    })
+    .filter((rule) => {
+      const props = propsIn(rule.body);
+      const narrow =
+        rule.conditional && !owns.some((n) => reaches(rule.selector, [n]));
+      if (
+        props.some((prop) => (narrow ? FADES_NOT_MOVES : CUTS_INK).test(prop))
+      ) {
+        return true;
+      }
+      // A custom property redefined *on the row* cannot be seen by any of this: the
+      // sheet had its variables substituted textually before it was parsed, so
+      // `--text: #4a4a4a` on the row never reaches the label here while it does in a
+      // browser. It is a dim by another name, and it is refused by name. Defining them
+      // where they live (`:root`, the theme blocks) is of course allowed.
+      const onTheRow = owns.some((node) => reaches(rule.selector, [node]));
+      return onTheRow && props.some((prop) => prop.startsWith("--"));
+    })
     .map((rule) => rule.selector);
 
   const read = (node: HTMLElement) => {
@@ -247,20 +183,23 @@ export function auditRow(
       visibility: style.visibility,
       display: style.display,
       fontSize: style.fontSize,
+      cursor: style.cursor,
       color: style.color,
     };
   };
 
   // Whatever is actually behind the glyphs: the badge may carry its own background (a
-  // filled `--red` chip puts `--text` on red at 2.10:1), so the walk starts at the node
-  // whose text is being measured, not at the row.
+  // filled `--red` chip puts body text on red at 2.10:1), and the active row's tint is
+  // translucent over the sidebar. Both are composited, in order.
   const surfaceBehind = (node: HTMLElement) => {
+    const layers: string[] = [];
     for (let up: HTMLElement | null = node; up; up = up.parentElement) {
       const bg = getComputedStyle(up).backgroundColor;
-      if (bg && bg !== "transparent" && !/rgba\(0, 0, 0, 0\)/.test(bg))
-        return bg;
+      if (bg && bg !== "transparent" && rgba(bg).a > 0) layers.push(bg);
     }
-    return "rgb(0, 0, 0)";
+    let surface = "rgb(255, 255, 255)";
+    for (const layer of layers.reverse()) surface = over(layer, surface);
+    return surface;
   };
 
   return {
@@ -273,5 +212,7 @@ export function auditRow(
     ),
     badgeOnSurface: contrast(read(badge).color, surfaceBehind(badge)),
     nameOnSurface: contrast(read(name).color, surfaceBehind(name)),
+    bodyText: theme.vars["--text"] ?? "rgb(0, 0, 0)",
+    nameColor: read(name).color,
   };
 }

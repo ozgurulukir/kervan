@@ -61,6 +61,11 @@ static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 /// for it is `exists: Option<bool>` (`ts-ipc/protocol/projects.ts`): the daemon
 /// omits the field and a surface must treat that as "openable, I was not told
 /// otherwise", never as a negative.
+///
+/// `false` is any `stat` that came back without a directory: ENOENT, ENOTDIR, EACCES,
+/// EIO — and, because it is collapsed here rather than matched by kind, a transient
+/// EMFILE too. That is why the surfaces word it "cannot be opened from this host"
+/// rather than "does not exist".
 pub async fn cwd_exists_many(paths: Vec<String>, budget: Duration) -> Vec<Option<bool>> {
     batch(paths, budget, |path| {
         std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)

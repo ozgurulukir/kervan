@@ -18,7 +18,6 @@ export type {
   ExportResult,
   ProjectSummary,
 } from "../protocol/payloads.js";
-import type { ProjectSummary } from "../protocol/payloads.js";
 
 // Gateway-local view type (no canonical RPC payload equivalent).
 export interface HistoryEntry {
@@ -54,6 +53,8 @@ export interface ActiveTeamSummary {
  * keeps its richer team summary; an intersection would have left the element type
  * un-narrowed.
  */
+import type { ProjectSummary } from "../protocol/payloads.js";
+
 export type ProjectInfo = Omit<ProjectSummary, "cwd" | "active_teams"> & {
   cwd?: string;
   path?: string;
