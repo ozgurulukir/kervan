@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { JSDOM, VirtualConsole } from "jsdom";
+import { JSDOM } from "jsdom";
 
 export type Spec = {
   className: string;
@@ -52,18 +52,17 @@ export function boot(
   const attrs = Object.entries(spec.attrs ?? {})
     .map(([k, v]) => ` ${k}="${v}"`)
     .join("");
-  // A stylesheet the DOM engine rejects is a stylesheet it will silently truncate, and
-  // an audit over the surviving prefix is an audit of the wrong page.
-  const sheetErrors: string[] = [];
-  const virtualConsole = new VirtualConsole();
-  virtualConsole.on("jsdomError", (error) => sheetErrors.push(error.message));
   const dom = new JSDOM(
     `<!doctype html><html><head><style>${sheet}</style></head>` +
       `<body>${markup()}<div class="${spec.className}" id="__row"${attrs}>` +
       `${spec.html}</div></body></html>`,
-    { pretendToBeVisual: true, virtualConsole },
+    { pretendToBeVisual: true },
   );
   const { document, getComputedStyle } = dom.window;
+  // What the engine made of the sheet it was given. jsdom raises no event for a sheet it
+  // cannot fully parse and keeps the rules it understood, so this is the one thing it
+  // will answer: how many rules came back.
+  const parsed = document.styleSheets[0]?.cssRules.length ?? 0;
   // A theme is an ancestor attribute, and `Element.matches()` needs it present: without
   // this, `[data-theme="catppuccin-latte"] .is-unopenable { … }` — the flat spelling,
   // which is how nearly every rule in this sheet is written — matches nothing.
@@ -87,7 +86,7 @@ export function boot(
       "the row lost one of .proj-name / .proj-path / .proj-unopenable",
     );
   }
-  return { document, getComputedStyle, row, name, path, badge, sheetErrors };
+  return { document, getComputedStyle, row, name, path, badge, parsed };
 }
 
 export type Style = {
@@ -111,6 +110,17 @@ export type Style = {
   overflowX: string;
   overflowY: string;
   outlineWidth: string;
+  /** The properties that paint the row somewhere else, or into nothing. */
+  transform: string;
+  scale: string;
+  translate: string;
+  rotate: string;
+  filter: string;
+  clipPath: string;
+  maskImage: string;
+  contentVisibility: string;
+  contain: string;
+  zoom: string;
   lineHeight: string;
   wordSpacing: string;
   width: string;
@@ -126,10 +136,7 @@ export type Style = {
   paddingRight: string;
 };
 
-export function readStyle(
-  node: HTMLElement,
-  style: CSSStyleDeclaration,
-): Style {
+export function readStyle(style: CSSStyleDeclaration): Style {
   return {
     opacity: style.opacity,
     color: style.color,
@@ -151,6 +158,19 @@ export function readStyle(
     overflowX: style.overflowX,
     overflowY: style.overflowY,
     outlineWidth: style.outlineWidth,
+    // `transform` and `filter` are never read anywhere else: a `scale(0)` on any node
+    // between the page and the row hides it without touching a single measurable
+    // property, and `MOVES` lets a drawer be translated on purpose (#788 round 17).
+    transform: style.transform,
+    scale: style.scale,
+    translate: style.translate,
+    rotate: style.rotate,
+    filter: style.filter,
+    clipPath: style.clipPath,
+    maskImage: style.maskImage,
+    contentVisibility: style.contentVisibility,
+    contain: style.contain,
+    zoom: style.zoom,
     lineHeight: style.lineHeight,
     wordSpacing: style.wordSpacing,
     width: style.width,
@@ -165,4 +185,43 @@ export function readStyle(
     paddingLeft: style.paddingLeft,
     paddingRight: style.paddingRight,
   };
+}
+
+/**
+ * What each of these must be on every node between the page and the row. `""` means the
+ * engine does not support the property, which is not a failure; the rest are the values
+ * that move, shrink or clip the box the label is painted into.
+ */
+const PAINT_DEFAULTS: Record<string, string[]> = {
+  transform: ["none", ""],
+  scale: ["none", ""],
+  translate: ["none", ""],
+  rotate: ["none", ""],
+  filter: ["none", ""],
+  clipPath: ["none", ""],
+  maskImage: ["none", ""],
+  contentVisibility: ["visible", ""],
+  contain: ["none", ""],
+  zoom: ["1", ""],
+};
+
+/**
+ * Where each node ends up painting, as opposed to how it is painted (#788 round 17).
+ *
+ * `transform`, `filter`, `clip-path`, `contain` and `zoom` on any node between the page
+ * and the row can move it off the screen or paint it into nothing while every measured
+ * property stays exactly as it was. The rules pass refuses them by name outside an
+ * at-rule; inside one it lets an ancestor *move* (the drawer translates itself), so what
+ * the property actually did is the only honest test.
+ */
+export function displacedInk(computed: Record<string, Style>): string[] {
+  const found: string[] = [];
+  for (const [node, style] of Object.entries(computed)) {
+    for (const [key, allowed] of Object.entries(PAINT_DEFAULTS)) {
+      const value = style[key as keyof Style];
+      if (allowed.includes(value)) continue;
+      found.push(`${node} — paints the row somewhere else (${key}: ${value})`);
+    }
+  }
+  return found;
 }

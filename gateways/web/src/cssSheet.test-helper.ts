@@ -11,22 +11,7 @@ import { cssRules } from "./cssParse.test-helper.js";
 
 export type { CssRule } from "./cssParse.test-helper.js";
 
-/**
- * Reading `style.css` in a test (#788).
- *
- * The rule walker exists because a flat regex is not a parser: `[data-theme="x"] {
- * .row { opacity: .5 } }` is one pseudo-rule to `([^{}]+)\{([^}]*)\}`, which is
- * exactly the shape a per-theme override takes, and `content: "}"` closes a body
- * early. Braces inside strings and `url()` are skipped, and nesting is followed *and
- * resolved* — a rule nested under `.project-item.is-unopenable` is that row's rule
- * and has to be judged as one, or `& { opacity: .2 }` styles the row while matching
- * no selector at all.
- *
- * The colour maths composites alpha, because a translucent label measured as opaque
- * reported `rgba(224,224,224,.12)` — about 1.36:1 on screen — as 12.04:1. And it
- * parses, rather than splitting on digits: `rgba("#e0e0e0")` and `rgb(224 224 224 /
- * 12%)` both used to come back opaque black.
- */
+/** The custom properties a rule body declares — `--text: #e0e0e0` → `{ "--text": "#e0e0e0" }`. */
 const valuesIn = (body: string) =>
   Object.fromEntries(
     [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)].map(([, k, v]) => [
@@ -78,7 +63,7 @@ export function resolveVars(css: string, vars: Record<string, string>): string {
   return out;
 }
 
-export type Rgba = { r: number; g: number; b: number; a: number };
+type Rgba = { r: number; g: number; b: number; a: number };
 
 /**
  * A colour → channels plus alpha. Parsed, not split on digits: `rgba("#e0e0e0")` used

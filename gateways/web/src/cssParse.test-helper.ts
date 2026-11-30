@@ -69,7 +69,7 @@ function withoutBlocks(body: string): string {
 }
 
 /** Commas that separate selectors, not arguments: `:not(.a, .b)` is one selector. */
-function splitTopLevel(selector: string): string[] {
+export function splitTopLevel(selector: string): string[] {
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
@@ -147,6 +147,30 @@ export function cssRules(source: string): CssRule[] {
   return out;
 }
 
+/**
+ * Rules at the top level of a sheet — what the DOM engine must come back with (#788).
+ *
+ * jsdom does not report a stylesheet it could not parse: no event fires, it just keeps
+ * the prefix it understood. So "the engine accepted the sheet" cannot be asked; it can
+ * only be *counted* — the engine's `cssRules.length` has to match the number of blocks
+ * the sheet declares, and a sheet that lost four rules to a stray `}` is then visible.
+ */
+export function topLevelRules(source: string): number {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  let start = 0;
+  let i = 0;
+  let count = 0;
+  while (i < css.length) {
+    const open = css.indexOf("{", i);
+    if (open === -1) return count;
+    const close = endOfBlock(css, open);
+    if (css.slice(start, open).trim()) count += 1;
+    i = close + 1;
+    start = i;
+  }
+  return count;
+}
+
 /** `body` contains another block — a nested rule — and not just a `{` in a string. */
 function hasBlock(body: string): boolean {
   let i = 0;
@@ -172,12 +196,12 @@ function hasBlock(body: string): boolean {
  *
  * Rewriting the raw text instead was defeated by one escape — `:hove\\72` is `:hover`
  * to a browser and nothing to a regex — so the heads are decoded first and the
- * structure re-emitted. Two things must not be touched, and both cost a round to
+ * structure re-emitted. Two things are kept out of reach, and both cost a round to
  * learn: an at-rule prelude (`@media (hover: hover)` becomes an unparseable query if
- * `:hover` is rewritten inside it), and a comment (a `{` in one shifts every block
- * boundary and produced a sheet four braces out of balance, which jsdom rejected
- * outright — so the second pass was measuring a truncated stylesheet and reporting
- * from it).
+ * `:hover` is rewritten inside it), and a comment — stripped before scanning, because a
+ * brace in one shifts every block boundary, which is how round 16 emitted four stray `}`.
+ * A head that still carries a brace throws instead, since jsdom would keep the rule and
+ * match it against nothing, silently.
  */
 export function rewriteHeads(
   source: string,
@@ -194,6 +218,13 @@ export function rewriteHeads(
       const head = text.slice(i, open);
       const body = text.slice(open + 1, close);
       const at = head.trim().startsWith("@");
+      // A head is a prelude and cannot contain a brace. One that does means this scan
+      // lost a block boundary, and jsdom will keep the rule while quietly matching it
+      // against nothing — which is how four stray `}` made half of this audit inert
+      // (#788 round 16). It raises no event and the rule count never changes, so the
+      // only place this can be caught is here, before it is emitted.
+      if (/[{}]/.test(head))
+        throw new Error(`a rule head cannot contain a brace: ${head.trim()}`);
       const inner = hasBlock(body) ? scan(body) : body;
       out += `${at ? head : rewrite(head)}{${inner}}`;
       i = close + 1;
@@ -201,4 +232,35 @@ export function rewriteHeads(
     return out;
   };
   return scan(css);
+}
+
+/**
+ * `rewriteHeads`, then the check that it changed heads and nothing else (#788 round 17).
+ *
+ * jsdom will not say whether that held: it reports nothing for a stylesheet it cannot
+ * parse, and it answers with the same rule count for one it mis-parses — which is how
+ * four stray `}` in round 16 left the interactive half of the audit reading a sheet in
+ * which part of the rules had quietly gone inert. So the comparison that can fail is
+ * this one: same number of rules, same order, same declarations, same at-rule flags.
+ */
+export function rewriteSelectors(
+  source: string,
+  rewrite: (head: string) => string,
+): string {
+  const rewritten = rewriteHeads(source, rewrite);
+  const before = cssRules(source);
+  const after = cssRules(rewritten);
+  const drift = before.findIndex(
+    (rule, i) =>
+      !after[i] ||
+      after[i].body !== rule.body ||
+      after[i].conditional !== rule.conditional ||
+      after[i].unknown !== rule.unknown,
+  );
+  if (drift !== -1 || before.length !== after.length)
+    throw new Error(
+      `the selector rewrite changed the sheet at rule ${drift === -1 ? after.length : drift}: ` +
+        JSON.stringify({ before: before[drift], after: after[drift] }),
+    );
+  return rewritten;
 }

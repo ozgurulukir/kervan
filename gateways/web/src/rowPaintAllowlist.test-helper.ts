@@ -7,8 +7,8 @@
  * and `max-height: 0; overflow: hidden` one element up. A denylist is a list of every
  * idea someone has had so far, so it cannot be finished. This is the other direction:
  * the four nodes that carry the label may declare only these, and each is *measured* on
- * the rendered node, *bounded* (`margin` and `padding` against `DISPLACEMENT`), or
- * *inert*.
+ * the rendered node, *bounded* (`margin`, `padding` and the border widths, against
+ * `DISPLACEMENT` in `rowPaint.test.ts`), or *inert*.
  *
  * `font-weight` is accepted rather than settled: it is a legibility knob the sheet
  * itself turns (the name is 500, the badge 600) and any numeric bound would be invented
@@ -20,9 +20,6 @@
  * refused by value — one too short to hold a panel, and one shifted off the page —
  * because either clips every panel, this row included.
  *
- * Typography is deliberately absent from `CUTS_INK`: `line-height: 1.5` on `body` is
- * ordinary good practice, and refusing it by name made it fail as though the row had
- * been faded. Those are measured on the label instead, which tells `1.5` from `0`.
  */
 
 /**
@@ -30,7 +27,7 @@
  * ring. A focus ring is drawn outside the border box and never reduces the contrast of
  * the text it marks, which is all this audit is about.
  */
-export const RESET = [
+const RESET = [
   "margin",
   "padding",
   "box-sizing",
@@ -54,8 +51,9 @@ export const CONTAINER_IN_AT_RULE = new Set(RESET);
 
 /**
  * A container inside the sidebar — `#project-list`, `.sidebar-section` — lays rows out
- * and nothing else. It may not clip, scroll, position or resize itself; whatever it
- * declares must be one of these, at rest and under an at-rule alike.
+ * and nothing else. It may not clip, scroll, position or resize itself. At rest it may
+ * declare any of these; under an at-rule only `CONTAINER_IN_AT_RULE` above, because a
+ * narrower drawer tightens its padding and does nothing else to what is inside it.
  */
 export const CONTAINER = new Set([
   ...RESET,
@@ -70,6 +68,51 @@ export const CONTAINER = new Set([
   "align-items",
   "justify-content",
 ]);
+
+/**
+ * The row's place in the project list is data, not design (#788 round 17).
+ *
+ * A selector that reaches the row through its *position* — `:nth-child(n + 6)`,
+ * `+ .project-item`, `:only-child` — describes a page this audit does not render: it
+ * draws one row, and there is no number of decoys that covers `n + 6`. Rendering the row
+ * as an only child let `#project-list .project-item + .project-item { opacity: 0.6 }`
+ * pass, which is the most ordinary CSS in the world. So a positional rule may not
+ * declare anything that can fade or remove the row's ink; what a list *divider* needs —
+ * spacing, borders, the inert set — stays open.
+ */
+export const POSITIONAL = /:(nth-|first-|last-|only-)(child|of-type)\b|[+~]/;
+
+/** What a positional selector may still declare: it moves a box or draws a border. */
+export const POSITIONAL_OK = new Set([
+  ...RESET,
+  ...MOTION,
+  "border",
+  "border-top",
+  "border-bottom",
+  "border-left",
+  "border-right",
+  "border-color",
+  "border-style",
+  "border-width",
+  "border-radius",
+  "border-collapse",
+  "gap",
+  "text-overflow",
+  "white-space",
+  "font-weight",
+]);
+
+/**
+ * What a `transform` may be when an at-rule is allowed to move an ancestor: a
+ * translation, and nothing else (#788 round 17).
+ *
+ * jsdom does not evaluate every media query — `@media (min-width: 0)` matches nothing
+ * there, which is exactly the `always` idiom — so a conditional rule has to be judged on
+ * its text. The drawer is a *translation*; a `scale`, a `rotate` or a `matrix` with a
+ * zero removes the row on a screen size the audit never renders.
+ */
+export const MOVES_ONLY =
+  /^(none$|(translate|translateX|translateY|translate3d)\(|matrix\(1, 0, 0, 1,)/i;
 
 export type Node = "row" | "name" | "path" | "badge";
 
@@ -150,15 +193,18 @@ export const MOVES = new Set([
  * Typography is deliberately absent. `line-height`, `word-spacing`, `letter-spacing`
  * and `white-space` on `body` are ordinary good practice, and refusing them by name
  * made `line-height: 1.5` fail as though the row had been faded. They are *measured*
- * on the label instead, which tells `1.5` from `0`. Geometry is absent for the same
- * reason: `body` owns the viewport's height, `#sidebar` owns its own width, and those
- * are the page frame's business. The containers *inside* the sidebar are allowlisted
- * separately — see `CONTAINER` — and every node's box is measured.
+ * on the label instead, which tells `1.5` from `0`.
+ *
+ * `height` and `width` are absent for the same reason — `body` owns the viewport's
+ * height and `#sidebar` owns its own width — but the frame's *values* are still judged,
+ * in `rowPaintRules.test-helper.ts`: a frame too short for a panel is refused there.
+ * The containers *inside* the sidebar are allowlisted separately (`CONTAINER`) and every
+ * node's box is measured.
  */
 export const CUTS_INK =
   /^(opacity|filter|backdrop-filter|visibility|transform|scale|rotate|translate|zoom|mix-blend-mode|background-blend-mode|text-shadow|box-shadow|clip-path|clip|mask|mask-image|-webkit-mask|mask-mode|mask-composite|content-visibility|text-indent|text-fill-color|-webkit-text-fill-color|-webkit-text-stroke|background-image|position|inset|top|right|bottom|left|float|order)$/i;
 
-export type Declaration = { prop: string; value: string };
+type Declaration = { prop: string; value: string };
 
 /**
  * A body → its declarations, property names lowercased. CSS property names are

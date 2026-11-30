@@ -1,11 +1,14 @@
 import { unescapeSelector } from "./cssSheet.test-helper.js";
 import {
   ALLOWED,
+  POSITIONAL,
+  POSITIONAL_OK,
   CONTAINER,
   CONTAINER_IN_AT_RULE,
   CUTS_INK,
   MOTION,
   MOVES,
+  MOVES_ONLY,
   declared,
   type Node,
 } from "./rowPaintAllowlist.test-helper.js";
@@ -25,7 +28,7 @@ export type { Node };
  * so an ancestor may be moved — but only with properties that move it.
  */
 
-export type Reach = {
+type Reach = {
   watched: boolean;
   own: Node[];
   crowded: boolean;
@@ -35,12 +38,7 @@ export type Reach = {
   frame: boolean;
 };
 
-/**
- * Every rule that reaches the row or what it sits in, judged against the tables above.
- *
- * `conditional` rules are the drawer: under a width query the sidebar leaves the flow,
- * so an ancestor may be moved — but only with properties that move it.
- */
+/** Every rule that reaches the row or what it sits in, judged against the tables above. */
 export function judgeRules(
   rules: {
     selector: string;
@@ -71,6 +69,18 @@ export function judgeRules(
     // query at all — so a rule inside one is neither measured nor safely exempt.
     if (rule.unknown && props.length) {
       note("sits in an at-rule this audit cannot evaluate");
+      continue;
+    }
+
+    // Where the row sits in the list is the operator's data, and the audit draws one
+    // row: `:nth-child(n + 6) { display: none }` is invisible to a one-row page and
+    // ordinary CSS on a real one. So position decides nothing that can hide the ink.
+    if (POSITIONAL.test(selector)) {
+      const extra = [...new Set(props.filter((p) => !POSITIONAL_OK.has(p)))];
+      if (extra.length)
+        note(
+          `describes the row's position in the list and declares ${extra.join(", ")}`,
+        );
       continue;
     }
 
@@ -110,6 +120,18 @@ export function judgeRules(
         note(`paints a pseudo-element with ${painted.join(", ")}`);
       continue;
     }
+    // An at-rule the audit does not render cannot be checked after the fact: jsdom
+    // evaluates no `min-width` query at all, so `@media (min-width: 0) { .proj-name {
+    // color: var(--bg) } }` paints an invisible label on every screen and nothing below
+    // would ever measure it. The four nodes that carry the label therefore declare
+    // nothing inside an at-rule — the sheet declares nothing there today — and a
+    // responsive tweak to this row has to arrive spelled so that it can be seen.
+    if (rule.conditional && touched.own.length) {
+      note(
+        `an at-rule this audit cannot render declares ${props.join(", ")} on the label`,
+      );
+      continue;
+    }
     if (touched.container && !touched.own.length) {
       const extra = [...new Set(props.filter((p) => !CONTAINER.has(p)))];
       if (extra.length) note(`a container may not declare ${extra.join(", ")}`);
@@ -142,6 +164,13 @@ export function judgeRules(
         ? [...new Set(props.filter((p) => !CONTAINER_IN_AT_RULE.has(p)))]
         : props.filter((p) => !MOVES.has(p));
       if (extra.length) note(`a media query sets ${extra.join(", ")}`);
+      // A translation moves a drawer; anything else in `transform` is a fade with extra
+      // steps, and jsdom will not evaluate the query it hides behind.
+      const away = decls.find(
+        (d) => /^transform$/i.test(d.prop) && !MOVES_ONLY.test(d.value.trim()),
+      );
+      if (away)
+        note(`a media query transforms an ancestor away (${away.value})`);
       // A resize is a drawer; a collapse is a fade. `width: 0` needs no layout to be
       // fatal, and jsdom never evaluates the query it hides behind.
       const collapsed = decls
@@ -191,6 +220,19 @@ function shiftedBy(value: string): boolean {
   );
 }
 
+/**
+ * The selector without what made it positional: `:nth-child(n + 6)` → nothing, and
+ * everything from the first `+`/`~` on is dropped, so the question becomes whether the
+ * anchor reaches the row at all. `:nth-child` is stripped before the split because its
+ * own argument contains a `+`.
+ */
+export function positionAnchor(selector: string): string {
+  const stripped = selector
+    .replace(/:(nth|first|last|only)-(child|of-type)\([^)]*\)/gi, "")
+    .replace(/:(first|last|only)-(child|of-type)\b/gi, "");
+  return stripped.split(/[+~]/)[0].trim();
+}
+
 export const STATE_PROBE = ".kervan-interactive-state";
 
 /** The interactive states a browser reaches without a class: all of them are rendered. */
@@ -201,5 +243,3 @@ const PSEUDO_AT =
   "::?(before|after|first-line|first-letter|selection|backdrop|marker|placeholder|file-selector-button)\\b";
 const PSEUDO = new RegExp(PSEUDO_AT, "gi");
 const IS_PSEUDO = new RegExp(PSEUDO_AT, "i");
-
-/** What a selector turned out to touch, decided by the DOM rather than by spelling. */

@@ -31,7 +31,12 @@
  * first, and the theme is set on the document so a theme-qualified selector has an
  * ancestor to match.
  */
-import { cssRules, rewriteHeads } from "./cssParse.test-helper.js";
+import {
+  cssRules,
+  rewriteSelectors,
+  splitTopLevel,
+  topLevelRules,
+} from "./cssParse.test-helper.js";
 import {
   contrast,
   normalizeColor,
@@ -42,16 +47,18 @@ import {
 } from "./cssSheet.test-helper.js";
 import {
   boot,
+  displacedInk,
   keyOf,
   readStyle,
   type Spec,
   type Style,
 } from "./rowPaintDom.test-helper.js";
-import { declared } from "./rowPaintAllowlist.test-helper.js";
+import { POSITIONAL, declared } from "./rowPaintAllowlist.test-helper.js";
 import {
   INTERACTIVE,
   STATE_PROBE,
   judgeRules,
+  positionAnchor,
   type Node as NodeKey,
 } from "./rowPaintRules.test-helper.js";
 
@@ -76,20 +83,35 @@ export type Reading = {
   /** The theme's two text colours: the name must still be painted in the first. */
   bodyText: string;
   bodyDim: string;
-  /** Anything the DOM engine refused to parse out of the sheet it was given. */
-  sheetErrors: string[];
+  /**
+   * Rules the unrewritten sheet declares, against rules the DOM engine answered with for
+   * the sheet actually measured. jsdom reports nothing for a stylesheet it could not
+   * parse and keeps what it understood, so a count is the one answer it gives — and four
+   * stray `}` in round 16 left no trace in it at all, which is why `rewriteHeads` now
+   * refuses a head that carries a brace instead (#788).
+   */
+  engine: { expected: number; parsed: number };
   /** The page's declared font stack, which the label must not be swapped out of. */
   bodyFont: string;
   nameColor: string;
 };
 
-export type RowAudit = { resting: Reading; interactive: Reading };
+type RowAudit = { resting: Reading; interactive: Reading };
 
-function audit(css: string, theme: Theme, spec: Spec): Reading {
+function audit(
+  css: string,
+  theme: Theme,
+  spec: Spec,
+  expected: number,
+): Reading {
   // jsdom does not resolve `var()`, and this sheet is nothing but variables.
   const sheet = resolveVars(css, theme.vars);
-  const { document, getComputedStyle, row, name, path, badge, sheetErrors } =
-    boot(sheet, theme, spec);
+  const { document, getComputedStyle, row, name, path, badge, parsed } = boot(
+    sheet,
+    theme,
+    spec,
+  );
+  const engine = { expected, parsed };
   const own: Record<NodeKey, HTMLElement> = { row, name, path, badge };
   const ownKeys: NodeKey[] = ["row", "name", "path", "badge"];
 
@@ -113,22 +135,27 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
   // A selector may spell a class with a CSS escape (`is-unopen\61 ble`), which is the
   // same class to a browser. jsdom's selector engine does not decode them.
   const reaches = (selector: string, nodes: HTMLElement[]) =>
-    unescapeSelector(selector)
-      .split(",")
-      .map((s) => s.trim())
-      .some((part) => {
-        if (!part || part.startsWith("@")) return false;
-        try {
-          return nodes.some((node) => node.matches(part));
-        } catch {
-          return false;
-        }
-      });
+    // Split at the commas that separate selectors, not at the ones inside `:is()`: a flat
+    // split truncated `.a :is(.b, .c)` into `.a :is(.b`, which the DOM selector engine
+    // accepts — so the rule was judged for `.b` and silently exempted from `.c`.
+    splitTopLevel(unescapeSelector(selector)).some((part) => {
+      if (!part || part.startsWith("@")) return false;
+      try {
+        return nodes.some((node) => node.matches(part));
+      } catch {
+        return false;
+      }
+    });
 
   // Which nodes a selector reaches is a DOM question, so the tables live in the rules
   // helper and the answer comes from here.
   const reach = (selector: string) => ({
-    watched: reaches(selector, watched),
+    // A positional selector is asked a different question: not "does this match the row
+    // as the page is drawn" — one row, so `:nth-child(n + 6)` matches nothing — but
+    // "would it match the row at some position in the list".
+    watched:
+      reaches(selector, watched) ||
+      (POSITIONAL.test(selector) && reaches(positionAnchor(selector), watched)),
     own: ownKeys.filter((k) => reaches(selector, [own[k]])),
     crowded: reaches(selector, crowded),
     container: reaches(selector, containerNodes),
@@ -190,37 +217,48 @@ function audit(css: string, theme: Theme, spec: Spec): Reading {
   const computed: Record<string, Style> = {};
   const seen = new Set<string>(ownKeys);
   for (const node of ownKeys)
-    computed[node] = readStyle(own[node], getComputedStyle(own[node]));
+    computed[node] = readStyle(getComputedStyle(own[node]));
   for (const up of watched) {
     const key = keyOf(up);
     if (seen.has(key)) continue;
     seen.add(key);
-    computed[key] = readStyle(up, getComputedStyle(up));
+    computed[key] = readStyle(getComputedStyle(up));
   }
+
+  violations.push(...displacedInk(computed));
+
+  // The row sits on the sidebar, not on a backdrop of its own: `background: var(--text)`
+  // on the row scores 1.00:1 while every ratio below it is still measured against the
+  // theme's surface, so the comparison is the only place that fade can be seen.
+  const surface = { measured: surfaceBehind(row), declared: declaredSurface };
+  if (normalizeColor(surface.measured) !== normalizeColor(surface.declared))
+    violations.push(
+      `the row paints its own backdrop (${surface.measured} on the sidebar's ${surface.declared})`,
+    );
 
   return {
     violations,
     computed,
     own: ownKeys,
     containers,
-    surface: { measured: surfaceBehind(row), declared: declaredSurface },
+    surface,
     badgeOnSurface: contrast(
-      readStyle(badge, getComputedStyle(badge)).color,
+      readStyle(getComputedStyle(badge)).color,
       surfaceBehind(badge),
     ),
     nameOnSurface: contrast(
-      readStyle(name, getComputedStyle(name)).color,
+      readStyle(getComputedStyle(name)).color,
       surfaceBehind(name),
     ),
     bodyOnSurface: contrast(
       normalizeColor(theme.vars["--text"] ?? "#000000"),
       declaredSurface,
     ),
-    sheetErrors,
+    engine,
     bodyText: theme.vars["--text"] ?? "#000000",
     bodyDim: theme.vars["--text-dim"] ?? "#000000",
     bodyFont,
-    nameColor: readStyle(name, getComputedStyle(name)).color,
+    nameColor: readStyle(getComputedStyle(name)).color,
   };
 }
 
@@ -235,11 +273,14 @@ export function auditRow(css: string, theme: Theme, spec: Spec): RowAudit {
   // no selector walk can tell what they paint, and the cascade can — if they are
   // rewritten to a class no element carries, which keeps both the match and the
   // specificity.
-  const interactiveSheet = rewriteHeads(css, (head) =>
+  const interactiveSheet = rewriteSelectors(css, (head) =>
     unescapeSelector(head).replace(INTERACTIVE, `:not(${STATE_PROBE})`),
   );
+  // How many rules the sheet declares, counted before the rewrite: a rewrite that drops
+  // one shows up as the engine coming back short.
+  const expected = topLevelRules(resolveVars(css, theme.vars));
   return {
-    resting: audit(css, theme, spec),
-    interactive: audit(interactiveSheet, theme, spec),
+    resting: audit(css, theme, spec, expected),
+    interactive: audit(interactiveSheet, theme, spec, expected),
   };
 }
