@@ -732,6 +732,47 @@ What is installed is therefore predictable from one place: anything under a
 workspace package that is _not_ in the table above is absent after an install,
 whether upstream still has it or not.
 
+### Prune controls, retired gateways, and totals (#778)
+
+`./install.sh` accepts three flags. An unrecognised argument is rejected with a
+`usage:` line instead of being silently ignored, so a typo cannot quietly turn
+into a full deleting install:
+
+| Flag                                      | Effect                                                           |
+| ----------------------------------------- | ---------------------------------------------------------------- |
+| `--force-deps` (`--reinstall-deps`, `-f`) | refresh the dependency trees (unchanged)                         |
+| `--dry-run`                               | print every removal with a `(dry run)` suffix and remove nothing |
+| `--no-prune`                              | skip the removals; report how many files would have been removed |
+
+Both prune flags govern the removals only: the install still copies sources
+and rebuilds `dist/`. They reach `scripts/install-workspace-pkg.sh` as
+`KERVAN_INSTALL_DRY_RUN=1` / `KERVAN_INSTALL_NO_PRUNE=1`; the per-package
+summary becomes `(dry run: N stale file(s) would be pruned)` or
+`(skipped N stale file(s))` respectively.
+
+A gateway the repo no longer ships is pruned as well. After the five workspace
+copies, `scripts/install-prune.mjs` walks `$KERVAN_HOME/gateways/*` and removes
+a directory only when it is **not** one of `telegram`, `web`, `feishu`,
+`whatsapp` **and** its `package.json` `name` starts with `kervan-` — the marker
+that an installer, not you, created it. A neighbour with any other package
+name, or a directory with no readable manifest, is left alone. Removals are
+reported as `  pruned stale gateways/<name>` with the same `(dry run)` suffix
+or no-prune census as file prunes. The older flat `$KERVAN_HOME/kervan-*`
+cleanup is unchanged.
+
+Totals are not parsed from the human-facing summaries. Each helper appends a
+machine-readable `files=… gateways=… stuck=… unreadable=…` line to a temporary
+side-channel file, and the final banner prints one aggregate after
+`Installation complete!`:
+
+```text
+  Prune totals: 3 stale file(s) removed, 1 retired gateway(s) removed, 0 could not be removed, 0 unreadable
+```
+
+In dry-run/no-prune mode the same line says `would be removed` / `skipped`
+and carries the `(dry run)` / `(no prune)` marker. `could not be removed` and
+`unreadable` are carried through from the per-package summaries.
+
 ### The skills step
 
 Step 7 no longer `cp -r`s the tree. It runs the same installer the Windows

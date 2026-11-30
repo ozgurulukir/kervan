@@ -26,6 +26,12 @@ case "$REL" in
   "" | /* | *..*) echo "install-workspace-pkg: refusing REL '$REL'" >&2; exit 1 ;;
 esac
 
+# Prune mode comes from install.sh via the env (#778). A direct invocation
+# (the hermetic helper tests) sees the defaults: a normal, deleting prune.
+DRY_RUN="${KERVAN_INSTALL_DRY_RUN:-0}"
+NO_PRUNE="${KERVAN_INSTALL_NO_PRUNE:-0}"
+COUNTS_FILE="${KERVAN_PRUNE_COUNTS_FILE:-}"
+
 SRC="$REPO_DIR/$REL"
 DST="$INSTALL_DIR/$REL"
 [ -d "$SRC" ] || exit 0
@@ -108,6 +114,7 @@ fi
 PRUNED=0
 STUCK=0
 UNSEEN=0
+WOULD=0
 if ! find "$DST" \( -type f -o -type l \) -print0 >"$EXISTING"; then
   UNSEEN=1
   echo "⚠️  could not enumerate all of $DST — some stale files may remain" >&2
@@ -118,6 +125,14 @@ while IFS= read -r -d '' abs; do
     node_modules/* | dist/*) continue ;;
   esac
   grep -qxF -- "$leftover" "$MANIFEST" && continue
+  WOULD=$((WOULD + 1))
+  # --no-prune is a census: count what would go, change nothing (#778).
+  if [ "$NO_PRUNE" -eq 1 ]; then continue; fi
+  # --dry-run reports each removal but leaves the file in place (#778).
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "  pruned stale $REL/$leftover (dry run)"
+    continue
+  fi
   # A leftover that cannot be removed is warned about, not fatal: aborting here
   # would fail the whole install over a file master never touched either, and
   # the previous install's tree is still the better state to be in.
@@ -134,14 +149,34 @@ done <"$EXISTING"
 # accumulate dead directory shells. `*/node_modules/*` carries no user data, so
 # the pattern is safe to use here even though `$DST` may contain glob
 # metacharacters. Best effort by design: nothing depends on an empty directory.
-find "$DST" -mindepth 1 -type d -empty ! -path '*/node_modules/*' \
-  -delete 2>/dev/null || true
+if [ "$DRY_RUN" -ne 1 ] && [ "$NO_PRUNE" -ne 1 ]; then
+  find "$DST" -mindepth 1 -type d -empty ! -path '*/node_modules/*' \
+    -delete 2>/dev/null || true
+fi
 
-if [ "$STUCK" -gt 0 ] || [ "$UNSEEN" -eq 1 ]; then
-  detail=""
-  [ "$STUCK" -gt 0 ] && detail="$STUCK could not be removed"
-  [ "$UNSEEN" -eq 1 ] && detail="${detail:+$detail, }some paths unreadable"
-  echo "✓ $REL → $DST (pruned $PRUNED stale file(s), $detail)"
+# Machine-readable contribution to the final banner (#778): never parse the
+# human-facing summary above for this. In dry-run/no-prune mode the reported
+# count is the census, not the (zero) number of actual removals.
+REPORTED=$PRUNED
+if [ "$DRY_RUN" -eq 1 ] || [ "$NO_PRUNE" -eq 1 ]; then REPORTED=$WOULD; fi
+if [ -n "$COUNTS_FILE" ]; then
+  printf 'files=%s gateways=0 stuck=%s unreadable=%s\n' \
+    "$REPORTED" "$STUCK" "$UNSEEN" >>"$COUNTS_FILE"
+fi
+
+# One detail string for every mode: a census must not hide an unreadable
+# subtree just because no removal was attempted (#778).
+detail=""
+[ "$STUCK" -gt 0 ] && detail="$STUCK could not be removed"
+[ "$UNSEEN" -eq 1 ] && detail="${detail:+$detail, }some paths unreadable"
+[ -n "$detail" ] && detail=", $detail"
+
+if [ "$NO_PRUNE" -eq 1 ]; then
+  echo "✓ $REL → $DST (skipped $WOULD stale file(s)$detail)"
+elif [ "$DRY_RUN" -eq 1 ]; then
+  echo "✓ $REL → $DST (dry run: $WOULD stale file(s) would be pruned$detail)"
+elif [ -n "$detail" ]; then
+  echo "✓ $REL → $DST (pruned $PRUNED stale file(s)$detail)"
 elif [ "$PRUNED" -gt 0 ]; then
   echo "✓ $REL → $DST (pruned $PRUNED stale file(s))"
 else

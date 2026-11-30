@@ -40,7 +40,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **package.json** — single npm workspaces root for all TS packages.
 - **package-lock.json** — the only Node lockfile.
 - **tsconfig.base.json** — shared strict TypeScript config.
-- **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root, and prunes installed workspace files the repo no longer ships (`pruned stale …` lines) so a deleted module cannot linger and satisfy an import (#773).
+- **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root, and prunes installed workspace files the repo no longer ships (`pruned stale …` lines) so a deleted module cannot linger and satisfy an import (#773). Accepts `--force-deps`, `--dry-run` and `--no-prune`; unknown flags are rejected (#778).
 - **Makefile** — common build/dev tasks.
 - **lint-staged.config.js** + **.husky/** — pre-commit gates: prettier, eslint, per-package `tsc`, and `cargo clippy`/`cargo check` for the Rust core.
 
@@ -50,7 +50,9 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **scripts/build-sandbox.sh** — builds the sandbox image/artifacts.
 - **scripts/install-binary.sh** — the one binary-install path (`install.sh` and the manual deploy recipe both call it): staged copy, `chmod 0755`, `.prev` backup, rename.
 - **scripts/install-ts-deps.sh** — installs the destination's Node dependencies: the hoisted `node_modules` **and** each workspace's own tree (npm does not hoist everything — the TUI's `ink`/`react` live under `ts-ipc/node_modules`), then fails the install if a launcher entry cannot resolve a package it imports (#743).
-- **scripts/install-workspace-pkg.sh** — installs one workspace package into `$KERVAN_HOME` and prunes everything outside the resulting install set: it builds that set while copying, then removes each remaining file under the package (`node_modules` and `dist` excepted) and prints `pruned stale <pkg>/<path>` per removal (#773).
+- **scripts/install-workspace-pkg.sh** — installs one workspace package into `$KERVAN_HOME` and prunes everything outside the resulting install set: it builds that set while copying, then removes each remaining file under the package (`node_modules` and `dist` excepted) and prints `pruned stale <pkg>/<path>` per removal (#773). `--dry-run` prints the same line with a `(dry run)` suffix and removes nothing; `--no-prune` counts would-be removals instead (#778).
+- **scripts/install-flags.sh** — sourced (not executed) by `install.sh`: parses the three flags, exports the prune-mode env vars, and creates the temporary counts side-channel; sourcing is what lets the values land in the installer's own shell (#778).
+- **scripts/install-prune.mjs** — removes retired installer-created gateway directories (a non-known name whose `package.json` `name` starts with `kervan-`) and prints the final `Prune totals` banner from the side-channel file (#778).
 - **scripts/check-installed-imports.mjs** — the install-time gate that script ends with: for each launcher entry it resolves every bare import from the entry's own directory, naming `entry: cannot resolve '<pkg>'` instead of letting the operator hit `ERR_MODULE_NOT_FOUND` on first launch (#743).
 
 ### Docs
