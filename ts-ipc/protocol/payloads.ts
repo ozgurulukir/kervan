@@ -174,6 +174,8 @@ export interface SessionsListResult {
   attached_clients: number;
   sessions: SessionsListEntry[];
   persisted_total: number;
+  /** Persisted entries neither in the retained window nor backed by a live row. */
+  persisted_hidden: number;
   truncated: boolean;
 }
 

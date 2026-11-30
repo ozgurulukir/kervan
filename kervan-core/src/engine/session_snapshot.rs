@@ -13,7 +13,8 @@ use serde::Serialize;
 use super::shared_session::{SessionRegistry, SharedSession};
 
 /// Cap on persisted-only rows merged into `sessionsList`. The registry file is
-/// append-only and has no pruning yet, so the newest entries win.
+/// append-only and has no pruning yet, so callers feed this the oldest-activity
+/// entries first and the newest by `last_active` win the bounded tail.
 pub const MAX_PERSISTED_SESSIONS: usize = 100;
 
 /// One row of the session list. Field names follow `session.info` where they
@@ -126,18 +127,37 @@ async fn sample_session(
     }
 }
 
-/// Append persisted-only rows, newest first within the bounded window, and
-/// return the unbounded total for the `truncated` flag. A live session always
-/// wins over its persisted snapshot.
+/// Outcome of merging the persisted index into the live rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersistedMerge {
+    /// Every persisted user/home entry, including the ones outside the window.
+    pub total: usize,
+    /// Persisted entries the payload does not represent: outside the retained
+    /// window and not backed by a live row. A persisted entry whose session is
+    /// live is represented by that live row, so it is never counted here.
+    pub hidden: usize,
+}
+
+/// Append persisted-only rows from the bounded tail of `persisted` (oldest
+/// activity first, newest kept). A live session always wins over its persisted
+/// snapshot. Returns the unbounded total and the number of persisted entries
+/// the payload does not represent.
 pub fn merge_persisted(
     rows: &mut Vec<SessionSnapshot>,
     persisted: Vec<(String, String)>,
     live_ids: &HashSet<String>,
-) -> usize {
+) -> PersistedMerge {
     let total = persisted.len();
     let start = total.saturating_sub(MAX_PERSISTED_SESSIONS);
-    for (session_id, cwd) in persisted.into_iter().skip(start) {
+    let mut represented = 0usize;
+    for (index, (session_id, cwd)) in persisted.into_iter().enumerate() {
         if live_ids.contains(&session_id) {
+            // The live row already represents this persisted entry, even when
+            // it sits outside the retained window.
+            represented += 1;
+            continue;
+        }
+        if index < start {
             continue;
         }
         rows.push(SessionSnapshot {
@@ -149,8 +169,12 @@ pub fn merge_persisted(
             turn_busy: false,
             last_active_at: String::new(),
         });
+        represented += 1;
     }
-    total
+    PersistedMerge {
+        total,
+        hidden: total - represented,
+    }
 }
 
 /// `health` reply: daemon-wide counts only, safe before `initialize`.
@@ -164,14 +188,19 @@ pub fn health_payload(snapshot: &DaemonSnapshot) -> serde_json::Value {
 }
 
 /// `sessionsList` reply: the sampled rows plus the bounded persisted merge.
-pub fn sessions_payload(snapshot: &DaemonSnapshot, persisted_total: usize) -> serde_json::Value {
+pub fn sessions_payload(
+    snapshot: &DaemonSnapshot,
+    persisted_total: usize,
+    persisted_hidden: usize,
+) -> serde_json::Value {
     serde_json::json!({
         "uptime_s": snapshot.uptime_s,
         "live_sessions": snapshot.live_sessions,
         "attached_clients": snapshot.attached_clients,
         "sessions": snapshot.sessions,
         "persisted_total": persisted_total,
-        "truncated": persisted_total > MAX_PERSISTED_SESSIONS,
+        "persisted_hidden": persisted_hidden,
+        "truncated": persisted_hidden > 0,
     })
 }
 
@@ -238,8 +267,9 @@ mod tests {
             )))
             .collect();
         let mut rows = vec![row("abc-web", 1)];
-        let total = merge_persisted(&mut rows, persisted, &live);
-        assert_eq!(total, MAX_PERSISTED_SESSIONS + 6);
+        let merge = merge_persisted(&mut rows, persisted, &live);
+        assert_eq!(merge.total, MAX_PERSISTED_SESSIONS + 6);
+        assert_eq!(merge.hidden, 6);
         assert_eq!(rows.len(), MAX_PERSISTED_SESSIONS);
         assert_eq!(rows[0].session_id, "abc-web");
         assert_eq!(rows[0].cwd, "/tmp/ws");
@@ -252,12 +282,23 @@ mod tests {
     #[test]
     fn sessions_payload_reports_the_bound() {
         let snapshot = build_snapshot(vec![row("home", 1)], 1, 1, Instant::now());
-        let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1);
+        let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1, 1);
         assert_eq!(payload["truncated"], serde_json::json!(true));
         assert_eq!(payload["persisted_total"], serde_json::json!(101));
+        assert_eq!(payload["persisted_hidden"], serde_json::json!(1));
         assert_eq!(
             payload["sessions"][0]["session_id"],
             serde_json::json!("home")
         );
+    }
+
+    #[test]
+    fn sessions_payload_is_not_truncated_when_only_live_duplicates_were_dropped() {
+        // persisted_total is over the cap, but every persisted entry is
+        // represented by a live row, so nothing is hidden from the operator.
+        let snapshot = build_snapshot(vec![row("home", 1)], 1, 1, Instant::now());
+        let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1, 0);
+        assert_eq!(payload["truncated"], serde_json::json!(false));
+        assert_eq!(payload["persisted_hidden"], serde_json::json!(0));
     }
 }

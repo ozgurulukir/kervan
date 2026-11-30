@@ -23,6 +23,7 @@ const snapshot = (
     },
   ],
   persisted_total: 1,
+  persisted_hidden: 0,
   truncated: false,
   ...over,
 });
@@ -47,8 +48,8 @@ describe("formatSessions", () => {
 
   it("reports the bound rather than silently dropping persisted sessions", () => {
     const text = formatSessions(
-      snapshot({ persisted_total: 120, truncated: true }),
+      snapshot({ persisted_total: 120, persisted_hidden: 20, truncated: true }),
     );
-    assert.match(text, /119 older persisted sessions not shown/);
+    assert.match(text, /20 older persisted sessions not shown/);
   });
 });

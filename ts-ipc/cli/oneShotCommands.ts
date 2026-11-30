@@ -20,8 +20,8 @@
  * * `mesh` renders its own subcommands in `runMeshCommand` (`cli.ts`),
  * * `trust` and `skills` FORWARD `--help` to the Rust binary, which owns the
  *   authoritative usage text (`kervan-core trust|skills --help`),
- * * `config`, `doctor`, `health`, `evolution` and `completion` have no other
- *   home, so their text is below.
+ * * `config`, `doctor`, `health`, `sessions`, `evolution` and `completion` have
+ *   no other home, so their text is below.
  *
  * Nothing in this module opens a session, spawns a daemon or costs a model
  * call: every function here is pure text.

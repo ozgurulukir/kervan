@@ -32,9 +32,7 @@ export function formatSessions(data: SessionsListResult): string {
     }
   }
   if (data.truncated) {
-    lines.push(
-      `  ${data.persisted_total - data.sessions.length} older persisted sessions not shown`,
-    );
+    lines.push(`  ${data.persisted_hidden} older persisted sessions not shown`);
   }
   return lines.join("\n");
 }

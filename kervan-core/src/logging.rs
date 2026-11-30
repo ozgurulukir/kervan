@@ -14,6 +14,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
+use crate::mesh::wire_scrubber::WireScrubber;
+
 /// Filter directive used when `RUST_LOG` is unset or blank.
 pub const DEFAULT_LOG_FILTER: &str = "info";
 
@@ -158,8 +160,9 @@ fn panic_message<'a>(info: &'a std::panic::PanicHookInfo<'a>) -> &'a str {
 
 /// Write `<state root>/crash/<timestamp>-<pid>.json`. The relative path is
 /// passed to `state_path` in one call: no `join` onto the empty sentinel, so a
-/// process with no state root writes nowhere (#669). Contains no config, key
-/// or session content — only panic text, backtrace, version, pid, timestamp.
+/// process with no state root writes nowhere (#669). Panic text is arbitrary
+/// (a failing provider call can embed a key or token), so both free-form fields
+/// pass the same credential scrubber as wire payloads before they are written.
 fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std::path::PathBuf> {
     let now = chrono::Utc::now();
     let file = format!(
@@ -175,15 +178,19 @@ fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std::path::Pat
     if std::fs::create_dir_all(parent).is_err() {
         return None;
     }
+    let scrubber = WireScrubber::default();
     let body = serde_json::json!({
-        "message": message,
-        "backtrace": backtrace,
+        "message": scrubber.scrub_text(message),
+        "backtrace": scrubber.scrub_text(backtrace),
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "timestamp": now.to_rfc3339(),
     });
     let bytes = serde_json::to_vec_pretty(&body).ok()?;
     std::fs::write(&path, bytes).ok()?;
+    // A panic message may still carry operator data the patterns miss; keep the
+    // artifact private to the operator rather than inheriting the process umask.
+    let _ = crate::platform::perms::secure_file(&path);
     Some(path)
 }
 
@@ -359,5 +366,38 @@ mod tests {
     fn crash_artifact_is_not_written_without_a_state_root() {
         let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
         assert!(write_crash_artifact("boom", "frame").is_none());
+    }
+
+    #[test]
+    fn crash_artifact_redacts_credential_shaped_panic_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), Some(dir.path()));
+        let path = write_crash_artifact(
+            "provider failed with api_key: \"sk-abcdefghijklmnopqrstuvwxyz012345\"",
+            "frame",
+        )
+        .expect("artifact written");
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("artifact readable"))
+                .expect("artifact is JSON");
+        let message = body["message"].as_str().expect("message is text");
+        assert!(
+            !message.contains("sk-abcdefghijklmnopqrstuvwxyz012345"),
+            "credential-shaped panic text must be redacted: {message}"
+        );
+        assert!(message.contains("[REDACTED_SECRET]"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path)
+                    .expect("artifact metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600,
+                "crash artifacts must stay private to the operator"
+            );
+        }
     }
 }

@@ -295,9 +295,13 @@
     "max": 2214,
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
+  "kervan-core/src/engine/session_snapshot.rs": {
+    "max": 304,
+    "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777)"
+  },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1288,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547; live-session snapshot accessor for sessionsList (#776)"
+    "max": 1304,
+    "reason": "reviewed and merged growth from the PR stack #540 through #547; live-session snapshot accessor and async persisted-session listing for sessionsList (#776)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
@@ -800,8 +804,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1089,
-    "reason": "SessionInfoResult.turn_busy field + its one-line doc (#741), re-tightened to the file's real size when the Projects payloads moved out to protocol/projects.ts (#788); sessionsList and health result payload types (#776, #777)"
+    "max": 1091,
+    "reason": "SessionInfoResult.turn_busy field + its one-line doc (#741), re-tightened to the file's real size when the Projects payloads moved out to protocol/projects.ts (#788); sessionsList and health result payload types plus persisted_hidden (#776, #777)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,

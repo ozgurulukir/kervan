@@ -1565,9 +1565,11 @@ polling cannot starve the trust-gate remedy.
 at `<brand state root>/crash/<timestamp>-<pid>.json` on panic: message,
 backtrace, version, pid and timestamp. The path comes from
 `brand_home::state_path`, so a process with no state root writes nowhere; the
-hook never unwraps, never logs config or keys, and still calls the previous
-hook. Persisted rows and crash artifacts are bounded; no signal-based task
-dump, `console-subscriber` or next-boot incident reporting is part of this slice.
+hook never unwraps, runs the message and backtrace through the wire credential
+scrubber, writes the artifact with operator-only permissions, and still calls
+the previous hook. Persisted rows are bounded; a crash artifact is one file per
+panic and is not rotated. No signal-based task dump, `console-subscriber` or
+next-boot incident reporting is part of this slice.
 
 ### 📏 File-Length Ratchet (`scripts/check-file-length.mjs`)
 

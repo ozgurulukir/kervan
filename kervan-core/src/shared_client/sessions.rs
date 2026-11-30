@@ -32,10 +32,9 @@ pub(super) async fn scm_sessions_list(shared: &SharedState, writer: WriterRef<'_
         .collect();
     // The list loader was written but had no caller; this is it. Persisted
     // entries are merged last, bounded, and never override a live session.
-    let persisted = shared.session_registry.list_persisted_sessions();
-    let persisted_total =
-        session_snapshot::merge_persisted(&mut snapshot.sessions, persisted, &live_ids);
-    let payload = session_snapshot::sessions_payload(&snapshot, persisted_total);
+    let persisted = shared.session_registry.list_persisted_sessions().await;
+    let merge = session_snapshot::merge_persisted(&mut snapshot.sessions, persisted, &live_ids);
+    let payload = session_snapshot::sessions_payload(&snapshot, merge.total, merge.hidden);
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, payload).await;
 }

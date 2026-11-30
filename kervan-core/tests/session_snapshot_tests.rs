@@ -9,6 +9,7 @@ use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::query_engine::{
     MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,
 };
+use kervan_core::engine::session_persistence::upsert_registry_entry;
 use kervan_core::engine::session_snapshot::{health_payload, sample};
 use kervan_core::engine::shared_session::SessionRegistry;
 
@@ -87,4 +88,41 @@ async fn sample_reads_a_live_registry_once_for_both_surfaces() {
     assert_eq!(aggregate.attached_clients, 2);
     assert!(aggregate.sessions.is_empty());
     assert!(health_payload(&aggregate).get("sessions").is_none());
+}
+
+#[tokio::test]
+async fn persisted_sessions_are_listed_oldest_activity_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = SessionRegistry::with_persistence_dir(dir.path().join("sessions"));
+    let sessions_dir = registry.persistence_dir().clone();
+    // Insert out of activity order: the merge keeps the tail, so the list must
+    // be ordered by `last_active`, not by registry insertion order.
+    upsert_registry_entry(
+        &sessions_dir,
+        "newer",
+        "/tmp/new",
+        "2026-01-01T00:00:00Z",
+        "2026-11-30T00:00:00Z",
+    )
+    .expect("newer entry");
+    upsert_registry_entry(
+        &sessions_dir,
+        "older",
+        "/tmp/old",
+        "2026-01-01T00:00:00Z",
+        "2026-01-02T00:00:00Z",
+    )
+    .expect("older entry");
+    upsert_registry_entry(
+        &sessions_dir,
+        "middle",
+        "/tmp/mid",
+        "2026-01-01T00:00:00Z",
+        "2026-06-01T00:00:00Z",
+    )
+    .expect("middle entry");
+
+    let listed = registry.list_persisted_sessions().await;
+    let ids: Vec<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, vec!["older", "middle", "newer"]);
 }
