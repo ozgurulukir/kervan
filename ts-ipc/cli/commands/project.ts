@@ -38,13 +38,46 @@ export interface ProjectListItem {
 
 let lastProjectTarget: string | null = null;
 
+/** `/project remove`: state-only unregistration, with the usage guard shared
+ * by every other target-taking subcommand (#788 B). Kept out of `execute` so
+ * that function stays under the 300-line ratchet. */
+async function removeProject(ctx: CliContext, target: string): Promise<void> {
+  if (!target) {
+    console.log(`\n${FG_YELLOW}Usage: /project remove <id | index>${RESET}\n`);
+    ctx.rl.prompt();
+    return;
+  }
+  ctx.startSpinner(`Removing project '${target}'...`);
+  try {
+    const result = (await ctx.client.call("projectsRemove", {
+      id_prefix: target,
+    })) as { removed: boolean; project?: { id: string; cwd: string } };
+    ctx.stopSpinner();
+    if (result.project) {
+      console.log(
+        `\n${FG_GREEN}✓ Removed [${result.project.id}] ${result.project.cwd}${RESET}`,
+      );
+      console.log(
+        `${DIM}  Registry entry only — the directory was not touched.${RESET}\n`,
+      );
+      if (lastProjectTarget === result.project.id) lastProjectTarget = null;
+    } else {
+      console.log(`\n${FG_GREEN}✓ Project removed${RESET}\n`);
+    }
+  } catch (err) {
+    ctx.stopSpinner();
+    console.error(`${FG_RED}Failed to remove project: ${err}${RESET}`);
+  }
+  ctx.rl.prompt();
+}
+
 export const projectCommand: CliCommand = {
   name: "/projects",
   aliases: ["/project"],
   section: "Projects & Git",
   description: "List, switch, inspect projects and background fleet",
   usage:
-    "/project [list | focus <id|index> | status <id|index> | new <path> [desc] | desc <id> <desc>]",
+    "/project [list | focus <id|index> | status <id|index> | new <path> [desc] | desc <id> <desc> | remove <id|index>]",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const projArgs = args.trim();
     const parts = projArgs.split(/\s+/).filter(Boolean);
@@ -278,7 +311,13 @@ export const projectCommand: CliCommand = {
       return;
     }
 
-    // ── 5. Focus / Switch ──
+    // ── 5. Remove (state only, never the directory) ──
+    if (sub === "remove" || sub === "rm") {
+      await removeProject(ctx, parts.slice(1).join(" ").trim());
+      return;
+    }
+
+    // ── 6. Focus / Switch ──
     const target = sub === "focus" ? parts.slice(1).join(" ").trim() : projArgs;
     if (!target) {
       console.log(

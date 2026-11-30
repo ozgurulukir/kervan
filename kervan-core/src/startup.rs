@@ -1526,6 +1526,11 @@ pub(super) async fn assemble_shared_state(
     // Team state store — execution builds a fresh TeamExecutor per RPC from
     // the daemon's shared resources.
     let team_executor = Arc::new(engine::team::TeamManager::new());
+    // #788 B: the registry is shared with ProjectTool built earlier, so one
+    // guard on `remove` covers both the tool and the IPC surface.
+    if let Some(registry) = headless_kit.project_registry.as_ref() {
+        registry.set_team_manager(Arc::clone(&team_executor));
+    }
 
     // Create memory archive and cleanup scheduler for periodic memory maintenance
     let memory_decay_config = kervan_config.memory.clone();

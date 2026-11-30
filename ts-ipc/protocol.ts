@@ -76,6 +76,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "projectsSwitch",
   "projectsNew",
   "projectsUpdateDesc",
+  "projectsRemove",
   "projectsStatus",
 
   // Chat History & Search

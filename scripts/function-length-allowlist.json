@@ -40,8 +40,8 @@
     "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
-    "max": 909,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 912,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B)"
   },
   "ts-ipc/cli.ts::<arrow>#4": {
     "max": 447,

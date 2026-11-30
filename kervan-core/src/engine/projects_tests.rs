@@ -1,0 +1,198 @@
+use super::*;
+
+/// Regression: without a save lock, two concurrent registrations could
+/// each snapshot the entries after their own mutation but persist in the
+/// opposite order, leaving only one entry on disk (lost update).
+#[tokio::test]
+async fn test_concurrent_registers_persist_every_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let reg = std::sync::Arc::new(ProjectRegistry::new_with_path(file.clone()));
+
+    let mut tasks = Vec::new();
+    for i in 0..20 {
+        let reg = std::sync::Arc::clone(&reg);
+        tasks.push(tokio::spawn(async move {
+            reg.register(format!("/proj/{}", i), format!("Project {}", i))
+                .await
+                .unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    let reloaded = ProjectRegistry::new_with_path(file);
+    assert_eq!(reloaded.list().await.len(), 20);
+}
+
+#[tokio::test]
+async fn test_remove_persists_and_never_touches_the_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let dir = temp.path().join("workspace");
+    std::fs::create_dir_all(&dir).unwrap();
+    let reg = ProjectRegistry::new_with_path(file.clone());
+
+    let a = reg
+        .register(dir.to_string_lossy().to_string(), "A".to_string())
+        .await
+        .unwrap();
+    let _b = reg
+        .register("/workspace/b".to_string(), "B".to_string())
+        .await
+        .unwrap();
+
+    let removed = reg.remove(&a.id[..4]).await.unwrap();
+    assert_eq!(removed.id, a.id);
+    assert!(
+        dir.is_dir(),
+        "removal is registry state only — the directory survives"
+    );
+
+    let reloaded = ProjectRegistry::new_with_path(file);
+    let remaining = reloaded.list().await;
+    assert_eq!(remaining.len(), 1, "removal survives a restart");
+    assert_eq!(remaining[0].description, "B");
+}
+
+#[tokio::test]
+async fn test_remove_fails_closed_on_missing_empty_and_ambiguous_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    // Controlled ids so a shared prefix is guaranteed, not probabilistic.
+    let seed = serde_json::json!([
+        { "id": "abcd0001", "cwd": "/workspace/aa", "description": "A",
+          "created_at": "2026-01-01T00:00:00Z", "last_accessed": null },
+        { "id": "abcd0002", "cwd": "/workspace/ab", "description": "B",
+          "created_at": "2026-01-01T00:00:00Z", "last_accessed": null },
+    ]);
+    std::fs::write(&file, seed.to_string()).unwrap();
+    let reg = ProjectRegistry::new_with_path(file);
+
+    assert!(reg
+        .remove("")
+        .await
+        .unwrap_err()
+        .contains("cannot be empty"));
+    assert!(reg
+        .remove("nope")
+        .await
+        .unwrap_err()
+        .contains("No project matching"));
+    let err = reg.remove("abcd").await.unwrap_err();
+    assert!(err.contains("Ambiguous prefix"), "{err}");
+    // An exact id wins over the ambiguous prefix.
+    assert_eq!(reg.remove("abcd0001").await.unwrap().id, "abcd0001");
+    assert_eq!(reg.list().await.len(), 1);
+}
+
+#[tokio::test]
+async fn test_remove_refuses_a_project_with_a_running_team() {
+    use crate::engine::team::types::{AgentTeam, TeamStatus};
+    use crate::engine::team::TeamManager;
+
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let project = reg
+        .register("/workspace/live".to_string(), "Live".to_string())
+        .await
+        .unwrap();
+    let teams = Arc::new(TeamManager::new());
+    reg.set_team_manager(Arc::clone(&teams));
+
+    let mut team = AgentTeam::new("team-1", "work");
+    team.status = TeamStatus::Running;
+    team = team.with_cwd("/workspace/live");
+    teams.store_team(team).await;
+
+    let err = reg.remove(&project.id).await.unwrap_err();
+    assert!(err.contains("active team run"), "{err}");
+    assert_eq!(
+        reg.list().await.len(),
+        1,
+        "a refused removal changes nothing"
+    );
+
+    // A finished team on the same cwd must not block removal.
+    let mut team = AgentTeam::new("team-1", "work");
+    team.status = TeamStatus::Completed;
+    team = team.with_cwd("/workspace/live");
+    teams.store_team(team).await;
+    assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
+    assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_find_project_resolution_variants() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file);
+
+    let p1 = reg
+        .register(
+            "/workspace/apps/backend-api".to_string(),
+            "Backend Core Service".to_string(),
+        )
+        .await
+        .unwrap();
+
+    let _p2 = reg
+        .register(
+            "/workspace/apps/web-client".to_string(),
+            "Frontend React UI".to_string(),
+        )
+        .await
+        .unwrap();
+
+    // 1. Find by ID prefix
+    let found = reg.find_project(&p1.id[..4]).await.unwrap();
+    assert_eq!(found.id, p1.id);
+
+    // 2. Find by directory basename
+    let found_basename = reg.find_project("backend-api").await.unwrap();
+    assert_eq!(found_basename.id, p1.id);
+
+    let found_web = reg.find_project("web-client").await.unwrap();
+    assert_eq!(found_web.description, "Frontend React UI");
+
+    // 3. Find by description substring
+    let found_desc = reg.find_project("React UI").await.unwrap();
+    assert_eq!(found_desc.cwd, "/workspace/apps/web-client");
+
+    // 4. Find by exact CWD
+    let found_cwd = reg
+        .find_project("/workspace/apps/backend-api")
+        .await
+        .unwrap();
+    assert_eq!(found_cwd.id, p1.id);
+
+    // 5. Trailing slash normalization
+    let found_trailing_slash = reg.find_project("backend-api/").await.unwrap();
+    assert_eq!(found_trailing_slash.id, p1.id);
+    let found_cwd_slash = reg
+        .find_project("/workspace/apps/backend-api/")
+        .await
+        .unwrap();
+    assert_eq!(found_cwd_slash.id, p1.id);
+
+    // 6. Query not found
+    let not_found = reg.find_project("non-existent").await;
+    assert!(not_found.is_err());
+    assert!(not_found
+        .unwrap_err()
+        .contains("No registered project matching 'non-existent'"));
+
+    // 6. Ambiguous query error
+    let _p3 = reg
+        .register(
+            "/workspace/libs/backend-common".to_string(),
+            "Backend Utilities".to_string(),
+        )
+        .await
+        .unwrap();
+    let ambig = reg.find_project("Backend").await;
+    assert!(ambig.is_err());
+    assert!(ambig.unwrap_err().contains("Ambiguous project"));
+}

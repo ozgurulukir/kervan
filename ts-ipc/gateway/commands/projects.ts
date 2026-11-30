@@ -216,6 +216,24 @@ export async function handleGatewayProjects(
     return `📁 ${fmt.bold("Description Updated")}\n\nProject ${fmt.code(idPrefix)} updated.`;
   }
 
+  if (sub === "remove" || sub === "rm") {
+    const target = parts.slice(1).join(" ").trim();
+    if (!target) {
+      return formatError(
+        "Missing target project",
+        `Usage: ${fmt.code("/project remove <id|index>")}`,
+      );
+    }
+    const res = await client.request<{
+      removed: boolean;
+      project?: { id: string; cwd: string };
+    }>("projectsRemove", { id_prefix: target });
+    if (res.project && sessionState.lastProjectId === res.project.id) {
+      sessionState.lastProjectId = null;
+    }
+    return `🗑 ${fmt.bold("Project Removed")}\n\n${fmt.code(res.project?.id ?? target)} — registry entry only; the directory was not touched.`;
+  }
+
   // Otherwise treat as direct switch prefix
   const prevSession =
     sessionState.currentSessionId !== "home"

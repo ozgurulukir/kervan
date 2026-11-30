@@ -444,8 +444,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 619,
-    "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
+    "max": 621,
+    "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509); projectsRemove ClientMethod variant (#788 B)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 500,
@@ -580,16 +580,16 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 979,
-    "reason": "register the session_info module extracted from the capped history.rs (#741)"
+    "max": 982,
+    "reason": "register the session_info module extracted from the capped history.rs (#741); projectsRemove dispatch arm (#788 B)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 318,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/projects.rs": {
-    "max": 458,
-    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the projectsList payload moved out to projects_list.rs (#788)"
+    "max": 463,
+    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the projectsList payload moved out to projects_list.rs (#788); projectsRemove module declaration (#788 B)"
   },
   "kervan-core/src/shared_client/session.rs": {
     "max": 418,
@@ -612,8 +612,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3251,
-    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708); assemble_shared_state constructs the shared CwdExistsCache (#791)"
+    "max": 3256,
+    "reason": "fixture executor now reads the telemetry_emit knob instead of a comment claiming it did (#708); assemble_shared_state constructs the shared CwdExistsCache (#791); attach the team-manager removal guard to the shared registry (#788 B)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,
@@ -756,8 +756,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 419,
-    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the `list` renderer moved out to projectList.ts (#788)"
+    "max": 458,
+    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the `list` renderer moved out to projectList.ts (#788); remove subcommand + usage line (#788 B)"
   },
   "ts-ipc/cli/commands/team.ts": {
     "max": 342,
@@ -792,8 +792,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 404,
-    "reason": "teamSpawnAndRun IPC parity (#398)"
+    "max": 406,
+    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B)"
   },
   "ts-ipc/protocol/payloads.ts": {
     "max": 1059,

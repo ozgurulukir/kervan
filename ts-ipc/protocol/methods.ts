@@ -61,6 +61,7 @@ import type {
   ProjectsListResult,
   ProjectsSwitchParams,
   ProjectsUpdateDescParams,
+  ProjectsRemoveParams,
   BackgroundTaskPayload,
   CronAddResult,
   CronListResult,
@@ -191,6 +192,7 @@ export interface IpcMethodMap {
   projectsSwitch: { params: ProjectsSwitchParams; result: unknown };
   projectsNew: { params: ProjectsNewParams; result: unknown };
   projectsUpdateDesc: { params: ProjectsUpdateDescParams; result: unknown };
+  projectsRemove: { params: ProjectsRemoveParams; result: unknown };
   projectsStatus: { params: ProjectsStatusParams; result: unknown };
 
   // ── Chat History & Search ──
