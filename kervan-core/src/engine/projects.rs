@@ -278,14 +278,18 @@ impl ProjectRegistry {
     ///
     /// State only: the directory the entry names is never touched. Refuses a
     /// project with a running team, so neither the tool nor the IPC surface can
-    /// orphan a live run. The entries lock is released before the team await;
-    /// `save_lock` is held throughout so no mutation can interleave.
+    /// orphan a live run. The team check runs before `save_lock` is taken, and
+    /// the entries lock is released before that await; `save_lock` then spans
+    /// the final removal and its atomic save so no mutation can interleave.
     pub async fn remove(&self, id_prefix: &str) -> Result<ProjectEntry, String> {
         let prefix = id_prefix.trim();
         if prefix.is_empty() {
             return Err("Project id cannot be empty".to_string());
         }
-        let _save_guard = self.save_lock.lock().await;
+        // Resolve under the entries lock only. The save lock is not needed to
+        // read, and the team check below awaits the manager — holding a
+        // registry lock across that await would stall every mutation for an
+        // unrelated subsystem (AGENTS §3.D).
         let target = {
             let entries = self.entries.lock().await;
             // An exact id wins over prefix matching, so a prefix that happens
@@ -314,17 +318,21 @@ impl ProjectRegistry {
             }
         };
 
-        // No lock is held across this await. Every registry mutation takes
-        // `save_lock`, so the entry cannot change between resolution and removal.
         let teams = self
             .team_manager
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(teams) = teams {
+            use crate::engine::team::types::TeamStatus;
+            // The daemon stores a team snapshot before running it, so its
+            // `status` stays `Pending`; the live execution is tracked by the
+            // active handle instead. Consult both or the guard misses every
+            // team launched over IPC.
+            let active_ids: std::collections::HashSet<String> =
+                teams.active_team_ids().await.into_iter().collect();
             let active = teams.list_teams().await.into_iter().any(|team| {
-                use crate::engine::team::types::TeamStatus;
-                team.status == TeamStatus::Running
+                (team.status == TeamStatus::Running || active_ids.contains(&team.id))
                     && team.cwd.as_ref().is_some_and(|cwd| {
                         std::path::Path::new(cwd) == std::path::Path::new(&target.cwd)
                     })
@@ -337,6 +345,9 @@ impl ProjectRegistry {
             }
         }
 
+        // Every registry mutation takes `save_lock`, so the entry cannot change
+        // between the check above and the removal below.
+        let _save_guard = self.save_lock.lock().await;
         let mut entries = self.entries.lock().await;
         let index = entries
             .iter()

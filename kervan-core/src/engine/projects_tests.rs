@@ -124,6 +124,55 @@ async fn test_remove_refuses_a_project_with_a_running_team() {
     assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
 }
 
+/// Regression: the daemon stores a team snapshot *before* running it, so the
+/// stored copy stays `Pending`; the live execution is tracked by an active
+/// handle. A guard that only looks at `status == Running` never fires and the
+/// IPC surface can remove a project with a running team.
+#[tokio::test]
+async fn test_remove_refuses_a_project_with_an_active_team_handle() {
+    use crate::engine::team::manager::ActiveTeamHandle;
+    use crate::engine::team::types::AgentTeam;
+    use crate::engine::team::{CheckpointGate, TeamManager};
+
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let reg = ProjectRegistry::new_with_path(file.clone());
+    let project = reg
+        .register("/workspace/live".to_string(), "Live".to_string())
+        .await
+        .unwrap();
+    let teams = Arc::new(TeamManager::new());
+    reg.set_team_manager(Arc::clone(&teams));
+
+    // Production shape: a Pending snapshot plus a registered live handle.
+    teams
+        .store_team(AgentTeam::new("team-active", "work").with_cwd("/workspace/live"))
+        .await;
+    let (event_tx, _) = tokio::sync::broadcast::channel(1);
+    let (abort_tx, _) = tokio::sync::watch::channel(false);
+    teams
+        .register_active(ActiveTeamHandle {
+            team_id: "team-active".to_string(),
+            event_tx,
+            checkpoint_gate: CheckpointGate::new(false),
+            abort_tx,
+        })
+        .await;
+
+    let err = reg.remove(&project.id).await.unwrap_err();
+    assert!(err.contains("active team run"), "{err}");
+    assert_eq!(
+        reg.list().await.len(),
+        1,
+        "a refused removal changes nothing"
+    );
+
+    // Once the run ends, the same removal succeeds.
+    teams.unregister_active("team-active").await;
+    assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
+    assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
+}
+
 #[tokio::test]
 async fn test_find_project_resolution_variants() {
     let temp = tempfile::tempdir().unwrap();

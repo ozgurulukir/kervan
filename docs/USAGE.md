@@ -544,6 +544,16 @@ Output:
 
 Renders a deep inspection card including repository paths, session ID, last active timestamp, running teams, token consumption, and completed teams.
 
+### Removing a Project (state only)
+
+```text
+/project remove web
+```
+
+Unregisters the project entry. The directory is **never deleted**: this drops a pointer, which is
+useful when a workspace is missing after a reboot or rename. Removal fails closed while the project
+has a running team; use `/project status` to confirm, then stop the team first.
+
 ### Dispatching Teams into Remote Repositories
 
 From any session (including Home HQ), prompt the model to dispatch a team into another project:
