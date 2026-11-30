@@ -55,10 +55,6 @@
     "max": 1323,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
-  "ts-ipc/cli/commands/project.ts::execute": {
-    "max": 303,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
-  },
   "ts-ipc/tui/components/App.tsx::<arrow>": {
     "max": 347,
     "reason": "over-limit component arrow the first-brace locator used to under-measure; split tracked in #608"

@@ -7,48 +7,11 @@ use kervan_core::ipc::protocol::RequestId;
 use super::WriterRef;
 use crate::{cwd_hash, switch_shared_client, SharedState};
 
-pub(super) async fn scm_projects_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let projects = shared.project_registry.list().await;
-    let all_teams = shared.team_executor.list_teams().await;
-
-    // Enrich each project with its session_id and active background teams
-    let enriched: Vec<serde_json::Value> = projects
-        .iter()
-        .map(|p| {
-            let session_key = cwd_hash(&p.cwd);
-            let active_teams: Vec<_> = all_teams
-                .iter()
-                .filter(|t| {
-                    t.status == kervan_core::engine::team::types::TeamStatus::Running
-                        && t.cwd
-                            .as_ref()
-                            .map(|c| std::path::Path::new(c) == std::path::Path::new(&p.cwd))
-                            .unwrap_or(false)
-                })
-                .map(|t| {
-                    serde_json::json!({
-                        "id": t.id,
-                        "task": t.task,
-                        "mode": t.mode.to_string(),
-                        "agent_count": t.agents.len(),
-                    })
-                })
-                .collect();
-            let mut v = serde_json::to_value(p).unwrap_or_default();
-            v["session_id"] = serde_json::json!(session_key);
-            v["active_teams"] = serde_json::json!(active_teams);
-            v
-        })
-        .collect();
-    let count = enriched.len();
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"projects": enriched, "count": count}),
-        )
-        .await;
-}
+// The list handler is its own module (#788), and it is declared here rather than in
+// `mod.rs` only because that file sits at its length cap.
+#[path = "projects_list.rs"]
+mod projects_list;
+pub(super) use projects_list::scm_projects_list;
 
 pub(super) async fn scm_projects_status(
     shared: &SharedState,

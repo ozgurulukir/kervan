@@ -72,6 +72,12 @@
     // factory still returns an object because loadModule needs a truthy API.
     "graphVisualizer.js": {},
     "mailboxPanel.js": {},
+    // Rendering the sidebar needs no failure fallback beyond "no rows": the list
+    // is rebuilt from the next `projectsList`, and the file is named when it is
+    // missing (#788).
+    "projectsPanel.js": {
+      render: () => {},
+    },
   };
 
   /** Static members `app.js` reads off a module object, and their absent-file values. */

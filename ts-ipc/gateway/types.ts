@@ -16,6 +16,7 @@ export type {
   GitCommitResult,
   GitDiffResult,
   ExportResult,
+  ProjectSummary,
 } from "../protocol/payloads.js";
 
 // Gateway-local view type (no canonical RPC payload equivalent).
@@ -41,17 +42,24 @@ export interface ActiveTeamSummary {
   total_cost_usd?: number;
 }
 
-export interface ProjectInfo {
-  id: string;
-  name?: string;
-  path?: string;
-  description?: string;
+/**
+ * A `projectsList` row as the gateway sees it.
+ *
+ * Derived from the wire type so the `exists` rule (#788) is stated once, in
+ * `protocol/projects.ts`. `cwd` is widened to optional and `path` added, because
+ * the chat surfaces render whichever of the two the daemon filled in — including
+ * the `home` pseudo-project and `projectsStatus`, which do not use the registry's
+ * row shape. `active_teams` is replaced rather than intersected so the gateway
+ * keeps its richer team summary; an intersection would have left the element type
+ * un-narrowed.
+ */
+import type { ProjectSummary } from "../protocol/payloads.js";
+
+export type ProjectInfo = Omit<ProjectSummary, "cwd" | "active_teams"> & {
   cwd?: string;
-  created_at?: string;
-  last_accessed?: string;
-  session_id?: string;
+  path?: string;
   active_teams?: ActiveTeamSummary[];
-}
+};
 
 export interface CommandDefinition {
   description: string;

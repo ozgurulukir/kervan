@@ -11,6 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
+import { printProjectRow, printUnopenableWorkspaces } from "./projectList.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 interface ActiveTeamInfo {
@@ -22,14 +23,17 @@ interface ActiveTeamInfo {
   total_cost_usd?: number;
 }
 
-interface ProjectListItem {
+export interface ProjectListItem {
   id: string;
   name?: string;
   cwd: string;
   description?: string;
-  last_accessed?: string;
+  /** `null` when the registry has never seen the project opened, as the wire says. */
+  last_accessed?: string | null;
   session_id?: string;
   active_teams?: ActiveTeamInfo[];
+  /** Same rule as `ProjectSummary.exists` in `protocol/projects.ts` (absent ⇒ openable). */
+  exists?: boolean;
 }
 
 let lastProjectTarget: string | null = null;
@@ -65,28 +69,8 @@ export const projectCommand: CliCommand = {
             `\n${FG_ORANGE}${BOLD}Registered Projects & Fleet${RESET} ${DIM}(${result.count})${RESET}\n`,
           );
 
-          result.projects.forEach((p, idx) => {
-            const num = `${idx + 1}.`;
-            const name = p.name || p.id;
-            const last = p.last_accessed ? timeSince(p.last_accessed) : "never";
-            const activeTeams = p.active_teams || [];
-
-            let badge = `${FG_GREEN}🟢 Idle${RESET}`;
-            if (activeTeams.length > 0) {
-              const teamIds = activeTeams.map((t) => t.id).join(", ");
-              badge = `${FG_CYAN}${BOLD}⏳ Active Team (${teamIds})${RESET}`;
-            }
-
-            console.log(
-              `  ${FG_YELLOW}${num.padEnd(3)}${RESET} ${FG_WHITE}${BOLD}${name}${RESET} — ${badge} ${DIM}(${last})${RESET}`,
-            );
-            console.log(`      ${DIM}ID:${RESET}   ${FG_CYAN}${p.id}${RESET}`);
-            console.log(`      ${DIM}Path:${RESET} ${DIM}${p.cwd}${RESET}`);
-            if (p.description) {
-              console.log(`      ${DIM}Desc:${RESET} ${p.description}`);
-            }
-            console.log();
-          });
+          result.projects.forEach(printProjectRow);
+          printUnopenableWorkspaces(result.projects);
 
           console.log(
             `  ${DIM}Focus: /project focus <id|idx>  ·  Status: /project status <id|idx>  ·  New: /project new <path> [desc]${RESET}\n`,

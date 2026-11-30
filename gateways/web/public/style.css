@@ -591,6 +591,70 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A registered project the daemon cannot open (#788): the row still names the
+   workspace — that is how the operator recognises which entry to prune — but it is
+   not a control. `cursor: default`, no hover wash, and an active-but-unopenable row
+   keeps its active tint, because the *tab* above is what is focused, not this row.
+
+   Nothing here is dimmed, and that is the measured position, not an omission. Four
+   candidate fades were computed against this row's surface and none survives:
+   `opacity: .55` on the row takes the label from 12.04:1 to 4.60:1 here; the same
+   fade on `.proj-name` alone is the same number, which is the point — the light
+   themes decide, at 2.47:1 in catppuccin-latte and 2.05:1 in tokyo-night-day;
+   `opacity: .55` on `.proj-path`, which already sits at `--text-dim`, takes 6.03:1
+   down to 2.80:1 here and 1.63:1 in latte; and dimming by colour instead moves the
+   problem rather than solving it, because `--text-dim` is already 2.63:1 in latte
+   before any fade. A fade that is visible in the default theme is
+   invisible-by-contrast in a light one, and a fade that is invisible is not a cue.
+   So the state is carried by things that do not trade against legibility: the badge,
+   `aria-disabled`, the path in the tooltip, `cursor: default`, and the absent hover.
+
+   What guards this: `rowPaint.test.ts` renders this row in jsdom inside `index.html`'s
+   real sidebar, asks `Element.matches()` which rules reach it, and allows the four
+   nodes that carry the label to declare only an allowlisted set of properties —
+   measured afterwards on the rendered node, bounded (no side may displace the box by
+   more than 48px), or inert. That replaced five static guards, each
+   defeated in turn by `.project-item > span { opacity }`, `:has(> span)`, red badge
+   text on a more specific selector, a duplicated `color:` in the same rule, and then
+   by every property name a denylist had not thought of: `scale`, `-webkit-mask`,
+   `backdrop-filter`, `text-indent`, `letter-spacing`, `font-family`,
+   `position: absolute; left: -9999px`, and `max-height: 0; overflow: hidden` one
+   element up. It measures the label's colour and the badge's contrast against a
+   backdrop the *theme* declares — so a row cannot paint its own — and it measures
+   them again with every interactive state simulated (`:hover`, `:active`, `:focus`,
+   `:focus-visible`, `:focus-within`), in all thirteen theme states and in both the
+   idle and the active row. Everything from `#sidebar` down is measured, containers
+   included; the page frame — `<html>`, `<body>` — is judged on its declared text, since
+   jsdom resolves no layout there and the shell itself declares `100vh` and overflow. A
+   frame too short to hold a panel, or one shifted off the page, is still refused.
+
+   The badge is that cue, so it must not be the least legible string on the row: it is
+   `--text` on the surface with a `--red` border, not `--red` text. Red text measures
+   4.46:1 on latte (0.04 short of AA), 4.35:1 on gruvbox-light, 3.32:1 on nord and
+   2.68:1 on tokyo-night-day; a border needs only 3:1 as a non-text boundary, and
+   clears it in the first three. tokyo-night-day fails the border too — that theme's
+   `--text` is 4.03:1 there, so *every* string in that palette is below AA, which is a
+   theme-wide pre-existing problem and not something this row can solve.
+
+   `--text-dim` on `.proj-path` predates this and is left alone; it is below AA in
+   nine of the thirteen theme states, which is a separate, older problem. The count is
+   asserted in `rowPaint.test.ts`, so it cannot drift from this paragraph. */
+.project-item.is-unopenable {
+  cursor: default;
+}
+.project-item.is-unopenable:not(.active):hover {
+  background: transparent;
+}
+.project-item .proj-unopenable {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 0 4px;
+  border: 1px solid var(--red);
+  border-radius: 3px;
+  color: var(--text);
+}
 
 /* ── Search ── */
 #search-input {

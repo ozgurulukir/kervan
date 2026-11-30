@@ -1,7 +1,4 @@
-/**
- * Strongly-typed IPC method mapping for Kervan JSON-RPC 2.0 daemon.
- * Maps every RPC method name to its exact request params and response result.
- */
+/** Strongly-typed IPC method mapping: every RPC name → its params and result. */
 
 import type {
   CatalogCheckpointParams,
@@ -61,6 +58,7 @@ import type {
   PermissionResponseParams,
   ProjectsNewParams,
   ProjectsStatusParams,
+  ProjectsListResult,
   ProjectsSwitchParams,
   ProjectsUpdateDescParams,
   BackgroundTaskPayload,
@@ -189,7 +187,7 @@ export interface IpcMethodMap {
   wakeStatus: { params: void; result: WakeStatusResult };
 
   // ── Projects ──
-  projectsList: { params: void; result: { projects: unknown[] } };
+  projectsList: { params: void; result: ProjectsListResult };
   projectsSwitch: { params: ProjectsSwitchParams; result: unknown };
   projectsNew: { params: ProjectsNewParams; result: unknown };
   projectsUpdateDesc: { params: ProjectsUpdateDescParams; result: unknown };

@@ -503,8 +503,19 @@ describe("Gateway CommandBridge", () => {
                   },
                 ],
               },
+              {
+                id: "p3",
+                name: "gone",
+                cwd: "/tmp/baoclaw-e2e",
+                description: "Deleted scratch checkout",
+                active_teams: [],
+                // #788: the registry outlives the directory. Reported by the
+                // daemon as `exists`, and the chat surface must say so instead of
+                // offering a workspace that can only be refused.
+                exists: false,
+              },
             ],
-            count: 2,
+            count: 3,
           };
         }
         if (method === "projectsStatus") {
@@ -562,6 +573,16 @@ describe("Gateway CommandBridge", () => {
     assert.match(
       listRes!,
       /2\. \*\*web\*\* \(`\/home\/user\/web`\) — ⏳ Active Team \(team-8a1c\)/,
+    );
+    assert.match(
+      listRes!,
+      /\*\*gone\*\* \(`\/tmp\/baoclaw-e2e`\) — ⚠ Not openable/,
+      "a registered workspace whose directory is gone is marked, not offered",
+    );
+    assert.match(
+      listRes!,
+      /1 of 3 registered workspaces cannot be opened from this host/,
+      "and counted once, so the list reads as a problem rather than noise",
     );
     assert.match(listRes!, /\/project focus <id\|index>/);
 

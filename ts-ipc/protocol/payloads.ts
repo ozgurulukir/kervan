@@ -374,24 +374,6 @@ export interface WakeParams {
   id: string;
 }
 
-export interface ProjectsSwitchParams {
-  id_prefix: string;
-}
-
-export interface ProjectsNewParams {
-  cwd: string;
-  description?: string;
-}
-
-export interface ProjectsUpdateDescParams {
-  id_prefix: string;
-  description: string;
-}
-
-export interface ProjectsStatusParams {
-  id_prefix: string;
-}
-
 export interface ExportParams {
   output_path?: string;
 }
@@ -1072,3 +1054,6 @@ export interface MeshPairResult {
   };
   sas_code?: string;
 }
+
+// Projects payloads live in ./projects.ts (#788) — this file is over the cap.
+export * from "./projects.js";

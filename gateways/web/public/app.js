@@ -1201,37 +1201,21 @@ function loadProjects() {
     w.send(JSON.stringify({ action: "rpc", method: "projectsList" }));
 }
 
-function renderProjects(projects) {
-  projectListEl.innerHTML = "";
-  // Pinned Home HQ entry
-  const homeDiv = document.createElement("div");
-  const isHomeActive =
-    activeTab === "__home__" ||
-    activeTab === "__default__" ||
-    tabs.get(activeTab)?.state?.sessionId === "home";
-  homeDiv.className = "project-item" + (isHomeActive ? " active" : "");
-  homeDiv.dataset.cwd = "__home__";
-  homeDiv.innerHTML =
-    '<div class="proj-name">🏠 Home HQ</div><div class="proj-path">Central Orchestrator</div>';
-  homeDiv.onclick = () => openHome();
-  projectListEl.appendChild(homeDiv);
-
-  for (const p of projects) {
-    if (p.id === "home") continue;
-    const div = document.createElement("div");
-    div.className = "project-item" + (p.cwd === activeTab ? " active" : "");
-    div.dataset.cwd = p.cwd;
-    const sp = p.cwd.length > 28 ? "\u2026" + p.cwd.slice(-27) : p.cwd;
-    div.innerHTML =
-      '<div class="proj-name">' +
-      esc(p.description) +
-      '</div><div class="proj-path">' +
-      esc(sp) +
-      "</div>";
-    div.onclick = () => openProject(p);
-    projectListEl.appendChild(div);
-  }
-}
+// Projects sidebar moved to projectsPanel.js (#788): the row list is where an
+// entry the daemon cannot open appears, so it owns the rule that such a row is
+// not offered as a tab.
+const projectsPanel = moduleGuard.loadModule(
+  "projectsPanel.js",
+  window.KervanProjectsPanel,
+  {
+    listEl: projectListEl,
+    esc,
+    getActiveTab: () => activeTab,
+    getTab: (cwd) => tabs.get(cwd),
+    openHome,
+    openProject,
+  },
+);
 
 function openHome() {
   for (const [tCwd, t] of tabs.entries()) {
@@ -2100,7 +2084,7 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
     s.contextTokens = msg.data.current_tokens || 0;
     updateSessionInfo(tab, cwd);
   } else if (msg.method === "projectsList" && isActive()) {
-    renderProjects(msg.data.projects || []);
+    projectsPanel.render(msg.data.projects || []);
   } else if (msg.method === "talkTail") {
     // #662: every reply consumes its own request, so no stale purpose survives.
     const purpose = s.tailQueue.shift() ?? "explicit";

@@ -18,6 +18,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
+import {
+  initFrame,
+  socketCwd,
+  tailFrame,
+  vendorBundle,
+} from "./gatewayFrames.test-helper.js";
 
 const PUB = new URL("../public/", import.meta.url);
 const read = (name: string) => fs.readFileSync(new URL(name, PUB), "utf8");
@@ -27,52 +33,6 @@ export const ALPHA = "/projects/alpha";
 export const BETA = "/projects/beta";
 /** The pinned home session (`openHome`): its tab key never appears in a project list. */
 export const HOME = "__home__";
-
-/** Vendor bundles are not what this test is about; three tiny stubs are enough. */
-const VENDOR: Record<string, string> = {
-  "vendor/marked.min.js":
-    "window.marked={parse:(t)=>String(t),setOptions(){},use(){},Renderer:class{}};",
-  "vendor/highlight.min.js":
-    "window.hljs={highlightAll(){},highlight(){return{value:''}},getLanguage(){return false}};",
-  "vendor/purify.min.js":
-    "window.DOMPurify={sanitize:(h)=>String(h),addHook(){},setConfig(){}};",
-};
-
-/** The frames a real gateway sends: an `init` with a message count, then a tail. */
-const initFrame = (cwd: string, count: number) => ({
-  type: "init",
-  data: {
-    session_id: "sess-web",
-    resumed: false,
-    message_count: count,
-    turn_active: false,
-    client_id: 1,
-    model: "test-model",
-    capabilities: { permissions: true, streaming: true, tools: true },
-  },
-  cwd,
-  daemon: { pid: 1 },
-});
-
-const tailFrame = (n: number) => ({
-  type: "rpcResult",
-  method: "talkTail",
-  data: {
-    count: n,
-    total: n,
-    messages: Array.from({ length: n }, (_, i) => ({
-      role: i % 2 === 0 ? "user" : "assistant",
-      text: "message " + i,
-    })),
-  },
-});
-
-/** `connectTab` puts the tab's cwd on the socket URL; that is our routing key. */
-const socketCwd = (url: string) => {
-  const q = new URL(url).searchParams;
-  if (q.get("session") === "home") return "__home__";
-  return q.get("cwd") || "__default__";
-};
 
 export type FakeWindow = DOMWindow & {
   openProject: (p: { cwd: string; description?: string }) => void;
@@ -85,7 +45,20 @@ export type FakeWindow = DOMWindow & {
  * put two requests in flight before either is answered. `without` drops a script
  * from the page entirely — the half-deploy that #739 is about.
  */
-export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
+export function bootPage(opts: {
+  autoTail?: boolean;
+  without?: string[];
+  /**
+   * The `projectsList` reply the page boots with (#788). Defaults to none, which
+   * is what most scenarios want; the sidebar tests need rows to click.
+   */
+  projects?: Array<{
+    id: string;
+    cwd: string;
+    description?: string;
+    exists?: boolean;
+  }>;
+}) {
   const sockets: {
     cwd: string;
     sent: string[];
@@ -157,7 +130,7 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
       } else if (msg.method === "session.tokens")
         reply({ current_tokens: 1 }, "session.tokens");
       else if (msg.method === "projectsList")
-        reply({ projects: [] }, "projectsList");
+        reply({ projects: opts.projects ?? [] }, "projectsList");
     }
     close() {
       this.readyState = FakeSocket.CLOSED;
@@ -173,7 +146,7 @@ export function bootPage(opts: { autoTail?: boolean; without?: string[] }) {
     (_m, src: string) =>
       without.has(src)
         ? "<!-- " + src + " withheld: half-deploy (#739) -->"
-        : "<script>\n" + (VENDOR[src] ?? read(src)) + "\n</script>",
+        : "<script>\n" + (vendorBundle(src) ?? read(src)) + "\n</script>",
   );
   const errors: string[] = [];
   const vc = new VirtualConsole();
