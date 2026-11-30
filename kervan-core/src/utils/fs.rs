@@ -30,12 +30,16 @@ const GRACE: Duration = Duration::from_millis(100);
 /// would buy one more pinned thread per attempt, which is the shape this exists to
 /// avoid; a restart is the only honest recovery.
 ///
-/// Ownership is the blocking task's: it is set before the spawn by the only
-/// synchronous stretch in [`batch`], and cleared by the closure on its last line.
-/// Dropping the caller's future cannot strand it, because a future only yields at an
-/// await point and the sole await here comes after the closure owns the flag; the
-/// `timeout` arm that fires early leaves it set on purpose, since the thread is still
-/// pinned. Unwinding is the one gap, and release builds are `panic = "abort"`.
+/// Ownership is the blocking task's: it is set immediately before the spawn and
+/// cleared by the closure on its last line. Dropping the caller's future cannot
+/// strand it, because a future only yields at an await point, the sole await in
+/// [`batch`] comes after the closure owns the flag, and dropping a `JoinHandle`
+/// detaches rather than cancels. The `timeout` arm that fires early leaves it set on
+/// purpose, since the thread is still pinned — that is the documented outcome above,
+/// and it now warns when it happens. A closure that panics while the caller still
+/// awaits it surfaces as a `JoinError` and clears the flag; the real gap is a panic
+/// *between* the swap and the spawn, which only an unwinding build can reach, and
+/// release builds are `panic = "abort"`.
 static BATCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Does each path name a directory? `None` means "not asked".
@@ -103,8 +107,12 @@ where
             BATCH_IN_FLIGHT.store(false, Ordering::Release);
         }
         // The batch is pinned on a `stat` that has not returned; it clears the flag
-        // if it ever does. Whatever it already answered is in the slot below.
-        Err(_) => {}
+        // if it ever does. Whatever it already answered is in the slot below. This is
+        // the arm that turns `exists` off for the life of the daemon if the mount
+        // never answers, so it is the one that must be visible in the log.
+        Err(_) => {
+            warn!("projectsList: stat batch over budget; `exists` is unreported until it returns")
+        }
     }
     // Bound before returning: a temporary in tail position outlives `answers`.
     let published = answers.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -180,6 +188,15 @@ mod tests {
 
         // A batch already outstanding means the mount is not answering: the second
         // caller is told "unknown" rather than being given a second pinned thread.
+        // The zero-budget batch above returns before its closure is guaranteed to
+        // have run, so wait for the flag the way the stall phase does — `hold()`
+        // asserts it is clear, and a congested blocking pool is not a bug.
+        for _ in 0..100 {
+            if !BATCH_IN_FLIGHT.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         {
             let _held = FlagGuard::hold();
             assert_eq!(

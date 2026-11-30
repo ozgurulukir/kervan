@@ -196,60 +196,79 @@ describe("projectsPanel: a row is a promise a tab can be opened (#788)", () => {
     assert.equal(homesLeft(), 1);
     assert.deepEqual(opened, []);
   });
-});
 
-/**
- * The badge must stay legible, and jsdom cannot compute a contrast ratio (#788).
- *
- * Two attempts got this wrong before the test existed. The first dimmed the row's
- * name with `opacity`, which composites the whole subtree — and the badge was a
- * child of that name — so the one string that explains the row rendered at ~2.55:1.
- * The second dimmed with `color`, which kept the badge readable but only in the
- * default theme: the light theme's `--text-dim` is ~2.6:1 on its own sidebar.
- *
- * What is actually true is structural, so it is asserted structurally: the dim is
- * an `opacity` on the label boxes alone, and the badge is a *sibling* of the name,
- * never inside anything that gets dimmed. The DOM half catches the nesting, the CSS
- * half catches a dim that reaches a container.
- */
-test("the badge is outside the dim: a sibling of the name, dimmed by nothing", () => {
-  const { panel, rows } = loadPanel();
-  panel.render([
-    { id: "g", cwd: "/tmp/gone2", description: "Gone", exists: false },
-  ]);
-  const html = rowFor(rows, "/tmp/gone2")!.innerHTML;
+  /**
+   * The badge must stay legible, and jsdom cannot compute a contrast ratio (#788).
+   *
+   * Three shapes were tried and two were measured failing. `opacity: .55` on the row
+   * as a whole took the badge — a child of `.proj-name` — to 2.55:1. Dimming by
+   * colour instead kept the badge but only in the default theme, where `--text-dim`
+   * is 6.03:1; the light theme's `#8c8fa1` is 2.63:1 before any dim. Moving the badge
+   * out and fading the label with `opacity` then took `.proj-path` from 6.03:1 to
+   * 2.79:1 and 1.63:1. So the row is not dimmed at all, and the state is carried by
+   * the badge's text, `aria-disabled` and the absent click.
+   *
+   * Two things are therefore asserted where they live: the badge is not inside the
+   * label (so a future fade cannot composite it), and no rule in the row's own block
+   * declares `opacity` or a replacement `color` for the label.
+   */
+  test("nothing in an unopenable row is faded, and the badge sits outside the label", () => {
+    const { panel, rows } = loadPanel();
+    panel.render([
+      { id: "g", cwd: "/tmp/gone2", description: "Gone", exists: false },
+    ]);
+    const html = rowFor(rows, "/tmp/gone2")!.innerHTML;
 
-  assert.match(
-    html,
-    /class="proj-name">[^<]*<\/div><span class="proj-unopenable"/,
-  );
-  assert.doesNotMatch(
-    html,
-    /class="proj-name">[^<]*<span class="proj-unopenable"/,
-    "inside .proj-name, any dim of the name would composite the badge too",
-  );
+    assert.match(
+      html,
+      /class="proj-name">[^<]*<\/div><span class="proj-unopenable"/,
+      "the badge follows the name box",
+    );
+    assert.doesNotMatch(
+      html,
+      /class="proj-name">[^<]*<span class="proj-unopenable"/,
+      "inside .proj-name, any fade of the name would composite the badge too",
+    );
 
-  const css = fs.readFileSync(
-    new URL("../public/style.css", import.meta.url),
-    "utf8",
-  );
-  const region = css.slice(
-    css.indexOf(".project-item {"),
-    css.indexOf("/* ── Search ── */"),
-  );
-  assert.ok(
-    region.includes("is-unopenable"),
-    "the rules are still in style.css",
-  );
-  const dimmed = [...region.matchAll(/([^{}]+)\{([^}]*)\}/g)]
-    .filter(([, , body]) => /opacity/.test(body))
-    .flatMap(([, selector]) => selector.split(",").map((sel) => sel.trim()));
-  assert.deepEqual(
-    dimmed.sort(),
-    [
-      ".project-item.is-unopenable .proj-name",
-      ".project-item.is-unopenable .proj-path",
-    ],
-    "only the label boxes dim — a container would take the badge with it",
-  );
+    const css = fs.readFileSync(
+      new URL("../public/style.css", import.meta.url),
+      "utf8",
+    );
+    // Bounded by the next section banner rather than that banner's exact wording,
+    // so renaming a heading cannot silently widen the region to the whole file.
+    const start = css.indexOf(".project-item {");
+    const rest = css.slice(css.indexOf("\n", start));
+    const end = rest.search(/^\/\* ── .* ── \*\/$/m);
+    assert.ok(
+      start > 0 && end > 0,
+      "the .project-item block is still in style.css",
+    );
+    const region = rest.slice(0, end);
+    assert.ok(
+      region.includes("is-unopenable"),
+      "and still rules the unopenable row",
+    );
+
+    // Comments carry `opacity` in prose (the block above explains why it is absent),
+    // so they are stripped before the selectors are collected — otherwise a doc edit
+    // fails the test and a real fade hidden next to a comment could pass.
+    const rules = [
+      ...region
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .matchAll(/([^{}]+)\{([^}]*)\}/g),
+    ];
+    const faded = rules
+      .filter(([, , body]) => /\bopacity\s*:/.test(body))
+      .flatMap(([, selectors]) => selectors.split(",").map((s2) => s2.trim()));
+    assert.deepEqual(
+      faded,
+      [],
+      "no fade: there is none that clears AA in every theme (see the CSS comment)",
+    );
+    assert.doesNotMatch(
+      region,
+      /\.is-unopenable \.proj-name\b[^{]*\{[^}]*color\s*:/,
+      "nor a replacement colour on the label, which dims only the default theme",
+    );
+  });
 });

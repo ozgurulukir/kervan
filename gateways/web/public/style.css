@@ -593,25 +593,23 @@ body {
 }
 /* A registered project the daemon cannot open (#788): the row still names the
    workspace — that is how the operator recognises which entry to prune — but it is
-   not a control. `cursor: default` and no hover wash, because the row does not
-   respond to a click; an active-but-unopenable row keeps its active tint, because
-   the *tab* above is what is focused, not this row.
+   not a control. `cursor: default`, no hover wash, and an active-but-unopenable row
+   keeps its active tint, because the *tab* above is what is focused, not this row.
 
-   Dimming is an `opacity` on the name and the path — never on the row, and never on
-   an element that contains the badge, because `opacity` composites the whole
-   subtree. The badge is a *sibling* of `.proj-name` for exactly that reason: inside
-   it, the one string that explains the row renders at 55 % (2.6:1, below AA). A
-   colour would also keep the badge legible, but only in the default theme, where
-   `--text-dim` is 6.03:1; the light theme's is 2.6:1. Opacity on a separate box
-   dims the label without touching the badge, in every theme. */
+   Nothing here is dimmed, and that is the considered position, not an omission. Two
+   attempts to dim it were measured and both failed on contrast: `opacity: .55` on
+   the name composites it to 4.31:1, and on `.proj-path` — which already sits at
+   `--text-dim` — 6.03:1 falls to 2.79:1 (1.63:1 once `--text-dim` is the light
+   theme's `#8c8fa1`). Dimming with a colour instead is legible but only in the
+   default theme, where `--text-dim` is 6.03:1; the light theme's is 2.63:1 before
+   any dim. There is no amount of fade that stays above AA in every theme, and a fade
+   that cannot be seen is not a cue. So the state is carried by things that do not
+   trade against legibility: the badge's text, `aria-disabled`, the pointer, and the
+   absent hover. `--text-dim` on `.proj-path` predates this and is left alone. */
 .project-item.is-unopenable {
   cursor: default;
 }
-.project-item.is-unopenable .proj-name,
-.project-item.is-unopenable .proj-path {
-  opacity: 0.55;
-}
-.project-item.is-unopenable:hover {
+.project-item.is-unopenable:not(.active):hover {
   background: transparent;
 }
 .project-item .proj-unopenable {

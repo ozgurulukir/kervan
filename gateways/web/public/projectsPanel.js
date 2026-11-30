@@ -68,11 +68,10 @@
         (missing ? " is-unopenable" : "");
       div.dataset.cwd = cwd;
       div.innerHTML =
-        // The badge is a *sibling* of .proj-name, never a child: the dim is an
-        // `opacity`, which composites the whole subtree, and a badge inside the
-        // dimmed element is a badge at 55 % (~2.55:1 — below AA). A `color` would
-        // keep it legible but only in the default theme; opacity on a separate box
-        // dims the label without touching the badge, in every theme (#788 round 6).
+        // The badge is a *sibling* of .proj-name, never a child of it. The row is
+        // not dimmed today — no fade survives AA in every theme (see style.css) —
+        // but a dim is `opacity`, which composites the whole subtree, and the one
+        // string that explains the row must not be inside whatever gets faded next.
         '<div class="proj-name">' +
         esc(p.description || p.id) +
         "</div>" +
