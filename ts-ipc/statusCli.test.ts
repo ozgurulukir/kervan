@@ -72,21 +72,30 @@ test("retention counters appear only when there is something to count", () => {
   );
 });
 
-test("a crash message cannot inject extra lines into the report", () => {
-  // The message comes from a panic, and a panic can quote operator input. The
-  // daemon caps it to one line; status must not re-introduce the others.
+test("crash fields are flattened, so an artifact cannot forge report lines", () => {
+  // The fields come from a file on disk, and a panic can quote operator input.
+  // The daemon caps each to one line; the display boundary must not
+  // re-introduce the rest.
   const text = formatStatus(
     health({
       last_crash: {
-        timestamp: "2026-11-30T21:06:50+00:00",
+        timestamp: "2026-11-30T21:06:50+00:00\nFAKE: forged timestamp",
         pid: 1,
-        version: "2026.11.7",
-        message: "first line only",
+        version: "2026.11.7\nFAKE: forged version",
+        message: "first line only\nLast crash: none on record",
       },
     }),
   );
+  const lines = text.split("\n");
   assert.equal(
-    text.split("\n").filter((line) => line.includes("line only")).length,
+    lines.filter((line) => line.includes("first line only")).length,
     1,
   );
+  assert.equal(
+    lines.filter((line) => line.startsWith("Last crash:")).length,
+    1,
+    "exactly one crash line, however many the fields tried to inject",
+  );
+  assert.ok(!text.includes("FAKE"));
+  assert.ok(!text.includes("Last crash: none on record"));
 });

@@ -204,7 +204,7 @@ export interface HealthResult {
   attached_clients: number;
   /** Newest artifact from a previous process; null = nothing crashed (#807). */
   last_crash: CrashSummary | null;
-  /** Artifacts on disk (bounded scan) and how many are news to this boot. */
+  /** Artifacts on disk (bounded scan) and how many were unreported at boot. */
   crash_artifacts: number;
   crash_unreported: number;
   /** #805 retention counters: daemon-level facts, so they survive the trust gate. */

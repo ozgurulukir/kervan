@@ -474,12 +474,13 @@ Last crash: 2026-11-30T21:06:50+00:00 · pid 4242 · v2026.11.7 — deliberate c
 
 When the daemon panics, the panic hook writes
 `<state root>/crash/<timestamp>-<pid>.json` (message, backtrace, version, pid,
-timestamp). The next daemon start scans that directory, logs one line naming the
-previous process's fault (only the first time it sees it, so an old crash is not
-re-warned on every restart), and reports it here — **without deleting
-anything**: the artifacts stay until the operator removes them, and a
-`.reported.json` marker next to them only records which ones have already been
-announced.
+timestamp) — for the daemon and for any other `kervan-core` run, since the hook
+is installed before argv dispatch. The next daemon start scans that directory,
+logs one line naming the newest fault (only while that artifact is one no boot
+has reported yet, so an old crash is not re-warned on every restart), and reports
+it here — **without deleting anything**: the artifacts stay until the operator
+removes them, and a `.reported.json` marker next to them only records which ones
+have already been announced.
 
 The skill catalog is a **local filesystem scan**, so it is reachable without a
 daemon too (argv is forwarded verbatim to `kervan-core skills …`; warnings stay

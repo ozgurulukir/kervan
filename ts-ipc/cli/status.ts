@@ -26,6 +26,15 @@ export function formatUptime(seconds: number): string {
   return `${Math.floor(seconds / 86_400)}d`;
 }
 
+/**
+ * One line, no control characters. The daemon already caps the crash fields,
+ * but this is the display boundary: a hand-edited artifact must not be able to
+ * forge extra report lines in an operator's terminal.
+ */
+function oneLine(value: string): string {
+  return value.split(/[\r\n]+/, 1)[0].trim();
+}
+
 /** Render the health payload as a short operator report. Pure for testing. */
 export function formatStatus(data: HealthResult): string {
   const lines = [
@@ -39,7 +48,7 @@ export function formatStatus(data: HealthResult): string {
   if (data.last_crash) {
     const crash = data.last_crash;
     lines.push(
-      `Last crash: ${crash.timestamp} · pid ${crash.pid} · v${crash.version} — ${crash.message}`,
+      `Last crash: ${oneLine(crash.timestamp)} · pid ${crash.pid} · v${oneLine(crash.version)} — ${oneLine(crash.message)}`,
       `  ${data.crash_artifacts} crash artifact(s) on disk, ${data.crash_unreported} not reported before`,
     );
   } else {

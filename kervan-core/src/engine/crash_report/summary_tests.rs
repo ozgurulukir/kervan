@@ -1,0 +1,187 @@
+//! One file, one summary: name validation, the bounded read, scrub-then-cap.
+
+use super::artifact::{clean, is_artifact_name};
+use super::*;
+use crate::mesh::wire_scrubber::WireScrubber;
+use std::fs;
+use tempfile::TempDir;
+
+/// The credential the DLP tests plant. Long enough to match the `sk-` pattern.
+const PLANTED_KEY: &str = "sk-abcdefghij0123456789ABCDEF";
+
+fn artifact(dir: &Path, stamp: &str, pid: u32, message: &str) -> PathBuf {
+    artifact_body(
+        dir,
+        stamp,
+        pid,
+        serde_json::json!({
+            "message": message,
+            "backtrace": "full backtrace stays on disk",
+            "version": "2026.11.7",
+            "pid": pid,
+            "timestamp": "2026-11-30T21:06:50+00:00",
+        }),
+    )
+}
+
+fn artifact_body(dir: &Path, stamp: &str, pid: u32, body: serde_json::Value) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("{stamp}-{pid}.json"));
+    fs::write(&path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn a_malformed_artifact_still_names_a_time_and_pid_from_its_name() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    fs::create_dir_all(&crash).unwrap();
+    fs::write(crash.join("20261130T210650.123Z-77.json"), "{not json").unwrap();
+
+    let report = scan_dir(&crash);
+
+    let summary = report.last_crash.expect("artifact still reported");
+    assert_eq!(summary.pid, 77);
+    assert_eq!(summary.timestamp, "20261130T210650.123Z");
+    assert_eq!(summary.version, "unknown");
+    assert_eq!(summary.message, "(panic message unavailable)");
+}
+
+#[test]
+fn an_oversized_body_is_not_parsed() {
+    // The read is capped, so a huge file falls back to the name instead of
+    // being loaded and parsed on the boot path.
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    fs::create_dir_all(&crash).unwrap();
+    let huge = format!(
+        "{{\"message\": \"{}\"}}",
+        "x".repeat(MAX_ARTIFACT_BYTES as usize + 10)
+    );
+    fs::write(crash.join("20261130T210650.123Z-5.json"), huge).unwrap();
+
+    let summary = scan_dir(&crash).last_crash.expect("artifact reported");
+
+    assert_eq!(summary.message, "(panic message unavailable)");
+    assert_eq!(summary.pid, 5);
+}
+
+#[test]
+fn the_message_is_one_capped_line() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    let long = "x".repeat(MAX_MESSAGE_CHARS + 50);
+    artifact(
+        &crash,
+        "20261130T210650.123Z",
+        5,
+        &format!("{long}\nsecond line"),
+    );
+
+    let summary = scan_dir(&crash).last_crash.unwrap();
+
+    assert!(summary.message.ends_with('…'));
+    assert_eq!(summary.message.chars().count(), MAX_MESSAGE_CHARS);
+    assert!(!summary.message.contains('\n'));
+}
+
+#[test]
+fn a_credential_is_scrubbed_before_the_cap_can_cut_it_in_half() {
+    // The DLP ordering claim, made falsifiable: the key starts 10 characters
+    // before the cap, so capping first would leave `sk-abcdefg` behind — a
+    // fragment no pattern recognises.
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    // The key starts 10 characters before the cap (the space is what gives the
+    // `sk-` pattern its word boundary).
+    let message = format!("{} {PLANTED_KEY}", "y".repeat(MAX_MESSAGE_CHARS - 11));
+    artifact(&crash, "20261130T210650.123Z", 7, &message);
+
+    let summary = scan_dir(&crash).last_crash.expect("artifact reported");
+
+    assert!(
+        summary.message.contains("[REDACTED"),
+        "the marker survived (even if the cap clipped its tail): {}",
+        summary.message
+    );
+    assert!(!summary.message.contains("sk-abc"), "key fragment survived");
+    assert_eq!(summary.message.chars().count(), MAX_MESSAGE_CHARS);
+}
+
+#[test]
+fn a_credential_in_a_short_message_is_scrubbed() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact(
+        &crash,
+        "20261130T210650.123Z",
+        7,
+        &format!("provider said: bad key {PLANTED_KEY}"),
+    );
+
+    let summary = scan_dir(&crash).last_crash.expect("artifact reported");
+
+    assert!(summary.message.contains("[REDACTED_SECRET]"));
+    assert!(!summary.message.contains("sk-abc"));
+}
+
+#[test]
+fn an_injected_version_or_timestamp_cannot_forge_a_journal_line() {
+    // Both fields are copied out of an arbitrary on-disk file and land in the
+    // journal as structured fields and in the pre-handshake payload.
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact_body(
+        &crash,
+        "20261130T210650.123Z",
+        7,
+        serde_json::json!({
+            "message": "boom",
+            "version": "2026.11.7\nFAKE-LOG-LINE-OPERATOR-ALERT",
+            "pid": 7,
+            "timestamp": format!("TTT\n{}", "t".repeat(MAX_MESSAGE_CHARS + 100)),
+        }),
+    );
+
+    let summary = scan_dir(&crash).last_crash.expect("artifact reported");
+
+    assert_eq!(summary.version, "2026.11.7");
+    assert!(summary.timestamp.starts_with("TTT"));
+    assert!(summary.timestamp.chars().count() <= MAX_MESSAGE_CHARS);
+    assert!(!summary.timestamp.contains('\n'));
+}
+
+#[test]
+fn the_hooks_name_shape_is_the_only_artifact_shape() {
+    assert!(is_artifact_name("20261130T210650.123Z-4242.json"));
+    assert!(is_artifact_name("20260101T000000.000Z-1.json"));
+    // A stray file, the marker itself, and near-misses of the real shape.
+    for rejected in [
+        "notes.json",
+        "zzz.json",
+        ".reported.json",
+        "20261130T210650.123Z-4242.txt",
+        "2026-11-30T21:06:50Z-4242.json",
+        "20261130T21065.123Z-4242.json",
+        "20261130T210650.123Z-.json",
+        "20261130T210650.123Z-abc.json",
+        "2026113T210650.123Z-4242.json",
+    ] {
+        assert!(!is_artifact_name(rejected), "{rejected} must not pass");
+    }
+}
+
+#[test]
+fn a_line_that_is_only_whitespace_is_unavailable_not_empty() {
+    let scrubber = WireScrubber::default();
+    assert_eq!(clean(&scrubber, "   \n\n"), None);
+    assert_eq!(clean(&scrubber, "boom\nsecond"), Some("boom".to_string()));
+}
+
+#[test]
+fn the_cap_counts_the_ellipsis() {
+    let scrubber = WireScrubber::default();
+    let clean_line = clean(&scrubber, &"x".repeat(MAX_MESSAGE_CHARS + 50)).unwrap();
+    assert_eq!(clean_line.chars().count(), MAX_MESSAGE_CHARS);
+    assert!(clean_line.ends_with('…'));
+}

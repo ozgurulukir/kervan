@@ -1558,7 +1558,9 @@ persisted snapshot. `kervan sessions [--json]` is the CLI surface.
 `src/recovery.rs`, alongside `config.reload`, so it answers when the session
 path is wedged. The payload is daemon-wide only (uptime, version, live session
 and attached-client counts, plus the retention counters and the crash summary
-below) — no cwd, model,
+below) — no cwd, model, session id or config, and the crash message is the
+already-scrubbed first line of a panic this uid's own process wrote, so the
+allowlist argument in `recovery.rs` still holds.
 session id or config. The
 daemon-wide reload rate limiter applies only to `config.reload`, so health
 polling cannot starve the trust-gate remedy.
@@ -1641,26 +1643,35 @@ part of this slice.
 
 `engine/crash_report.rs` is the reader (#807): the hook wrote these files and for
 a while nothing on the next boot looked at them. `scan()` runs **once**, when
-`SharedState` is built, and `start_background_tasks` then announces the newest
-artifact in the journal — one `WARN` carrying the fault's first line, and only
-the first time this boot counts it as news, so one old crash is not re-warned on
-every restart — records the file names in a `<crash dir>/.reported.json` marker
-so the next boot can say how many are _new_, and reports the summary through `health` via `extend_payload` and
-`kervan status`. Three rules: **bounded and shallow** (one `read_dir`, at most
-256 entries, regular files only — `symlink_metadata`, so a symlink an operator
-left behind is skipped rather than followed out of the directory),
-**never destructive** (reporting writes a marker; it never deletes, truncates or
-rewrites an artifact, and the marker itself is clamped to the newest 64 names),
-and **small** (timestamp, pid, version and a 240-character first line, which is
-re-run through `WireScrubber` on the way out — the hook already scrubbed it on
-the way in, but the journal and the pre-handshake `health` reply are read as safe
-channels, so an artifact this daemon did not write gets no second chance to leak
-a key; the backtrace stays on disk where it is worth reading). A missing, empty or
-unreadable crash directory is silence, not an error — nothing crashed is the
-normal case, and `last_crash` is then an explicit `null` rather than an absent
-key. Everything is derived from the file name (`<timestamp>-<pid>.json`, whose
-fixed width sorts chronologically) when the body is unparseable, so a corrupted
-artifact still names a time and a pid.
+`SharedState` is built (`startup.rs`), and a daemon-only `start_background_tasks`
+then announces the newest artifact in the journal — one `WARN` carrying the
+fault's first line, only when that newest artifact is one no boot has reported
+yet, so a restart loop does not echo the same warning forever — records the names
+it reported in a `<crash dir>/.reported.json` marker, and reports the summary
+through `health` via `extend_payload` and `kervan status`. Four rules:
+**its own files only** (`artifact::is_artifact_name` matches exactly
+`YYYYMMDDTHHMMSS.mmmZ-<pid>.json`, the shape `write_crash_artifact` emits; a
+stray `notes.json` sorts after a real artifact and would otherwise become "the
+last crash" and bury the real one permanently — and the name's fixed width is
+what makes lexicographic order chronological), **shallow with bounded memory**
+(one streaming `read_dir`, no recursion, at most 4096 entries visited, only the
+newest 64 names retained, and the body read capped at 64 KiB so a huge file is
+never parsed on the boot path; `symlink_metadata`, so a symlink is skipped rather
+than followed out of the directory), **never destructive** (the marker is written
+temp-then-rename, because its whole job is to survive the crash it reports; the
+artifacts themselves are never deleted, truncated or rewritten), and **small and
+scrubbed** (timestamp, pid, version and a message line, each scrubbed through
+`WireScrubber` on the way out — the hook scrubbed on the way in, but the journal
+and the pre-handshake `health` reply are read as safe channels — and capped at
+240 characters _including_ the ellipsis, scrubbed _before_ the cap so a key
+straddling the boundary cannot survive as a fragment; the backtrace stays on disk
+where it is worth reading). The marker records exactly the names the scan
+reported, never a second listing, so a file the scan skipped (a directory named
+`x.json`, a symlink) cannot be marked as announced by a boot that never announced
+it. A missing, empty or unreadable crash directory is silence, not an error —
+nothing crashed is the normal case, and `last_crash` is then an explicit `null`
+rather than an absent key. Everything is derived from the file name when the body
+is unparseable or oversized, so a corrupted artifact still names a time and a pid.
 
 ### 📏 File-Length Ratchet (`scripts/check-file-length.mjs`)
 

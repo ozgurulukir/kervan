@@ -145,8 +145,8 @@ impl Fixture {
     }
 
     /// SIGKILL: the daemon dies without a panic, so the second boot sees exactly
-    /// the one artifact the test planted. `start_daemon` truncates the log, so
-    /// phase two starts with an empty journal.
+    /// the artifacts the test planted. The daemon opens its journal in append
+    /// mode, so phase two is measured from a byte offset, not from zero.
     fn stop_daemon(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -251,12 +251,12 @@ async fn a_planted_crash_is_reported_on_the_next_boot() {
     // 3. The journal says it once, without the backtrace.
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut log = fixture.log_text();
-    while !log.contains("previous process crashed") && Instant::now() < deadline {
+    while !log.contains("previous kervan-core run crashed") && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
         log = fixture.log_text();
     }
     assert!(
-        log.contains("previous process crashed"),
+        log.contains("previous kervan-core run crashed"),
         "startup must announce the crash; log was:\n{log}"
     );
     assert!(log.contains(PANIC_MESSAGE), "log must name the fault");
@@ -312,7 +312,7 @@ async fn a_planted_crash_is_reported_on_the_next_boot() {
         .map(|(_earlier, tail)| tail.to_string())
         .unwrap_or(log);
     assert!(
-        !this_boot.contains("previous process crashed"),
+        !this_boot.contains("previous kervan-core run crashed"),
         "a crash reported once is not re-announced on every restart; this boot logged:\n{this_boot}"
     );
 }
@@ -330,6 +330,103 @@ async fn a_clean_previous_run_still_answers_health() {
         "no crash directory means no crash, not a missing field: {report}"
     );
     assert_eq!(report["crash_artifacts"], json!(0));
-    assert!(!fixture.log_text().contains("previous process crashed"));
+    assert!(!fixture
+        .log_text()
+        .contains("previous kervan-core run crashed"));
     assert!(!fixture.crash_dir().join(".reported.json").exists());
+}
+
+#[tokio::test]
+async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
+    // More artifacts than the marker remembers (64). The names that fall out of
+    // it stay "unreported" forever, which must not turn the startup line into a
+    // permanent restart-loop echo.
+    let mut fixture = Fixture::new("history");
+    for minute in 0..70u32 {
+        fixture.plant_crash(&format!("20261130T21{minute:02}00.000Z"), minute);
+    }
+
+    fixture.start_daemon().await;
+    let first = health(&fixture.socket()).await;
+    assert_eq!(
+        first["last_crash"]["pid"],
+        json!(69),
+        "the newest artifact is the one reported: {first}"
+    );
+    assert_eq!(first["crash_unreported"], json!(70), "{first}");
+
+    let log_before_restart = fixture.log_text().len();
+    fixture.stop_daemon();
+    fixture.start_daemon().await;
+    let second = health(&fixture.socket()).await;
+    assert_eq!(second["last_crash"]["pid"], json!(69));
+    assert_eq!(
+        second["crash_unreported"],
+        json!(6),
+        "the 64 remembered names are reported now; the 6 that fell out of the \
+         marker were never reported, and the count says so"
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = fixture.log_text();
+    let this_boot = log
+        .split_at_checked(log_before_restart)
+        .map(|(_earlier, tail)| tail.to_string())
+        .unwrap_or(log);
+    assert!(
+        !this_boot.contains("previous kervan-core run crashed"),
+        "the newest artifact was already reported; this boot must stay quiet:\n{this_boot}"
+    );
+}
+
+#[tokio::test]
+async fn a_non_daemon_process_does_not_consume_the_announcement() {
+    // The panic hook is installed before argv dispatch, so a non-daemon
+    // kervan-core shares the state root with the daemon. If it marked the
+    // artifacts, its daemon would never announce the crash — the journal line
+    // and the marker belong to the daemon only.
+    let mut fixture = Fixture::new("nondaemon");
+    fixture.plant_crash("20261130T210650.123Z", 4242);
+    let cwd = fixture.root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_kervan-core"))
+        .arg("--cwd")
+        .arg(&cwd)
+        .env("HOME", &fixture.home)
+        .env("XDG_RUNTIME_DIR", &fixture.xdg)
+        .env_remove("KERVAN_HOME")
+        .stdout(Stdio::from(
+            std::fs::File::create(fixture.xdg.join("stdout.log")).unwrap(),
+        ))
+        .stderr(Stdio::from(
+            std::fs::File::create(fixture.xdg.join("stderr.log")).unwrap(),
+        ))
+        .spawn()
+        .expect("spawn non-daemon core");
+    fixture.child = Some(child);
+
+    let deadline = Instant::now() + BOOT_TIMEOUT;
+    while !fixture.socket().exists() {
+        assert!(
+            Instant::now() < deadline,
+            "non-daemon core never bound {}",
+            fixture.socket().display()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // The scan happens at startup, so give the announce/mark path the same
+    // window the daemon tests use.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let stderr = std::fs::read_to_string(fixture.xdg.join("stderr.log")).unwrap_or_default();
+    let stdout = std::fs::read_to_string(fixture.xdg.join("stdout.log")).unwrap_or_default();
+    assert!(
+        !stderr.contains("previous kervan-core run crashed"),
+        "a non-daemon run must not announce; stderr was:\n{stderr}"
+    );
+    assert!(!stdout.contains("previous kervan-core run crashed"));
+    assert!(
+        !fixture.crash_dir().join(".reported.json").exists(),
+        "a non-daemon run must not mark the artifacts reported"
+    );
 }

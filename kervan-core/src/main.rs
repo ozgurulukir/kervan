@@ -1951,7 +1951,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // shutdown signal handlers
     startup::start_cron_scheduler(&shared).await;
     startup::start_wake_system(&shared);
-    startup::start_background_tasks(&shared);
+    startup::start_background_tasks(&shared, opts.is_daemon);
 
     // Main accept loop — one task per client connection
     startup::run_accept_loop(&server, &shared, &should_exit).await;

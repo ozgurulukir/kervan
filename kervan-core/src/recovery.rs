@@ -41,10 +41,13 @@ pub enum RecoveryRpc {
     /// exactly the step that makes `kervan trust add '<path>'` visible to a
     /// running daemon without a restart.
     ConfigReload,
-    /// `health` — daemon-wide process/session counts only (uptime, version,
-    /// live sessions, attached clients). Opens no session, reads no workspace
-    /// file and carries no per-session cwd/model, so answering it before the
-    /// gate confers nothing on an untrusted workspace.
+    /// `health` — daemon-wide counts and state (uptime, version, live sessions,
+    /// attached clients, retention counters, and the newest crash artifact's
+    /// scrubbed first line, #807). Opens no session and reads no workspace
+    /// file, and it carries no per-session cwd/model, so answering it before
+    /// the gate confers nothing on an untrusted workspace; the crash summary is
+    /// this uid's own state root, already scrubbed and truncated to one line by
+    /// `engine::crash_report`.
     Health,
 }
 
