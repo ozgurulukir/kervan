@@ -10,11 +10,14 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use super::shared_session::{SessionRegistry, SharedSession};
+use super::shared_session::{PruneStats, SessionRegistry, SharedSession};
 
-/// Cap on persisted-only rows merged into `sessionsList`. The registry file is
-/// append-only and has no pruning yet, so callers feed this the oldest-activity
-/// entries first and the newest by `last_active` win the bounded tail.
+/// Cap on persisted-only rows merged into `sessionsList`. The registry is
+/// pruned by the retention pass (`session_maintenance`, #805), but the cap
+/// stays: a fresh state root or a long retention window can still hold more
+/// rows than an operator wants to read, so callers feed this the
+/// oldest-activity entries first and the newest by `last_active` win the
+/// bounded tail.
 pub const MAX_PERSISTED_SESSIONS: usize = 100;
 
 /// One row of the session list. Field names follow `session.info` where they
@@ -39,6 +42,11 @@ pub struct DaemonSnapshot {
     pub version: &'static str,
     pub live_sessions: usize,
     pub attached_clients: usize,
+    /// Registry rows the retention pass has removed since this daemon started
+    /// (#805): the maintenance is reported, never silent.
+    pub pruned_total: u64,
+    /// RFC 3339 time of the last retention attempt; `None` = not yet run.
+    pub last_prune_at: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionSnapshot>,
 }
@@ -70,6 +78,7 @@ pub fn build_snapshot(
     sessions: Vec<SessionSnapshot>,
     live_sessions: usize,
     attached_clients: usize,
+    pruning: PruneStats,
     started_at: Instant,
 ) -> DaemonSnapshot {
     DaemonSnapshot {
@@ -77,6 +86,8 @@ pub fn build_snapshot(
         version: env!("CARGO_PKG_VERSION"),
         live_sessions,
         attached_clients,
+        pruned_total: pruning.pruned_total,
+        last_prune_at: pruning.last_prune_at,
         sessions,
     }
 }
@@ -89,6 +100,7 @@ pub async fn sample(
     include_sessions: bool,
 ) -> DaemonSnapshot {
     let live = registry.live_sessions().await;
+    let pruning = registry.prune_stats().await;
     let live_sessions = live.len();
     let mut attached_clients = 0usize;
     let mut sessions = Vec::with_capacity(if include_sessions { live_sessions } else { 0 });
@@ -99,7 +111,13 @@ pub async fn sample(
             sessions.push(sample_session(&id, &session, clients).await);
         }
     }
-    build_snapshot(sessions, live_sessions, attached_clients, started_at)
+    build_snapshot(
+        sessions,
+        live_sessions,
+        attached_clients,
+        pruning,
+        started_at,
+    )
 }
 
 async fn sample_session(
@@ -177,13 +195,17 @@ pub fn merge_persisted(
     }
 }
 
-/// `health` reply: daemon-wide counts only, safe before `initialize`.
+/// `health` reply: daemon-wide counts only, safe before `initialize`. The
+/// retention counters belong here because they are daemon-level facts — no
+/// workspace detail, so nothing crosses the pre-handshake boundary (#805).
 pub fn health_payload(snapshot: &DaemonSnapshot) -> serde_json::Value {
     serde_json::json!({
         "uptime_s": snapshot.uptime_s,
         "version": snapshot.version,
         "live_sessions": snapshot.live_sessions,
         "attached_clients": snapshot.attached_clients,
+        "pruned_total": snapshot.pruned_total,
+        "last_prune_at": snapshot.last_prune_at,
     })
 }
 
@@ -201,6 +223,8 @@ pub fn sessions_payload(
         "persisted_total": persisted_total,
         "persisted_hidden": persisted_hidden,
         "truncated": persisted_hidden > 0,
+        "pruned_total": snapshot.pruned_total,
+        "last_prune_at": snapshot.last_prune_at,
     })
 }
 
@@ -234,7 +258,13 @@ mod tests {
     #[test]
     fn build_snapshot_aggregates_one_sample_of_each_row() {
         let started = Instant::now();
-        let snapshot = build_snapshot(vec![row("abc-web", 2), row("home", 1)], 2, 3, started);
+        let snapshot = build_snapshot(
+            vec![row("abc-web", 2), row("home", 1)],
+            2,
+            3,
+            PruneStats::default(),
+            started,
+        );
         assert_eq!(snapshot.live_sessions, 2);
         assert_eq!(snapshot.attached_clients, 3);
         assert_eq!(snapshot.sessions.len(), 2);
@@ -246,7 +276,13 @@ mod tests {
 
     #[test]
     fn health_payload_never_carries_session_workspace_details() {
-        let snapshot = build_snapshot(vec![row("abc-web", 2)], 1, 2, Instant::now());
+        let snapshot = build_snapshot(
+            vec![row("abc-web", 2)],
+            1,
+            2,
+            PruneStats::default(),
+            Instant::now(),
+        );
         let payload = health_payload(&snapshot);
         assert_eq!(payload["live_sessions"], serde_json::json!(1));
         assert_eq!(payload["attached_clients"], serde_json::json!(2));
@@ -281,7 +317,13 @@ mod tests {
 
     #[test]
     fn sessions_payload_reports_the_bound() {
-        let snapshot = build_snapshot(vec![row("home", 1)], 1, 1, Instant::now());
+        let snapshot = build_snapshot(
+            vec![row("home", 1)],
+            1,
+            1,
+            PruneStats::default(),
+            Instant::now(),
+        );
         let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1, 1);
         assert_eq!(payload["truncated"], serde_json::json!(true));
         assert_eq!(payload["persisted_total"], serde_json::json!(101));
@@ -293,10 +335,49 @@ mod tests {
     }
 
     #[test]
+    fn both_payloads_report_the_retention_counters() {
+        // #805: the maintenance is observable, so a shrunken registry is an
+        // explained registry rather than a mystery.
+        let pruning = PruneStats {
+            pruned_total: 3,
+            last_batch: 1,
+            last_prune_at: Some("2026-11-30T00:00:00+00:00".to_string()),
+        };
+        let snapshot = build_snapshot(vec![row("home", 1)], 1, 1, pruning, Instant::now());
+        for payload in [health_payload(&snapshot), sessions_payload(&snapshot, 1, 0)] {
+            assert_eq!(payload["pruned_total"], serde_json::json!(3));
+            assert_eq!(
+                payload["last_prune_at"],
+                serde_json::json!("2026-11-30T00:00:00+00:00")
+            );
+        }
+    }
+
+    #[test]
+    fn a_never_run_retention_pass_reports_null_not_a_fake_zero() {
+        let snapshot = build_snapshot(
+            vec![row("home", 1)],
+            1,
+            1,
+            PruneStats::default(),
+            Instant::now(),
+        );
+        let payload = sessions_payload(&snapshot, 1, 0);
+        assert_eq!(payload["pruned_total"], serde_json::json!(0));
+        assert_eq!(payload["last_prune_at"], serde_json::Value::Null);
+    }
+
+    #[test]
     fn sessions_payload_is_not_truncated_when_only_live_duplicates_were_dropped() {
         // persisted_total is over the cap, but every persisted entry is
         // represented by a live row, so nothing is hidden from the operator.
-        let snapshot = build_snapshot(vec![row("home", 1)], 1, 1, Instant::now());
+        let snapshot = build_snapshot(
+            vec![row("home", 1)],
+            1,
+            1,
+            PruneStats::default(),
+            Instant::now(),
+        );
         let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1, 0);
         assert_eq!(payload["truncated"], serde_json::json!(false));
         assert_eq!(payload["persisted_hidden"], serde_json::json!(0));

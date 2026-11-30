@@ -16,8 +16,14 @@ import type { SessionsListResult } from "../protocol/payloads.js";
 
 /** Render the snapshot as a compact, fixed-width table. Pure for testing. */
 export function formatSessions(data: SessionsListResult): string {
+  // The retention counters are reported, never silent: a shrunken registry is
+  // an explained registry (#805).
+  const pruned =
+    data.pruned_total > 0
+      ? `, ${data.pruned_total} pruned${data.last_prune_at ? ` (last ${data.last_prune_at})` : ""}`
+      : "";
   const lines = [
-    `Sessions: ${data.live_sessions} live, ${data.attached_clients} clients attached (uptime ${data.uptime_s}s)`,
+    `Sessions: ${data.live_sessions} live, ${data.attached_clients} clients attached (uptime ${data.uptime_s}s)${pruned}`,
   ];
   if (data.sessions.length === 0) {
     lines.push("  (no sessions)");

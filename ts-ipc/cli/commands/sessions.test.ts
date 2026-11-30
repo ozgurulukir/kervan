@@ -25,6 +25,8 @@ const snapshot = (
   persisted_total: 1,
   persisted_hidden: 0,
   truncated: false,
+  pruned_total: 0,
+  last_prune_at: null,
   ...over,
 });
 
@@ -44,6 +46,18 @@ describe("formatSessions", () => {
       formatSessions(snapshot({ live_sessions: 0, sessions: [] })),
       /\(no sessions\)/,
     );
+  });
+
+  it("reports retention instead of a silently shrinking registry", () => {
+    // #805: the operator can see that rows left the index, and when.
+    const text = formatSessions(
+      snapshot({ pruned_total: 7, last_prune_at: "2026-11-30T06:00:00Z" }),
+    );
+    assert.match(text, /7 pruned \(last 2026-11-30T06:00:00Z\)/);
+  });
+
+  it("says nothing about pruning when no row has been pruned", () => {
+    assert.doesNotMatch(formatSessions(snapshot()), /pruned/);
   });
 
   it("reports the bound rather than silently dropping persisted sessions", () => {

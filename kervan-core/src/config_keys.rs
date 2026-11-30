@@ -93,6 +93,10 @@ descriptors! {
     "mcp_call_timeout_secs", Normal, 9, U64;
     "mcp_max_restarts", Normal, 9, U32;
     "micro_compact_min_age_secs", Normal, 9, U64;
+    // session-registry retention (#805): daemon state-root maintenance,
+    // so a workspace cannot rewrite the window over its own index.
+    "session_retention_days", Normal, 9, U64;
+    "session_prune_interval_hours", Normal, 9, U64;
     "micro_compact_min_chars", Normal, 9, U64;
     "system_prompt", Normal, 9, String;
     "openai_base_url", Normal, 9, String;

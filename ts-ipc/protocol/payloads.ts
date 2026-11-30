@@ -177,6 +177,13 @@ export interface SessionsListResult {
   /** Persisted entries neither in the retained window nor backed by a live row. */
   persisted_hidden: number;
   truncated: boolean;
+  /**
+   * Session ids archived by the retention pass since this daemon started:
+   * registry rows removed plus stale orphan transcripts (#805).
+   */
+  pruned_total: number;
+  /** RFC 3339 time of the last retention attempt; null = not yet run (#805). */
+  last_prune_at: string | null;
 }
 
 /** Pre-handshake-safe daemon counts: no per-session workspace data (#777). */
@@ -185,6 +192,10 @@ export interface HealthResult {
   version: string;
   live_sessions: number;
   attached_clients: number;
+  /** #805 retention counters: daemon-level facts, so they survive the trust gate. */
+  pruned_total: number;
+  /** Time of the last retention *attempt*; null = not yet run. */
+  last_prune_at: string | null;
 }
 
 export interface SubmitMessageParams {
