@@ -103,6 +103,10 @@ struct SharedState {
     /// Event-driven wake subscriptions (~/.kervan/wake.json).
     wake_manager: Arc<engine::wake::WakeManager>,
     project_registry: Arc<engine::projects::ProjectRegistry>,
+    /// Shared, short-TTL answers to `projectsList`'s cwd stat batch (#791). One
+    /// instance for all IPC clients, so a burst of tab restores joins one batch
+    /// and reuses its answer instead of re-statting the registry per tab.
+    cwd_exists: kervan_core::utils::fs::CwdExistsCache,
     /// Shared file cache (LRU) for reducing redundant file reads.
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
     /// Tool result store for persisting large outputs to disk.

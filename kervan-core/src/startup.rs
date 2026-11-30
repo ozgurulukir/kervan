@@ -1586,6 +1586,7 @@ pub(super) async fn assemble_shared_state(
             .project_registry
             .clone()
             .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new())),
+        cwd_exists: kervan_core::utils::fs::CwdExistsCache::new(),
         file_cache,
         tool_result_store,
         headless_kit: {
