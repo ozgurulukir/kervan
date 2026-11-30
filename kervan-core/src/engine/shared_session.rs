@@ -505,6 +505,17 @@ impl SessionRegistry {
         self.sessions.lock().await.contains_key(session_id)
     }
 
+    /// Snapshot the live session handles under one short lock. Callers must
+    /// drop the registry lock before touching a session's engine or client
+    /// locks, so a slow read cannot block session creation (#776).
+    pub async fn live_sessions(&self) -> Vec<(String, Arc<SharedSession>)> {
+        let sessions = self.sessions.lock().await;
+        sessions
+            .iter()
+            .map(|(id, session)| (id.clone(), Arc::clone(session)))
+            .collect()
+    }
+
     // ── Persistence Methods ──
 
     /// Persist a session's conversation state to disk (called after each turn).
@@ -639,15 +650,31 @@ impl SessionRegistry {
         self.archive_stale(7)
     }
 
-    /// Get user/home session IDs from the registry index (on disk).
+    /// Get user/home session IDs from the registry index (on disk), ordered by
+    /// last activity ascending so a bounded tail keeps the newest sessions.
     /// Ephemeral TeamAgent sessions are filtered out from default listings.
-    pub fn list_persisted_sessions(&self) -> Vec<(String, String)> {
-        let index = session_persistence::load_registry(&self.persistence_dir);
-        index
-            .list_sessions()
-            .into_iter()
-            .map(|e| (e.session_id.clone(), e.cwd.clone()))
-            .collect()
+    /// The registry read runs on the blocking pool: it is file I/O and must
+    /// not park an async worker.
+    pub async fn list_persisted_sessions(&self) -> Vec<(String, String)> {
+        let persistence_dir = self.persistence_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let index = session_persistence::load_registry(&persistence_dir);
+            let mut entries = index.list_sessions();
+            entries.sort_by(|left, right| {
+                left.last_active
+                    .cmp(&right.last_active)
+                    .then_with(|| left.created_at.cmp(&right.created_at))
+            });
+            entries
+                .into_iter()
+                .map(|e| (e.session_id.clone(), e.cwd.clone()))
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("[session-registry] WARNING: persisted session list failed: {error}");
+            Vec::new()
+        })
     }
 
     /// Delete a session's persisted state from disk.

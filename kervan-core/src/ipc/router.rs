@@ -391,6 +391,10 @@ pub enum ClientMethod {
     SessionCost,
     #[serde(rename = "session.info")]
     SessionInfo,
+    #[serde(rename = "sessionsList")]
+    SessionsList,
+    #[serde(rename = "health")]
+    Health,
     #[serde(rename = "config.model")]
     ConfigModel,
     #[serde(rename = "config.show")]

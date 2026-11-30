@@ -1,0 +1,55 @@
+/** `kervan sessions` rendering (#776): the table must say what the RPC sampled. */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { formatSessions } from "../sessions.js";
+import type { SessionsListResult } from "../../protocol/payloads.js";
+
+const snapshot = (
+  over: Partial<SessionsListResult> = {},
+): SessionsListResult => ({
+  uptime_s: 42,
+  live_sessions: 1,
+  attached_clients: 2,
+  sessions: [
+    {
+      session_id: "abc-web",
+      kind: "web",
+      cwd: "/home/op/Projects/kervan",
+      model: "claude-sonnet",
+      attached_clients: 2,
+      turn_busy: true,
+      last_active_at: "2026-11-30T10:00:00Z",
+    },
+  ],
+  persisted_total: 1,
+  persisted_hidden: 0,
+  truncated: false,
+  ...over,
+});
+
+describe("formatSessions", () => {
+  it("names the session, its kind, cwd, model, clients, busy flag and activity", () => {
+    const text = formatSessions(snapshot());
+    assert.match(text, /1 live, 2 clients attached \(uptime 42s\)/);
+    assert.match(text, /abc-web/);
+    assert.match(text, /web/);
+    assert.match(text, /\/home\/op\/Projects\/kervan \(claude-sonnet\)/);
+    assert.match(text, /2026-11-30T10:00:00Z/);
+    assert.match(text, /\byes\b/);
+  });
+
+  it("says so when no session is live", () => {
+    assert.match(
+      formatSessions(snapshot({ live_sessions: 0, sessions: [] })),
+      /\(no sessions\)/,
+    );
+  });
+
+  it("reports the bound rather than silently dropping persisted sessions", () => {
+    const text = formatSessions(
+      snapshot({ persisted_total: 120, persisted_hidden: 20, truncated: true }),
+    );
+    assert.match(text, /20 older persisted sessions not shown/);
+  });
+});

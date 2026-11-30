@@ -149,6 +149,8 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "session.tokens",
   "session.cost",
   "session.info",
+  "sessionsList",
+  "health",
   "config.model",
   "config.show",
   "config.reload",

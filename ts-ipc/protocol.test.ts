@@ -38,6 +38,8 @@ describe("IPC Protocol Contract & Schema Parity", () => {
     assert.strictEqual(isIpcMethod("meshPeers"), true);
     assert.strictEqual(isIpcMethod("mailboxList"), true);
     assert.strictEqual(isIpcMethod("mailboxHealth"), true);
+    assert.strictEqual(isIpcMethod("sessionsList"), true);
+    assert.strictEqual(isIpcMethod("health"), true);
     assert.strictEqual(isIpcMethod("wakeAdd"), true);
     assert.strictEqual(isIpcMethod("wakeStatus"), true);
     assert.strictEqual(isIpcMethod("projectsRemove"), true);

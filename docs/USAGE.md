@@ -402,6 +402,7 @@ help — and exits 0:
 kervan init [--preset <id> ...]     # interactive / scripted provider setup (alias: onboard)
 kervan doctor [--probe]             # local diagnostics; --probe is a free metadata call
 kervan health [all] [--json]        # daemon tool health (exit 1 if a tool is Disabled)
+kervan sessions [--json]            # live daemon sessions (read-only snapshot)
 kervan mesh [command]               # fleet mesh: status|peers|scan|pending|pair|approve|…
 kervan evolution [command]          # trajectory attribution: stats [--json] | export --out <p>
 kervan skills [command]             # skills scan/install: status [--json] | install --bundled
@@ -439,6 +440,21 @@ The daemon's tool health is also queryable without the REPL:
 kervan health            # one-shot tool health summary (exit 1 if a tool is Disabled)
 kervan health all --json # full per-tool table as raw JSON
 ```
+
+`kervan sessions` answers "what is running, where and for whom" in one read-only
+call: each live session's kind, cwd, model, attached clients, turn-busy flag and
+last activity, plus a bounded set of persisted sessions. It never submits a
+message or costs a model call; connecting only attaches this CLI as a
+short-lived client:
+
+```bash
+kervan sessions          # compact table
+kervan sessions --json   # raw sessionsList payload
+```
+
+The daemon also serves a pre-handshake `health` RPC (uptime, version, live
+sessions, attached clients) for the case where the session path itself is
+wedged. It carries no per-session workspace data.
 
 The skill catalog is a **local filesystem scan**, so it is reachable without a
 daemon too (argv is forwarded verbatim to `kervan-core skills …`; warnings stay

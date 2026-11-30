@@ -21,6 +21,7 @@ pub mod kit;
 pub mod memory;
 pub mod projects;
 pub mod query_engine;
+pub mod session_snapshot;
 pub mod shared_session;
 pub mod task_manager;
 pub mod transcript;

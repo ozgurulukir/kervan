@@ -254,6 +254,12 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 - **Unix socket IPC**：基于 Unix 域套接字的 JSON-RPC 2.0 + NDJSON 流
 - 自动发现 daemon socket：优先使用固定 socket（Linux 为 `$XDG_RUNTIME_DIR/kervan.sock`，macOS 为 `/tmp/kervan-sockets/kervan.sock`），再回退到 cwd-hash socket
 
+### 运行时可观测性
+
+- `kervan sessions [--json]`：只读查看当前守护进程的活跃会话（类型、工作目录、模型、连接客户端数、是否正在执行、最后活跃时间），并合并数量受限的持久化会话；不会提交消息或占用模型调用。
+- `health` RPC：无需握手即可调用，仅返回运行时间、版本、活跃会话数与客户端数，不包含工作区路径或会话详情，因此会话路径卡住时仍能诊断。
+- 发生 panic 时，`logging.rs` 会在状态根目录的 `crash/` 下写入 JSON 崩溃记录（消息、回溯、版本、进程号、时间），路径由 `brand_home::state_path` 解析；消息与回溯先经凭证脱敏，文件仅操作者可读。
+
 ## 内部机制：引擎工作原理
 
 本节描述 Kervan 的五个核心机制：**记忆**、**上下文**、**进化**、**系统提示词**和**模型退回**。全部在 Rust 核心引擎（`kervan-core/src/engine/`）中实现。
