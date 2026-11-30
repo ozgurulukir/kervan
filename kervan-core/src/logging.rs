@@ -122,6 +122,71 @@ pub fn init() {
     });
 }
 
+/// Install a fail-safe panic hook that writes a JSON crash artifact under the
+/// brand-home state dir (#777). Idempotent: a second call is a no-op. The
+/// previous hook still runs, so the journal keeps its usual panic line.
+pub fn install_panic_hook() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = panic_message(info).to_string();
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            // A failure inside the hook must never abort the process a second
+            // time: the artifact is best-effort, not an invariant.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = write_crash_artifact(&message, &backtrace);
+            }));
+            previous(info);
+        }));
+    });
+}
+
+/// Only the two standard payload shapes are readable; `panic_any` payloads
+/// are deliberately reduced to a marker instead of being formatted (they can
+/// be arbitrary operator data).
+fn panic_message<'a>(info: &'a std::panic::PanicHookInfo<'a>) -> &'a str {
+    let payload = info.payload();
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        text
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.as_str()
+    } else {
+        "non-string panic payload"
+    }
+}
+
+/// Write `<state root>/crash/<timestamp>-<pid>.json`. The relative path is
+/// passed to `state_path` in one call: no `join` onto the empty sentinel, so a
+/// process with no state root writes nowhere (#669). Contains no config, key
+/// or session content — only panic text, backtrace, version, pid, timestamp.
+fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std::path::PathBuf> {
+    let now = chrono::Utc::now();
+    let file = format!(
+        "crash/{}-{}.json",
+        now.format("%Y%m%dT%H%M%S%.3fZ"),
+        std::process::id()
+    );
+    let path = crate::brand_home::state_path(&file);
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let parent = path.parent()?;
+    if std::fs::create_dir_all(parent).is_err() {
+        return None;
+    }
+    let body = serde_json::json!({
+        "message": message,
+        "backtrace": backtrace,
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "timestamp": now.to_rfc3339(),
+    });
+    let bytes = serde_json::to_vec_pretty(&body).ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +318,46 @@ mod tests {
             output.contains("[daemon] WARNING: could not write daemon meta"),
             "operator-grepped wording changed: {output}"
         );
+    }
+
+    #[test]
+    fn installed_hook_writes_a_json_crash_artifact_under_the_state_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), Some(dir.path()));
+        install_panic_hook();
+        let outcome = std::panic::catch_unwind(|| panic!("deliberate crash artifact test"));
+        assert!(outcome.is_err());
+
+        let crash_dir = dir.path().join("crash");
+        let files: Vec<_> = std::fs::read_dir(&crash_dir)
+            .expect("crash dir exists")
+            .map(|entry| entry.expect("readable entry").path())
+            .collect();
+        assert_eq!(files.len(), 1, "one panic, one artifact");
+        let path = &files[0];
+        assert!(
+            path.starts_with(dir.path()),
+            "artifact stays under the state root"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("artifact readable"))
+                .expect("artifact is JSON");
+        assert_eq!(
+            body["message"],
+            serde_json::json!("deliberate crash artifact test")
+        );
+        assert_eq!(body["pid"], serde_json::json!(std::process::id()));
+        assert!(body["version"].is_string());
+        assert!(body["timestamp"].is_string());
+        assert!(body["backtrace"].is_string());
+        // Leave the process with the default hook: a later failing test must
+        // not write into the operator's real state root (#669).
+        let _ = std::panic::take_hook();
+    }
+
+    #[test]
+    fn crash_artifact_is_not_written_without_a_state_root() {
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
+        assert!(write_crash_artifact("boom", "frame").is_none());
     }
 }

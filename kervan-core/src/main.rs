@@ -64,6 +64,9 @@ struct SharedState {
     /// `SharedState` is cloned into each task and the clones must share it.
     shutdown_done: Arc<tokio::sync::OnceCell<()>>,
     session_registry: Arc<SessionRegistry>,
+    /// Process start time backing `health.uptime_s`; set once when SharedState
+    /// is built, so a late first health call still reports real uptime.
+    started_at: std::time::Instant,
     /// Append-system-prompt catalog fragment (skill list + user profile +
     /// team guidance). Behind a lock so a `config reload` / `trust add` /
     /// `trust revoke` can re-seed it in place (#329) — the next engine built
@@ -572,13 +575,12 @@ impl Drop for SubmitterGuard {
 async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     // Wait for initialize request (handshake + protocol/resume validation).
     //
-    // Bounded (#457 finding 4c, second review). The only request that can be
-    // served before the handshake is a recovery RPC, and the only recovery RPC
-    // is `config.reload` — every other method ends this loop and is rejected by
-    // `lc_validate_initialize`. Each reload costs a configuration re-read plus a
-    // trust-registry re-parse, so that is what the cap is on. A documented
-    // client needs exactly one (`kervan config reload` connects, sends one
-    // reload, disconnects).
+    // Bounded (#457 finding 4c, second review). Only recovery RPCs are served
+    // before the handshake: `config.reload` (the trust-gate remedy) and
+    // `health` (daemon-wide counts). Every other method ends this loop and is
+    // rejected by `lc_validate_initialize`. Each reload costs a config re-read
+    // plus a trust-registry re-parse, so that is what the caps are on; `health`
+    // is a cheap read and must not consume the reload budget (#777).
     const MAX_PRE_HANDSHAKE_RECOVERY_RPCS: usize = 8;
     // The per-connection cap is not enough: one process can reconnect in a loop
     // and churn config/trust reloads across many connections. Bound the aggregate
@@ -667,11 +669,15 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                         .await;
                     return;
                 }
-                if !shared.pre_handshake_reload_limiter.try_allow(
-                    std::time::Instant::now(),
-                    MAX_DAEMON_PRE_HANDSHAKE_RELOADS,
-                    RELOAD_RATE_WINDOW,
-                ) {
+                // `health` is a cheap read-only sample; only reloads consume
+                // the daemon-wide reload budget (#777).
+                if rpc == recovery::RecoveryRpc::ConfigReload
+                    && !shared.pre_handshake_reload_limiter.try_allow(
+                        std::time::Instant::now(),
+                        MAX_DAEMON_PRE_HANDSHAKE_RELOADS,
+                        RELOAD_RATE_WINDOW,
+                    )
+                {
                     kervan_core::log_lifecycle!(
                         warn,
                         "Refusing client: daemon-wide pre-handshake reload budget exhausted"
@@ -1114,6 +1120,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // that warns, and the daemon/engine paths log throughout. --help and
     // --version fire no events, so their output contract is untouched.
     kervan_core::logging::init();
+    // Fail-safe JSON crash artifact on panic (#777). Installed after the
+    // subscriber so a panic during setup is still captured.
+    kervan_core::logging::install_panic_hook();
 
     // ══════════════════════════════════════════════════════════
     // Windows service management commands (--install-service, etc.)

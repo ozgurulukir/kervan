@@ -1539,6 +1539,36 @@ renders the `Domain Skills & Modular Guidelines` bullet from
 all (no dangling `Skill(skill: "...")` references, which is what a
 skill-less Windows install used to emit).
 
+### Runtime observability: `sessionsList`, `health`, crash artifacts (#776/#777)
+
+`kervan-core/src/engine/session_snapshot.rs` is the single sampling point for
+both new RPCs. `sample()` snapshots `SessionRegistry::live_sessions()` once per
+call; `sessionsList` asks for per-session rows (cwd/model from the engine,
+`turn_busy` sampled last, like `session.info`), while `health` asks for
+aggregate counts only and skips engine reads. Field names mirror `session.info`
+so the two surfaces use one vocabulary.
+
+`sessionsList` is strictly read-only and post-handshake: its rows carry
+per-session cwd/model, so it must not bypass the workspace trust gate. It calls
+`SessionRegistry::list_persisted_sessions()` to merge on-disk entries, bounded
+to the newest `MAX_PERSISTED_SESSIONS`; live rows always win over their
+persisted snapshot. `kervan sessions [--json]` is the CLI surface.
+
+`health` is served **pre-handshake** through the `RecoveryRpc` allowlist in
+`src/recovery.rs`, alongside `config.reload`, so it answers when the session
+path is wedged. The payload is daemon-wide only (uptime, version, live session
+and attached-client counts) — no cwd, model, session id or config. The
+daemon-wide reload rate limiter applies only to `config.reload`, so health
+polling cannot starve the trust-gate remedy.
+
+`logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact
+at `<brand state root>/crash/<timestamp>-<pid>.json` on panic: message,
+backtrace, version, pid and timestamp. The path comes from
+`brand_home::state_path`, so a process with no state root writes nowhere; the
+hook never unwraps, never logs config or keys, and still calls the previous
+hook. Persisted rows and crash artifacts are bounded; no signal-based task
+dump, `console-subscriber` or next-boot incident reporting is part of this slice.
+
 ### 📏 File-Length Ratchet (`scripts/check-file-length.mjs`)
 
 Production source files (`*.rs`, `*.ts`, `*.tsx`, minus `*.test.ts(x)` and

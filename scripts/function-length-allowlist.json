@@ -32,16 +32,16 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/main.rs::handle_client": {
-    "max": 391,
-    "reason": "lifecycle lines routed through tracing with structured fields (#775)"
+    "max": 394,
+    "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); recovery RPC comment, reload-only limiter guard, sessionsList and health dispatch (#776, #777)"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 853,
-    "reason": "lifecycle lines routed through tracing with structured fields (#775)"
+    "max": 856,
+    "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636); panic hook installation at process entry (#777); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
-    "max": 941,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775)"
+    "max": 947,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); sessionsList and health dispatch arms (#776, #777)"
   },
   "ts-ipc/cli.ts::<arrow>#4": {
     "max": 447,
@@ -52,8 +52,8 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 1323,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
+    "max": 1327,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; sessions one-shot CLI dispatch (#776)"
   },
   "ts-ipc/tui/components/App.tsx::<arrow>": {
     "max": 347,

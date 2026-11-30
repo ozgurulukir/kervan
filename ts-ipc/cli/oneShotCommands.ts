@@ -65,6 +65,11 @@ export const ONE_SHOT_COMMANDS: readonly OneShotCommand[] = [
     summary: "Show daemon tool health (--json for raw output)",
   },
   {
+    name: "sessions",
+    usage: "sessions [--json]",
+    summary: "List live daemon sessions (read-only snapshot)",
+  },
+  {
     name: "mesh",
     aliases: ["/mesh"],
     usage: "mesh [command]",
@@ -140,6 +145,8 @@ export function oneShotHelpText(command: string | undefined): string | null {
       return doctorHelp;
     case "health":
       return healthHelp;
+    case "sessions":
+      return sessionsHelp;
     case "evolution":
       return evolutionHelp;
     case "completion":
@@ -185,6 +192,17 @@ export const healthHelp =
   `ARGS:\n` +
   `  all           Include every tracked tool, not just the summary\n` +
   `  --json        Print the raw toolHealth payload\n` +
+  `  -h, --help    Show this help\n`;
+
+/** `kervan sessions --help`. */
+export const sessionsHelp =
+  `\nkervan sessions — live daemon sessions\n\n` +
+  `USAGE: kervan sessions [--json]\n\n` +
+  `Reads the daemon's session snapshot over IPC. Read-only: no chat turn, no\n` +
+  `model call. Shows each live session's kind, cwd, model, attached clients,\n` +
+  `turn-busy flag and last activity, plus a bounded set of persisted sessions.\n\n` +
+  `ARGS:\n` +
+  `  --json        Print the raw sessionsList payload\n` +
   `  -h, --help    Show this help\n`;
 
 /**

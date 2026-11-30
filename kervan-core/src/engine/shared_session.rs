@@ -505,6 +505,17 @@ impl SessionRegistry {
         self.sessions.lock().await.contains_key(session_id)
     }
 
+    /// Snapshot the live session handles under one short lock. Callers must
+    /// drop the registry lock before touching a session's engine or client
+    /// locks, so a slow read cannot block session creation (#776).
+    pub async fn live_sessions(&self) -> Vec<(String, Arc<SharedSession>)> {
+        let sessions = self.sessions.lock().await;
+        sessions
+            .iter()
+            .map(|(id, session)| (id.clone(), Arc::clone(session)))
+            .collect()
+    }
+
     // ── Persistence Methods ──
 
     /// Persist a session's conversation state to disk (called after each turn).

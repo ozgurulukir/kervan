@@ -28,6 +28,7 @@ import type {
   EvolutionStatsResult,
   ExportParams,
   ExportResult,
+  HealthResult,
   FreshnessReport,
   GitCommitParams,
   GitCommitResult,
@@ -69,6 +70,7 @@ import type {
   SearchHistoryResult,
   SessionCostResult,
   SessionInfoResult,
+  SessionsListResult,
   SessionTokensResult,
   SpecEditParams,
   SpecListResult,
@@ -297,6 +299,8 @@ export interface IpcMethodMap {
   "session.tokens": { params: void; result: SessionTokensResult };
   "session.cost": { params: void; result: SessionCostResult };
   "session.info": { params: void; result: SessionInfoResult };
+  sessionsList: { params: void; result: SessionsListResult };
+  health: { params: void; result: HealthResult };
   "config.model": {
     params: void;
     result: { model: string; [key: string]: unknown };

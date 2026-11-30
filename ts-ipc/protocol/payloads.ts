@@ -155,6 +155,36 @@ export interface SessionInfoResult {
   turn_busy?: boolean;
 }
 
+/** One row from `sessionsList`; overlapping names mirror `session.info` (#776). */
+export interface SessionsListEntry {
+  session_id: string;
+  kind: "home" | "user" | "web" | "tui" | "mesh-cli" | "team_agent" | "fixture";
+  cwd: string;
+  /** Empty for a persisted-only row: there is no live engine to sample. */
+  model: string;
+  attached_clients: number;
+  turn_busy: boolean;
+  /** Empty for a persisted-only row. */
+  last_active_at: string;
+}
+
+export interface SessionsListResult {
+  uptime_s: number;
+  live_sessions: number;
+  attached_clients: number;
+  sessions: SessionsListEntry[];
+  persisted_total: number;
+  truncated: boolean;
+}
+
+/** Pre-handshake-safe daemon counts: no per-session workspace data (#777). */
+export interface HealthResult {
+  uptime_s: number;
+  version: string;
+  live_sessions: number;
+  attached_clients: number;
+}
+
 export interface SubmitMessageParams {
   prompt: unknown;
   uuid?: string;

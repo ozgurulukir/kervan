@@ -1588,6 +1588,7 @@ pub(super) async fn assemble_shared_state(
         should_exit: Arc::clone(&should_exit),
         shutdown_done: Arc::new(tokio::sync::OnceCell::new()),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
+        started_at: std::time::Instant::now(),
         // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
         // prompt in place after a config reload / trust mutation.
         skill_prompt: Arc::new(std::sync::RwLock::new(combined_append_prompt)),

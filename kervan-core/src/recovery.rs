@@ -29,9 +29,10 @@ use kervan_core::ipc::server::IpcConnection;
 
 use crate::SharedState;
 
-/// Every RPC reachable before `initialize`. One variant today; the enum exists
-/// so a future entry has to be added deliberately (rationale + router variant)
-/// rather than by widening a name list.
+/// Every RPC reachable before `initialize`. The enum exists so a future entry
+/// has to be added deliberately (rationale + router variant) rather than by
+/// widening a name list. Today: `config.reload` (the trust-gate remedy) and
+/// `health` (daemon-wide aggregate counts, no workspace data).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryRpc {
     /// `config.reload` — re-reads the GLOBAL config file into the daemon's
@@ -40,6 +41,11 @@ pub enum RecoveryRpc {
     /// exactly the step that makes `kervan trust add '<path>'` visible to a
     /// running daemon without a restart.
     ConfigReload,
+    /// `health` — daemon-wide process/session counts only (uptime, version,
+    /// live sessions, attached clients). Opens no session, reads no workspace
+    /// file and carries no per-session cwd/model, so answering it before the
+    /// gate confers nothing on an untrusted workspace.
+    Health,
 }
 
 impl RecoveryRpc {
@@ -49,6 +55,7 @@ impl RecoveryRpc {
     pub fn from_method(method: &ClientMethod) -> Option<Self> {
         match method {
             ClientMethod::ConfigReload => Some(RecoveryRpc::ConfigReload),
+            ClientMethod::Health => Some(RecoveryRpc::Health),
             _ => None,
         }
     }
@@ -75,6 +82,10 @@ pub async fn serve(
                         .await;
                 }
             }
+        }
+        RecoveryRpc::Health => {
+            let payload = crate::shared_client::sessions::health_reply(shared).await;
+            let _ = conn.send_response(id, payload).await;
         }
     }
 }
@@ -103,6 +114,24 @@ mod tests {
             Some(RecoveryRpc::ConfigReload),
             "config.reload is the documented recovery entry"
         );
+    }
+
+    #[test]
+    fn health_is_served_before_initialize() {
+        let method = parse("health", serde_json::json!({}));
+        assert_eq!(
+            RecoveryRpc::from_method(&method),
+            Some(RecoveryRpc::Health),
+            "health reports daemon-wide counts and opens no session"
+        );
+    }
+
+    #[test]
+    fn sessions_list_stays_behind_initialize() {
+        // `sessionsList` carries per-session cwd/model — workspace data — so
+        // it must never join the pre-handshake allowlist (#776/#777).
+        let method = parse("sessionsList", serde_json::json!({}));
+        assert!(RecoveryRpc::from_method(&method).is_none());
     }
 
     /// The exemption must stay exactly one method deep: anything that opens a
@@ -143,10 +172,9 @@ mod tests {
 
     /// `config.show` returns the daemon's whole live config; it is
     /// workspace-independent too, but it is deliberately NOT part of the
-    /// recovery path — recovery needs exactly one write-free global action, so
-    /// the list stays at one entry until an issue argues otherwise.
+    /// recovery path — the allowlist stays at the two documented entries.
     #[test]
-    fn only_the_documented_recovery_method_is_exempt() {
+    fn only_the_documented_recovery_methods_are_exempt() {
         let method = parse("config.show", serde_json::json!({}));
         assert!(RecoveryRpc::from_method(&method).is_none());
     }
