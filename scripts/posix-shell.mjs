@@ -1,33 +1,45 @@
-// Host POSIX-shell probe shared by the `*.sh` gates and their self-tests.
+// Host `bash` probe shared by the `*.sh` gates and their self-tests.
 //
-// Everything Kervan ships as a shell script (`install.sh`, `install-binary.sh`,
-// `release-sync-version.sh`, …) needs a POSIX shell to run, and those scripts
-// are the product on Linux/macOS. On Windows native there is no `bash` on PATH
-// unless the user installed Git Bash or WSL, so the `sh`-driven parts of
+// Every shell script Kervan ships is a bash script — `#!/usr/bin/env bash`,
+// `[[ ]]`, `${BASH_SOURCE[0]}` — and those scripts are the product on
+// Linux/macOS. On Windows native there is no `bash` on PATH unless the user
+// installed Git Bash or has WSL, so the `sh`-driven parts of
 // `npm run verify-all` cannot run there. They used to fail with a raw
 // `spawnSync` ENOENT (`status: null`) that read like a broken test rather than
 // an absent prerequisite (#826).
 //
-// Policy: a missing shell is a *skip with a reason*, never a silent pass and
-// never a failure. CI always has a shell and stays the authority — `--require`
-// (see `run-sh.mjs`) turns a missing shell into a hard error there.
+// Policy: a missing bash is a *skip with a reason*, never a silent pass and
+// never a failure. CI always has bash and stays the authority — CI sets
+// `KERVAN_REQUIRE_POSIX_SHELL=1` so the probe throws there instead of skipping.
+//
+// `sh` is deliberately NOT a candidate: probing it would let a dash/busybox
+// host (Alpine, slim images) run these bash-only scripts and fail with "Bad
+// substitution" — the same unusable message #826 is about.
 
 import { spawnSync } from "node:child_process";
 
 /** Reason reported by every skipped `*.sh` gate; also asserted by the tests. */
 export const NO_SHELL =
-  "no POSIX shell (bash/sh) on PATH — the *.sh gates run in CI";
+  "no bash on PATH — the *.sh gates are bash scripts and run in CI";
 
-const DEFAULT_CANDIDATES = ["bash", "sh"];
+/** Set to "1" in CI: a missing bash fails loudly instead of skipping. */
+export const REQUIRE_ENV = "KERVAN_REQUIRE_POSIX_SHELL";
+
+const DEFAULT_CANDIDATES = ["bash"];
+
 const probes = new Map();
+
+/** True when the environment demands that a missing shell be an error. */
+export function requireShell() {
+  return process.env[REQUIRE_ENV] === "1";
+}
 
 /**
  * Name of a shell that exists on this host, or `null`.
  *
- * Cached per candidate list: `bash` first (the scripts are
- * `#!/usr/bin/env bash` and use `[[ ]]`), then plain `sh` so a minimal image
- * still runs them where they are portable. The cache key is the list itself,
- * so a test can probe an absent name without disturbing the real answer.
+ * Cached per candidate list, so a test can probe an absent name without
+ * disturbing the real answer. Never throws: the strict behaviour belongs to
+ * the callers that would otherwise *skip* a gate.
  */
 export function posixShell(candidates = DEFAULT_CANDIDATES) {
   const key = candidates.join(",");
@@ -45,19 +57,57 @@ export function posixShell(candidates = DEFAULT_CANDIDATES) {
 }
 
 /**
- * Wraps `test`/`describe` (or any node:test registrar) so its cases report a
- * skip with `NO_SHELL` instead of running when the host has no shell.
+ * Wraps node:test's `test` so its cases report a skip with `NO_SHELL` instead
+ * of running when the host has no bash.
  *
  * The options form is preserved: `test(name, options, fn)` and
- * `test(name, fn)` both work, and an existing `skip`/`todo` is kept.
+ * `test(name, fn)` both work, and a case that is already skipped or todo keeps
+ * its own reason. `test.skip`/`.only`/`.todo` are forwarded so a wrapped file
+ * can still use them.
+ *
+ * `strict` defaults to `requireShell()` and is deliberately opt-out: this
+ * module's own self-tests pass a shell value they choose (including `null`, to
+ * exercise the skip branch) and must do so even in CI, where the ambient probe
+ * is strict. A suite that supplies its own shell therefore passes
+ * `{ strict: false }`, and only the ambient probe turns a missing bash into an
+ * error (#832 review).
  */
-export function skipWithoutShell(register, shell = posixShell()) {
-  return (name, ...rest) => {
-    if (shell) return register(name, ...rest);
-    const [first, second] = rest;
-    if (first && typeof first === "object") {
-      return register(name, { ...first, skip: NO_SHELL }, second);
-    }
-    return register(name, { skip: NO_SHELL }, first);
-  };
+export function skipWithoutShell(
+  register,
+  shell = posixShell(),
+  { strict = requireShell() } = {},
+) {
+  if (!shell && strict) {
+    throw new Error(`posix-shell: ${NO_SHELL}, and ${REQUIRE_ENV}=1`);
+  }
+  const wrapped = (name, ...rest) =>
+    shell ? register(name, ...rest) : register(name, ...withSkip(rest));
+  // `.only` still *runs* its case, so it needs the same injection — forwarding it
+  // raw let a `test.only` in a wrapped suite execute with no bash, which is the
+  // exact ENOENT #826 removes. `.skip` and `.todo` never run, so forwarding them
+  // untouched keeps the author's own reason (#832 review).
+  if (typeof register.only === "function") {
+    wrapped.only = shell
+      ? register.only
+      : (name, ...rest) => register.only(name, ...withSkip(rest));
+  }
+  for (const key of ["skip", "todo"]) {
+    if (typeof register[key] === "function") wrapped[key] = register[key];
+  }
+  return wrapped;
+}
+
+/**
+ * node:test's `(name, [options,] fn)` argument list with `NO_SHELL` merged in.
+ *
+ * A case the author already skipped or marked todo keeps its own reason — and
+ * the test is *truthiness*, not presence: `{ skip: false }` (what
+ * `skip: cond && "reason"` produces) is not skipped, so it gets the shell
+ * reason rather than running unskipped.
+ */
+function withSkip(rest) {
+  const [first, second] = rest;
+  if (!first || typeof first !== "object") return [{ skip: NO_SHELL }, first];
+  if (first.skip || first.todo) return [first, second];
+  return [{ ...first, skip: NO_SHELL }, second];
 }

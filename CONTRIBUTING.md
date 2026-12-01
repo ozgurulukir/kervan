@@ -77,11 +77,13 @@ npm run verify-all   # format + shellcheck + self-tests + ratchets + version-syn
 cargo fmt --manifest-path kervan-core/Cargo.toml --all
 ```
 
-The `*.sh` gates (shellcheck, the installer/version-sync self-tests,
-`release-sync-version.sh --check`) need a POSIX shell. On Windows native that
-means Git Bash or WSL: without one they report a skip with the reason instead
-of failing, and CI — which always has a shell — passes `--require` so it can
-never skip them (#826). `scripts/posix-shell.mjs` owns that probe.
+The `*.sh` gates — the installer and version-sync self-tests,
+`release-sync-version.sh --check` — run under bash, and `check-shell.mjs` needs
+the `shellcheck` linter as well. On Windows native that usually means Git Bash
+or WSL: without a prerequisite each gate reports a skip with the reason instead
+of failing, and CI passes `--require` to both runners plus
+`KERVAN_REQUIRE_POSIX_SHELL=1` for the self-tests, so it can never skip them
+(#826). `scripts/posix-shell.mjs` owns the bash probe.
 
 A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
 `cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files

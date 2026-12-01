@@ -8,13 +8,13 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, describe as nodeDescribe, test as nodeTest } from "node:test";
+import { after, describe, test as nodeTest } from "node:test";
 import { skipWithoutShell } from "./posix-shell.mjs";
 
-// The installer is a bash script: without a POSIX shell these cases report a
-// skip with the reason instead of dying inside spawnSync (#826). CI has bash
-// and stays the authority.
-const describe = skipWithoutShell(nodeDescribe);
+// The installer is a bash script: without bash these cases report a skip with
+// the reason instead of dying inside spawnSync (#826). Only `test` is wrapped:
+// wrapping `describe` would not execute its body, so its cases would vanish
+// from the reported totals instead of being counted as skipped.
 const test = skipWithoutShell(nodeTest);
 
 const REAL_ROOT = path.resolve(import.meta.dirname, "..");

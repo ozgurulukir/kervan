@@ -9,12 +9,12 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, describe as nodeDescribe, test as nodeTest } from "node:test";
+import { after, describe, test as nodeTest } from "node:test";
 import { skipWithoutShell } from "./posix-shell.mjs";
 
-// Every case here runs the real *.sh checker: without a POSIX shell they skip
-// with the reason rather than failing on spawnSync ENOENT (#826).
-const describe = skipWithoutShell(nodeDescribe);
+// Every case here runs the real *.sh checker: without bash they skip with the
+// reason rather than failing on spawnSync ENOENT (#826). Only `test` is
+// wrapped, so the skipped cases still show up in the totals.
 const test = skipWithoutShell(nodeTest);
 
 const REAL_ROOT = path.resolve(import.meta.dirname, "..");
