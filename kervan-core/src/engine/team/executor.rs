@@ -4189,6 +4189,7 @@ mod select_subagent_append_prompt_tests {
 mod team_budget_tests {
     use super::*;
     use crate::api::client::ApiClientConfig;
+    use crate::test_support::CanonTestDir;
 
     fn make_executor() -> TeamExecutor {
         TeamExecutor::new(
@@ -4214,28 +4215,6 @@ mod team_budget_tests {
             max_cost_usd: Some(0.0),
             max_tokens: None,
             max_time_secs: None,
-        }
-    }
-
-    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
-    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
-    struct CanonTestDir {
-        _inner: tempfile::TempDir,
-        root: std::path::PathBuf,
-    }
-
-    impl CanonTestDir {
-        fn new() -> Self {
-            let inner = tempfile::tempdir().unwrap();
-            let root = inner.path().canonicalize().unwrap();
-            Self {
-                _inner: inner,
-                root,
-            }
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.root
         }
     }
 

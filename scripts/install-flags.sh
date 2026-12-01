@@ -4,6 +4,11 @@
 # holds install.sh at its file-length cap (#778).
 #
 #   source "$SCRIPT_DIR/scripts/install-flags.sh" "$@"
+#
+# shellcheck disable=SC2034  # FORCE_DEPS/DRY_RUN/NO_PRUNE/PRUNE_COUNTS are read
+# by the sourcing install.sh (install.sh:47), which shellcheck does not analyse
+# in this run; the values must stay in the installer's own shell, so exporting
+# them would be a behaviour change, not a lint fix (#822).
 
 FORCE_DEPS=0
 DRY_RUN=0

@@ -1,0 +1,14 @@
+# Pin the compiler so "green locally" and "green in CI" mean the same thing.
+#
+# Without this file the local gate and the CI gate were two different
+# toolchains: CI installs `dtolnay/rust-toolchain@stable`, which resolves to
+# whatever stable is newest at run time, while a developer's rustup keeps
+# whatever stable was current the last time they updated. That is exactly how
+# `clippy::needless_bool` reached CI first and turned the whole pipeline red
+# while every local `cargo clippy -- -D warnings` passed (#822).
+#
+# Bumping the compiler is now a deliberate commit: change the channel here and
+# the four `toolchain:` inputs in .github/workflows/ci.yml together.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

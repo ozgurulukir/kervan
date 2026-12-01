@@ -236,7 +236,7 @@ mod tests {
         // The live-set snapshot is only sound if no session can be created or
         // restored between the snapshot and the walk; `lifecycle_guard` is what
         // closes that window, and this test fails if a pass stops taking it.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::CanonTestDir::new();
         let registry = std::sync::Arc::new(registry_in(dir.path()));
         write_session(registry.persistence_dir(), "dead-1", 8);
 

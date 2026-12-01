@@ -107,7 +107,7 @@ existing fleet is a runbook procedure in
 
 ### Prerequisites
 
-- **Rust** (1.97+) — [rustup.rs](https://rustup.rs)
+- **Rust** — the version pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs and uses it automatically; the same version is the CI gate) — [rustup.rs](https://rustup.rs)
 - **Node.js** (22.19+) — [nodejs.org](https://nodejs.org)
 - An LLM API key (Anthropic, OpenRouter, or any OpenAI-compatible provider)
 

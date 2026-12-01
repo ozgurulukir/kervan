@@ -31,6 +31,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
 
         with:
           components: clippy, rustfmt
@@ -81,6 +83,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
 
       # rust-cache trims target/ before saving (drops stale workspace
       # artifacts, incremental state and test binaries) so cache blobs stay
@@ -108,6 +112,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
 
       - name: Record platform context
         shell: bash
@@ -148,6 +154,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
 
       - name: Install Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7

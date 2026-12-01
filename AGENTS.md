@@ -26,7 +26,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 
 ## 2. Commands & Toolchain
 
-Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
+Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain.toml`; CI passes the same version to `dtolnay/rust-toolchain` — bumping the compiler is a commit that changes both, so "green locally" and "green in CI" are the same gate), Bun 1.3+, Node 24 / npm 11.
 
 - **Rust format, lint & check**:
   - `cargo fmt --check` (inside `kervan-core/`)

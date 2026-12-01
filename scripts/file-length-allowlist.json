@@ -156,8 +156,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/store.rs": {
-    "max": 2355,
-    "reason": "poller keeps fallback stop sender alive for the daemon lifetime (#650)"
+    "max": 2365,
+    "reason": "test_store_sync_all_with_layers became hermetic and exact (HomeEnv + frontmattered fixture + exact counts) instead of asserting the developer's user-scope skills; the extra lines are the two comments that record why (#822)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 396,
@@ -412,8 +412,8 @@
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/trust/registry.rs": {
-    "max": 651,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 652,
+    "reason": "the macOS tempdir canonicalization in no_home_fails_closed_ needs one comment line saying the assertion compares against canon(&repo) (#822)"
   },
   "kervan-core/src/engine/user_profile.rs": {
     "max": 682,

@@ -1829,17 +1829,24 @@ mod tests {
     #[tokio::test]
     async fn test_store_sync_all_with_layers() {
         let temp = tempfile::tempdir().unwrap();
+        // Hermetic user scope: without it the count below absorbed the machine's
+        // own `~/.kervan/skills`, so the same tree was 107 here and 1 on CI (#822).
+        let state = tempfile::tempdir().unwrap();
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, Some(state.path()));
         let store = CatalogStore::new_in_memory();
         store.register_layer(Arc::new(MockLayer)).await;
 
-        // Create a test skill
+        // Frontmatter is required — `# Sync Test Skill` alone is skipped as
+        // "no parseable frontmatter", which is why the old fixture was invisible.
         let skill_dir = temp.path().join(".kervan").join("skills").join("sync-test");
         tokio::fs::create_dir_all(&skill_dir).await.unwrap();
-        tokio::fs::write(skill_dir.join("SKILL.md"), "# Sync Test Skill")
+        let fm = "---\nname: sync-test\ndescription: Catalog sync fixture.\n---\n# Skill\n";
+        tokio::fs::write(skill_dir.join("SKILL.md"), fm)
             .await
             .unwrap();
 
-        // Create a test artifact
+        // `register_layer` replaces every layer of the same category, so
+        // `MockLayer` owns `Artifact` and this file must NOT be counted.
         let history_dir = temp.path().join("docs").join("history");
         tokio::fs::create_dir_all(&history_dir).await.unwrap();
         tokio::fs::write(history_dir.join("audit.md"), "# Audit")
@@ -1847,13 +1854,16 @@ mod tests {
             .unwrap();
 
         let report = store.sync_all(temp.path()).await.unwrap();
-        assert!(report.scanned >= 2);
-        assert!(report.registered >= 2);
+        assert_eq!(
+            report.scanned, 2,
+            "the mock + the project skill, and no more"
+        );
+        assert_eq!(report.registered, 2);
 
         // Second sync without modifications should be unchanged
         let report2 = store.sync_all(temp.path()).await.unwrap();
         assert_eq!(report2.registered, 0);
-        assert!(report2.unchanged >= 2);
+        assert_eq!(report2.unchanged, 2);
     }
 
     #[tokio::test]

@@ -137,6 +137,10 @@ mod tests {
         assert_eq!(mode, 0o700);
     }
 
+    // `fixed_socket_path` is `XDG_RUNTIME_DIR`-based on Linux and falls back to
+    // the state-root socket elsewhere (#822: the ungated test asserted the
+    // Linux `None` branch on macOS, where the answer is legitimately `Some`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn fixed_socket_path_linux_prefers_xdg_root() {
         let path = fixed_socket_path("probe.sock");

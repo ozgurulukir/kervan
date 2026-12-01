@@ -1303,32 +1303,7 @@ fn validate_session_id(session_id: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
-
-    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
-    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
-    struct CanonTestDir {
-        _inner: TempDir,
-        root: PathBuf,
-    }
-
-    impl CanonTestDir {
-        fn new() -> Self {
-            let inner = tempfile::tempdir().expect("failed to create temp dir");
-            let root = inner
-                .path()
-                .canonicalize()
-                .expect("failed to canonicalize temp dir");
-            Self {
-                _inner: inner,
-                root,
-            }
-        }
-
-        fn path(&self) -> &Path {
-            &self.root
-        }
-    }
+    use crate::test_support::CanonTestDir;
 
     fn make_test_dir() -> CanonTestDir {
         CanonTestDir::new()
