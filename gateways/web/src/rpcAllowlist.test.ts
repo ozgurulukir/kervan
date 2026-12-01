@@ -15,7 +15,13 @@ function frontendBundleCode(): string {
   const base = appJsPath();
   // `talkTail` is sent from tabHistory.js since #765; the graph RPCs moved
   // into their own bundle in #770.
-  return ["app.js", "panels.js", "tabHistory.js", "graphVisualizer.js"]
+  return [
+    "app.js",
+    "panels.js",
+    "tabHistory.js",
+    "graphVisualizer.js",
+    "livePanel.js",
+  ]
     .map((file) => fs.readFileSync(base.replace(/app\.js$/, file), "utf-8"))
     .join("\n");
 }
@@ -28,6 +34,7 @@ describe("isRpcMethodAllowed", () => {
       "talkTail",
       "searchHistory",
       "projectsList",
+      "sessionsList",
       "config.model",
       "switchModel",
       "toolHealth",

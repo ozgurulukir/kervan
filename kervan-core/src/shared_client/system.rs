@@ -174,12 +174,9 @@ fn apply_memory_config(
 /// Re-read the on-disk GLOBAL config into the daemon's live state and return
 /// the JSON-RPC response body (`config` masked).
 ///
-/// Split out of [`scm_config_reload`] so the pre-`initialize` recovery path
-/// (`crate::recovery`, #370) can serve the same operation on a connection that
-/// has no session and therefore no shared writer. Touches daemon-wide state
-/// only: global config, cost pricing, permission context, memory decay, and
-/// the #329 skill-trust snapshot — never a workspace file.
+/// Split out of [`scm_config_reload`] so recovery (#370) can reload daemon-wide state without a session.
 pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Value, String> {
+    let _ready_guard = kervan_core::engine::sd_notify::reloading_guard();
     let config_path = kervan_core::config::config_path();
     let workspace_cwd = shared.workspace_cwd.clone();
     let mut candidate_cfg = {
@@ -221,10 +218,11 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
                 &current_cfg.memory,
             );
             super::telemetry::apply_live_config(shared, &current_cfg);
-
+            shared
+                .session_registry
+                .set_stall_threshold_secs(current_cfg.turn_stall_threshold_secs);
             {
-                // Apply the whole permissions block live — including its
-                // REMOVAL (issue #420): a deleted block resets to default.
+                // Apply permissions live (#420), resetting to defaults on removal.
                 let pm = shared.permission_manager.write().await;
                 let ctx = current_cfg.permissions.clone().unwrap_or_else(
                     kervan_core::permissions::manager::ToolPermissionContext::default,
@@ -355,6 +353,9 @@ pub(super) async fn scm_config_set(
                     .memory_archive
                     .set_max_entries(new_cfg.memory.max_entries);
                 shared.memory_cleanup.update_config(new_cfg.memory.clone());
+                shared
+                    .session_registry
+                    .set_stall_threshold_secs(new_cfg.turn_stall_threshold_secs);
                 {
                     // #420: apply permissions block live (both set and removal).
                     let pm = shared.permission_manager.write().await;

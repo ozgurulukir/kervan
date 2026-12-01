@@ -1640,8 +1640,22 @@ async backtrace exceeds the cap (#823). The path comes from
 `brand_home::state_path`, so a process with no state root writes nowhere; the
 hook never unwraps, runs the message and backtrace through the wire credential
 scrubber, writes the artifact with operator-only permissions, and still calls
-the previous hook. Persisted rows are bounded; no signal-based task dump or
-`console-subscriber` is part of this slice.
+the previous hook. Persisted rows are bounded.
+
+Self-monitoring & diagnostics (#802, #803, #804, #806) extend the shared
+snapshot sampler (`engine/session_snapshot.rs`) rather than maintaining parallel
+counters: `turn_progress` tracks monotonic `turn_started_at`/`last_progress_at`,
+per-session cumulative tokens/cost, and single-episode stall warnings (governed by
+global-only `turn_stall_threshold_secs`, default `300s`) feeding a bounded
+16-entry `StallIncidentRing`; `process_stats` samples `/proc/self` (`#[cfg(target_os = "linux")]`
+only) for RSS, CPU seconds, open FDs, and threads; `sd_notify` sends dependency-free
+`READY=1`/`RELOADING=1`/`WATCHDOG=1` datagrams over `NOTIFY_SOCKET` and holds
+back `WATCHDOG=1` only when every active turn is stalled; and `task_dump` handles
+`SIGUSR1`/`SIGQUIT` by atomically overwriting `<state root>/diag/task-dump.json`
+(`0600`, scrubbed via `WireScrubber`, omitting `cwd`/prompts/secrets). `console-subscriber`
+remains omitted by default due to gRPC/tokio-unstable overhead. On the web surface,
+`sessionsList` is allowlisted read-only with empty params (`rpcAllowlist.ts`,
+`rpcParams.ts`) for `public/livePanel.js`.
 
 `engine/crash_report.rs` is the reader (#807, hardened in #817–#823): the hook
 wrote these files and for a while nothing on the next boot looked at them.

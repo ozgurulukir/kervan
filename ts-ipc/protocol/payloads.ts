@@ -143,75 +143,7 @@ export interface SessionCostResult {
   pricing_configured: boolean;
 }
 
-export interface SessionInfoResult {
-  session_id: string;
-  cwd: string;
-  message_count: number;
-  client_count: number;
-  model: string;
-  created_at: string;
-  last_active: string;
-  /** A turn holds the daemon's submitter lock (#741); absent = unknown, not idle. */
-  turn_busy?: boolean;
-}
-
-/** One row from `sessionsList`; overlapping names mirror `session.info` (#776). */
-export interface SessionsListEntry {
-  session_id: string;
-  kind: "home" | "user" | "web" | "tui" | "mesh-cli" | "team_agent" | "fixture";
-  cwd: string;
-  /** Empty for a persisted-only row: there is no live engine to sample. */
-  model: string;
-  attached_clients: number;
-  turn_busy: boolean;
-  /** Empty for a persisted-only row. */
-  last_active_at: string;
-}
-
-export interface SessionsListResult {
-  uptime_s: number;
-  live_sessions: number;
-  attached_clients: number;
-  sessions: SessionsListEntry[];
-  persisted_total: number;
-  /** Persisted entries neither in the retained window nor backed by a live row. */
-  persisted_hidden: number;
-  truncated: boolean;
-  /**
-   * Session ids archived by the retention pass since this daemon started:
-   * registry rows removed plus stale orphan transcripts (#805).
-   */
-  pruned_total: number;
-  /** RFC 3339 time of the last retention attempt; null = not yet run (#805). */
-  last_prune_at: string | null;
-}
-
-/** One crash artifact, reduced to what names the fault (#807). */
-export interface CrashSummary {
-  /** RFC 3339 timestamp recorded by the panic hook. */
-  timestamp: string;
-  pid: number;
-  version: string;
-  /** First line of the panic message, capped. */
-  message: string;
-}
-
-/** Pre-handshake-safe daemon counts: no per-session workspace data (#777). */
-export interface HealthResult {
-  uptime_s: number;
-  version: string;
-  live_sessions: number;
-  attached_clients: number;
-  /** Newest artifact from a previous process; null = nothing crashed (#807). */
-  last_crash: CrashSummary | null;
-  crash_artifacts: number;
-  /** True when the crash dir scan stopped at MAX_SCANNED_ENTRIES (#818). */
-  scan_truncated?: boolean;
-  /** #805 retention counters: daemon-level facts, so they survive the trust gate. */
-  pruned_total: number;
-  /** Time of the last retention *attempt*; null = not yet run. */
-  last_prune_at: string | null;
-}
+export * from "./sessions.js";
 
 export interface SubmitMessageParams {
   prompt: unknown;

@@ -81,6 +81,9 @@ async fn sample_reads_a_live_registry_once_for_both_surfaces() {
     assert_eq!(detailed.sessions[0].cwd, cwd.to_string_lossy());
     assert_eq!(detailed.sessions[0].model, "test-model");
     assert!(detailed.sessions[0].turn_busy);
+    assert!(!detailed.sessions[0].turn_stalled);
+    assert!(detailed.sessions[0].tokens_in.is_some());
+    assert!(detailed.recent_stalls.is_empty());
 
     // The pre-handshake surface skips engine reads and carries no rows at all.
     let aggregate = sample(&registry, Instant::now(), false).await;
@@ -88,6 +91,7 @@ async fn sample_reads_a_live_registry_once_for_both_surfaces() {
     assert_eq!(aggregate.attached_clients, 2);
     assert!(aggregate.sessions.is_empty());
     assert!(health_payload(&aggregate).get("sessions").is_none());
+    assert!(health_payload(&aggregate).get("process").is_some());
 }
 
 #[tokio::test]

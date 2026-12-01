@@ -61,6 +61,11 @@ export const ONE_SHOT_COMMANDS: readonly OneShotCommand[] = [
     summary: "Run system diagnostics (live provider check with --probe)",
   },
   {
+    name: "diag",
+    usage: "diag [--json] [--timeout <ms>]",
+    summary: "Pre-handshake daemon health probe, process stats & stall check",
+  },
+  {
     name: "health",
     usage: "health [all]",
     summary: "Show daemon tool health (--json for raw output)",
@@ -155,6 +160,8 @@ export function oneShotHelpText(command: string | undefined): string | null {
       return configHelp;
     case "doctor":
       return doctorHelp;
+    case "diag":
+      return diagHelp;
     case "health":
       return healthHelp;
     case "sessions":
@@ -197,6 +204,18 @@ export const doctorHelp =
   `  --probe       Verify the configured provider with a free authenticated\n` +
   `                metadata call (GET /v1/models) — never a billable completion\n` +
   `  -h, --help    Show this help\n`;
+
+/** `kervan diag --help`. */
+export const diagHelp =
+  `\nkervan diag — pre-handshake daemon diagnostic probe\n\n` +
+  `USAGE: kervan diag [--json] [--timeout <ms>]\n\n` +
+  `Probes the daemon via the pre-handshake health RPC without opening a\n` +
+  `session, reporting process stats and stalled-turn counts within a bounded\n` +
+  `deadline (default 2500ms).\n\n` +
+  `FLAGS:\n` +
+  `  --json            Print raw diagnostic JSON\n` +
+  `  --timeout <ms>    Fail explicitly if daemon does not answer in time\n` +
+  `  -h, --help        Show this help\n`;
 
 /** `kervan health --help`. */
 export const healthHelp =

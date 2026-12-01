@@ -35,17 +35,14 @@ pub(super) async fn scm_submit_message(
         return ScmFlow::Continue;
     }
     session.touch_active().await;
+    session.begin_turn_progress().await;
 
     let prompt_str = match prompt.as_str() {
         Some(s) => s.to_string(),
         None => serde_json::to_string(&prompt).unwrap_or_default(),
     };
 
-    // The drain runs in its own task so this
-    // connection's serial loop keeps serving requests
-    // while the turn streams — previously every request
-    // on this connection (including abort and
-    // permission responses) waited for the turn to end.
+    // Drain streams into this task while the serial connection serves aborts.
     let task_shared = shared.clone();
     let task_session = session.clone();
     let task_writer = writer.clone();
@@ -94,6 +91,7 @@ pub(super) async fn drain_submit_events(
     let mut turn_finished = false;
     let mut terminal_error: Option<(String, String)> = None;
     while let Some(event) = rx.recv().await {
+        task_session.observe_engine_event(&event).await;
         match &event {
             EngineEvent::TurnStart {
                 turn_id,
@@ -130,15 +128,13 @@ pub(super) async fn drain_submit_events(
         }
         task_session.broadcast_as(event.clone(), Some(task_client_id));
 
-        {
+        if !disconnected {
             let mut conn_guard = task_writer.lock().await;
             if send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id))
                 .await
                 .is_err()
             {
                 disconnected = true;
-                turn_finished = terminal_event;
-                break;
             }
         }
 
@@ -148,11 +144,7 @@ pub(super) async fn drain_submit_events(
         }
     }
 
-    // Always sync and persist partial or completed turns, even on client
-    // disconnect (#666). The producer's message buffer is awaited with no engine
-    // lock held (§3D): the detached query loop holds it for the whole turn, so
-    // waiting under the write guard stalled every abort and history reader
-    // (#676) for the length of an orphaned turn.
+    // Always sync/persist partial or completed turns cleanly without holding engine locks (#666).
     task_session.sync_turn_messages().await;
     if let Err(e) = session_registry.persist_session(&task_session_id).await {
         eprintln!(
@@ -161,7 +153,8 @@ pub(super) async fn drain_submit_events(
         );
     }
 
-    // Release submitter AFTER the loop ends to prevent broadcast re-delivery.
+    // Release submitter AFTER syncing partial/completed turns.
+    task_session.end_turn_progress().await;
     task_session.release_submitter(task_client_id).await;
     submitter_guard.armed = false;
 

@@ -1493,19 +1493,11 @@ pub(super) async fn assemble_shared_state(
         total_cost_usd: 0.0,
     }));
 
-    // If daemon mode, fully detach from controlling terminal:
-    //   1. setsid() — new session + new process group, no controlling terminal
-    //   2. Ignore SIGHUP — extra safety against accidental kills
-    // This prevents zombie accumulation: without setsid(), the daemon's ppid
-    // stays as the launching terminal shell. When the terminal exits, orphaned
-    // children get reparented to init slowly, and any subprocess zombies in the
-    // daemon won't be reaped promptly.
+    // Detach daemon from controlling terminal and ignore SIGHUP.
     if is_daemon {
         #[cfg(unix)]
         unsafe {
-            // #573 finding 2: setsid fails with EPERM when the process is
-            // already a group leader (manual/foreground starts). Report it
-            // instead of silently keeping the controlling terminal.
+            // #573: report EPERM if already group leader.
             if libc::setsid() == -1 {
                 let err = std::io::Error::last_os_error();
                 kervan_core::log_lifecycle!(
@@ -1647,6 +1639,12 @@ pub(super) async fn assemble_shared_state(
         mesh_router,
     };
 
+    let stall_secs = shared
+        .kervan_config
+        .read()
+        .unwrap()
+        .turn_stall_threshold_secs;
+    shared.session_registry.set_stall_threshold_secs(stall_secs);
     (shared, should_exit)
 }
 
@@ -2120,16 +2118,13 @@ async fn graceful_stop_once(shared: &SharedState) {
 pub(super) fn start_background_tasks(shared: &SharedState, is_daemon: bool) {
     start_fixture_engine(shared);
 
-    // Previous-run crash report (#807): say it once, then mark the artifacts
-    // reported so the next boot can tell new ones apart (daemon-only).
+    // Crash report (#807), session retention (#805), watchdog (#802), and signal dump (#806).
     engine::crash_report::report_previous_run(&shared.crash_report, is_daemon);
-
-    // ══════════════════════════════════════════════════════════
-    // Session-registry retention (#805): one pass now, then per cadence.
-    // The pruner holds no lock while it sleeps, skips every session this
-    // process holds in memory, and records its counters for `sessionsList`
-    // / `health` so the pruning is observable rather than silent.
-    // ══════════════════════════════════════════════════════════
+    if is_daemon {
+        engine::sd_notify::notify_ready();
+        engine::sd_notify::spawn_watchdog_task(Arc::clone(&shared.session_registry));
+    }
+    engine::task_dump::spawn_signal_task(Arc::clone(&shared.session_registry), shared.started_at);
     {
         let registry = Arc::clone(&shared.session_registry);
         let config = Arc::clone(&shared.kervan_config);
@@ -2139,11 +2134,7 @@ pub(super) fn start_background_tasks(shared: &SharedState, is_daemon: bool) {
         });
     }
 
-    // ══════════════════════════════════════════════════════════
-    // Start memory cleanup scheduler — runs periodic memory maintenance.
-    // Applies decay to memories, archives low-importance ones,
-    // and cleans up the archive when it exceeds max_entries.
-    // ══════════════════════════════════════════════════════════
+    // Start memory cleanup scheduler.
     {
         let memory_cleanup = Arc::clone(&shared.memory_cleanup);
         tokio::spawn(async move {

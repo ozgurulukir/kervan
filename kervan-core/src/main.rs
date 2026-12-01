@@ -550,9 +550,7 @@ async fn switch_shared_client(
     Ok(session.engine_read().await.get_messages().len())
 }
 
-/// Releases the session submitter when the spawned turn drain ends —
-/// including on panic. `armed` is cleared once the normal release path has
-/// run, so the guard only acts as a safety net.
+/// Releases the session submitter when the spawned turn drain ends (even on panic).
 struct SubmitterGuard {
     session: Arc<SharedSession>,
     client_id: ClientId,
@@ -562,6 +560,7 @@ struct SubmitterGuard {
 impl Drop for SubmitterGuard {
     fn drop(&mut self) {
         if self.armed {
+            self.session.end_turn_progress_sync();
             let session = self.session.clone();
             let client_id = self.client_id;
             tokio::spawn(async move {

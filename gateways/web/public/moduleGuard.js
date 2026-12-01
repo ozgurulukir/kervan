@@ -71,6 +71,9 @@
     // Panel bundles (#770) wire themselves through the injected setter; their
     // factory still returns an object because loadModule needs a truthy API.
     "graphVisualizer.js": {},
+    "livePanel.js": {
+      render: () => {},
+    },
     "mailboxPanel.js": {},
     // Rendering the sidebar needs no failure fallback beyond "no rows": the list
     // is rebuilt from the next `projectsList`, and the file is named when it is

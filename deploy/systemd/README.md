@@ -96,6 +96,16 @@ systemctl --user restart kervan kervan-telegram-gw kervan-web-gw
 Wait for the daemon to go `active` (and the socket to appear) before
 restarting the gateways; they reconnect to `$XDG_RUNTIME_DIR/kervan.sock`.
 
+## Watchdog, resource limits & task dumps (#802, #803, #806)
+
+`kervan.service` uses `Type=notify`, `WatchdogSec=60s`, `CPUQuota=200%`, and `TasksMax=512`:
+
+- **Notifications**: `kervan-core --daemon` sends `READY=1`, `RELOADING=1` on `config.reload`, and `WATCHDOG=1` pings over `NOTIFY_SOCKET` without external dependencies. When `NOTIFY_SOCKET` is unset (plain CLI, launchd), notifications are clean no-ops.
+- **Stall coordination**: Watchdog pings pause **only** when active turns exist and every active turn has stopped streaming past `turn_stall_threshold_secs` (default `300s`). Healthy busy daemons and idle daemons keep pinging.
+- **CPU / task ceilings**: `CPUQuota=200%` caps runaway multi-thread spin at two cores while leaving headroom for concurrent tool execution; `TasksMax=512` bounds forked shell/team subprocesses without starving legitimate builds. Override via a systemd drop-in for heavier hosts.
+- **On-demand task dump**: `kill -USR1 <pid>` (or `SIGQUIT`) atomically overwrites `<state root>/diag/task-dump.json` (`0600`) with bounded, scrubbed session progress and `/proc/self` metrics (no prompt text or credentials).
+- **Verifying without live systemd**: bind a temp Unix datagram socket at `NOTIFY_SOCKET=<path>` with `WATCHDOG_USEC=2000000` and observe `READY=1` + `WATCHDOG=1` datagrams; use `kervan diag --timeout 500` to verify pre-handshake health/fail-fast timeout behavior.
+
 ## Uninstall
 
 ```bash

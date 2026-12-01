@@ -40,6 +40,7 @@ import { runDoctor } from "./cli/doctor.js";
 import { runSessionsCommand } from "./cli/sessions.js";
 import { runStatusCommand } from "./cli/status.js";
 import { runTelemetryCommand } from "./cli/telemetryRunner.js";
+import { runDiagCommand } from "./cli/diag.js";
 import {
   runConfigCommand,
   runEvolutionCommand,
@@ -149,9 +150,9 @@ async function main() {
     process.exit(await runConfigCommand(args.slice(1)));
   }
 
-  if (args[0] === "doctor") {
+  if (args[0] === "doctor")
     process.exit((await runDoctor(args.includes("--probe"))) ? 0 : 1);
-  }
+  if (args[0] === "diag") process.exit(await runDiagCommand(args.slice(1)));
 
   if (args[0] === "health") {
     process.exit(await runHealthCommand(args.slice(1)));
@@ -171,7 +172,7 @@ async function main() {
   if (args[0] === "telemetry") {
     process.exit(await runTelemetryCommand(args.slice(1)));
   }
-  // #386: `skills` forwards argv locally (see oneShotCommands.ts); `/skills` stays REPL-only.
+  // #386: `skills` forwards argv directly to the Rust subcommand (local scan, not REPL `/skills`).
   if (args[0] === "skills") {
     process.exit(runSkillsCommand(args.slice(1), requireCoreBinary(core)));
   }

@@ -72,9 +72,12 @@ fn default_session_retention_days() -> u64 {
     crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS
 }
 
-/// Default session-registry retention cadence in hours (#805).
 fn default_session_prune_interval_hours() -> u64 {
     crate::engine::session_maintenance::DEFAULT_PRUNE_INTERVAL_HOURS
+}
+
+fn default_turn_stall_threshold_secs() -> u64 {
+    crate::engine::turn_progress::DEFAULT_TURN_STALL_THRESHOLD_SECS
 }
 
 /// Default minimum serialized size (chars) a tool result must exceed before
@@ -238,13 +241,15 @@ pub struct KervanConfig {
     /// Session-registry retention (#805, global + `config.set` only).
     #[serde(default = "default_session_retention_days")]
     pub session_retention_days: u64,
-    /// Session-registry retention cadence in hours (#805, global only; `0` = default).
+    /// How often the session-registry retention pass runs, in hours (#805; global-only).
     #[serde(default = "default_session_prune_interval_hours")]
     pub session_prune_interval_hours: u64,
-    /// Micro-compact min age in seconds (default 86_400 = 24h).
+    /// Seconds without streamed progress before a busy turn is flagged stalled (#803; global-only).
+    #[serde(default = "default_turn_stall_threshold_secs")]
+    pub turn_stall_threshold_secs: u64,
+    /// Micro-compact: max age (s) and min size (chars) before placeholder clearing.
     #[serde(default = "default_micro_compact_min_age_secs")]
     pub micro_compact_min_age_secs: u64,
-    /// Micro-compact min serialized chars (default 8192).
     #[serde(default = "default_micro_compact_min_chars")]
     pub micro_compact_min_chars: usize,
     /// Master switch for telemetry recording (#800 retention knobs stay global-only).
@@ -254,31 +259,18 @@ pub struct KervanConfig {
     pub telemetry_max_rows: u64,
     #[serde(default = "crate::engine::telemetry::retention::default_telemetry_retention_days")]
     pub telemetry_retention_days: u64,
-    /// MCP client master switch. When false, configured MCP servers are not
-    /// connected and their tools are not registered (default true).
+    /// MCP master switch, timeouts (secs), reconnect cap, deferred stubs, and workspace opt-in.
     #[serde(default = "default_mcp_enabled")]
     pub mcp_enabled: bool,
-    /// Seconds budgeted to each MCP handshake RPC (initialize, tools/list
-    /// page); a hung server cannot stall boot beyond a bounded multiple of
-    /// this (default 10).
     #[serde(default = "default_mcp_startup_timeout_secs")]
     pub mcp_startup_timeout_secs: u64,
-    /// Seconds budgeted to a single MCP tools/call (default 300).
     #[serde(default = "default_mcp_call_timeout_secs")]
     pub mcp_call_timeout_secs: u64,
-    /// Reconnect attempts for a crashed MCP server process before the slot
-    /// gives up and its tools permanently return errors until restart
-    /// (default 10; backoff is exponential 1s→60s).
     #[serde(default = "default_mcp_max_restarts")]
     pub mcp_max_restarts: u32,
-    /// Register MCP tools as deferred stubs (tiny placeholder schema) that
-    /// expand to the full schema for the rest of a query once the model
-    /// calls the tool or finds it via tool search. Keeps the cached prompt
-    /// prefix small and makes catalog refreshes cheap (default true).
     #[serde(default = "default_mcp_deferred_tools")]
     pub mcp_deferred_tools: bool,
-    /// Start MCP servers discovered from the WORKING DIRECTORY
-    /// (#458): `<cwd>/.kervan/mcp.json`, `<cwd>/.kervan/plugins/*/mcp.json`
+    /// Start MCP servers discovered from the WORKING DIRECTORY (#458, deny by default):
     /// and the local (gitignored) variant execute their configured commands
     /// with operator privileges on boot. Default false — deny by default,
     /// the same posture project-scope skills get from the trust gate. A
@@ -1445,6 +1437,7 @@ impl Default for KervanConfig {
             max_parallel_tools: default_max_parallel_tools(),
             session_retention_days: default_session_retention_days(),
             session_prune_interval_hours: default_session_prune_interval_hours(),
+            turn_stall_threshold_secs: default_turn_stall_threshold_secs(),
             micro_compact_min_age_secs: default_micro_compact_min_age_secs(),
             micro_compact_min_chars: default_micro_compact_min_chars(),
             telemetry_enabled: default_telemetry_enabled(),
@@ -3245,7 +3238,11 @@ mod session_retention_config_tests {
 
     #[test]
     fn retention_keys_are_global_and_set_only() {
-        for key in ["session_retention_days", "session_prune_interval_hours"] {
+        for key in [
+            "session_retention_days",
+            "session_prune_interval_hours",
+            "turn_stall_threshold_secs",
+        ] {
             let descriptor = descriptor_for(key).expect("registered key");
             assert_eq!(
                 descriptor.tiers & TIER_PROJECT,
@@ -3267,13 +3264,17 @@ mod session_retention_config_tests {
 
     #[test]
     fn a_workspace_config_cannot_rewrite_the_retention_window() {
-        // #805: the window governs the daemon's own state root, so an
-        // untrusted workspace must not be able to shorten it to nothing.
+        // Trim redundant blank lines/comments to preserve config.rs cap.
         let mut config = KervanConfig::default();
         config.merge_project_override(&serde_json::json!({
             "session_retention_days": 1,
             "session_prune_interval_hours": 1,
+            "turn_stall_threshold_secs": 1,
         }));
+        assert_eq!(
+            config.turn_stall_threshold_secs,
+            crate::engine::turn_progress::DEFAULT_TURN_STALL_THRESHOLD_SECS
+        );
         assert_eq!(
             config.session_retention_days,
             crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS

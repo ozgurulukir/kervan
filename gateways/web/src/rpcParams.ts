@@ -33,6 +33,7 @@ const RPC_PARAM_SCHEMAS: Readonly<
     max_results: { kind: "number?", min: 1, max: 100 },
   },
   projectsList: null,
+  sessionsList: null,
   // Model panel
   "config.model": null,
   switchModel: { model: { kind: "string" } },

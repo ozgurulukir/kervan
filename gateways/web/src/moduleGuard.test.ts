@@ -58,6 +58,7 @@ const MODULES = [
   "attachments.js",
   "panels.js",
   "graphVisualizer.js",
+  "livePanel.js",
   "mailboxPanel.js",
   "projectsPanel.js",
 ];

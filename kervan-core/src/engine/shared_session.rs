@@ -44,6 +44,8 @@ pub struct SharedSession {
     created_at: String,
     /// Session last active timestamp (ISO 8601 / RFC 3339)
     last_active: Mutex<String>,
+    /// Live turn-progress timestamps, stall episode state, and usage counters (#803, #804).
+    pub(crate) progress: std::sync::Mutex<super::turn_progress::TurnProgressTracker>,
 }
 
 impl SharedSession {
@@ -70,6 +72,7 @@ impl SharedSession {
             next_client_id: AtomicU64::new(1),
             created_at,
             last_active: Mutex::new(now),
+            progress: std::sync::Mutex::new(super::turn_progress::TurnProgressTracker::default()),
         }
     }
 
@@ -181,6 +184,11 @@ impl SharedSession {
     /// Acquire a read lock on the shared QueryEngine.
     pub async fn engine_read(&self) -> RwLockReadGuard<'_, QueryEngine> {
         self.engine.read().await
+    }
+
+    /// Try acquiring a read lock without waiting behind a wedged writer (#806).
+    pub fn try_engine_read(&self) -> Option<RwLockReadGuard<'_, QueryEngine>> {
+        self.engine.try_read().ok()
     }
 
     /// Acquire a write lock on the shared QueryEngine.
@@ -301,6 +309,8 @@ pub struct SessionRegistry {
     /// Running totals from the retention pass, reported by `sessionsList` and
     /// `health` so the maintenance is observable instead of silent (#805).
     prune_stats: Mutex<PruneStats>,
+    pub(crate) stall_threshold_secs: std::sync::atomic::AtomicU64,
+    pub(crate) stall_ring: std::sync::Mutex<super::turn_progress::StallIncidentRing>,
 }
 
 /// Outcome counter for the retention pass. Process-scoped, not persisted:
@@ -338,6 +348,10 @@ impl SessionRegistry {
             lifecycle: Arc::new(Mutex::new(())),
             persistence_dir,
             prune_stats: Mutex::new(PruneStats::default()),
+            stall_threshold_secs: std::sync::atomic::AtomicU64::new(
+                super::turn_progress::DEFAULT_TURN_STALL_THRESHOLD_SECS,
+            ),
+            stall_ring: std::sync::Mutex::new(super::turn_progress::StallIncidentRing::default()),
         }
     }
 
@@ -796,7 +810,7 @@ impl Default for SessionRegistry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::query_engine::MicroCompactConfig;
     use super::*;
     use crate::api::client::ApiClientConfig;
@@ -805,7 +819,7 @@ mod tests {
     use crate::test_support::CanonTestDir;
     use std::path::PathBuf;
 
-    fn make_engine(cwd: PathBuf, session_id: &str) -> QueryEngine {
+    pub(crate) fn make_engine(cwd: PathBuf, session_id: &str) -> QueryEngine {
         QueryEngine::new(make_engine_config(cwd, session_id, None))
     }
 

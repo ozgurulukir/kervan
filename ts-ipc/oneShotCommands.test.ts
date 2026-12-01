@@ -128,6 +128,7 @@ describe("one-shot help routing (#390)", () => {
     const owners = [
       "config",
       "doctor",
+      "diag",
       "health",
       "sessions",
       "status",
@@ -149,6 +150,7 @@ describe("one-shot help routing (#390)", () => {
     for (const command of [
       "config",
       "doctor",
+      "diag",
       "health",
       "sessions",
       "status",

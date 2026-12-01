@@ -20,12 +20,17 @@ pub mod fixture_dispatch;
 pub mod git_info;
 pub mod kit;
 pub mod memory;
+pub mod process_stats;
 pub mod projects;
 pub mod query_engine;
+pub mod sd_notify;
 pub mod session_snapshot;
 pub mod shared_session;
+pub mod shared_session_monitoring;
+pub mod task_dump;
 pub mod task_manager;
 pub mod transcript;
+pub mod turn_progress;
 pub mod wake;
 pub mod wake_webhook;
 // Moved to the leaf `infra` module; re-exported for backward-compatible paths.
