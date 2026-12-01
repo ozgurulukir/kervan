@@ -109,8 +109,10 @@ existing fleet is a runbook procedure in
 
 - **Rust** — the version pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs and uses it automatically; the same version is the CI gate) — [rustup.rs](https://rustup.rs)
 - **Node.js** (22.19+) — [nodejs.org](https://nodejs.org)
-- **ShellCheck** — the pre-commit hook and CI require it; `npm run verify-all`
-  skips that step with a notice when it is absent, and CI enforces every `*.sh`
+- **ShellCheck** and a **POSIX shell** (`bash`) — the pre-commit hook and CI
+  require them; on a host without either, `npm run verify-all` reports the
+  `*.sh` steps as skipped with the reason and CI enforces them. On Windows
+  native that means Git Bash or WSL.
 - An LLM API key (Anthropic, OpenRouter, or any OpenAI-compatible provider)
 
 ### Quick Start (Linux / macOS)
@@ -261,7 +263,8 @@ To verify your environment and run tests across workspaces:
 
 ```bash
 # Run the CI gates that work offline: format, shellcheck, tooling self-tests,
-# the file/function-length ratchets, version-sync, lint, typecheck, and tests
+# the file/function-length ratchets, version-sync, lint, typecheck, and tests.
+# Steps that need a POSIX shell or shellcheck report a skip if it is missing.
 npm run verify-all
 
 # Run Rust test suite

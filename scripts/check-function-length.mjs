@@ -138,7 +138,7 @@ export function maskSource(text, language) {
       for (const ch of raw[0]) push(ch);
       i += raw[0].length;
       while (i < text.length && !text.startsWith(close, i)) push(text[i++]);
-      if (i < text.length) for (const ch of close) push(text[i++]);
+      for (let n = 0; n < close.length; n += 1) push(text[i++]);
       continue;
     }
     // Rust lifetimes ('a, '_ , 'static) are code, not char literals. A

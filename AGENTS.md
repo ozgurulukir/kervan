@@ -47,6 +47,7 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
 - **Pre-commit gate**:
   - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files.
   - `npm run verify-all` runs the CI gates that work offline — including `shellcheck` over every tracked script (`scripts/check-shell.mjs`) and the `node --test scripts/*.test.mjs` tooling self-tests; only the secret scan and the workspace-link guard stay CI-only. Run it before pushing, not only the pre-commit hook.
+  - The `*.sh` gates are bash-driven, and `check-shell.mjs` needs the `shellcheck` linter on top. For the two runners a missing prerequisite on a host (Windows native often has neither) is a **skip with the reason**, never a failure: `run-sh.mjs` names the absent bash, `check-shell.mjs` the absent linter (#826). CI passes `--require` to both runners and sets `KERVAN_REQUIRE_POSIX_SHELL=1` for the tooling self-tests (the runner honours that too), so a missing prerequisite fails there instead — a green CI must never mean "the gate ran nothing". The pre-commit hook is the exception: `lint-staged` runs `shellcheck` directly on a staged `*.sh`, so committing one without the linter fails.
 - **Deploy to live daemon**:
   - `cargo build --release` (inside `kervan-core/`)
   - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
@@ -126,7 +127,7 @@ Automation is a convenience, never the gate of §4: a cron verdict cannot substi
 
 ## 6. Gotchas & Edge Cases
 
-- A workflow file GitHub cannot parse — a repeated YAML mapping key, e.g. two `with:` blocks under one step — yields a `failure` run with **0 jobs** whose check name falls back to the file path, so `gh pr checks` answers "no checks reported" rather than naming the error. Prettier parses YAML happily; `scripts/ci-workflow.test.mjs` is the guard, and it also fails when the `toolchain:` inputs drift from `rust-toolchain.toml` (#822).
+- A workflow file GitHub cannot parse — a repeated YAML mapping key, e.g. two `with:` blocks under one step — yields a `failure` run with **0 jobs** whose check name falls back to the file path, so `gh pr checks` answers "no checks reported" rather than naming the error. Prettier parses YAML happily; `scripts/ci-workflow.test.mjs` is the guard (its duplicate-key scanner is pinned by self-tests of the shape that broke run 46605361262), and `scripts/ci-gates.test.mjs` fails when the `toolchain:` inputs drift from `rust-toolchain.toml` or when a gate can pass without running (#822).
 - Recording through `&QueryLoopConfig` needs interior mutability (`Mutex` + manual `Clone`).
 - One-shot CLI auto-allows permission asks; the user's live daemon may have Bash wildcard rules — isolate with a temp `XDG_RUNTIME_DIR` + `HOME`.
 - Piped stdin to `ts-ipc/cli.ts` is a one-shot prompt, not a REPL (use `script -qec` for PTY tests).

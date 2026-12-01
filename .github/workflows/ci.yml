@@ -69,8 +69,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # The check is a bash script driven by node; pin the runtime rather than
+      # leaning on whatever the runner image ships.
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
       - name: Verify manifest + lockfile versions agree with Cargo.toml
-        run: bash scripts/release-sync-version.sh --check
+        # Same runner as `npm run verify-all`, which skips the *.sh gates on a
+        # host without a POSIX shell; CI passes --require so it never skips (#826).
+        run: node scripts/run-sh.mjs --require scripts/release-sync-version.sh --check
 
   test:
     name: "Test"
@@ -288,7 +297,12 @@ jobs:
         run: node scripts/check-function-length.mjs
 
       - name: Tooling self-tests
+        # The *.sh suites skip when bash is absent (Windows-native hosts). CI
+        # always has bash, so a skip here means the gate proved nothing: the
+        # strict probe turns it into a failure instead (#832 review).
         run: node --test scripts/*.test.mjs
+        env:
+          KERVAN_REQUIRE_POSIX_SHELL: 1
 
       - name: Secret scan
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3

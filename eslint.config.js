@@ -117,11 +117,30 @@ export default [
       "gateways/web/public/vendor/",
     ],
   },
-  // JS-family tooling scripts are linted too when lint-staged passes them
-  // explicitly (#577); no extra rules are imposed on them yet.
+  // JS-family tooling scripts: the only rules that apply are the ones declared
+  // below for `scripts/**` — this block just fixes the parse options.
   {
     files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
     languageOptions: { ecmaVersion: "latest", sourceType: "module" },
+  },
+  // Tooling scripts had no rules at all, so an unused import or a local linted
+  // green — exactly the "gate that cannot fail" shape (#473). `no-unused-vars`
+  // needs no globals list and the tree is clean under it, so it is the cheap
+  // ratchet. It cannot see an unused *export* (`eslint` exempts exported
+  // bindings); that stays review-only. `no-undef` needs a node globals list and
+  // is a follow-up.
+  {
+    files: ["scripts/**/*.mjs"],
+    rules: {
+      "no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          caughtErrors: "none",
+        },
+      ],
+    },
   },
   // The hand-written client bundle: classic scripts served as-is, so `no-undef`
   // is the only thing standing between a typo'd or mis-scoped identifier and a
