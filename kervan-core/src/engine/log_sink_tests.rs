@@ -90,10 +90,11 @@ fn systemd_detection_and_make_writer_route_cleanly() {
     let (f, _) = open_and_rotate_at(&log_file, 1024, 2).unwrap();
     install_file_handle(f, log_file.clone(), None, false);
 
-    let mut writer = DaemonMakeWriter.make_writer();
-    writeln!(writer, "hello-daemon-make-writer").unwrap();
-    writer.flush().unwrap();
-    drop(writer);
+    {
+        let mut writer = DaemonMakeWriter.make_writer();
+        writeln!(writer, "hello-daemon-make-writer").unwrap();
+        writer.flush().unwrap();
+    }
     let body = fs::read_to_string(&log_file).unwrap();
     assert!(body.contains("hello-daemon-make-writer"));
 
