@@ -7,7 +7,7 @@ Kervan 可以作为 Windows Service 运行，实现开机自启、后台常驻�
 - Windows 10 / 11 或 Windows Server 2016+
 - PowerShell 5.1+（管理员权限：安装/卸载服务需要）
 - `kervan-core.exe`：仓库构建产物 **或** release asset 解压产物（见下）
-- Node.js 20+（仅客户端 CLI/网关需要）
+- Node.js 22.19+（仅客户端 CLI/网关需要；见根 `package.json` 的 `engines`）
 
 ## 获取 daemon 可执行文件
 

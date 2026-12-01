@@ -674,20 +674,57 @@ cd kervan
 
 ### Windows（原生）
 
-Windows 原生支持：守护进程以 `KervanDaemon` 服务运行，CLI 通过命名管道 IPC 连接（WSL2 也可用）。
+Windows 原生支持：守护进程以 `KervanDaemon` 服务运行，CLI 通过命名管道 IPC 连接，双方在固定的会合目录（`KERVAN_SOCKET_DIR`）上相遇，因此不需要 WSL2。
+
+前置条件：Windows 10/11（或 Server 2016+）、PowerShell 5.1+（注册服务需管理员）、Rust（版本见 [`rust-toolchain.toml`](../rust-toolchain.toml)）、Node.js 22.19+ 与 git。
 
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core && cargo build --release && cd ..
-npm install && npm run build:cli
+cd kervan-core
+cargo build --release
+cd ..
+npm install                    # workspace deps (one npm root)
+npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
+
+# 管理员 PowerShell：注册并启动服务
 cd deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-> **CI 不覆盖**：平台 smoke 矩阵只有 `ubuntu-latest` 与 `macos-latest`，没有 job 会构建或运行 Windows 服务路径，因此 PR 全绿并不能说明 Windows 可用；安装后用 `deploy/windows/verify-install.ps1` 验证。
+（每行一条命令：Windows 10/11 默认的 PowerShell 5.1 不支持 `&&` 分隔符。）
 
-管理服务：`Get-Service / Start-Service / Stop-Service KervanDaemon`；卸载：`uninstall.ps1`（默认保留数据）。详见 [`deploy/windows/README.md`](../deploy/windows/README.md)。
+安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。默认 `LocalSystem` 账户下它还会把 `HOME`/`KERVAN_HOME` 钉到 `C:\ProgramData\kervan\home`，即服务拥有独立的状态根 —— 用户 CLI 看不到它，因此首次使用前需要播种配置：
+
+```powershell
+# 1. 以你自己的身份配置 provider（写入 %USERPROFILE%\.kervan\config.json）
+node ts-ipc\dist\kervan.mjs init
+
+# 2. 播种服务的状态根 —— 仅 LocalSystem 需要；-RunAs CurrentUser 与 CLI 共享配置，无需复制
+Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
+
+# 3. 开新终端（钉住的环境变量只对新 shell 生效）。Windows 上不安装启动器，直接调用打包后的 CLI
+node ts-ipc\dist\kervan.mjs health
+```
+
+服务管理：`Get-Service / Start-Service / Stop-Service / Restart-Service KervanDaemon`；重跑 `install.ps1` 即升级路径；卸载用 `uninstall.ps1`（默认保留数据，加 `-Purge` 一并删除）。所有参数（`-RunAs CurrentUser`、`-DaemonPath`、`-NonInteractive`）、服务账户取舍、日志与排错见 [`deploy/windows/README.md`](../deploy/windows/README.md) 与 [`USAGE.md`](USAGE.md#windows-native)。
+
+> **CI 不覆盖**：平台 smoke 矩阵只有 `ubuntu-latest` 与 `macos-latest`，且 Linux 上的 `cargo check` 根本不会编译 `cfg(windows)` 的服务代码，因此 PR 全绿并不能说明 Windows 可用。能证明它的是端到端验证脚本 `deploy\windows\verify-install.ps1`（管理员运行：构建 → 安装 → 用户会话往返 → 重启 → 幂等重装 → 最后**卸载**；数据保留）。只想探活一个已装好的服务则用 `node ts-ipc\dist\kervan.mjs health`。
+
+**WSL2 备选方案** —— 在 WSL2 里按 Linux 方式安装：
+
+```powershell
+wsl --install        # 仅在尚未安装 WSL2 时需要
+```
+
+```bash
+# 在 WSL2 的 shell 中
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
+./install.sh
+```
+
+该守护进程是独立的 Linux 进程、有独立状态根：二选一，不要用原生 Windows CLI 去连 WSL2 的守护进程，反之亦然。
 
 ### 使用
 

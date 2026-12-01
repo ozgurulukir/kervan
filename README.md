@@ -133,46 +133,79 @@ Windows is supported natively: the daemon runs as the `KervanDaemon` service
 over named-pipe IPC, and the CLI/gateways meet it on a pinned rendezvous
 directory (`KERVAN_SOCKET_DIR`) — no WSL2 needed.
 
+Prerequisites: Windows 10/11 (or Server 2016+), PowerShell 5.1+ (elevated for
+the service step), Rust (the version pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml)), Node.js 22.19+ and git.
+
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core && cargo build --release && cd ..
+cd kervan-core
+cargo build --release
+cd ..
 npm install                    # workspace deps (one npm root)
 npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
-# Register + start the service (elevated PowerShell)
+# Elevated PowerShell: register + start the service
 cd deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Requires Windows 10/11 (or Server 2016+) and PowerShell 5.1+. The installer
-registers the service for auto-start with crash restart and pins
-`KERVAN_SOCKET_DIR` — plus `HOME`/`KERVAN_HOME` under the default `LocalSystem`
-account — so the service and your user session resolve the same pipe, then
-prints the pipe name and config location. Manage it with
-`Get-Service`/`Start-Service`/`Stop-Service KervanDaemon`; `uninstall.ps1`
-removes it and keeps your data unless you pass `-Purge`. Options
-(`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service logs and
-troubleshooting: [`deploy/windows/README.md`](deploy/windows/README.md) and
+(One command per line on purpose: Windows PowerShell 5.1, the default on
+Windows 10/11, has no `&&` separator.)
+
+The installer registers the service for auto-start with crash restart and pins
+`KERVAN_SOCKET_DIR`, so the service and your user session resolve the same pipe
+and discovery metadata; it then prints the pipe name, the config location and
+the next steps. Under the default `LocalSystem` account it also pins
+`HOME`/`KERVAN_HOME` to `C:\ProgramData\kervan\home`, giving the service its
+own state root — which the user CLI therefore cannot see, so seed it before the
+first use:
+
+```powershell
+# 1. Configure a provider as yourself (writes %USERPROFILE%\.kervan\config.json)
+node ts-ipc\dist\kervan.mjs init
+
+# 2. Seed the service's state root — LocalSystem only; with -RunAs CurrentUser
+#    the config is already shared with your CLI and there is nothing to copy
+Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
+
+# 3. New terminal (the pinned env vars reach new shells only). No launcher is
+#    installed on Windows: invoke the bundled CLI directly.
+node ts-ipc\dist\kervan.mjs health
+```
+
+Manage it with `Get-Service`/`Start-Service`/`Stop-Service KervanDaemon`;
+re-running `install.ps1` is the upgrade path; `uninstall.ps1` removes the
+service and keeps your data unless you pass `-Purge`. Options
+(`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account
+trade-offs, logs and troubleshooting:
+[`deploy/windows/README.md`](deploy/windows/README.md) and
 [`docs/USAGE.md`](docs/USAGE.md#windows-native).
 
 > **Not exercised by CI.** The platform smoke matrix covers `ubuntu-latest` and
-> `macos-latest` only, so no job builds or runs the Windows service path and a
-> green PR says nothing about it. Verify an install with
-> `deploy\windows\verify-install.ps1`.
+> `macos-latest` only, and a Linux `cargo check` never compiles the
+> `cfg(windows)` service path, so a green PR says nothing about Windows. What
+> proves it is the end-to-end battery `deploy\windows\verify-install.ps1`
+> (elevated: it builds, installs, round-trips, restarts, re-installs and finally
+> **uninstalls** the service, leaving your data intact). For a passive check of
+> a running install, use `node ts-ipc\dist\kervan.mjs health`.
 
-**WSL2 alternative** — a Unix install inside Windows, run exactly as on Linux:
+**WSL2 alternative** — a Unix install inside WSL2, run exactly as on Linux:
 
 ```powershell
-wsl --install                  # only if WSL2 is not set up yet
+wsl --install        # only if WSL2 is not set up yet
+```
+
+```bash
 # inside the WSL2 shell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
 ./install.sh
 ```
 
-That daemon is a separate Linux process: pick one of the two, and do not point
-a native Windows CLI at a WSL2 daemon (or the reverse).
+That daemon is a separate Linux process with its own state root, so pick one
+path: do not point a native Windows CLI at a WSL2 daemon, or the reverse.
 
 ### Manual Setup & Local Development Workflow
 

@@ -34,7 +34,9 @@ Prerequisites (elevated PowerShell for the service step):
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core && cargo build --release && cd ..
+cd kervan-core
+cargo build --release          # PowerShell 5.1 has no `&&` separator
+cd ..
 npm install                    # workspace deps (one npm root)
 npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
@@ -45,6 +47,16 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1
 PowerShell -ExecutionPolicy Bypass -File install.ps1 -DaemonPath ..\..\kervan-core\target\release\kervan-core.exe -NonInteractive
 # Run the service under your user account instead of LocalSystem:
 PowerShell -ExecutionPolicy Bypass -File install.ps1 -RunAs CurrentUser
+```
+
+Under the default `LocalSystem` account the service keeps its own state root
+(`C:\ProgramData\kervan\home`), so seed it from your profile before the
+first use — `-RunAs CurrentUser` shares your config and needs no copy:
+
+```powershell
+node ts-ipc\dist\kervan.mjs init                                     # writes %USERPROFILE%\.kervan\config.json
+Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
+node ts-ipc\dist\kervan.mjs health                                   # from a NEW terminal
 ```
 
 Service management:
