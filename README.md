@@ -92,7 +92,7 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 | Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                           |
 | Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                      |
 | macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                       |
-| Windows         | Native ✓  | Named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                                                                                                                   |
+| Windows         | Supported | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. No CI platform smoke coverage — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                           |
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
@@ -127,19 +127,106 @@ The installer builds the Rust core, installs Node.js dependencies at the npm wor
 
 `kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
-### Windows (WSL2)
+### Windows
 
-Kervan requires a Unix environment. On Windows, use WSL2:
+Windows is supported natively: the daemon runs as the `KervanDaemon` service
+over named-pipe IPC, and the CLI/gateways meet it on a pinned rendezvous
+directory (`KERVAN_SOCKET_DIR`) — no WSL2 needed.
+
+Prerequisites: Windows 10/11 (or Server 2016+), PowerShell 5.1+ (elevated for
+the service step), Rust (the version pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml)), Node.js 22.19+ and git.
 
 ```powershell
-# Install WSL2 if not already installed
-wsl --install
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
+cd kervan-core
+cargo build --release
+cd ..
+npm install                    # workspace deps (one npm root)
+npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
-# Inside WSL2
+# Elevated PowerShell, from the repo root (the prompt resets its cwd when it
+# elevates): register + start the service
+cd C:\path\to\kervan\deploy\windows
+PowerShell -ExecutionPolicy Bypass -File install.ps1
+```
+
+(One command per line on purpose: Windows PowerShell 5.1, the default on
+Windows 10/11, has no `&&` separator.)
+
+`-ExecutionPolicy Bypass` waives the execution policy for that one elevated
+invocation only. Run it on the clone you just made; for a downloaded release,
+`Unblock-File` the script first rather than pasting a Bypass command from
+anywhere else.
+
+The installer registers the service for auto-start with crash restart and pins
+`KERVAN_SOCKET_DIR`, so the service and your user session resolve the same pipe
+and discovery metadata; it then prints the pipe name, the config location and
+the next steps. Under the default `LocalSystem` account it also pins `HOME` to
+`C:\ProgramData\kervan\home` and `KERVAN_HOME` to its `.kervan` child — the
+service gets its own state root, which the user CLI therefore cannot see, so
+seed it before the first use:
+
+```powershell
+# 1. As yourself, from the repo root: configure a provider.
+#    Writes %USERPROFILE%\.kervan\config.json
+node ts-ipc\dist\kervan.mjs init
+
+# 2. Elevated: seed the service's state root. LocalSystem only — with
+#    -RunAs CurrentUser the config is already shared with your CLI.
+$svcHome = 'C:\ProgramData\kervan\home\.kervan'
+New-Item -ItemType Directory -Force $svcHome | Out-Null
+Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
+#    Copy-Item does not keep the source ACL, and C:\ProgramData is readable by
+#    every local user, so lock the copied secret down to SYSTEM + Administrators
+#    (the file holds a plaintext api_key/telegram token).
+icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+
+# 3. The daemon reads config at startup and does not watch the file, so reload:
+Restart-Service KervanDaemon
+
+# 4. New terminal (the pinned env vars reach new shells only). No launcher is
+#    installed on Windows: invoke the bundled CLI by absolute path.
+node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
+```
+
+The service copy is a snapshot: after changing providers or rotating a key in
+`%USERPROFILE%\.kervan\config.json`, repeat step 2 and `Restart-Service
+KervanDaemon` — editing the user file alone does not update the daemon.
+
+Manage it with `Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service
+KervanDaemon`;
+re-running `install.ps1` is the upgrade path; `uninstall.ps1` removes the
+service and keeps your data unless you pass `-Purge`. Options
+(`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account
+trade-offs, logs and troubleshooting:
+[`deploy/windows/README.md`](deploy/windows/README.md) and
+[`docs/USAGE.md`](docs/USAGE.md#windows-native).
+
+> **Not exercised by CI.** The platform smoke matrix covers `ubuntu-latest` and
+> `macos-latest` only, and a Linux `cargo check` never compiles the
+> `cfg(windows)` service path, so a green PR says nothing about Windows. What
+> proves it is the end-to-end battery `deploy\windows\verify-install.ps1`
+> (elevated: it builds the Rust core, installs, round-trips, restarts, re-installs and finally
+> **uninstalls** the service, leaving your data intact). For a passive check of
+> a running install, use `node ts-ipc\dist\kervan.mjs health`.
+
+**WSL2 alternative** — a Unix install inside WSL2, run exactly as on Linux:
+
+```powershell
+wsl --install        # only if WSL2 is not set up yet
+```
+
+```bash
+# inside the WSL2 shell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
 ./install.sh
 ```
+
+That daemon is a separate Linux process with its own state root, so pick one
+path: do not point a native Windows CLI at a WSL2 daemon, or the reverse.
 
 ### Manual Setup & Local Development Workflow
 

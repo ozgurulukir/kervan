@@ -364,7 +364,8 @@ Write-Host ''
 Write-Host 'Next steps:'
 if ($serviceHome) {
     Write-Host "  1. Seed the service config: copy %USERPROFILE%\.kervan\config.json"
-    Write-Host "     to $serviceHome\.kervan\config.json (the service cannot read your profile)."
+    Write-Host "     to $serviceHome\.kervan\config.json (the service cannot read your profile),"
+    Write-Host "     then run Restart-Service $serviceName so the daemon reads it."
 } else {
     Write-Host '  1. Config is shared with your CLI - nothing to copy.'
 }

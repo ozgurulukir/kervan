@@ -28,13 +28,15 @@ IPC; the CLI/gateways and the service meet on a pinned rendezvous directory
 Prerequisites (elevated PowerShell for the service step):
 
 - Rust — the version pinned in [`rust-toolchain.toml`](https://github.com/ozgurulukir/kervan/blob/master/rust-toolchain.toml); rustup installs it on the first `cargo` call ([rustup](https://rustup.rs))
-- Node.js ≥ 20 and npm
+- Node.js 22.19+ and npm (the floor declared in the root `package.json` `engines`)
 - git
 
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core && cargo build --release && cd ..
+cd kervan-core
+cargo build --release          # PowerShell 5.1 has no `&&` separator
+cd ..
 npm install                    # workspace deps (one npm root)
 npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
@@ -46,6 +48,32 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1 -DaemonPath ..\..\kervan-co
 # Run the service under your user account instead of LocalSystem:
 PowerShell -ExecutionPolicy Bypass -File install.ps1 -RunAs CurrentUser
 ```
+
+Under the default `LocalSystem` account the service keeps its own state root
+(`C:\ProgramData\kervan\home`), so seed it from your profile before the
+first use — `-RunAs CurrentUser` shares your config and needs no copy:
+
+```powershell
+# as yourself, from the repo root: writes %USERPROFILE%\.kervan\config.json
+node ts-ipc\dist\kervan.mjs init
+
+# elevated: seed the service's state root, then reload it (the daemon reads
+# config at startup and does not watch the file)
+$svcHome = 'C:\ProgramData\kervan\home\.kervan'
+New-Item -ItemType Directory -Force $svcHome | Out-Null
+Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
+# Copy-Item does not keep the source ACL and C:\ProgramData is world-readable,
+# so re-apply owner-only access (the config holds a plaintext api_key/token).
+icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+Restart-Service KervanDaemon
+
+# from a NEW terminal, by absolute path (no launcher is installed on Windows)
+node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
+```
+
+The service copy is a snapshot: after changing providers or rotating a key in
+`%USERPROFILE%\.kervan\config.json`, re-run the copy above and
+`Restart-Service KervanDaemon`.
 
 Service management:
 
@@ -514,7 +542,9 @@ launchctl list | grep kervan
 
 ```powershell
 Get-Service KervanDaemon
-ls $env:TEMP\kervan-sockets\kervan.sock
+# LocalSystem service rendezvous dir (CurrentUser mode uses %TEMP%\kervan-sockets)
+Get-Content 'C:\ProgramData\kervan\sockets\kervan.json'
+node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
 
 ---

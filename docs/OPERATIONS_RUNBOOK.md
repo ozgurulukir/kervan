@@ -1,8 +1,9 @@
 # Kervan Operations Runbook
 
 This guide is for developers and operators running Kervan from a clean
-checkout. Commands target Linux and macOS; run the Linux commands inside WSL2
-on Windows.
+checkout. Commands target Linux and macOS; on Windows either run the Linux
+commands inside WSL2, or use the native `KervanDaemon` service path in
+[`deploy/windows/README.md`](../deploy/windows/README.md).
 
 ## Installation Verification
 

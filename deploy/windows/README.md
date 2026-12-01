@@ -7,7 +7,7 @@ Kervan 可以作为 Windows Service 运行，实现开机自启、后台常驻�
 - Windows 10 / 11 或 Windows Server 2016+
 - PowerShell 5.1+（管理员权限：安装/卸载服务需要）
 - `kervan-core.exe`：仓库构建产物 **或** release asset 解压产物（见下）
-- Node.js 20+（仅客户端 CLI/网关需要）
+- Node.js 22.19+（仅客户端 CLI/网关需要；见根 `package.json` 的 `engines`）
 
 ## 获取 daemon 可执行文件
 
@@ -93,6 +93,14 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 | 服务配置/trust 位置 | `C:\ProgramData\kervan\home\.kervan`（服务级 `HOME` + `KERVAN_HOME` 固定）                           | `%USERPROFILE%\.kervan`（与 CLI 天然共享）                                                                                        |
 | 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                            |
 | 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                           |
+
+> 复制 config 后要收紧 ACL：`Copy-Item` 不保留源 ACL，而 `C:\ProgramData` 默认对本地所有用户可读，配置里的 `api_key`/`telegram token` 是明文。复制后执行
+>
+> ```powershell
+> icacls 'C:\ProgramData\kervan\home\.kervan' /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'
+> ```
+>
+> 服务侧配置是快照：更换 provider 或轮换密钥后需重新复制并 `Restart-Service KervanDaemon`（守护进程只在启动时读取）。
 
 ## 升级
 
