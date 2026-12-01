@@ -125,6 +125,11 @@ Automation is a convenience, never the gate of §4: a cron verdict cannot substi
 
 ## 6. Gotchas & Edge Cases
 
+- An invalid workflow file kills the whole CI signal silently: GitHub refuses to load
+  `.github/workflows/*.yml` on a duplicate YAML mapping key (e.g. two `with:` blocks under one
+  step) and reports a `failure` run with **0 jobs** whose check name falls back to the file path,
+  so `gh pr checks` answers "no checks reported" instead of naming the error. Prettier parses
+  YAML happily; only a duplicate-key-rejecting parser catches this (#822).
 - Recording through `&QueryLoopConfig` needs interior mutability (`Mutex` + manual `Clone`).
 - One-shot CLI auto-allows permission asks; the user's live daemon may have Bash wildcard rules — isolate with a temp `XDG_RUNTIME_DIR` + `HOME`.
 - Piped stdin to `ts-ipc/cli.ts` is a one-shot prompt, not a REPL (use `script -qec` for PTY tests).

@@ -33,8 +33,6 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
-
-        with:
           components: clippy, rustfmt
 
       # rust-cache trims target/ before saving (drops stale workspace
