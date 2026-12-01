@@ -155,6 +155,11 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1
 (One command per line on purpose: Windows PowerShell 5.1, the default on
 Windows 10/11, has no `&&` separator.)
 
+`-ExecutionPolicy Bypass` waives the execution policy for that one elevated
+invocation only. Run it on the clone you just made; for a downloaded release,
+`Unblock-File` the script first rather than pasting a Bypass command from
+anywhere else.
+
 The installer registers the service for auto-start with crash restart and pins
 `KERVAN_SOCKET_DIR`, so the service and your user session resolve the same pipe
 and discovery metadata; it then prints the pipe name, the config location and
@@ -170,8 +175,13 @@ node ts-ipc\dist\kervan.mjs init
 
 # 2. Elevated: seed the service's state root. LocalSystem only — with
 #    -RunAs CurrentUser the config is already shared with your CLI.
-New-Item -ItemType Directory -Force 'C:\ProgramData\kervan\home\.kervan' | Out-Null
-Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
+$svcHome = 'C:\ProgramData\kervan\home\.kervan'
+New-Item -ItemType Directory -Force $svcHome | Out-Null
+Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
+#    Copy-Item does not keep the source ACL, and C:\ProgramData is readable by
+#    every local user, so lock the copied secret down to SYSTEM + Administrators
+#    (the file holds a plaintext api_key/telegram token).
+icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 
 # 3. The daemon reads config at startup and does not watch the file, so reload:
 Restart-Service KervanDaemon
@@ -180,6 +190,10 @@ Restart-Service KervanDaemon
 #    installed on Windows: invoke the bundled CLI by absolute path.
 node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
+
+The service copy is a snapshot: after changing providers or rotating a key in
+`%USERPROFILE%\.kervan\config.json`, repeat step 2 and `Restart-Service
+KervanDaemon` — editing the user file alone does not update the daemon.
 
 Manage it with `Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service
 KervanDaemon`;
@@ -194,7 +208,7 @@ trade-offs, logs and troubleshooting:
 > `macos-latest` only, and a Linux `cargo check` never compiles the
 > `cfg(windows)` service path, so a green PR says nothing about Windows. What
 > proves it is the end-to-end battery `deploy\windows\verify-install.ps1`
-> (elevated: it builds, installs, round-trips, restarts, re-installs and finally
+> (elevated: it builds the Rust core, installs, round-trips, restarts, re-installs and finally
 > **uninstalls** the service, leaving your data intact). For a passive check of
 > a running install, use `node ts-ipc\dist\kervan.mjs health`.
 

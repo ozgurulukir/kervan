@@ -701,8 +701,12 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1
 node ts-ipc\dist\kervan.mjs init
 
 # 2. 管理员：播种服务的状态根。仅 LocalSystem 需要；-RunAs CurrentUser 与 CLI 共享配置
-New-Item -ItemType Directory -Force 'C:\ProgramData\kervan\home\.kervan' | Out-Null
-Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
+$svcHome = 'C:\ProgramData\kervan\home\.kervan'
+New-Item -ItemType Directory -Force $svcHome | Out-Null
+Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
+#    Copy-Item 不保留源 ACL，而 C:\ProgramData 默认对本地所有用户可读，因此把
+#    含明文 api_key/telegram token 的配置收紧到只有 SYSTEM + Administrators 可访问
+icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
 Restart-Service KervanDaemon
@@ -710,6 +714,8 @@ Restart-Service KervanDaemon
 # 4. 开新终端（钉住的环境变量只对新 shell 生效）。Windows 上不安装启动器，用绝对路径调用打包后的 CLI
 node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
+
+服务侧配置是一份快照：在 `%USERPROFILE%\.kervan\config.json` 里更换 provider 或轮换密钥后，需要重新执行上面的复制并 `Restart-Service KervanDaemon`，只改用户文件不会更新守护进程。
 
 服务管理：`Get-Service / Start-Service / Stop-Service / Restart-Service KervanDaemon`；重跑 `install.ps1` 即升级路径；卸载用 `uninstall.ps1`（默认保留数据，加 `-Purge` 一并删除）。所有参数（`-RunAs CurrentUser`、`-DaemonPath`、`-NonInteractive`）、服务账户取舍、日志与排错见 [`deploy/windows/README.md`](../deploy/windows/README.md) 与 [`USAGE.md`](USAGE.md#windows-native)。
 

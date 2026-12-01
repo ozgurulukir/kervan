@@ -111,9 +111,10 @@ Install as a Windows service (elevated PowerShell):
 
 Minimum requirements:
   - Windows 10/11 or Server 2016+ (x86_64), admin rights for the service
+  - Node.js >= 22.19 (needed to run kervan.mjs, even for this prebuilt asset;
+    also the floor when building from source)
   - Rust (rustup installs the version pinned in rust-toolchain.toml; MSRV 1.97)
-    + Node.js >= 22.19 only when building from source
-    (this asset ships prebuilt binaries; Node is needed to run kervan.mjs)
+    only when building from source
   - git (for source installs)
 
 Uninstall (keeps your data; add -Purge to remove data):

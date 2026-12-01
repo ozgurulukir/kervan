@@ -94,6 +94,14 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 | 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                            |
 | 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                           |
 
+> 复制 config 后要收紧 ACL：`Copy-Item` 不保留源 ACL，而 `C:\ProgramData` 默认对本地所有用户可读，配置里的 `api_key`/`telegram token` 是明文。复制后执行
+>
+> ```powershell
+> icacls 'C:\ProgramData\kervan\home\.kervan' /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'
+> ```
+>
+> 服务侧配置是快照：更换 provider 或轮换密钥后需重新复制并 `Restart-Service KervanDaemon`（守护进程只在启动时读取）。
+
 ## 升级
 
 重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），也可以只 `Restart-Service KervanDaemon` 加载新二进制。
