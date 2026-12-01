@@ -67,6 +67,7 @@ struct SharedState {
     /// Process start time backing `health.uptime_s`; set once when SharedState
     /// is built, so a late first health call still reports real uptime.
     started_at: std::time::Instant,
+    crash_report: engine::crash_report::CrashReport, // #807: sampled once at startup
     /// Append-system-prompt catalog fragment (skill list + user profile +
     /// team guidance). Behind a lock so a `config reload` / `trust add` /
     /// `trust revoke` can re-seed it in place (#329) — the next engine built
@@ -1950,7 +1951,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // shutdown signal handlers
     startup::start_cron_scheduler(&shared).await;
     startup::start_wake_system(&shared);
-    startup::start_background_tasks(&shared);
+    startup::start_background_tasks(&shared, opts.is_daemon);
 
     // Main accept loop — one task per client connection
     startup::run_accept_loop(&server, &shared, &should_exit).await;

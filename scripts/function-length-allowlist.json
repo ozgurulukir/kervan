@@ -52,8 +52,8 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 1327,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; sessions one-shot CLI dispatch (#776)"
+    "max": 1331,
+    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
   },
   "ts-ipc/tui/components/App.tsx::<arrow>": {
     "max": 347,

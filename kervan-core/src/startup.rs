@@ -1589,6 +1589,12 @@ pub(super) async fn assemble_shared_state(
         shutdown_done: Arc::new(tokio::sync::OnceCell::new()),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
         started_at: std::time::Instant::now(),
+        // Sampled once: the crash directory describes *previous* runs, and a
+        // second scan would see the same files (#807). Off the async worker:
+        // the scan does directory I/O even though it is bounded.
+        crash_report: tokio::task::spawn_blocking(engine::crash_report::scan)
+            .await
+            .unwrap_or_default(),
         // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
         // prompt in place after a config reload / trust mutation.
         skill_prompt: Arc::new(std::sync::RwLock::new(combined_append_prompt)),
@@ -2111,8 +2117,12 @@ async fn graceful_stop_once(shared: &SharedState) {
 
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
 /// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows).
-pub(super) fn start_background_tasks(shared: &SharedState) {
+pub(super) fn start_background_tasks(shared: &SharedState, is_daemon: bool) {
     start_fixture_engine(shared);
+
+    // Previous-run crash report (#807): say it once, then mark the artifacts
+    // reported so the next boot can tell new ones apart (daemon-only).
+    engine::crash_report::report_previous_run(&shared.crash_report, is_daemon);
 
     // ══════════════════════════════════════════════════════════
     // Session-registry retention (#805): one pass now, then per cadence.

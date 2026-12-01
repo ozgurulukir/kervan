@@ -164,6 +164,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli/doctor.ts": ["fs"],
   "cli/globalRunners.ts": ["child_process", "fs"],
   "cli/sessions.ts": ["node:fs"],
+  "cli/status.ts": ["node:fs"],
   "cli/completions.ts": ["path", "fs"],
   "cli/helpText.ts": [],
   "cli/oneShot.ts": [],

@@ -37,6 +37,7 @@ import { completer, registerInlineCompletions } from "./cli/completions.js";
 import { printHelp, printVersion, printWelcome } from "./cli/helpText.js";
 import { runDoctor } from "./cli/doctor.js";
 import { runSessionsCommand } from "./cli/sessions.js";
+import { runStatusCommand } from "./cli/status.js";
 import {
   runConfigCommand,
   runEvolutionCommand,
@@ -156,6 +157,10 @@ async function main() {
 
   if (args[0] === "sessions") {
     process.exit(await runSessionsCommand(args.slice(1)));
+  }
+
+  if (args[0] === "status") {
+    process.exit(await runStatusCommand(args.slice(1)));
   }
 
   if (args[0] === "evolution") {

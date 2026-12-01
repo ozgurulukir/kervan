@@ -400,4 +400,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_written_artifact_is_read_back_by_the_scan() {
+        // The writer owns the file-name shape and the reader re-encodes it.
+        // This is the one test that proves the two still agree.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), Some(dir.path()));
+        let path = write_crash_artifact("round trip message", "frame").expect("artifact written");
+        let report = crate::engine::crash_report::scan();
+        let summary = report.last_crash.expect("scan finds the hook's artifact");
+        assert_eq!(summary.message, "round trip message");
+        assert_eq!(summary.pid, std::process::id());
+        assert_eq!(summary.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            report.last_crash_name.as_deref(),
+            path.file_name().and_then(|name| name.to_str())
+        );
+    }
 }

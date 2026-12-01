@@ -403,6 +403,7 @@ kervan init [--preset <id> ...]     # interactive / scripted provider setup (ali
 kervan doctor [--probe]             # local diagnostics; --probe is a free metadata call
 kervan health [all] [--json]        # daemon tool health (exit 1 if a tool is Disabled)
 kervan sessions [--json]            # live daemon sessions (read-only snapshot)
+kervan status [--json]              # daemon uptime + last crash (pre-handshake health)
 kervan mesh [command]               # fleet mesh: status|peers|scan|pending|pair|approve|…
 kervan evolution [command]          # trajectory attribution: stats [--json] | export --out <p>
 kervan skills [command]             # skills scan/install: status [--json] | install --bundled
@@ -453,8 +454,33 @@ kervan sessions --json   # raw sessionsList payload
 ```
 
 The daemon also serves a pre-handshake `health` RPC (uptime, version, live
-sessions, attached clients) for the case where the session path itself is
-wedged. It carries no per-session workspace data.
+sessions, attached clients, retention counters, crash summary) for the case where
+the session path itself is wedged. It carries no per-session workspace data.
+
+`kervan status` is the reader for that RPC — the one command that still answers
+when a session handshake hangs:
+
+```bash
+kervan status          # uptime, retention counters, last crash
+kervan status --json   # raw health payload
+```
+
+```text
+Daemon: up 3h · v2026.11.7 · 2 sessions live, 1 clients attached
+Retention: 7 archived (last 2026-11-30T06:00:00+00:00)
+Last crash: 2026-11-30T21:06:50+00:00 · pid 4242 · v2026.11.7 — deliberate crash
+  2 crash artifact(s) on disk
+```
+
+When the daemon panics, the panic hook writes
+`<state root>/crash/<timestamp>-<pid>.json` (message, backtrace, version, pid,
+timestamp) — for the daemon and for any other `kervan-core` run, since the hook
+is installed before argv dispatch. The next daemon start scans that directory,
+logs one line naming the newest fault (only while that artifact is one no boot
+has reported yet, so an old crash is not re-warned on every restart), and reports
+it here — **without deleting anything**: the artifacts stay until the operator
+removes them, and a `.reported.json` marker next to them only records which ones
+have already been announced.
 
 The skill catalog is a **local filesystem scan**, so it is reachable without a
 daemon too (argv is forwarded verbatim to `kervan-core skills …`; warnings stay
