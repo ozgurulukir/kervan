@@ -362,41 +362,10 @@ pub(super) async fn bind_and_announce(
     use std::io::Write;
     std::io::stdout().flush()?;
 
-    // In daemon mode, close stdout/stderr after emitting socket path
-    // so broken pipes from the launching CLI can't affect us
+    // In daemon mode, bind stderr to journald (when systemd-managed) or a
+    // rotated state-root log file, and close stdout (#813).
     if is_daemon {
-        let log_path = socket_path.with_extension("log");
-        // Named `_log_file` because the binding is consumed only by the unix
-        // fd redirect below; on other platforms the open is a no-op handle.
-        let _log_file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .ok();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            if let Some(ref f) = _log_file {
-                unsafe {
-                    libc::dup2(f.as_raw_fd(), 2); // stderr → log
-                }
-            } else {
-                // Init-time: /dev/null is guaranteed to exist on unix targets;
-                // failure here means the fd table is exhausted — aborting startup
-                // is the correct behavior, hence unwrap is intentional.
-                let devnull = std::fs::File::open("/dev/null")
-                    .expect("/dev/null must be openable at startup");
-                unsafe {
-                    libc::dup2(devnull.as_raw_fd(), 2);
-                }
-            }
-            let devnull =
-                std::fs::File::open("/dev/null").expect("/dev/null must be openable at startup");
-            unsafe {
-                libc::dup2(devnull.as_raw_fd(), 1); // stdout → /dev/null
-            }
-        }
+        engine::log_sink::setup_daemon_stdio();
 
         kervan_core::log_lifecycle!(
             info,

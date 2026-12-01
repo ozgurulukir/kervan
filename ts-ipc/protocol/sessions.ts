@@ -58,6 +58,10 @@ export interface SessionsListResult {
   stalled_sessions?: number;
   recent_stalls?: StallIncident[];
   process?: ProcessStats;
+  log_sink?: "journal" | "file" | "stderr";
+  log_path?: string | null;
+  log_bytes?: number | null;
+  log_rotated_at?: string | null;
 }
 
 /** One crash artifact, reduced to what names the fault (#807). */
@@ -83,4 +87,8 @@ export interface HealthResult {
   stalled_sessions?: number;
   recent_stalls?: StallIncident[];
   process?: ProcessStats;
+  log_sink?: "journal" | "file" | "stderr";
+  log_path?: string | null;
+  log_bytes?: number | null;
+  log_rotated_at?: string | null;
 }

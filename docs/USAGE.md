@@ -84,7 +84,7 @@ Stop-Service KervanDaemon
 Restart-Service KervanDaemon
 ```
 
-Logs: the daemon logs to stdout; start/stop errors appear in **Event Viewer →
+Logs: the daemon logs to stderr (or `<state root>/logs/daemon.log` when detached/in Windows Service mode); start/stop errors appear in **Event Viewer →
 Windows Logs → Application**.
 
 Re-run `install.ps1` at any time to replace the service with a rebuilt binary
@@ -179,7 +179,7 @@ Configuration can be dynamically reloaded or modified at runtime without restart
   /config set bash_env_allowlist '["CC","CFLAGS","RUSTFLAGS"]' --confirm
   ```
 
-  Credential and loader names (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `LD_PRELOAD`, `BASH_ENV`) can never be re-enabled; point the tool at its own config instead (e.g. `~/.kube/config` for `kubectl`). The daemon prints a startup warning naming any build variable that is set but will not be inherited — it goes to the daemon log (`/run/user/<uid>/kervan.log` on Linux), not to `journalctl`.
+  Credential and loader names (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `LD_PRELOAD`, `BASH_ENV`) can never be re-enabled; point the tool at its own config instead (e.g. `~/.kube/config` for `kubectl`). The daemon prints a startup warning naming any build variable that is set but will not be inherited — it goes to systemd's journal (`journalctl --user -u kervan.service`) when systemd-managed, or `<state root>/logs/daemon.log` when detached.
 
 ---
 
@@ -212,15 +212,14 @@ systemctl --user enable --now kervan        # start at boot + start now
 systemctl --user status kervan
 systemctl --user restart kervan
 systemctl --user stop kervan
-journalctl --user -u kervan -f              # systemd unit + SOCKET line
-tail -f /run/user/$(id -u)/kervan.log       # the daemon's own output
+journalctl --user -u kervan -f              # daemon + unit logs when systemd-managed
 ```
 
-In daemon mode the process redirects its own stdout/stderr into
-`/run/user/<uid>/kervan.log` (next to the socket), so `journalctl` only carries
-the unit lines and the `SOCKET:` announcement — startup warnings, tool errors
-and panics land in that log file. It lives on `tmpfs` and does not survive a
-reboot.
+Under systemd (`JOURNAL_STREAM` / `INVOCATION_ID` set), `kervan-core --daemon`
+keeps `stderr` attached to journald (`log_sink: "journal"`), so `journalctl`
+provides rotation and persistence across reboots. Only detached launches (outside
+systemd) redirect `stderr` to `<state root>/logs/daemon.log` (`8 MiB` cap, `.1`..`.3`
+rotation) — never tmpfs.
 
 #### macOS (launchd)
 
@@ -266,7 +265,7 @@ kervan-core [flags]
 | `--model`   | `<name>`                                | Override primary model name at launch (highest precedence, overrides project config and env vars)               |
 | `--profile` | `<name>`                                | Select active model profile at launch (must exist in global `model_profiles`)                                   |
 | `--cwd`     | `<path>`                                | Working directory for project-local scoping (defaults to current directory)                                     |
-| `--daemon`  | —                                       | Run daemonized in the background with stdout/stderr redirected to logs                                          |
+| `--daemon`  | —                                       | Run daemonized in the background (`stderr` → journald or `<state root>/logs/daemon.log`)                        |
 | `--sandbox` | `bwrap` \| `docker` \| `none` \| `auto` | Sandboxed command execution backend (`auto` detects the best available backend; bare `--sandbox` is equivalent) |
 | `--think`   | `<budget_tokens>`                       | Extended thinking budget in tokens                                                                              |
 | `--resume`  | `<session_id>`                          | Resume an existing session by ID                                                                                |
@@ -574,6 +573,12 @@ Get-Content 'C:\ProgramData\kervan\sockets\kervan.json'
 node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
 
+### Where are the logs?
+
+- **systemd user unit (`JOURNAL_STREAM` / `INVOCATION_ID` set)**: `kervan-core --daemon` keeps stderr attached to journald instead of diverting it to tmpfs, so `journalctl --user -u kervan.service --since -1h` shows daemon logs directly (`log_sink: "journal"`).
+- **Detached / non-systemd daemon (including Windows Service)**: stderr writes to `<state root>/logs/daemon.log` (`$KERVAN_HOME/logs/daemon.log` or `~/.kervan/logs/daemon.log`), rotated on startup and past 8 MiB across 3 generations (`.1`..`.3`) — never `/run/.../kervan.log` tmpfs.
+- Run `kervan doctor` or inspect `health` / `sessionsList` (`log_sink`, `log_path`, `log_bytes`, `log_rotated_at`) to see the active sink and size.
+
 ---
 
 ## 7. Directory Layout
@@ -702,10 +707,10 @@ systemctl --user status kervan
 ls -la /run/user/$(id -u)/kervan.sock
 
 # 3. Check the logs
-journalctl --user -u kervan -f             # Linux: unit + SOCKET line
-tail -f /run/user/$(id -u)/kervan.log      # Linux: daemon stdout/stderr
-tail -f ~/Library/Logs/kervan-daemon.err.log  # macOS
-Get-EventLog -LogName Application -Source KervanDaemon  # Windows
+journalctl --user -u kervan -f                 # Linux systemd unit (journald)
+tail -f ~/.kervan/logs/daemon.log              # Detached daemon (or $KERVAN_HOME/logs/daemon.log)
+tail -f ~/Library/Logs/kervan-daemon.err.log   # macOS launchd
+Get-EventLog -LogName Application -Source KervanDaemon  # Windows Service events
 ```
 
 ### Lost sessions
