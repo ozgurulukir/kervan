@@ -6,7 +6,6 @@ rust-version = "1.97"
 default-run = "kervan-core"
 description = "Kervan — a personal AI coding agent daemon with persistent memory, team orchestration, and a Fleet Mesh, in Rust"
 repository  = "https://github.com/ozgurulukir/kervan"
-homepage    = "https://github.com/ozgurulukir/kervan"
 keywords    = ["ai", "agent", "llm", "cli", "daemon"]
 license     = "MIT"
 
@@ -31,7 +30,6 @@ rand = "0.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 bytes = "1"
 futures = "0.3"
-tokio-stream = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 async-trait = "0.1"
 thiserror = "2"

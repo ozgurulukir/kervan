@@ -161,11 +161,7 @@ impl DecisionExtractor {
         let has_consequences =
             lower.contains("## consequences") || lower.contains("### consequences");
 
-        if (has_context && has_decision) || (has_decision && has_consequences) {
-            return true;
-        }
-
-        false
+        (has_context && has_decision) || (has_decision && has_consequences)
     }
 
     /// Extract all decisions from the given markdown deliverable content.

@@ -137,6 +137,10 @@ mod tests {
         assert_eq!(mode, 0o700);
     }
 
+    // `fixed_socket_path` is `XDG_RUNTIME_DIR`-based on Linux and falls back to
+    // the state-root socket elsewhere. The two branches are pinned separately:
+    // one ungated test cannot assert both (#822).
+    #[cfg(target_os = "linux")]
     #[test]
     fn fixed_socket_path_linux_prefers_xdg_root() {
         let path = fixed_socket_path("probe.sock");
@@ -245,5 +249,20 @@ mod env_override_tests {
             pipe_suffix("daemon.sock").as_deref(),
             Some("kervan-daemon.sock")
         );
+    }
+
+    // The non-Linux fallback lives in this module (not the unix-gated one) so
+    // it also runs on Windows, and takes the env lock so a concurrent override
+    // cannot land between the two `socket_path` reads (#822).
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn fixed_socket_path_elsewhere_is_the_state_root_socket() {
+        with_override(None, || {
+            assert_eq!(
+                fixed_socket_path("probe.sock"),
+                Some(socket_path("probe.sock")),
+                "non-Linux hosts have no XDG runtime dir to prefer"
+            );
+        });
     }
 }

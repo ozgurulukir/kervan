@@ -3382,7 +3382,7 @@ mod tests {
     // thresholds/units.
     #[test]
     fn oversized_object_with_store_is_persisted_not_truncated() {
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = crate::test_support::CanonTestDir::new();
         let ctx = ctx_with_store(dir.path());
         let data = json!({"result": "x".repeat(500)});
 

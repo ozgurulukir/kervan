@@ -26,7 +26,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 
 ## 2. Commands & Toolchain
 
-Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
+Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain.toml`; CI passes the same version to `dtolnay/rust-toolchain` — bumping the compiler is a commit that changes both, so "green locally" and "green in CI" are the same gate), Bun 1.3+, Node 24 / npm 11.
 
 - **Rust format, lint & check**:
   - `cargo fmt --check` (inside `kervan-core/`)
@@ -45,7 +45,8 @@ Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
   - `kervan-team run <dag.json | "task">` — execute the DAG (falls back to offline).
   - `kervan-team dot <dag.json>` — Graphviz rendering of the graph.
 - **Pre-commit gate**:
-  - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, and `rustfmt` on staged files.
+  - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files.
+  - `npm run verify-all` runs the CI gates that work offline — including `shellcheck` over every tracked script (`scripts/check-shell.mjs`) and the `node --test scripts/*.test.mjs` tooling self-tests; only the secret scan and the workspace-link guard stay CI-only. Run it before pushing, not only the pre-commit hook.
 - **Deploy to live daemon**:
   - `cargo build --release` (inside `kervan-core/`)
   - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
@@ -125,6 +126,7 @@ Automation is a convenience, never the gate of §4: a cron verdict cannot substi
 
 ## 6. Gotchas & Edge Cases
 
+- A workflow file GitHub cannot parse — a repeated YAML mapping key, e.g. two `with:` blocks under one step — yields a `failure` run with **0 jobs** whose check name falls back to the file path, so `gh pr checks` answers "no checks reported" rather than naming the error. Prettier parses YAML happily; `scripts/ci-workflow.test.mjs` is the guard, and it also fails when the `toolchain:` inputs drift from `rust-toolchain.toml` (#822).
 - Recording through `&QueryLoopConfig` needs interior mutability (`Mutex` + manual `Clone`).
 - One-shot CLI auto-allows permission asks; the user's live daemon may have Bash wildcard rules — isolate with a temp `XDG_RUNTIME_DIR` + `HOME`.
 - Piped stdin to `ts-ipc/cli.ts` is a one-shot prompt, not a REPL (use `script -qec` for PTY tests).

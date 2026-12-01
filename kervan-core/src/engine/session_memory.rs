@@ -428,7 +428,7 @@ mod tests {
     /// before it returns.
     #[tokio::test]
     async fn test_update_persists_summary_to_disk() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::CanonTestDir::new();
         let sm = SessionMemory::load_in(dir.path(), "unit-persist");
         let summary = "# Session Memory\n- persisted before returning".to_string();
         sm.update(summary.clone()).await;

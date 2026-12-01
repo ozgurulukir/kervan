@@ -259,9 +259,14 @@ describe("platform-specific safety assertions (#712)", () => {
     // Every regular file looks group/other-writable to Node on Windows, so the
     // assertion could only ever fail there; NTFS ACLs are the real gate.
     const winStat = regularFile({ mode: 0o666 });
+    // `uid` is pinned to the fake stat's owner, never left to
+    // `process.getuid()`. Unpinned, the ownership assertion preempts the mode
+    // assertion on any host whose real uid is not UID — CI runs as 1001, so
+    // this test asserted nothing but the host's uid there and failed with
+    // "owned by uid 1000, expected 1001" (#822).
     assert.doesNotThrow(() =>
       verifyCoreBinary(INSTALLED_BIN, {
-        uid: undefined,
+        uid: UID,
         platform: "win32",
         stat: statOnly({ [INSTALLED_BIN]: winStat }),
       }),
@@ -269,7 +274,7 @@ describe("platform-specific safety assertions (#712)", () => {
     assert.throws(
       () =>
         verifyCoreBinary(INSTALLED_BIN, {
-          uid: undefined,
+          uid: UID,
           platform: "linux",
           stat: statOnly({ [INSTALLED_BIN]: winStat }),
         }),

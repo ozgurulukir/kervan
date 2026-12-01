@@ -660,7 +660,7 @@ QueryEngine.submit_message_with_attachments()
 
 ### 前置条件
 
-- Rust (1.97+) — [rustup.rs](https://rustup.rs)
+- Rust —— 版本由 [`rust-toolchain.toml`](https://github.com/ozgurulukir/kervan/blob/master/rust-toolchain.toml) 固定，rustup 会在第一次调用 `cargo` 时自动安装（CI 使用同一版本，本地与 CI 的门禁一致）— [rustup.rs](https://rustup.rs)
 - Node.js (22.19+) — [nodejs.org](https://nodejs.org)
 - LLM API Key（Anthropic、OpenRouter 或任意 OpenAI 兼容服务）
 

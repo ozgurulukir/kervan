@@ -1829,17 +1829,19 @@ mod tests {
     #[tokio::test]
     async fn test_store_sync_all_with_layers() {
         let temp = tempfile::tempdir().unwrap();
+        // No user scope at all, or the count absorbs this machine's own skills (#822).
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
         let store = CatalogStore::new_in_memory();
         store.register_layer(Arc::new(MockLayer)).await;
 
-        // Create a test skill
+        // Frontmatter is required: a bare heading is skipped as unparseable.
         let skill_dir = temp.path().join(".kervan").join("skills").join("sync-test");
         tokio::fs::create_dir_all(&skill_dir).await.unwrap();
-        tokio::fs::write(skill_dir.join("SKILL.md"), "# Sync Test Skill")
+        let fm = "---\nname: sync-test\ndescription: Catalog sync fixture.\n---\n# Skill\n";
+        tokio::fs::write(skill_dir.join("SKILL.md"), fm)
             .await
             .unwrap();
 
-        // Create a test artifact
         let history_dir = temp.path().join("docs").join("history");
         tokio::fs::create_dir_all(&history_dir).await.unwrap();
         tokio::fs::write(history_dir.join("audit.md"), "# Audit")
@@ -1847,13 +1849,11 @@ mod tests {
             .unwrap();
 
         let report = store.sync_all(temp.path()).await.unwrap();
-        assert!(report.scanned >= 2);
-        assert!(report.registered >= 2);
+        // The mock owns `Artifact`, so the `docs/history` file above is not.
+        assert_eq!((report.scanned, report.registered), (2, 2));
 
-        // Second sync without modifications should be unchanged
         let report2 = store.sync_all(temp.path()).await.unwrap();
-        assert_eq!(report2.registered, 0);
-        assert!(report2.unchanged >= 2);
+        assert_eq!((report2.registered, report2.unchanged), (0, 2));
     }
 
     #[tokio::test]

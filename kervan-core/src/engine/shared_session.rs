@@ -802,30 +802,8 @@ mod tests {
     use crate::api::client::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::ThinkingConfig;
-    use std::path::{Path, PathBuf};
-    use tempfile::TempDir;
-
-    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
-    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
-    struct CanonTestDir {
-        _inner: TempDir,
-        root: PathBuf,
-    }
-
-    impl CanonTestDir {
-        fn new() -> Self {
-            let inner = tempfile::tempdir().unwrap();
-            let root = inner.path().canonicalize().unwrap();
-            Self {
-                _inner: inner,
-                root,
-            }
-        }
-
-        fn path(&self) -> &Path {
-            &self.root
-        }
-    }
+    use crate::test_support::CanonTestDir;
+    use std::path::PathBuf;
 
     fn make_engine(cwd: PathBuf, session_id: &str) -> QueryEngine {
         QueryEngine::new(make_engine_config(cwd, session_id, None))

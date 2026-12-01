@@ -8,6 +8,10 @@
 FORCE_DEPS=0
 DRY_RUN=0
 NO_PRUNE=0
+# FORCE_DEPS is read by the sourcing install.sh:47, which shellcheck does not
+# analyse. The value must stay in the installer's own shell: exporting it
+# would leak into every helper process, a behaviour change, not a lint fix (#822).
+# shellcheck disable=SC2034
 for arg in "$@"; do
   case "$arg" in
     --force-deps|--reinstall-deps|-f) FORCE_DEPS=1 ;;

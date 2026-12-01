@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn no_home_fails_closed_instead_of_anchoring_to_an_ancestor() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = crate::test_support::CanonTestDir::new();
         let repo = tmp.path().join("home-repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let nested = repo.join("projects").join("app");
@@ -472,8 +472,8 @@ mod tests {
         // With no home to compare against, a strict ancestor must not become
         // the trust anchor: one grant could otherwise cover the whole tree.
         assert_eq!(git_toplevel(&nested, None), None);
-        // A workspace anchored at its own root is still fine.
-        assert_eq!(git_toplevel(&repo, None), Some(canon(&repo)));
+        // `git_toplevel` returns `repo` verbatim; compare to it (Windows keeps `\\?\`).
+        assert_eq!(git_toplevel(&repo, None), Some(repo.clone()));
         // Outside any repo, no anchor either way.
         let plain = tmp.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
