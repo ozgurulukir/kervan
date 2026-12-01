@@ -9,7 +9,13 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { after, describe as nodeDescribe, test as nodeTest } from "node:test";
+import { skipWithoutShell } from "./posix-shell.mjs";
+
+// Every case here runs the real *.sh checker: without a POSIX shell they skip
+// with the reason rather than failing on spawnSync ENOENT (#826).
+const describe = skipWithoutShell(nodeDescribe);
+const test = skipWithoutShell(nodeTest);
 
 const REAL_ROOT = path.resolve(import.meta.dirname, "..");
 const SCRIPT = path.join(REAL_ROOT, "scripts/release-sync-version.sh");

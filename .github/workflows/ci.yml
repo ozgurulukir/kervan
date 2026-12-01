@@ -70,7 +70,9 @@ jobs:
           persist-credentials: false
 
       - name: Verify manifest + lockfile versions agree with Cargo.toml
-        run: bash scripts/release-sync-version.sh --check
+        # Same runner as `npm run verify-all`, which skips the *.sh gates on a
+        # host without a POSIX shell; CI passes --require so it never skips (#826).
+        run: node scripts/run-sh.mjs --require scripts/release-sync-version.sh --check
 
   test:
     name: "Test"

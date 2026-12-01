@@ -266,15 +266,39 @@ describe("the Rust toolchain is one version everywhere", () => {
 });
 
 describe("verify-all covers the gates that can run offline", () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "package.json"), "utf8"),
+  );
+
   test("shellcheck and the tooling self-tests are part of it", () => {
     // Both gates went red in CI while `verify-all` stayed green (#822).
-    const scripts = JSON.parse(
-      fs.readFileSync(path.join(ROOT, "package.json"), "utf8"),
-    ).scripts["verify-all"];
+    const scripts = pkg.scripts["verify-all"];
     assert.match(scripts, /check-shell\.mjs/);
     assert.match(scripts, /node --test scripts\/\*\.test\.mjs/);
     assert.match(scripts, /check-file-length\.mjs/);
     assert.match(scripts, /check-function-length\.mjs/);
+    assert.match(scripts, /run-sh\.mjs/);
+  });
+
+  test("no npm script invokes a shell directly", () => {
+    // `bash scripts/x.sh` is a command-not-found on Windows native, where the
+    // documented local gate is supposed to work too (#826); `run-sh.mjs` and
+    // `check-shell.mjs` skip with a reason there instead.
+    const offenders = Object.entries(pkg.scripts)
+      .filter(([, command]) => /(^|&&|\|\||;)\s*(bash|sh)\s/.test(command))
+      .map(([name]) => name);
+    assert.deepEqual(offenders, []);
+  });
+
+  test("CI requires the shell gates instead of skipping them", () => {
+    const required = workflows().filter((file) =>
+      /run: node scripts\/run-sh\.mjs --require/.test(file.text),
+    );
+    assert.ok(
+      required.length > 0,
+      "no workflow runs scripts/run-sh.mjs --require, so a missing POSIX " +
+        "shell would pass as a gate that silently ran nothing",
+    );
   });
 
   test("CI requires the linter instead of skipping it", () => {
