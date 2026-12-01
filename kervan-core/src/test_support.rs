@@ -7,10 +7,11 @@
 //! on Linux. That is a test-environment mismatch, not a product bug — do not
 //! relax the guard to make a test green.
 //!
-//! This type used to be copy-pasted into three test modules
+//! This type used to be copy-pasted into five test modules
 //! (`engine::session_persistence`, `engine::shared_session`,
-//! `engine::team::executor`), which is how four other tests still handed a raw
-//! tempdir to session storage and only failed on the macOS CI job (#822).
+//! `engine::team::executor`, `engine::transcript`,
+//! `infra::tool_result_store`), which is how four other tests still handed a
+//! raw tempdir to session storage and only failed on the macOS CI job (#822).
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +28,9 @@ impl CanonTestDir {
     }
 
     /// Create the directory inside `parent`, then canonicalize. Only used by
-    /// the test that pins the canonicalization itself.
+    /// the `#[cfg(unix)]` test that pins the canonicalization itself, so gate
+    /// it the same way or Windows `clippy -D warnings` sees dead code.
+    #[cfg(unix)]
     pub(crate) fn in_parent(parent: &Path) -> Self {
         Self::from_inner(tempfile::tempdir_in(parent).expect("tempdir"))
     }

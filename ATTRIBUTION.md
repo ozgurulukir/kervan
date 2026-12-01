@@ -38,7 +38,7 @@ No code was copied from any project; all implementations are original.
 
 | Crate                      | License           |
 | -------------------------- | ----------------- |
-| tokio, tokio-stream        | MIT               |
+| tokio                      | MIT               |
 | serde, serde_json          | MIT OR Apache-2.0 |
 | reqwest                    | MIT OR Apache-2.0 |
 | tiktoken-rs                | MIT               |

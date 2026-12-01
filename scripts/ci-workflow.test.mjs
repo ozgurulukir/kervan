@@ -7,7 +7,7 @@
 // happily and never sees it, so CI lost its whole signal to a one-line edit
 // (#822). These tests read the files as text, so they run offline.
 //
-// Kept in one file (~290 lines, under the 300 hard cap) on purpose: the
+// Kept in one file (300 lines, at the hard cap) on purpose: the
 // duplicate-key scanner and the assertions pinning its output are one unit, and
 // the repo has been bitten before by a test that drifted from the helper it
 // exercises. AGENTS.md §4 file-length target; this is the stated exception.
@@ -117,14 +117,15 @@ function rustToolchainSteps(text) {
   return blocks(text.split(/\r?\n/), /^\s*-\s+\S/)
     .filter((block) => /uses:\s*dtolnay\/rust-toolchain@/.test(block))
     .map((block) => {
-      const pinned = block.match(/^\s+toolchain:\s*"([^"]+)"/m);
+      const pinned = block.match(/^\s+toolchain:\s*"?([^"\s#]+)"?/m);
       return pinned ? pinned[1] : null;
     });
 }
 
-/** Jobs whose steps invoke `cargo`, whether directly or inside a `run: |` body. */
+/** Jobs whose steps invoke `cargo` (a `steps:` block keeps `on:` sub-blocks out). */
 function jobsRunningCargo(text) {
   return blocks(text.split(/\r?\n/), /^ {2}[A-Za-z_][\w-]*:\s*$/)
+    .filter((block) => /^\s{4}steps:\s*$/m.test(block))
     .map((block) => block.replace(/^\s*#.*$/gm, ""))
     .filter((block) => /\bcargo\b/.test(block));
 }
@@ -229,14 +230,15 @@ describe("the Rust toolchain is one version everywhere", () => {
     );
   });
 
-  test("every job that runs cargo pins the toolchain first", () => {
+  test("every job that runs cargo installs the pinned toolchain first", () => {
     // GitHub runners ship their own Rust, so a job that forgets to install the
     // pin silently uses it instead — locally green, CI on a different compiler.
     for (const file of workflows()) {
       for (const job of jobsRunningCargo(file.text)) {
         assert.ok(
-          /uses:\s*dtolnay\/rust-toolchain@/.test(job),
-          `${file.name}: a job runs cargo without installing Rust:\n${job.split("\n")[0]}`,
+          /uses:\s*dtolnay\/rust-toolchain@/.exec(job)?.index <
+            job.search(/\bcargo\b/),
+          `${file.name}: a job runs cargo before installing Rust:\n${job.split("\n")[0]}`,
         );
       }
     }

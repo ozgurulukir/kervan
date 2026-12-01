@@ -13,10 +13,20 @@
 // than a gate that silently scanned nothing.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import path from "node:path";
 
-const files = execFileSync("git", ["ls-files", "*.sh"], { encoding: "utf8" })
+// Anchor at the work-tree root so the gate scans every tracked script no matter
+// which directory it is invoked from (`git ls-files` is otherwise cwd-scoped).
+const root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+  encoding: "utf8",
+}).trim();
+const files = execFileSync("git", ["ls-files", "*.sh"], {
+  cwd: root,
+  encoding: "utf8",
+})
   .split("\n")
-  .filter(Boolean);
+  .filter(Boolean)
+  .map((file) => path.join(root, file));
 
 const requireLinter = process.argv.includes("--require");
 
@@ -32,7 +42,17 @@ if (probe.error || probe.status !== 0) {
   process.exit(0);
 }
 
-const result = spawnSync("shellcheck", ["--", ...files], { stdio: "inherit" });
+if (files.length === 0) {
+  console.log("shellcheck: no tracked *.sh scripts");
+  process.exit(0);
+}
+
+// Run from the root so shellcheck resolves `source` paths and any repo config
+// the same way regardless of the directory the caller invoked us from.
+const result = spawnSync("shellcheck", ["--", ...files], {
+  cwd: root,
+  stdio: "inherit",
+});
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 console.log(`shellcheck: ${files.length} scripts clean`);

@@ -26,7 +26,7 @@
     "build:cli": "npm run build -w kervan-ipc",
     "check:web": "npm run check -w kervan-web",
     "check": "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
-    "verify-all": "npx prettier --check . && cargo fmt --manifest-path kervan-core/Cargo.toml --check && node scripts/check-shell.mjs && node --test scripts/*.test.mjs && node scripts/check-file-length.mjs && node scripts/check-function-length.mjs && npm run lint && npm run typecheck && npm run check && npm test && cargo test --manifest-path kervan-core/Cargo.toml"
+    "verify-all": "npx prettier --check . && cargo fmt --manifest-path kervan-core/Cargo.toml --check && node scripts/check-shell.mjs && node --test scripts/*.test.mjs && node scripts/check-file-length.mjs && node scripts/check-function-length.mjs && bash scripts/release-sync-version.sh --check && npm run lint && npm run typecheck && npm run check && npm test && cargo test --manifest-path kervan-core/Cargo.toml"
   },
   "devDependencies": {
     "husky": "^9.1.0",
