@@ -34,8 +34,10 @@ export function formatUptime(seconds: number): string {
 function oneLine(value: string): string {
   // Cut at the first control character, matching the daemon's `clean`: a bare
   // CR, an ESC sequence or a U+2028 separator must not repaint the terminal.
+  // Strip Unicode format controls (`Cf` bidi overrides/isolates, zero-width
+  // joiners/spaces) so they cannot visually reorder output (#821).
   let out = "";
-  for (const ch of value) {
+  for (const ch of value.trimStart()) {
     const code = ch.codePointAt(0) ?? 0;
     if (
       code <= 0x1f ||
@@ -44,6 +46,9 @@ function oneLine(value: string): string {
       code === 0x2029
     ) {
       break;
+    }
+    if (code === 0x180e || /^\p{Cf}$/u.test(ch)) {
+      continue;
     }
     out += ch;
   }
@@ -68,9 +73,14 @@ export function formatStatus(data: HealthResult): string {
     );
   } else if (data.last_crash) {
     const crash = data.last_crash;
+    const trunc = data.scan_truncated ? " (scan truncated)" : "";
     lines.push(
       `Last crash: ${oneLine(crash.timestamp)} · pid ${crash.pid} · v${oneLine(crash.version)} — ${oneLine(crash.message)}`,
-      `  ${data.crash_artifacts} crash artifact(s) on disk`,
+      `  ${data.crash_artifacts} crash artifact(s) on disk${trunc}`,
+    );
+  } else if (data.scan_truncated) {
+    lines.push(
+      "Last crash: none in scanned entries (scan truncated — inspect crash directory)",
     );
   } else {
     lines.push("Last crash: none on record");

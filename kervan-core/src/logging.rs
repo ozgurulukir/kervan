@@ -158,38 +158,34 @@ fn panic_message<'a>(info: &'a std::panic::PanicHookInfo<'a>) -> &'a str {
     }
 }
 
-/// Write `<state root>/crash/<timestamp>-<pid>.json`. The relative path is
-/// passed to `state_path` in one call: no `join` onto the empty sentinel, so a
-/// process with no state root writes nowhere (#669). Panic text is arbitrary
-/// (a failing provider call can embed a key or token), so both free-form fields
-/// pass the same credential scrubber as wire payloads before they are written.
-fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std::path::PathBuf> {
+#[derive(serde::Serialize)]
+struct CrashArtifactBody<'a> {
+    // Field order matters (#823): small summary fields precede `backtrace`.
+    version: &'a str,
+    pid: u32,
+    timestamp: String,
+    message: String,
+    backtrace: String,
+}
+
+/// Write `<state root>/crash/<timestamp>-<pid>.json` (#669, #823).
+pub(crate) fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std::path::PathBuf> {
     let now = chrono::Utc::now();
-    let file = format!(
-        "crash/{}-{}.json",
-        now.format("%Y%m%dT%H%M%S%.3fZ"),
-        std::process::id()
-    );
-    let path = crate::brand_home::state_path(&file);
-    if path.as_os_str().is_empty() {
-        return None;
-    }
-    let parent = path.parent()?;
-    if std::fs::create_dir_all(parent).is_err() {
+    let stamp = now.format("%Y%m%dT%H%M%S%.3fZ");
+    let path = crate::brand_home::state_path(&format!("crash/{stamp}-{}.json", std::process::id()));
+    if path.as_os_str().is_empty() || std::fs::create_dir_all(path.parent()?).is_err() {
         return None;
     }
     let scrubber = WireScrubber::default();
-    let body = serde_json::json!({
-        "message": scrubber.scrub_text(message),
-        "backtrace": scrubber.scrub_text(backtrace),
-        "version": env!("CARGO_PKG_VERSION"),
-        "pid": std::process::id(),
-        "timestamp": now.to_rfc3339(),
-    });
+    let body = CrashArtifactBody {
+        version: env!("CARGO_PKG_VERSION"),
+        pid: std::process::id(),
+        timestamp: now.to_rfc3339(),
+        message: scrubber.scrub_text(message),
+        backtrace: scrubber.scrub_text(backtrace),
+    };
     let bytes = serde_json::to_vec_pretty(&body).ok()?;
     std::fs::write(&path, bytes).ok()?;
-    // A panic message may still carry operator data the patterns miss; keep the
-    // artifact private to the operator rather than inheriting the process umask.
     let _ = crate::platform::perms::secure_file(&path);
     Some(path)
 }

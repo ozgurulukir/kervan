@@ -1631,56 +1631,56 @@ archived nothing" from "never ran". Both `health` and `sessionsList` report the
 counters, and `kervan sessions` prints them once something has been archived.
 
 `logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact
-at `<brand state root>/crash/<timestamp>-<pid>.json` on panic: message,
-backtrace, version, pid and timestamp. The path comes from
+at `<brand state root>/crash/<timestamp>-<pid>.json` on panic, placing
+`version`, `pid`, `timestamp`, and `message` **before** `backtrace` so a
+256 KiB bounded body read still recovers the summary even when a debug-build
+async backtrace exceeds the cap (#823). The path comes from
 `brand_home::state_path`, so a process with no state root writes nowhere; the
 hook never unwraps, runs the message and backtrace through the wire credential
 scrubber, writes the artifact with operator-only permissions, and still calls
-the previous hook. Persisted rows are bounded; a crash artifact is one file per
-panic and is not rotated. No signal-based task dump or `console-subscriber` is
-part of this slice.
+the previous hook. Persisted rows are bounded; no signal-based task dump or
+`console-subscriber` is part of this slice.
 
-`engine/crash_report.rs` is the reader (#807): the hook wrote these files and for
-a while nothing on the next boot looked at them. `scan()` runs **once**, when
-`SharedState` is built (`startup.rs`), and a daemon-only `start_background_tasks`
-then announces the newest artifact in the journal — one `WARN` carrying the
-fault's first line, only when that newest artifact is one no boot has reported
-yet, so a restart loop does not echo the same warning forever — records **that
-one** name in a `<crash dir>/.reported.json` marker, and reports the summary
-through `health` via `extend_payload` and `kervan status`. Four rules:
+`engine/crash_report.rs` is the reader (#807, hardened in #817–#823): the hook
+wrote these files and for a while nothing on the next boot looked at them.
+`scan()` runs once when `SharedState` is built (`startup.rs`) so
+`start_background_tasks` can announce any unannounced newest artifact in the
+journal — one `WARN` carrying the fault's first line, only when that newest
+artifact is one no boot has reported yet, so a restart loop does not echo the
+same warning forever — and record **that one** name in `<crash dir>/.reported.json`
+(temp + rename, logging a warning if the marker write fails; #820). `health`
+re-scans `crash/` on demand (`spawn_blocking`) so crashes from sibling one-shot
+`kervan-core` runs appear immediately without a restart (#819), without touching
+the boot-only journal announcement or marker. Four rules shape the reader:
 **its own files only** (`artifact::is_artifact_name` matches exactly
 `YYYYMMDDTHHMMSS.mmmZ-<pid>.json`, the shape `write_crash_artifact` emits; a
 stray `notes.json` sorts after a real artifact and would otherwise become "the
 last crash" and bury the real one permanently — and the name's fixed width is
 what makes lexicographic order chronological), **shallow with bounded memory**
-(one streaming `read_dir`, no recursion, at most 4096 entries visited, the
-marker keeping at most 64 names, and the body read capped at 256 KiB so a huge
-file is never parsed on the boot path; `symlink_metadata`, so a symlink is
-skipped rather than followed out of the directory), **never destructive** (the marker is written
-temp-then-rename, because its whole job is to survive the crash it reports; the
-artifacts themselves are never deleted, truncated or rewritten), and **small and
-scrubbed** (timestamp, pid, version and a message line, each scrubbed through
-`WireScrubber` on the way out — the hook scrubbed on the way in, but the journal
-and the pre-handshake `health` reply are read as safe channels — and capped at
-240 characters _including_ the ellipsis, scrubbed _before_ the cap so a key
-straddling the boundary cannot survive as a fragment, and cut at the first
-control character rather than at the first `\n` — a bare `\r`, an `ESC[2K` or a
-`U+2028` separator repaints a terminal or a `journalctl` pane as effectively as a
-newline does, and a message that _starts_ with one of those is reported as
-unavailable instead of printed from the middle of an escape sequence; the
-backtrace stays on disk where it is worth reading). The marker records exactly
-the one name a boot announced, written only by a boot that had news, so a file
-the scan skipped (a directory named `x.json`, a symlink, any artifact older than
-the newest) cannot be marked as announced by a boot that never announced it, and
-the name an announcement just recorded is never the one the 64-name bound trims.
-`health` carries two keys, `last_crash` and `crash_artifacts`: whether a crash is
-_news_ is answered by the journal line alone, because an "unreported" counter
-could only mean "exists but was never announced", which is true of every artifact
-older than the newest one and tells the operator nothing. A missing, empty or
-unreadable crash directory is silence, not an error —
-nothing crashed is the normal case, and `last_crash` is then an explicit `null`
-rather than an absent key. Everything is derived from the file name when the body
-is unparseable or oversized, so a corrupted artifact still names a time and a pid.
+(one streaming `read_dir`, no recursion, at most 4096 entries visited — setting
+`scan_truncated: true` when exceeded (#818) — the marker keeping at most 64
+names, and the body read capped at 256 KiB with top-level prefix recovery when
+`backtrace` overflows (#823); `symlink_metadata`, so a symlink is skipped rather
+than followed out of the directory), **non-destructive rotation** (reported
+artifacts past the newest 32 `.json` files are folded into `crash/archive.jsonl`,
+which itself rotates to `archive.jsonl.1` at 4 MiB, while unannounced artifacts
+are never removed and failed archive writes leave originals intact; #817), and
+**small and scrubbed** (timestamp, pid, version and a message line, stripping
+Unicode `Cf` bidi/zero-width format controls (#821) before scrubbing through
+`WireScrubber` — the hook scrubbed on the way in, but the journal and the
+pre-handshake `health` reply are read as safe channels — capped at 240 characters
+_including_ the ellipsis, and cut at the first control character rather than at
+the first `\n` — a bare `\r`, an `ESC[2K` or a `U+2028` separator repaints a
+terminal or a `journalctl` pane as effectively as a newline does, and a message
+that _starts_ with one of those is reported as unavailable instead of printed
+from the middle of an escape sequence; the backtrace stays on disk where it is
+worth reading). `health` carries three crash keys: `last_crash`,
+`crash_artifacts`, and `scan_truncated`: whether a crash is _news_ is answered by
+the journal line alone. A missing, empty or unreadable crash directory is
+silence, not an error — nothing crashed is the normal case, and `last_crash` is
+then an explicit `null` rather than an absent key. Everything is derived from
+the file name when the body is unparseable, so a corrupted artifact still names
+a time and a pid.
 
 ### 📏 File-Length Ratchet (`scripts/check-file-length.mjs`)
 

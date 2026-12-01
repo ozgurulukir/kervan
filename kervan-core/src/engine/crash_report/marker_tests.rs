@@ -185,3 +185,49 @@ fn an_unreadable_marker_announces_again_rather_than_hiding_the_crash() {
 
     assert!(report.is_news(), "an unreadable marker re-announces");
 }
+
+#[test]
+fn a_failed_marker_write_logs_a_warning() {
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact(&crash, "20261130T210650.123Z", 4242, "boom");
+    // Creating a directory at the marker path causes `fs::rename` to fail on
+    // every platform without relying on POSIX chmod bits.
+    fs::create_dir_all(crash.join(marker::MARKER_FILE)).unwrap();
+
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let writer = Buf(Arc::clone(&buf));
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .with_writer(move || writer.clone())
+            .with_ansi(false),
+    );
+    let report = scan_dir(&crash);
+    tracing::subscriber::with_default(subscriber, || {
+        mark_reported(&crash, &report);
+    });
+
+    let logged = String::from_utf8(buf.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap();
+    assert!(
+        logged.contains("could not record the crash report marker"),
+        "expected marker write warning, got:\n{logged}"
+    );
+}

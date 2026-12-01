@@ -13,11 +13,32 @@ use crate::SharedState;
 pub(crate) async fn health_reply(shared: &SharedState) -> serde_json::Value {
     let snapshot =
         session_snapshot::sample(&shared.session_registry, shared.started_at, false).await;
-    let mut payload = session_snapshot::health_payload(&snapshot);
-    // The daemon-wide crash summary rides along: "did my daemon die, and of
-    // what?" is the question `health` exists to answer, and it needs no
-    // workspace detail, so it is safe pre-handshake (#807).
-    kervan_core::engine::crash_report::extend_payload(&mut payload, &shared.crash_report);
+    build_health_payload(&snapshot, &shared.crash_report).await
+}
+
+async fn build_health_payload(
+    snapshot: &session_snapshot::DaemonSnapshot,
+    fallback: &kervan_core::engine::crash_report::CrashReport,
+) -> serde_json::Value {
+    build_health_payload_with(snapshot, fallback, kervan_core::engine::crash_report::scan).await
+}
+
+async fn build_health_payload_with<F>(
+    snapshot: &session_snapshot::DaemonSnapshot,
+    fallback: &kervan_core::engine::crash_report::CrashReport,
+    scan_fn: F,
+) -> serde_json::Value
+where
+    F: FnOnce() -> kervan_core::engine::crash_report::CrashReport + Send + 'static,
+{
+    let mut payload = session_snapshot::health_payload(snapshot);
+    // Re-scan on demand so a crash from a sibling one-shot process during a
+    // long daemon uptime is visible without restarting (#819). Boot-only
+    // announcement/marking remains in `startup.rs`.
+    let report = tokio::task::spawn_blocking(scan_fn)
+        .await
+        .unwrap_or_else(|_| fallback.clone());
+    kervan_core::engine::crash_report::extend_payload(&mut payload, &report);
     payload
 }
 
@@ -42,4 +63,52 @@ pub(super) async fn scm_sessions_list(shared: &SharedState, writer: WriterRef<'_
     let payload = session_snapshot::sessions_payload(&snapshot, merge.total, merge.hidden);
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, payload).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kervan_core::engine::crash_report::{scan_dir, CrashReport};
+    use kervan_core::engine::shared_session::PruneStats;
+
+    #[tokio::test]
+    async fn health_payload_rescans_crash_directory_on_demand() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let crash_dir = dir.path().join("crash");
+        let snapshot = session_snapshot::build_snapshot(
+            Vec::new(),
+            0,
+            0,
+            PruneStats::default(),
+            std::time::Instant::now(),
+        );
+        let initial_dir = crash_dir.clone();
+        let initial = build_health_payload_with(&snapshot, &CrashReport::default(), move || {
+            scan_dir(&initial_dir)
+        })
+        .await;
+        assert_eq!(initial["last_crash"], serde_json::Value::Null);
+        assert_eq!(initial["crash_artifacts"], serde_json::json!(0));
+
+        std::fs::create_dir_all(&crash_dir).unwrap();
+        std::fs::write(
+            crash_dir.join("20261201T120000.000Z-7777.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": "2026.11.7",
+                "pid": 7777,
+                "timestamp": "2026-12-01T12:00:00Z",
+                "message": "one-shot crash while daemon is running"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let rescan_dir = crash_dir.clone();
+        let after = build_health_payload_with(&snapshot, &CrashReport::default(), move || {
+            scan_dir(&rescan_dir)
+        })
+        .await;
+        assert_eq!(after["last_crash"]["pid"], serde_json::json!(7777));
+        assert_eq!(after["crash_artifacts"], serde_json::json!(1));
+    }
 }

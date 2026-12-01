@@ -120,3 +120,106 @@ fn no_state_root_means_no_scan() {
     assert_eq!(scan(), CrashReport::default());
     assert!(crash_dir().is_none());
 }
+
+#[test]
+fn a_directory_past_the_scan_cap_sets_scan_truncated() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact(&crash, "20261130T210650.123Z", 7, "real crash");
+    assert!(!scan_dir(&crash).scan_truncated);
+
+    for i in 0..=MAX_SCANNED_ENTRIES {
+        fs::write(crash.join(format!("junk-{i:05}.tmp")), "").unwrap();
+    }
+    let report = scan_dir(&crash);
+    assert!(report.scan_truncated);
+}
+
+#[test]
+fn rotation_archives_reported_excess_and_keeps_unreported_artifacts() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    fs::create_dir_all(&crash).unwrap();
+
+    // Create MAX_RETAINED_CRASH_FILES + 5 older artifacts, mark the newest of
+    // that batch reported, then plant one newer unreported artifact.
+    let mut batch_names = Vec::new();
+    for i in 0..(MAX_RETAINED_CRASH_FILES + 5) {
+        let p = artifact(
+            &crash,
+            &format!("20261130T01{i:02}00.000Z"),
+            i as u32 + 1,
+            "old",
+        );
+        batch_names.push(file_name(&p));
+    }
+    seed_marker(&crash, &[batch_names.last().unwrap().clone()]);
+    let unreported = artifact(&crash, "20261201T000000.000Z", 999, "unreported");
+
+    rotate::rotate_reported(&crash);
+
+    let archive = fs::read_to_string(crash.join(rotate::ARCHIVE_FILE)).unwrap();
+    assert_eq!(archive.lines().count(), 6);
+    assert!(unreported.exists(), "unreported artifact must stay on disk");
+
+    let remaining = scan_dir(&crash);
+    assert_eq!(remaining.reported_artifacts(), MAX_RETAINED_CRASH_FILES);
+    assert_eq!(remaining.last_crash.unwrap().message, "unreported");
+}
+
+#[test]
+fn rotation_does_nothing_when_nothing_was_ever_announced() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    for i in 0..(MAX_RETAINED_CRASH_FILES + 4) {
+        artifact(&crash, &format!("20261130T02{i:02}00.000Z"), 1, "boom");
+    }
+    rotate::rotate_reported(&crash);
+    assert!(!crash.join(rotate::ARCHIVE_FILE).exists());
+    assert_eq!(
+        scan_dir(&crash).reported_artifacts(),
+        MAX_RETAINED_CRASH_FILES + 4
+    );
+}
+
+#[test]
+fn rotation_keeps_artifacts_when_archive_cannot_be_opened() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    let mut names = Vec::new();
+    for i in 0..(MAX_RETAINED_CRASH_FILES + 3) {
+        let p = artifact(&crash, &format!("20261130T03{i:02}00.000Z"), 1, "boom");
+        names.push(file_name(&p));
+    }
+    seed_marker(&crash, &[names.last().unwrap().clone()]);
+    fs::create_dir_all(crash.join(rotate::ARCHIVE_FILE)).unwrap();
+
+    rotate::rotate_reported(&crash);
+    assert_eq!(
+        scan_dir(&crash).reported_artifacts(),
+        MAX_RETAINED_CRASH_FILES + 3
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rotation_refuses_symlink_archive_target() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    let target = dir.path().join("protected.txt");
+    fs::write(&target, "untouched").unwrap();
+    let mut names = Vec::new();
+    for i in 0..(MAX_RETAINED_CRASH_FILES + 2) {
+        let p = artifact(&crash, &format!("20261130T04{i:02}00.000Z"), 1, "boom");
+        names.push(file_name(&p));
+    }
+    seed_marker(&crash, &[names.last().unwrap().clone()]);
+    std::os::unix::fs::symlink(&target, crash.join(rotate::ARCHIVE_FILE)).unwrap();
+
+    rotate::rotate_reported(&crash);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+    assert_eq!(
+        scan_dir(&crash).reported_artifacts(),
+        MAX_RETAINED_CRASH_FILES + 2
+    );
+}

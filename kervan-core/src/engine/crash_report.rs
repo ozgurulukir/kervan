@@ -43,12 +43,15 @@ mod marker;
 mod marker_tests;
 #[cfg(test)]
 mod payload_tests;
+pub mod rotate;
 #[cfg(test)]
 mod scan_tests;
 #[cfg(test)]
 mod summary_tests;
 #[cfg(test)]
 mod test_support;
+
+pub use rotate::{MAX_ARCHIVE_BYTES, MAX_RETAINED_CRASH_FILES};
 
 /// Cap on the message kept in a payload, ellipsis included.
 pub const MAX_MESSAGE_CHARS: usize = 240;
@@ -89,22 +92,21 @@ pub struct CrashReport {
     pub last_crash_reported: bool,
     /// Artifacts on disk besides `last_crash`.
     pub other_artifacts: usize,
+    /// True when the directory held more than [`MAX_SCANNED_ENTRIES`] entries
+    /// and the scan stopped early (#818).
+    pub scan_truncated: bool,
 }
 
 impl CrashReport {
     /// The daemon-wide payload fragment. `last_crash` is always present (`null`
     /// when nothing crashed) so a client never has to distinguish "absent" from
-    /// "not supported". Sampled once at boot; the values are the operator's own
-    /// state root, no config and no session content.
-    ///
-    /// Two keys only. Whether a crash is *news* is answered by the journal line
-    /// and by nothing else — an "unreported" count would have to mean "exists
-    /// but was never announced", which is true of every artifact older than the
-    /// newest one and tells the operator nothing they can act on.
+    /// "not supported". `scan_truncated` flags directories over
+    /// [`MAX_SCANNED_ENTRIES`] (#818).
     pub fn payload(&self) -> serde_json::Value {
         serde_json::json!({
             "last_crash": self.last_crash,
             "crash_artifacts": self.reported_artifacts(),
+            "scan_truncated": self.scan_truncated,
         })
     }
 
@@ -163,7 +165,12 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
     let mut report = CrashReport::default();
     let mut newest: Option<String> = None;
     let mut visited = 0usize;
-    for entry in read_dir.flatten().take(MAX_SCANNED_ENTRIES) {
+    let mut scan_truncated = false;
+    for (idx, entry) in read_dir.flatten().enumerate() {
+        if idx >= MAX_SCANNED_ENTRIES {
+            scan_truncated = true;
+            break;
+        }
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -190,6 +197,7 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
     }
     report.last_crash_name = newest;
     report.other_artifacts = visited.saturating_sub(1);
+    report.scan_truncated = scan_truncated;
     report
 }
 
@@ -267,5 +275,6 @@ pub fn report_previous_run(report: &CrashReport, is_daemon: bool) {
     announce(report);
     if let Some(dir) = crash_dir() {
         mark_reported(&dir, report);
+        rotate::rotate_reported(&dir);
     }
 }

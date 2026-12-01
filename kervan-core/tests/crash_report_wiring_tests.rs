@@ -114,6 +114,7 @@ impl Fixture {
             .arg("--cwd")
             .arg(&cwd)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("XDG_RUNTIME_DIR", &self.xdg)
             .env_remove("KERVAN_HOME")
             .stdout(Stdio::null())
@@ -338,8 +339,9 @@ async fn a_clean_previous_run_still_answers_health() {
 
 #[tokio::test]
 async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
-    // A long history: one artifact is announced, the other 69 are counted and
-    // never named. The announcement must not turn into a restart-loop echo.
+    // A long history: one artifact is announced, and older reported artifacts
+    // are folded into `crash/archive.jsonl` down to `MAX_RETAINED_CRASH_FILES`
+    // without re-announcing on subsequent boots (#807, #817).
     let mut fixture = Fixture::new("history");
     for minute in 0..70u32 {
         fixture.plant_crash(&format!("20261130T21{minute:02}00.000Z"), minute);
@@ -352,18 +354,26 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
         json!(69),
         "the newest artifact is the one reported: {first}"
     );
-    assert_eq!(first["crash_artifacts"], json!(70), "{first}");
+    let _ = wait_for_file(
+        &fixture.crash_dir().join(".reported.json"),
+        "reported marker",
+    )
+    .await;
 
     let log_before_restart = fixture.log_text().len();
     fixture.stop_daemon();
     fixture.start_daemon().await;
     let second = health(&fixture.socket()).await;
     assert_eq!(second["last_crash"]["pid"], json!(69));
+    let retained = kervan_core::engine::crash_report::MAX_RETAINED_CRASH_FILES;
     assert_eq!(
         second["crash_artifacts"],
-        json!(70),
-        "all 70 are still on disk and still counted: {second}"
+        json!(retained),
+        "older reported artifacts rotate to archive.jsonl: {second}"
     );
+    let archive = std::fs::read_to_string(fixture.crash_dir().join("archive.jsonl"))
+        .expect("archive.jsonl created on rotation");
+    assert_eq!(archive.lines().count(), 70 - retained);
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     let log = fixture.log_text();
@@ -375,6 +385,22 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
         !this_boot.contains("previous kervan-core run crashed"),
         "the newest artifact was already reported; this boot must stay quiet:\n{this_boot}"
     );
+}
+
+#[tokio::test]
+async fn a_crash_planted_after_startup_is_visible_to_health_without_restart() {
+    // Sibling one-shot `kervan-core` runs share `<state root>/crash/`. When one
+    // crashes while a long-lived daemon is up, `health` must observe it without
+    // requiring a daemon restart (#819).
+    let mut fixture = Fixture::new("livescan");
+    fixture.start_daemon().await;
+    let initial = health(&fixture.socket()).await;
+    assert_eq!(initial["last_crash"], Value::Null);
+
+    fixture.plant_crash("20261201T120000.000Z", 7777);
+    let after = health(&fixture.socket()).await;
+    assert_eq!(after["last_crash"]["pid"], json!(7777));
+    assert_eq!(after["crash_artifacts"], json!(1));
 }
 
 #[tokio::test]
@@ -391,6 +417,7 @@ async fn a_non_daemon_process_does_not_consume_the_announcement() {
         .arg("--cwd")
         .arg(&cwd)
         .env("HOME", &fixture.home)
+        .env("USERPROFILE", &fixture.home)
         .env("XDG_RUNTIME_DIR", &fixture.xdg)
         .env_remove("KERVAN_HOME")
         .stdout(Stdio::from(

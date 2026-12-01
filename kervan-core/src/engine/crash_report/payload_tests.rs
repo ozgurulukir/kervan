@@ -14,6 +14,7 @@ fn the_payload_never_carries_a_backtrace() {
     assert!(text.contains("boom"));
     assert!(!text.contains("full backtrace stays on disk"));
     assert_eq!(payload["crash_artifacts"], serde_json::json!(1));
+    assert_eq!(payload["scan_truncated"], serde_json::json!(false));
 }
 
 #[test]
@@ -21,6 +22,7 @@ fn nothing_crashed_is_an_explicit_null_not_a_missing_key() {
     let payload = CrashReport::default().payload();
     assert_eq!(payload["last_crash"], serde_json::json!(null));
     assert_eq!(payload["crash_artifacts"], serde_json::json!(0));
+    assert_eq!(payload["scan_truncated"], serde_json::json!(false));
     assert!(
         payload.get("crash_unreported").is_none(),
         "whether a crash is news is the journal's answer, not a counter's"
