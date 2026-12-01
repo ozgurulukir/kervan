@@ -49,7 +49,7 @@ export function formatStatus(data: HealthResult): string {
     const crash = data.last_crash;
     lines.push(
       `Last crash: ${oneLine(crash.timestamp)} · pid ${crash.pid} · v${oneLine(crash.version)} — ${oneLine(crash.message)}`,
-      `  ${data.crash_artifacts} crash artifact(s) on disk, ${data.crash_unreported} not reported before`,
+      `  ${data.crash_artifacts} crash artifact(s) on disk`,
     );
   } else {
     lines.push("Last crash: none on record");

@@ -239,10 +239,11 @@ async fn a_planted_crash_is_reported_on_the_next_boot() {
     assert_eq!(report["last_crash"]["version"], json!("2026.11.7"));
     assert_eq!(report["last_crash"]["message"], json!(PANIC_MESSAGE));
     assert_eq!(report["crash_artifacts"], json!(1));
-    assert_eq!(
-        report["crash_unreported"],
-        json!(1),
-        "first boot after the crash must count it as news"
+    assert!(
+        report.get("crash_unreported").is_none(),
+        "no counter: whether the crash is news is the journal line's answer, and \
+         a counter could only mean `exists but was never announced`, which is \
+         true of every artifact older than the newest one. payload: {report}"
     );
     // 2. ...and still answers the questions it already answered.
     assert!(report["uptime_s"].is_number());
@@ -299,10 +300,9 @@ async fn a_planted_crash_is_reported_on_the_next_boot() {
     let second = health(&fixture.socket()).await;
     assert_eq!(second["last_crash"]["pid"], json!(4242));
     assert_eq!(second["crash_artifacts"], json!(1));
-    assert_eq!(
-        second["crash_unreported"],
-        json!(0),
-        "the marker makes the second boot quiet: {second}"
+    assert!(
+        second.get("crash_unreported").is_none(),
+        "the second boot answers with the same two keys: {second}"
     );
     // Give the boot path a moment to log anything it was going to log.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -338,9 +338,8 @@ async fn a_clean_previous_run_still_answers_health() {
 
 #[tokio::test]
 async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
-    // More artifacts than the marker remembers (64). The names that fall out of
-    // it stay "unreported" forever, which must not turn the startup line into a
-    // permanent restart-loop echo.
+    // A long history: one artifact is announced, the other 69 are counted and
+    // never named. The announcement must not turn into a restart-loop echo.
     let mut fixture = Fixture::new("history");
     for minute in 0..70u32 {
         fixture.plant_crash(&format!("20261130T21{minute:02}00.000Z"), minute);
@@ -353,7 +352,7 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
         json!(69),
         "the newest artifact is the one reported: {first}"
     );
-    assert_eq!(first["crash_unreported"], json!(70), "{first}");
+    assert_eq!(first["crash_artifacts"], json!(70), "{first}");
 
     let log_before_restart = fixture.log_text().len();
     fixture.stop_daemon();
@@ -361,10 +360,9 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
     let second = health(&fixture.socket()).await;
     assert_eq!(second["last_crash"]["pid"], json!(69));
     assert_eq!(
-        second["crash_unreported"],
-        json!(6),
-        "the 64 remembered names are reported now; the 6 that fell out of the \
-         marker were never reported, and the count says so"
+        second["crash_artifacts"],
+        json!(70),
+        "all 70 are still on disk and still counted: {second}"
     );
 
     tokio::time::sleep(Duration::from_millis(200)).await;

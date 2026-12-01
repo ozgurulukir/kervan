@@ -1,6 +1,7 @@
 //! One file, one summary: name validation, the bounded read, scrub-then-cap.
 
 use super::artifact::{clean, is_artifact_name};
+use super::test_support::*;
 use super::*;
 use crate::mesh::wire_scrubber::WireScrubber;
 use std::fs;
@@ -8,28 +9,6 @@ use tempfile::TempDir;
 
 /// The credential the DLP tests plant. Long enough to match the `sk-` pattern.
 const PLANTED_KEY: &str = "sk-abcdefghij0123456789ABCDEF";
-
-fn artifact(dir: &Path, stamp: &str, pid: u32, message: &str) -> PathBuf {
-    artifact_body(
-        dir,
-        stamp,
-        pid,
-        serde_json::json!({
-            "message": message,
-            "backtrace": "full backtrace stays on disk",
-            "version": "2026.11.7",
-            "pid": pid,
-            "timestamp": "2026-11-30T21:06:50+00:00",
-        }),
-    )
-}
-
-fn artifact_body(dir: &Path, stamp: &str, pid: u32, body: serde_json::Value) -> PathBuf {
-    fs::create_dir_all(dir).unwrap();
-    let path = dir.join(format!("{stamp}-{pid}.json"));
-    fs::write(&path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
-    path
-}
 
 #[test]
 fn a_malformed_artifact_still_names_a_time_and_pid_from_its_name() {
@@ -83,6 +62,42 @@ fn the_message_is_one_capped_line() {
     assert!(summary.message.ends_with('…'));
     assert_eq!(summary.message.chars().count(), MAX_MESSAGE_CHARS);
     assert!(!summary.message.contains('\n'));
+}
+
+#[test]
+fn a_carriage_return_or_escape_sequence_cannot_repaint_the_line() {
+    // `str::lines` splits on `\n` and `\r\n` only. A bare `\r`, an `ESC[2K`, a
+    // vertical tab or a `U+2028` separator rewrites a terminal line or a
+    // `journalctl` pane just as well, so the cut is at the first control
+    // character and nothing after it can be painted.
+    for poison in [
+        "\r",
+        "\u{1b}[2K",
+        "\u{0b}",
+        "\u{0c}",
+        "\u{85}",
+        "\u{2028}",
+        "\u{2029}",
+    ] {
+        let cleaned = clean(
+            &WireScrubber::default(),
+            &format!("boom{poison}forged line"),
+        )
+        .expect("the prefix is a usable message");
+        assert_eq!(
+            cleaned, "boom",
+            "{poison:?} must end the printable run, not continue it"
+        );
+    }
+}
+
+#[test]
+fn a_message_that_starts_with_an_escape_sequence_is_unavailable() {
+    // Dropping the controls one by one would print the tail of an escape
+    // sequence (`[2Kforged`) as if it were the panic message.
+    let scrubber = WireScrubber::default();
+    assert_eq!(clean(&scrubber, "\u{1b}[2Kforged"), None);
+    assert_eq!(clean(&scrubber, "\r\n\t  boom "), Some("boom".to_string()));
 }
 
 #[test]

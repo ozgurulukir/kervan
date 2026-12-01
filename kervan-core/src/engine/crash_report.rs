@@ -38,19 +38,27 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 mod artifact;
+mod marker;
+#[cfg(test)]
+mod marker_tests;
+#[cfg(test)]
+mod payload_tests;
 #[cfg(test)]
 mod scan_tests;
 #[cfg(test)]
 mod summary_tests;
+#[cfg(test)]
+mod test_support;
 
 /// Cap on the message kept in a payload, ellipsis included.
 pub const MAX_MESSAGE_CHARS: usize = 240;
 
-/// How many file names the `.reported.json` marker remembers.
+/// How many announced names the `.reported.json` marker keeps.
 pub const MAX_REMEMBERED: usize = 64;
 
-/// Upper bound on directory entries visited by one scan. Well above any real
-/// crash history, low enough that a pathological directory cannot stall boot.
+/// Upper bound on directory entries visited by one scan, junk included (the
+/// name filter runs after this counter). Well above any real crash history, low
+/// enough that a pathological directory cannot stall boot.
 pub const MAX_SCANNED_ENTRIES: usize = 4096;
 
 /// Upper bound on the bytes read from one artifact before giving up on its body.
@@ -78,12 +86,8 @@ pub struct CrashReport {
     pub last_crash_name: Option<String>,
     /// Whether that name was already recorded in the marker before this scan.
     pub last_crash_reported: bool,
-    /// Artifacts on disk besides `last_crash` (all visited, not just remembered).
+    /// Artifacts on disk besides `last_crash`.
     pub other_artifacts: usize,
-    /// Visited artifacts no boot has reported yet.
-    pub unreported: usize,
-    /// The newest [`MAX_REMEMBERED`] artifact names, oldest first.
-    pub remembered: Vec<String>,
 }
 
 impl CrashReport {
@@ -91,11 +95,15 @@ impl CrashReport {
     /// when nothing crashed) so a client never has to distinguish "absent" from
     /// "not supported". Sampled once at boot; the values are the operator's own
     /// state root, no config and no session content.
+    ///
+    /// Two keys only. Whether a crash is *news* is answered by the journal line
+    /// and by nothing else — an "unreported" count would have to mean "exists
+    /// but was never announced", which is true of every artifact older than the
+    /// newest one and tells the operator nothing they can act on.
     pub fn payload(&self) -> serde_json::Value {
         serde_json::json!({
             "last_crash": self.last_crash,
             "crash_artifacts": self.reported_artifacts(),
-            "crash_unreported": self.unreported,
         })
     }
 
@@ -104,10 +112,8 @@ impl CrashReport {
         self.other_artifacts + usize::from(self.last_crash.is_some())
     }
 
-    /// Whether the newest artifact is news to this boot. Gated on the *newest*
-    /// name, not on the unreported count: with more artifacts than the marker
-    /// remembers, the oldest fall out of it and would otherwise be re-announced
-    /// on every restart while the actual new crash is never named.
+    /// Whether the newest artifact is news to this boot: the marker holds the
+    /// names that previous boots *announced*, and nothing else does.
     pub fn is_news(&self) -> bool {
         self.last_crash.is_some() && !self.last_crash_reported
     }
@@ -151,10 +157,10 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return CrashReport::default();
     };
-    let reported = read_marker(&dir.join(MARKER_FILE));
+    let reported = marker::read(&dir.join(marker::MARKER_FILE));
     let scrubber = crate::mesh::wire_scrubber::WireScrubber::default();
     let mut report = CrashReport::default();
-    let mut names: Vec<String> = Vec::new();
+    let mut newest: Option<String> = None;
     let mut visited = 0usize;
     for entry in read_dir.flatten().take(MAX_SCANNED_ENTRIES) {
         let Ok(name) = entry.file_name().into_string() else {
@@ -165,64 +171,73 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
         }
         // `symlink_metadata`, and explicitly not the entry's own `file_type`:
         // the hook only ever writes regular files, so anything else is not ours
-        // to read. (`artifact::read_body` re-checks the opened handle, so a path
-        // swapped between the two calls cannot turn into a directory read.)
+        // to read.
         match std::fs::symlink_metadata(entry.path()) {
             Ok(meta) if meta.is_file() => {}
             _ => continue,
         }
         visited += 1;
-        if !reported.contains(&name) {
-            report.unreported += 1;
+        // Read order is filesystem order, so keep a running maximum instead of
+        // sorting: the name is fixed width, so string order is chronological.
+        if newest.as_ref().is_none_or(|current| name > *current) {
+            newest = Some(name);
         }
-        names.push(name);
     }
-    // Sort *after* collecting, so "newest" means newest (readdir order is not
-    // name order) — and only then drop everything but the newest few.
-    names.sort();
-    if names.len() > MAX_REMEMBERED {
-        names.drain(..names.len() - MAX_REMEMBERED);
-    }
-    report.last_crash_name = names.last().cloned();
-    report.last_crash_reported = report
-        .last_crash_name
-        .as_ref()
-        .is_some_and(|name| reported.contains(name));
-    if let Some(name) = report.last_crash_name.as_deref() {
+    report.last_crash_reported = newest.as_ref().is_some_and(|name| reported.contains(name));
+    if let Some(name) = newest.as_deref() {
         report.last_crash = Some(artifact::summarize(name, &dir.join(name), &scrubber));
     }
+    report.last_crash_name = newest;
     report.other_artifacts = visited.saturating_sub(1);
-    report.remembered = names;
     report
 }
 
-/// Record that this process has reported the artifacts in `report`.
+/// Record that this boot announced the newest artifact.
 ///
-/// Writes exactly the names the scan reported (never a fresh listing: a second
-/// `read_dir` would mark files the scan skipped, and skip files it reported).
-/// Best-effort and idempotent: the marker only ever grows (bounded to the newest
-/// [`MAX_REMEMBERED`] names), and an unwritable marker costs a repeated
-/// announcement, never a lost artifact.
+/// The marker holds exactly the names a journal line has already named — one
+/// per boot that had news — so "already announced" and "in the marker" are the
+/// same statement. Nothing is marked that was not announced, and the name this
+/// boot announced is never dropped when the bound trims the oldest entries: a
+/// dropped name would be re-announced on every restart, forever.
+///
+/// Best-effort and idempotent: a boot with no news writes nothing at all, so the
+/// marker is left exactly as the boot that made the announcement found it. An
+/// unwritable marker costs a repeated announcement, never a lost artifact.
 pub(crate) fn mark_reported(dir: &Path, report: &CrashReport) {
-    if report.remembered.is_empty() {
+    let Some(newest) = report.last_crash_name.as_ref() else {
+        return;
+    };
+    if !report.is_news() {
         return;
     }
-    let marker = dir.join(MARKER_FILE);
-    let mut known = read_marker(&marker);
-    known.extend(report.remembered.iter().cloned());
+    let marker = dir.join(marker::MARKER_FILE);
+    let mut known = marker::read(&marker);
+    if !known.contains(newest) {
+        known.push(newest.clone());
+    }
     known.sort();
     known.dedup();
     if known.len() > MAX_REMEMBERED {
-        known.drain(..known.len() - MAX_REMEMBERED);
+        let mut excess = known.len() - MAX_REMEMBERED;
+        known.retain(|name| {
+            // Oldest first, but never the name this boot just announced.
+            if excess > 0 && name != newest {
+                excess -= 1;
+                return false;
+            }
+            true
+        });
     }
-    write_marker(&marker, &known);
+    marker::write(&marker, &known);
 }
 
 /// Log the boot announcement, when the newest artifact is news to this boot.
 ///
-/// Called once from the daemon's startup path (`start_background_tasks`), which
-/// a non-daemon process does not reach; `health` / `kervan status` keep
-/// reporting the crash afterwards, so the journal carries only the news.
+/// One line, one artifact: a boot with three unreported crashes names the newest
+/// and counts the rest through `health`, because a journal is a timeline, not a
+/// report. `report_previous_run` calls this for the daemon only — a foreground
+/// kervan-core reaches the same startup path, and marking there would consume
+/// the announcement its daemon never made.
 pub(crate) fn announce(report: &CrashReport) {
     if !report.is_news() {
         return;
@@ -251,41 +266,5 @@ pub fn report_previous_run(report: &CrashReport, is_daemon: bool) {
     announce(report);
     if let Some(dir) = crash_dir() {
         mark_reported(&dir, report);
-    }
-}
-
-/// Marker file name (never read as an artifact — it fails the name check).
-const MARKER_FILE: &str = ".reported.json";
-
-fn read_marker(path: &Path) -> Vec<String> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|value| {
-            value
-                .get("reported")
-                .and_then(|list| list.as_array())
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect()
-                })
-        })
-        .unwrap_or_default()
-}
-
-/// Write the marker atomically: a crash mid-write must not leave a torn file
-/// that reads as "nothing has been reported" and re-announces everything.
-fn write_marker(marker: &Path, names: &[String]) {
-    let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::json!({ "reported": names })) else {
-        return;
-    };
-    let tmp = marker.with_extension(format!("tmp-{}", std::process::id()));
-    if std::fs::write(&tmp, &bytes).is_err() {
-        return;
-    }
-    let _ = crate::platform::perms::secure_file(&tmp);
-    if std::fs::rename(&tmp, marker).is_err() {
-        let _ = std::fs::remove_file(&tmp);
     }
 }

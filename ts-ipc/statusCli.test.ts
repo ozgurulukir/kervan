@@ -20,7 +20,6 @@ function health(overrides: Partial<HealthResult> = {}): HealthResult {
     last_prune_at: null,
     last_crash: null,
     crash_artifacts: 0,
-    crash_unreported: 0,
     ...overrides,
   };
 }
@@ -52,12 +51,16 @@ test("the last crash names its time, pid, version and message", () => {
         message: "deliberate crash",
       },
       crash_artifacts: 2,
-      crash_unreported: 1,
     }),
   );
   assert.match(text, /Last crash: 2026-11-30T21:06:50\+00:00 · pid 4242/);
   assert.match(text, /deliberate crash/);
-  assert.match(text, /2 crash artifact\(s\) on disk, 1 not reported before/);
+  assert.match(text, /2 crash artifact\(s\) on disk/);
+  assert.doesNotMatch(
+    text,
+    /not reported before/,
+    "the journal says whether a crash is news; the counter was a second, worse answer",
+  );
 });
 
 test("retention counters appear only when there is something to count", () => {

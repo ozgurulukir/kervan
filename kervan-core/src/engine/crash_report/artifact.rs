@@ -92,14 +92,25 @@ fn read_body(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// One sanitized field value: scrubbed, first line only, capped, or `None` when
-/// nothing is left.
+/// One sanitized field value: scrubbed, reduced to a single printable run,
+/// capped, or `None` when nothing is left.
 ///
-/// Order matters. Scrubbing runs **before** the cap: capping first can cut a
-/// credential in half and leave a fragment no pattern recognises.
+/// Two things matter here. The cut is at the first **control character**, not
+/// just the first `\n`: a bare `\r`, an `ESC[2K`, a vertical tab or a
+/// `U+2028` line separator erases and repaints a terminal or a `journalctl`
+/// pane just as effectively as a newline, and `str::lines` splits on none of
+/// them. A message that *starts* with one of those is dropped rather than
+/// printed from the middle of an escape sequence. And scrubbing runs **before**
+/// the cap: capping first can cut a credential in half and leave a fragment no
+/// pattern recognises.
 pub(super) fn clean(scrubber: &WireScrubber, value: &str) -> Option<String> {
     let scrubbed = scrubber.scrub_text(value);
-    let line = scrubbed.lines().next().unwrap_or("").trim();
+    let line: String = scrubbed
+        .trim_start()
+        .chars()
+        .take_while(|c| !is_line_breaker(*c))
+        .collect();
+    let line = line.trim_end();
     if line.is_empty() {
         return None;
     }
@@ -109,4 +120,10 @@ pub(super) fn clean(scrubber: &WireScrubber, value: &str) -> Option<String> {
     let mut capped: String = line.chars().take(MAX_MESSAGE_CHARS - 1).collect();
     capped.push('…');
     Some(capped)
+}
+
+/// Characters that end the printable run: C0/C1 controls (newline, carriage
+/// return, ESC, vertical tab, `U+0085`) and the two Unicode line separators.
+fn is_line_breaker(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
