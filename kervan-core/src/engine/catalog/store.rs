@@ -1829,15 +1829,12 @@ mod tests {
     #[tokio::test]
     async fn test_store_sync_all_with_layers() {
         let temp = tempfile::tempdir().unwrap();
-        // Hermetic user scope: without it the count below absorbed the machine's
-        // own `~/.kervan/skills`, so the same tree was 107 here and 1 on CI (#822).
-        let state = tempfile::tempdir().unwrap();
-        let _env = crate::brand_home::test_env::HomeEnv::new(None, Some(state.path()));
+        // No user scope at all, or the count absorbs this machine's own skills (#822).
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, None);
         let store = CatalogStore::new_in_memory();
         store.register_layer(Arc::new(MockLayer)).await;
 
-        // Frontmatter is required — `# Sync Test Skill` alone is skipped as
-        // "no parseable frontmatter", which is why the old fixture was invisible.
+        // Frontmatter is required: a bare heading is skipped as unparseable.
         let skill_dir = temp.path().join(".kervan").join("skills").join("sync-test");
         tokio::fs::create_dir_all(&skill_dir).await.unwrap();
         let fm = "---\nname: sync-test\ndescription: Catalog sync fixture.\n---\n# Skill\n";
@@ -1845,8 +1842,6 @@ mod tests {
             .await
             .unwrap();
 
-        // `register_layer` replaces every layer of the same category, so
-        // `MockLayer` owns `Artifact` and this file must NOT be counted.
         let history_dir = temp.path().join("docs").join("history");
         tokio::fs::create_dir_all(&history_dir).await.unwrap();
         tokio::fs::write(history_dir.join("audit.md"), "# Audit")
@@ -1854,16 +1849,11 @@ mod tests {
             .unwrap();
 
         let report = store.sync_all(temp.path()).await.unwrap();
-        assert_eq!(
-            report.scanned, 2,
-            "the mock + the project skill, and no more"
-        );
-        assert_eq!(report.registered, 2);
+        // The mock owns `Artifact`, so the `docs/history` file above is not.
+        assert_eq!((report.scanned, report.registered), (2, 2));
 
-        // Second sync without modifications should be unchanged
         let report2 = store.sync_all(temp.path()).await.unwrap();
-        assert_eq!(report2.registered, 0);
-        assert_eq!(report2.unchanged, 2);
+        assert_eq!((report2.registered, report2.unchanged), (0, 2));
     }
 
     #[tokio::test]

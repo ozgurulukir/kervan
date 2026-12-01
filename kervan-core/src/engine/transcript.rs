@@ -516,29 +516,8 @@ pub fn cwd_identity_hash(cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::CanonTestDir;
     use serde_json::json;
-
-    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
-    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
-    struct CanonTestDir {
-        _inner: tempfile::TempDir,
-        root: std::path::PathBuf,
-    }
-
-    impl CanonTestDir {
-        fn new() -> Self {
-            let inner = tempfile::tempdir().unwrap();
-            let root = inner.path().canonicalize().unwrap();
-            Self {
-                _inner: inner,
-                root,
-            }
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.root
-        }
-    }
 
     /// Create an empty transcript file with a deterministic mtime so
     /// "newest" comparisons are stable.

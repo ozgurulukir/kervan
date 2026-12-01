@@ -141,29 +141,7 @@ impl ToolResultStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
-
-    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
-    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
-    struct CanonTestDir {
-        _inner: TempDir,
-        root: std::path::PathBuf,
-    }
-
-    impl CanonTestDir {
-        fn new() -> Self {
-            let inner = TempDir::new().unwrap();
-            let root = inner.path().canonicalize().unwrap();
-            Self {
-                _inner: inner,
-                root,
-            }
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.root
-        }
-    }
+    use crate::test_support::CanonTestDir;
 
     #[test]
     fn test_should_persist_below_threshold() {

@@ -1,10 +1,12 @@
 name: CI
 
-# NOTE (#473): recent runs may show every job failing within seconds with
-# zero steps executed — that is an account-level Actions billing problem,
-# not a defect in this workflow. The steps below are correct; once billing
-# is restored they execute as declared. Default-branch protection must
-# additionally be enabled in repo settings (code cannot do it).
+# NOTE (#473): a run whose jobs fail within seconds with zero steps executed
+# is usually an account-level Actions billing problem, not a defect here — the
+# steps below are correct and execute once billing is restored. Default-branch
+# protection must additionally be enabled in repo settings (code cannot do it).
+# The other cause of a zero-JOB run is an unloadable workflow file (a repeated
+# mapping key, say), which GitHub refuses to parse; scripts/ci-workflow.test.mjs
+# guards that class (#822).
 
 on:
   push:

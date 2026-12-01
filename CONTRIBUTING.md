@@ -13,9 +13,14 @@ packages share one npm workspace root (single root lockfile).
 
 ## Prerequisites
 
-- **Rust** stable (1.97 or newer — the `rust-version` MSRV in
-  [`kervan-core/Cargo.toml`](kervan-core/Cargo.toml)) via [rustup](https://rustup.rs)
+- **Rust** via [rustup](https://rustup.rs). The repo pins the exact compiler in
+  [`rust-toolchain.toml`](rust-toolchain.toml), so rustup installs it on the
+  first `cargo` invocation; "green locally" then means "green in CI". The
+  `rust-version` MSRV floor in [`kervan-core/Cargo.toml`](kervan-core/Cargo.toml)
+  stays 1.97.
 - **Node.js** ≥ 22 (24 recommended) and **npm** ≥ 11
+- **ShellCheck** (`shellcheck`) — the `*.sh` gate, locally in `verify-all` and
+  the pre-commit hook, and in CI
 - Linux, macOS, or Windows (native; WSL2 also works)
 
 ## Building
@@ -68,7 +73,7 @@ scripts/check-workspace-links.sh --fix    # repoint node_modules/kervan-ipc -> .
 ## Quality Gates
 
 ```bash
-npm run verify-all   # format + eslint/clippy + typecheck + cargo check
+npm run verify-all   # format + shellcheck + tooling self-tests + lint + typecheck + all tests
 cargo fmt --manifest-path kervan-core/Cargo.toml --all
 ```
 

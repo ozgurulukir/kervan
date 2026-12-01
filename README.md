@@ -171,7 +171,7 @@ make cli      # Terminal 2: runs interactive CLI connected to the daemon
 To verify your environment and run tests across workspaces:
 
 ```bash
-# Run all format, lint, typecheck, and cargo check gates
+# Run every gate CI runs: format, shellcheck, tooling self-tests, lint, typecheck, tests
 npm run verify-all
 
 # Run Rust test suite

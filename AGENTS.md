@@ -45,7 +45,8 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
   - `kervan-team run <dag.json | "task">` — execute the DAG (falls back to offline).
   - `kervan-team dot <dag.json>` — Graphviz rendering of the graph.
 - **Pre-commit gate**:
-  - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, and `rustfmt` on staged files.
+  - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files.
+  - `npm run verify-all` is the local superset gate and mirrors the CI jobs, including `shellcheck` over every tracked script and the `node --test scripts/*.test.mjs` tooling self-tests — run it before pushing, not only the pre-commit hook.
 - **Deploy to live daemon**:
   - `cargo build --release` (inside `kervan-core/`)
   - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
@@ -125,11 +126,7 @@ Automation is a convenience, never the gate of §4: a cron verdict cannot substi
 
 ## 6. Gotchas & Edge Cases
 
-- An invalid workflow file kills the whole CI signal silently: GitHub refuses to load
-  `.github/workflows/*.yml` on a duplicate YAML mapping key (e.g. two `with:` blocks under one
-  step) and reports a `failure` run with **0 jobs** whose check name falls back to the file path,
-  so `gh pr checks` answers "no checks reported" instead of naming the error. Prettier parses
-  YAML happily; only a duplicate-key-rejecting parser catches this (#822).
+- A workflow file GitHub cannot parse — a repeated YAML mapping key, e.g. two `with:` blocks under one step — yields a `failure` run with **0 jobs** whose check name falls back to the file path, so `gh pr checks` answers "no checks reported" rather than naming the error. Prettier parses YAML happily; `scripts/ci-workflow.test.mjs` is the guard, and it also fails when the `toolchain:` inputs drift from `rust-toolchain.toml` (#822).
 - Recording through `&QueryLoopConfig` needs interior mutability (`Mutex` + manual `Clone`).
 - One-shot CLI auto-allows permission asks; the user's live daemon may have Bash wildcard rules — isolate with a temp `XDG_RUNTIME_DIR` + `HOME`.
 - Piped stdin to `ts-ipc/cli.ts` is a one-shot prompt, not a REPL (use `script -qec` for PTY tests).

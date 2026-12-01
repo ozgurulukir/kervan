@@ -138,8 +138,8 @@ mod tests {
     }
 
     // `fixed_socket_path` is `XDG_RUNTIME_DIR`-based on Linux and falls back to
-    // the state-root socket elsewhere (#822: the ungated test asserted the
-    // Linux `None` branch on macOS, where the answer is legitimately `Some`).
+    // the state-root socket elsewhere. The two branches are pinned separately:
+    // one ungated test cannot assert both (#822).
     #[cfg(target_os = "linux")]
     #[test]
     fn fixed_socket_path_linux_prefers_xdg_root() {
@@ -150,6 +150,16 @@ mod tests {
             }
             _ => assert!(path.is_none()),
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn fixed_socket_path_elsewhere_is_the_state_root_socket() {
+        assert_eq!(
+            fixed_socket_path("probe.sock"),
+            Some(socket_path("probe.sock")),
+            "non-Linux hosts have no XDG runtime dir to prefer"
+        );
     }
 }
 

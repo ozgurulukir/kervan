@@ -463,7 +463,6 @@ mod tests {
 
     #[test]
     fn no_home_fails_closed_instead_of_anchoring_to_an_ancestor() {
-        // Canonical: the assertion below compares against `canon(&repo)`.
         let tmp = crate::test_support::CanonTestDir::new();
         let repo = tmp.path().join("home-repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
