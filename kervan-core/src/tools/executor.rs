@@ -829,21 +829,20 @@ fn maybe_persist_or_truncate(
 }
 
 /// Execute a single tool via the gated path when permission channels are
-/// available, otherwise the direct fail-closed path.
-async fn dispatch_tool(
+/// available, otherwise the direct fail-closed path, measuring duration (#799).
+async fn dispatch_tool_measured(
     tool: &dyn Tool,
     request: &ToolUseRequest,
     context: &ToolContext,
     progress: &dyn ProgressSender,
     permission: Option<&PermissionChannels>,
     tool_health: Option<&std::sync::Arc<crate::engine::tool_health::ToolHealthTracker>>,
-) -> ToolExecutionResult {
-    // Hard-block tools whose status is Disabled after repeated failures.
-    // Degraded tools still run — the system-reminder warns the model.
+) -> crate::tools::executor_telemetry::MeasuredToolExecution {
+    let started = std::time::Instant::now();
     if let Some(th) = tool_health {
         if !th.is_available(tool.name()) {
             eprintln!("[tool-health] '{}' blocked (disabled)", tool.name());
-            return ToolExecutionResult {
+            let res = ToolExecutionResult {
                 tool_use_id: request.id.clone(),
                 tool_name: tool.name().to_string(),
                 output: Value::String(format!(
@@ -852,16 +851,16 @@ async fn dispatch_tool(
                 )),
                 is_error: true,
             };
+            return crate::tools::executor_telemetry::classify(res, 0);
         }
     }
-    match permission {
+    let res = match permission {
         Some(p) => execute_tool_with_permission(tool, request, context, p, progress).await,
         None => execute_tool(tool, request, context, progress).await,
-    }
+    };
+    crate::tools::executor_telemetry::classify(res, started.elapsed().as_millis() as u64)
 }
 
-/// Execute multiple tools, running concurrency-safe tools in parallel
-/// and non-concurrency-safe tools sequentially.
 pub async fn execute_tools(
     tools: &[Arc<dyn Tool>],
     requests: &[ToolUseRequest],
@@ -870,23 +869,30 @@ pub async fn execute_tools(
     permission: Option<&PermissionChannels>,
     tool_health: Option<&std::sync::Arc<crate::engine::tool_health::ToolHealthTracker>>,
 ) -> Vec<ToolExecutionResult> {
+    execute_tools_measured(tools, requests, context, progress, permission, tool_health)
+        .await
+        .into_iter()
+        .map(|m| m.result)
+        .collect()
+}
+
+/// Execute multiple tools and return measured results for telemetry (#799).
+pub async fn execute_tools_measured(
+    tools: &[Arc<dyn Tool>],
+    requests: &[ToolUseRequest],
+    context: &ToolContext,
+    progress: &dyn ProgressSender,
+    permission: Option<&PermissionChannels>,
+    tool_health: Option<&std::sync::Arc<crate::engine::tool_health::ToolHealthTracker>>,
+) -> Vec<crate::tools::executor_telemetry::MeasuredToolExecution> {
     if requests.is_empty() {
         return vec![];
     }
-
     let total = requests.len();
-
-    // Build (original_index, request, tool_ref) tuples
     let mut concurrent: Vec<(usize, &ToolUseRequest, &Arc<dyn Tool>)> = Vec::with_capacity(total);
     let mut sequential: Vec<(usize, &ToolUseRequest, &Arc<dyn Tool>)> = Vec::with_capacity(total);
     let mut not_found: Vec<(usize, &ToolUseRequest)> = Vec::with_capacity(total);
-
-    // Fast O(1) indexed lookup when executing multiple tool requests in a batch
-    let tool_map = if requests.len() > 1 {
-        Some(ToolMap::new(tools))
-    } else {
-        None
-    };
+    let tool_map = (requests.len() > 1).then(|| ToolMap::new(tools));
 
     for (idx, req) in requests.iter().enumerate() {
         let tool = match &tool_map {
@@ -894,23 +900,14 @@ pub async fn execute_tools(
             None => find_tool(tools, &req.name),
         };
         match tool {
-            Some(tool) => {
-                if tool.is_concurrency_safe(&req.input) {
-                    concurrent.push((idx, req, tool));
-                } else {
-                    sequential.push((idx, req, tool));
-                }
-            }
-            None => {
-                not_found.push((idx, req));
-            }
+            Some(tool) if tool.is_concurrency_safe(&req.input) => concurrent.push((idx, req, tool)),
+            Some(tool) => sequential.push((idx, req, tool)),
+            None => not_found.push((idx, req)),
         }
     }
 
-    let mut results: Vec<Option<ToolExecutionResult>> = vec![None; total];
-
-    // Execute concurrent-safe tools in parallel, bounded by the configured
-    // parallel-tool cap so a wide batch cannot stampede the system.
+    let mut results: Vec<Option<crate::tools::executor_telemetry::MeasuredToolExecution>> =
+        vec![None; total];
     if !concurrent.is_empty() {
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(
             crate::config::max_parallel_tools(),
@@ -920,12 +917,10 @@ pub async fn execute_tools(
             .map(|(idx, req, tool)| {
                 let permit = std::sync::Arc::clone(&semaphore).acquire_owned();
                 async move {
-                    // The semaphore is never closed, so acquiring always
-                    // succeeds; on the impossible error path run unbounded.
                     let _permit = permit.await.ok();
                     (
                         idx,
-                        dispatch_tool(
+                        dispatch_tool_measured(
                             tool.as_ref(),
                             req,
                             context,
@@ -938,15 +933,12 @@ pub async fn execute_tools(
                 }
             })
             .collect();
-        let concurrent_results = futures::future::join_all(futures).await;
-        for (idx, result) in concurrent_results {
+        for (idx, result) in futures::future::join_all(futures).await {
             results[*idx] = Some(result);
         }
     }
-
-    // Execute sequential tools one by one
     for (idx, req, tool) in &sequential {
-        let result = dispatch_tool(
+        let result = dispatch_tool_measured(
             tool.as_ref(),
             req,
             context,
@@ -957,32 +949,34 @@ pub async fn execute_tools(
         .await;
         results[*idx] = Some(result);
     }
-
-    // Handle not-found tools
     for (idx, req) in &not_found {
-        results[*idx] = Some(ToolExecutionResult {
-            tool_use_id: req.id.clone(),
-            tool_name: req.name.clone(),
-            output: Value::String(format!("Tool '{}' not found", req.name)),
-            is_error: true,
-        });
+        results[*idx] = Some(crate::tools::executor_telemetry::classify(
+            ToolExecutionResult {
+                tool_use_id: req.id.clone(),
+                tool_name: req.name.clone(),
+                output: Value::String(format!("Tool '{}' not found", req.name)),
+                is_error: true,
+            },
+            0,
+        ));
     }
-
-    // Collect all results, guaranteeing 1:1 match with requests so LLM API protocol is never violated
     results
         .into_iter()
         .enumerate()
         .map(|(idx, res)| {
             res.unwrap_or_else(|| {
                 let req = &requests[idx];
-                ToolExecutionResult {
-                    tool_use_id: req.id.clone(),
-                    tool_name: req.name.clone(),
-                    output: Value::String(
-                        "Internal error: tool execution slot not filled".to_string(),
-                    ),
-                    is_error: true,
-                }
+                crate::tools::executor_telemetry::classify(
+                    ToolExecutionResult {
+                        tool_use_id: req.id.clone(),
+                        tool_name: req.name.clone(),
+                        output: Value::String(
+                            "Internal error: tool execution slot not filled".to_string(),
+                        ),
+                        is_error: true,
+                    },
+                    0,
+                )
             })
         })
         .collect()

@@ -28,6 +28,7 @@
  */
 
 import { evolutionHelp } from "./commands/evolution.js";
+import { telemetryHelp } from "./telemetryRunner.js";
 
 export interface OneShotCommand {
   /** `argv[0]` as the operator types it, without the leading `kervan`. */
@@ -85,6 +86,12 @@ export const ONE_SHOT_COMMANDS: readonly OneShotCommand[] = [
     usage: "evolution [command]",
     summary:
       "Trajectory attribution: stats [--json] | export --out <path>",
+  },
+  {
+    name: "telemetry",
+    usage: "telemetry [subcmd]",
+    summary:
+      "Telemetry stats, trends, events, export, or on/off (no session)",
   },
   {
     name: "skills",
@@ -156,6 +163,8 @@ export function oneShotHelpText(command: string | undefined): string | null {
       return statusHelp;
     case "evolution":
       return evolutionHelp;
+    case "telemetry":
+      return telemetryHelp;
     case "completion":
       return completionHelp;
     default:

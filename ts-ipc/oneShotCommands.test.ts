@@ -132,6 +132,7 @@ describe("one-shot help routing (#390)", () => {
       "sessions",
       "status",
       "evolution",
+      "telemetry",
       "completion",
     ];
     for (const name of owners) {
@@ -152,6 +153,7 @@ describe("one-shot help routing (#390)", () => {
       "sessions",
       "status",
       "evolution",
+      "telemetry",
       "completion",
     ]) {
       const text = oneShotHelpText(command);

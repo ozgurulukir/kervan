@@ -1,83 +1,75 @@
+use std::sync::Arc;
+
 use kervan_core::engine;
-use kervan_core::ipc::protocol::RequestId;
+use kervan_core::engine::telemetry::collector::TelemetryCollector;
+use kervan_core::engine::telemetry::retention::TelemetryRetentionPolicy;
+use kervan_core::ipc::protocol::{RequestId, JSONRPC_INVALID_PARAMS};
+use kervan_core::mesh::wire_scrubber::WireScrubber;
+use serde_json::Value;
 
 use super::{ScmFlow, WriterRef};
 use crate::SharedState;
 
-pub(super) async fn scm_telemetry_stats(
-    shared: &SharedState,
-    writer: WriterRef<'_>,
-    id: RequestId,
-) -> ScmFlow {
-    let collector = match engine::telemetry::collector::TelemetryCollector::new() {
-        Ok(c) => c,
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Telemetry unavailable: {}", e))
-                .await;
-            return ScmFlow::Continue;
-        }
-    };
-    match collector.get_stats() {
-        Ok(stats) => {
-            // Recording switch lives on the shared collector (None = the DB
-            // never opened, i.e. recording is off).
-            let enabled = shared.telemetry.as_ref().is_some_and(|c| c.is_enabled());
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "total_turns": stats.total_turns,
-                        "total_tokens": stats.total_tokens,
-                        "total_cost_usd": stats.total_cost_usd,
-                        "total_tools_called": stats.total_tools_called,
-                        "sessions_count": stats.sessions_count,
-                        "files_modified": stats.files_modified,
-                        "avg_response_time_ms": stats.avg_response_time_ms,
-                        "most_used_tool": stats.most_used_tool,
-                        "enabled": enabled,
-                    }),
-                )
-                .await;
-        }
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Failed to get stats: {}", e))
-                .await;
-        }
+type RpcOut = Result<Value, (i32, String)>;
+
+pub(crate) fn apply_live_config(shared: &SharedState, cfg: &kervan_core::config::KervanConfig) {
+    if let Some(ref telemetry) = shared.telemetry {
+        telemetry.set_enabled(cfg.telemetry_enabled);
+        telemetry.set_retention_policy(TelemetryRetentionPolicy::from_config(cfg));
     }
-    ScmFlow::Continue
 }
 
-pub(super) async fn scm_telemetry_trends(
-    writer: WriterRef<'_>,
-    id: RequestId,
-    days: u32,
-) -> ScmFlow {
-    let collector = match engine::telemetry::collector::TelemetryCollector::new() {
-        Ok(c) => c,
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Telemetry unavailable: {}", e))
-                .await;
-            return ScmFlow::Continue;
+async fn run_collector<T, F>(shared: &SharedState, op: F) -> Result<T, (i32, String)>
+where
+    T: Send + 'static,
+    F: FnOnce(&TelemetryCollector) -> Result<T, (i32, String)> + Send + 'static,
+{
+    let existing: Option<Arc<TelemetryCollector>> = shared.telemetry.clone();
+    tokio::task::spawn_blocking(move || match existing {
+        Some(c) => op(&c),
+        None => {
+            let c = TelemetryCollector::new()
+                .map_err(|e| (-32000, format!("Telemetry unavailable: {e}")))?;
+            op(&c)
         }
-    };
-    let daily = match collector.get_daily_stats(days) {
-        Ok(d) => d,
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Failed to get trends: {}", e))
-                .await;
-            return ScmFlow::Continue;
-        }
-    };
-    let daily_list: Vec<serde_json::Value> = daily
+    })
+    .await
+    .map_err(|e| (-32000, format!("Telemetry task failed: {e}")))?
+}
+
+pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> RpcOut {
+    let enabled = shared.telemetry.as_ref().is_some_and(|c| c.is_enabled());
+    let mut stats = run_collector(shared, move |c| {
+        c.get_stats_since(since)
+            .map_err(|e| (-32000, format!("Failed to get stats: {e}")))
+    })
+    .await?;
+    let scrubber = WireScrubber::default();
+    stats.most_used_tool = stats.most_used_tool.map(|t| scrubber.scrub_text(&t));
+    Ok(serde_json::json!({
+        "total_turns": stats.total_turns,
+        "total_tokens": stats.total_tokens,
+        "total_cost_usd": stats.total_cost_usd,
+        "total_tools_called": stats.total_tools_called,
+        "sessions_count": stats.sessions_count,
+        "files_modified": stats.files_modified,
+        "avg_response_time_ms": stats.avg_response_time_ms,
+        "most_used_tool": stats.most_used_tool,
+        "first_recorded_at": stats.first_recorded_at,
+        "last_recorded_at": stats.last_recorded_at,
+        "failed_turns": stats.failed_turns,
+        "aborted_turns": stats.aborted_turns,
+        "enabled": enabled,
+    }))
+}
+
+pub(crate) async fn reply_trends(shared: &SharedState, days: u32) -> RpcOut {
+    let daily = run_collector(shared, move |c| {
+        c.get_daily_stats(days)
+            .map_err(|e| (-32000, format!("Failed to get trends: {e}")))
+    })
+    .await?;
+    let daily_list: Vec<Value> = daily
         .iter()
         .map(|d| {
             serde_json::json!({
@@ -90,14 +82,122 @@ pub(super) async fn scm_telemetry_trends(
             })
         })
         .collect();
+    Ok(serde_json::json!({"days": days, "daily": daily_list, "count": daily_list.len()}))
+}
+
+pub(crate) async fn reply_export(format: &str) -> RpcOut {
+    let fmt = format.to_string();
+    let data = tokio::task::spawn_blocking(move || {
+        let collector = TelemetryCollector::new()
+            .map_err(|e| (-32000, format!("Telemetry unavailable: {e}")))?;
+        let exporter = engine::telemetry::export::TelemetryExporter::new(collector);
+        let raw = match fmt.to_lowercase().as_str() {
+            "json" => exporter.export_json(None),
+            "csv" => exporter.export_csv(None),
+            "summary" | "md" | "markdown" => exporter.export_summary(),
+            _ => {
+                return Err((
+                    JSONRPC_INVALID_PARAMS,
+                    format!("Unknown export format: {fmt}. Use json, csv, or summary."),
+                ))
+            }
+        }
+        .map_err(|e| (-32000, format!("Export failed: {e}")))?;
+        Ok(WireScrubber::default().scrub_text(&raw))
+    })
+    .await
+    .map_err(|e| (-32000, format!("Telemetry export task failed: {e}")))??;
+    Ok(serde_json::json!({"format": format, "data": data}))
+}
+
+pub(crate) async fn reply_events(
+    shared: &SharedState,
+    count: Option<u32>,
+    cursor: Option<String>,
+    since: Option<i64>,
+) -> RpcOut {
+    let page = run_collector(shared, move |c| {
+        c.query_events(count, cursor.as_deref(), since)
+            .map_err(|e| {
+                let code = if e.contains("Invalid telemetry cursor") {
+                    JSONRPC_INVALID_PARAMS
+                } else {
+                    -32000
+                };
+                (code, e)
+            })
+    })
+    .await?;
+    serde_json::to_value(page).map_err(|e| (-32000, format!("Serialization failed: {e}")))
+}
+
+pub(crate) async fn reply_set_enabled(shared: &SharedState, enabled: bool) -> RpcOut {
+    let kervan_config = Arc::clone(&shared.kervan_config);
+    let workspace_cwd = shared.workspace_cwd.clone();
+    let telemetry = shared.telemetry.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), (i32, String)> {
+        let _guard = super::system::CONFIG_SET_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let cfg_path = kervan_core::config::config_path();
+        let (new_cfg, _) = kervan_core::config::modify_config_file(&cfg_path, |disk_cfg| {
+            disk_cfg.telemetry_enabled = enabled;
+            Ok(())
+        })
+        .map_err(|e| (-32000, format!("Failed to persist telemetry_enabled: {e}")))?;
+        let mut live_cfg = new_cfg;
+        kervan_core::config::apply_project_and_env_overrides(
+            &mut live_cfg,
+            Some(std::path::Path::new(&workspace_cwd)),
+        );
+        {
+            let mut cfg_guard = kervan_config.write().unwrap();
+            *cfg_guard = live_cfg;
+        }
+        if let Some(ref t) = telemetry {
+            t.set_enabled(enabled);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| (-32000, format!("Config update task failed: {e}")))??;
+
+    Ok(serde_json::json!({
+        "success": true,
+        "enabled": enabled,
+        "message": format!("Telemetry {}", if enabled { "enabled" } else { "disabled" }),
+    }))
+}
+
+async fn send_rpc_out(writer: WriterRef<'_>, id: RequestId, out: RpcOut) -> ScmFlow {
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"days": days, "daily": daily_list, "count": daily_list.len()}),
-        )
-        .await;
+    match out {
+        Ok(val) => {
+            let _ = conn_guard.send_response(id, val).await;
+        }
+        Err((code, msg)) => {
+            let _ = conn_guard.send_error(Some(id), code, msg).await;
+        }
+    }
     ScmFlow::Continue
+}
+
+pub(super) async fn scm_telemetry_stats(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    since: Option<i64>,
+) -> ScmFlow {
+    send_rpc_out(writer, id, reply_stats(shared, since).await).await
+}
+
+pub(super) async fn scm_telemetry_trends(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    days: u32,
+) -> ScmFlow {
+    send_rpc_out(writer, id, reply_trends(shared, days).await).await
 }
 
 pub(super) async fn scm_telemetry_export(
@@ -105,41 +205,18 @@ pub(super) async fn scm_telemetry_export(
     id: RequestId,
     format: String,
 ) -> ScmFlow {
-    let collector = match engine::telemetry::collector::TelemetryCollector::new() {
-        Ok(c) => c,
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Telemetry unavailable: {}", e))
-                .await;
-            return ScmFlow::Continue;
-        }
-    };
-    let exporter = engine::telemetry::export::TelemetryExporter::new(collector);
-    let result = match format.to_lowercase().as_str() {
-        "json" => exporter.export_json(None),
-        "csv" => exporter.export_csv(None),
-        "summary" | "md" | "markdown" => exporter.export_summary(),
-        _ => Err(format!(
-            "Unknown export format: {}. Use json, csv, or summary.",
-            format
-        )),
-    };
-    match result {
-        Ok(data) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"format": format, "data": data}))
-                .await;
-        }
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Export failed: {}", e))
-                .await;
-        }
-    }
-    ScmFlow::Continue
+    send_rpc_out(writer, id, reply_export(&format).await).await
+}
+
+pub(super) async fn scm_telemetry_events(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    count: Option<u32>,
+    cursor: Option<String>,
+    since: Option<i64>,
+) -> ScmFlow {
+    send_rpc_out(writer, id, reply_events(shared, count, cursor, since).await).await
 }
 
 pub(super) async fn scm_telemetry_set_enabled(
@@ -148,32 +225,5 @@ pub(super) async fn scm_telemetry_set_enabled(
     id: RequestId,
     enabled: bool,
 ) {
-    // Live switch on the shared collector (both record paths read it
-    // per-event), then persisted to config.json so the choice survives
-    // daemon restarts — same idiom as the permissions.* knobs.
-    if let Some(ref telemetry) = shared.telemetry {
-        telemetry.set_enabled(enabled);
-    }
-    let mut cfg = crate::config::load_global_config();
-    cfg.telemetry_enabled = enabled;
-    if let Err(e) = cfg.save() {
-        eprintln!(
-            "[telemetry] WARN: could not persist enabled={}: {}",
-            enabled, e
-        );
-    }
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "enabled": enabled,
-                "message": format!(
-                    "Telemetry {}",
-                    if enabled { "enabled" } else { "disabled" }
-                )
-            }),
-        )
-        .await;
+    let _ = send_rpc_out(writer, id, reply_set_enabled(shared, enabled).await).await;
 }

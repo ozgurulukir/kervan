@@ -9,7 +9,7 @@ use crate::SharedState;
 /// The RwLock read guard is dropped after cloning, so two concurrent sets
 /// could otherwise each clone the same pre-mutation config and persist a
 /// stale snapshot, leaving disk and live state diverged (TOCTOU lost update).
-static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(super) async fn scm_model_list(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_list();
@@ -220,13 +220,11 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
                 &shared.memory_cleanup,
                 &current_cfg.memory,
             );
+            super::telemetry::apply_live_config(shared, &current_cfg);
 
             {
                 // Apply the whole permissions block live — including its
-                // REMOVAL (issue #420): a deleted block resets to the
-                // fail-safe default context (Default mode, no rules, no
-                // extra dirs) instead of leaving the old rules active
-                // until restart.
+                // REMOVAL (issue #420): a deleted block resets to default.
                 let pm = shared.permission_manager.write().await;
                 let ctx = current_cfg.permissions.clone().unwrap_or_else(
                     kervan_core::permissions::manager::ToolPermissionContext::default,
@@ -234,12 +232,7 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
                 pm.set_context(ctx);
             }
 
-            // #329: re-seed the live skill trust snapshot + catalog prompt so a
-            // `trust_gate.*` change on disk takes effect for skills too — the
-            // already-registered SkillTool reads `shared.skill_trust_cell` on
-            // every call, so the next skill call sees the reloaded gate without
-            // a restart. The gate is cloned out of `current_cfg` so no config
-            // write guard is alive across the awaits inside the re-seed.
+            // #329: re-seed the live skill trust snapshot + catalog prompt.
             let reloaded_gate = current_cfg.trust_gate.clone();
             crate::startup::reseed_skill_catalog(shared, &reloaded_gate).await;
 
@@ -357,10 +350,9 @@ pub(super) async fn scm_config_set(
                     .memory_archive
                     .set_max_entries(new_cfg.memory.max_entries);
                 shared.memory_cleanup.update_config(new_cfg.memory.clone());
+                super::telemetry::apply_live_config(shared, &new_cfg);
                 {
-                    // Same contract as config.reload (issue #420): the
-                    // permissions block applies live in BOTH directions —
-                    // a set/replace and a removal both take effect here.
+                    // #420: apply permissions block live (both set and removal).
                     let pm = shared.permission_manager.write().await;
                     let ctx = new_cfg.permissions.clone().unwrap_or_else(
                         kervan_core::permissions::manager::ToolPermissionContext::default,

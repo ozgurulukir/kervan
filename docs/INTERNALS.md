@@ -1630,6 +1630,8 @@ total would describe work this process did not do — and `last_prune_at` means
 archived nothing" from "never ran". Both `health` and `sessionsList` report the
 counters, and `kervan sessions` prints them once something has been archived.
 
+`telemetry.db` (`engine/telemetry/`) records P2/P3 turn and tool observability (#799, #800, #814): idempotent `ALTER TABLE` migrations extend `turns` with `outcome`, `error_code`, `model`, and serialized `tool_calls` (populated across normal completions and terminal abort/budget/timeout/error paths via `query_loop`), alongside `tool_health_state` (persisted `ToolHealthTracker` records loaded on daemon boot) and `tool_health_events`. `TelemetryRetentionPolicy` (`telemetry_max_rows` default `50000` clamped `100..=1000000`, `telemetry_retention_days` default `90` clamped `1..=3650`, `0` degrading to default, global `config.set`-only) prunes at daemon open and every 100 recorded turns. The `telemetryEvents` RPC merges turn and tool-health events via a SQL keyset cursor through `WireScrubber` DLP, and `RecoveryRpc` exposes `telemetryStats` (with optional `since`), `telemetryTrends`, `telemetryExport`, `telemetryEvents`, and `telemetry.setEnabled` for the sessionless `kervan telemetry` CLI.
+
 `logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact
 at `<brand state root>/crash/<timestamp>-<pid>.json` on panic, placing
 `version`, `pid`, `timestamp`, and `message` **before** `backtrace` so a

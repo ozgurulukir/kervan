@@ -300,11 +300,16 @@ pub enum ClientMethod {
 
     // ── Telemetry RPC ──
     #[serde(rename = "telemetryStats")]
-    TelemetryStats,
+    TelemetryStats {
+        #[serde(default)]
+        since: Option<i64>,
+    },
     #[serde(rename = "telemetryTrends")]
     TelemetryTrends { days: u32 },
     #[serde(rename = "telemetryExport")]
     TelemetryExport { format: String },
+    #[serde(rename = "telemetryEvents")]
+    TelemetryEvents(super::telemetry_params::TelemetryEventsParams),
     #[serde(rename = "telemetry.setEnabled")]
     TelemetrySetEnabled { enabled: bool },
 
@@ -352,10 +357,7 @@ pub enum ClientMethod {
     PermissionsSetPersistGrants { enabled: bool },
 
     // ── Workspace Trust RPC (Phase 2) ──
-    // Reachable only through an already-authenticated transport (local Unix
-    // socket, token-gated web gateway). Grants always persist to the GLOBAL
-    // config — repo-local config can never self-grant (see
-    // `TrustGateConfig`).
+    // Authenticated transports only; grants always persist to GLOBAL config.
     #[serde(rename = "trust.list")]
     TrustList,
     #[serde(rename = "trust.add")]
@@ -561,15 +563,12 @@ fn default_unified_search_scope() -> String {
 fn default_unified_search_limit() -> usize {
     5
 }
-
 fn default_catalog_limit() -> usize {
     50
 }
-
 fn default_tail_count() -> usize {
     10
 }
-
 fn default_category() -> String {
     "fact".to_string()
 }

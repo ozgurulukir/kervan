@@ -41,8 +41,17 @@
 //! ```
 
 pub mod collector;
+#[cfg(test)]
+mod collector_p2_p3_tests;
+#[cfg(test)]
+mod collector_tests;
+pub mod events;
 pub mod export;
+pub mod retention;
+pub mod schema;
+pub mod tool_health_store;
 pub mod trends;
 pub mod types;
+pub mod types_events;
 
 // Re-export main types for convenience

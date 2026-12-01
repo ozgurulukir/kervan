@@ -1,0 +1,209 @@
+use rusqlite::Connection;
+use tempfile::tempdir;
+
+use super::collector::TelemetryCollector;
+use super::retention::TelemetryRetentionPolicy;
+use super::types::{ToolCallRecord, TurnOutcome};
+use crate::engine::tool_health::{ToolHealthTracker, ToolStatus};
+
+const PLANTED_KEY: &str = "sk-abcdefghij0123456789ABCDEF";
+
+#[test]
+fn pre_migration_db_migrates_cleanly_and_preserves_legacy_rows() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("legacy_telemetry.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL DEFAULT 0.0,
+                response_time_ms INTEGER NOT NULL DEFAULT 0,
+                tools_used TEXT NOT NULL DEFAULT '[]'
+            );
+            INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used)
+            VALUES ('old-sess', 1700000000, 10, 5, 0.001, 100, '[\"Bash\"]');",
+        )
+        .unwrap();
+    }
+
+    let collector = TelemetryCollector::with_path(&db_path).unwrap();
+    let stats = collector.get_stats().unwrap();
+    assert_eq!(stats.total_turns, 1);
+    assert_eq!(stats.failed_turns, 0);
+
+    collector
+        .record_turn_detailed(
+            "new-sess",
+            40,
+            20,
+            0.01,
+            250,
+            TurnOutcome::Failed,
+            Some("provider_error"),
+            "claude-sonnet-4-5",
+            vec![ToolCallRecord {
+                tool_name: "FileWrite".to_string(),
+                duration_ms: 12,
+                success: false,
+                permission_decision: "deny".to_string(),
+                timed_out: false,
+            }],
+        )
+        .unwrap();
+
+    let stats_after = collector.get_stats().unwrap();
+    assert_eq!(stats_after.total_turns, 2);
+    assert_eq!(stats_after.failed_turns, 1);
+
+    let tool_usage = collector.get_tool_usage().unwrap();
+    let fw = tool_usage
+        .iter()
+        .find(|t| t.tool_name == "FileWrite")
+        .unwrap();
+    assert_eq!(fw.call_count, 1);
+    assert_eq!(fw.error_count, 1);
+    assert_eq!(fw.avg_duration_ms, 12.0);
+}
+
+#[test]
+fn tool_health_persists_across_restarts_and_emits_events() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("health_telemetry.db");
+
+    {
+        let collector = TelemetryCollector::with_path(&db_path).unwrap();
+        let tracker = ToolHealthTracker::new();
+        for _ in 0..3 {
+            tracker.record_failure_with_kind("Bash", &format!("timeout using {PLANTED_KEY}"), true);
+        }
+        collector
+            .save_tool_health(&tracker.export_records())
+            .unwrap();
+    }
+
+    let collector2 = TelemetryCollector::with_path(&db_path).unwrap();
+    let tracker2 = ToolHealthTracker::new();
+    tracker2.load_records(collector2.load_tool_health().unwrap());
+
+    let snap = tracker2.snapshot();
+    assert_eq!(snap.tools.len(), 1);
+    let bash = &snap.tools[0];
+    assert_eq!(bash.status, ToolStatus::Degraded);
+    assert_eq!(bash.timeout_count, 3);
+    assert!(!bash.recent_failures[0].contains(PLANTED_KEY));
+    assert!(bash.recent_failures[0].contains("[REDACTED_SECRET]"));
+
+    let page = collector2.query_events(Some(10), None, None).unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].kind, "tool_health");
+    assert_eq!(page.events[0].tool_status.as_deref(), Some("Degraded"));
+    let detail = page.events[0].detail.as_deref().unwrap();
+    assert!(!detail.contains(PLANTED_KEY));
+}
+
+#[test]
+fn retention_prunes_excess_rows_and_events_cursor_survives_malformed_input() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("retention_telemetry.db");
+    let collector = TelemetryCollector::with_path(&db_path).unwrap();
+    collector.set_retention_policy(TelemetryRetentionPolicy::new(100, 90));
+
+    for i in 0..115 {
+        collector
+            .record_turn_detailed(
+                &format!("sess-{i}"),
+                10,
+                5,
+                0.001,
+                50,
+                TurnOutcome::Completed,
+                None,
+                "gpt-4o",
+                vec![],
+            )
+            .unwrap();
+    }
+
+    let removed = collector.prune_now().unwrap();
+    assert!(removed >= 15);
+    assert_eq!(collector.get_stats().unwrap().total_turns, 100);
+
+    // Bounded pagination + malformed cursor survival (no panic, clean Err).
+    let page1 = collector.query_events(Some(3), None, None).unwrap();
+    assert_eq!(page1.events.len(), 3);
+    assert!(page1.has_more);
+    let cursor = page1.next_cursor.expect("cursor present");
+    let page2 = collector
+        .query_events(Some(3), Some(&cursor), None)
+        .unwrap();
+    assert_eq!(page2.events.len(), 3);
+    assert_ne!(page1.events[0].id, page2.events[0].id);
+
+    assert!(collector
+        .query_events(Some(5), Some("not-a-valid-cursor"), None)
+        .is_err());
+    assert!(collector
+        .query_events(Some(5), Some("1:9:1"), None)
+        .is_err());
+    assert!(collector
+        .query_events(Some(5), Some("-1:0:1"), None)
+        .is_err());
+
+    // Regression (#800): many rows within the exact same 1s timestamp must all
+    // be reachable via cursor pagination with `--count 2` (greater than limit*2).
+    let same_ts = chrono::Utc::now().timestamp() + 10;
+    {
+        let conn = rusqlite::Connection::open(collector.db_path()).unwrap();
+        for idx in 0..9 {
+            conn.execute(
+                "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls)
+                 VALUES ('same-ts', ?1, 1, 1, 0.0, 5, '[]', 'completed', ?2, 'm', '[]')",
+                rusqlite::params![same_ts, format!("row-{idx}")],
+            )
+            .unwrap();
+        }
+    }
+    let mut seen_same_ts = Vec::new();
+    let mut cur: Option<String> = None;
+    loop {
+        let page = collector
+            .query_events(Some(2), cur.as_deref(), Some(same_ts))
+            .unwrap();
+        seen_same_ts.extend(page.events.iter().filter_map(|e| e.error_code.clone()));
+        if !page.has_more {
+            break;
+        }
+        cur = page.next_cursor;
+    }
+    assert_eq!(seen_same_ts.len(), 9);
+}
+
+#[test]
+fn telemetry_events_scrub_planted_secrets_from_all_fields() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("dlp_telemetry.db");
+    let collector = TelemetryCollector::with_path(&db_path).unwrap();
+    collector
+        .record_turn_detailed(
+            &format!("sess-{PLANTED_KEY}"),
+            10,
+            5,
+            0.0,
+            10,
+            TurnOutcome::Failed,
+            Some(&format!("bad-key:{PLANTED_KEY}")),
+            "mock-model",
+            vec![],
+        )
+        .unwrap();
+
+    let page = collector.query_events(Some(10), None, None).unwrap();
+    let payload = serde_json::to_string(&page).unwrap();
+    assert!(!payload.contains(PLANTED_KEY), "secret leaked: {payload}");
+    assert!(payload.contains("[REDACTED_SECRET]"));
+}

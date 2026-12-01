@@ -88,6 +88,8 @@ descriptors! {
     "bash_max_timeout_ms", Normal, 9, U64;
     "max_parallel_tools", Normal, 9, U64;
     "telemetry_enabled", Normal, 9, Bool;
+    "telemetry_max_rows", Normal, 9, U64;
+    "telemetry_retention_days", Normal, 9, U64;
     "mcp_enabled", Normal, 9, Bool;
     "mcp_startup_timeout_secs", Normal, 9, U64;
     "mcp_call_timeout_secs", Normal, 9, U64;

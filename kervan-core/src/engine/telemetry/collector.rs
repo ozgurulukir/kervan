@@ -6,10 +6,16 @@
 
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use super::types::{DailyStats, SessionSnapshot, ToolUsageStat, UsageStats};
+use super::retention::{self, TelemetryRetentionPolicy, PRUNE_EVERY_N_TURNS};
+use super::types::{
+    DailyStats, SessionSnapshot, TelemetryEventsPage, ToolCallRecord, ToolUsageStat, TurnOutcome,
+    UsageStats,
+};
+use crate::engine::tool_health::ToolHealthRecord;
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// Default path for the telemetry database: `$KERVAN_HOME/telemetry.db`, else
 /// `<user home>/.kervan/telemetry.db`, else the empty "no state root" sentinel
@@ -23,10 +29,9 @@ fn default_db_path() -> PathBuf {
 pub struct TelemetryCollector {
     conn: Mutex<Connection>,
     stored_path: PathBuf,
-    /// Master recording switch (default on). Flipped live by the
-    /// `telemetry.setEnabled` RPC; every write path checks it, so toggling
-    /// takes effect without a daemon restart.
     enabled: AtomicBool,
+    retention: Mutex<TelemetryRetentionPolicy>,
+    writes_since_prune: AtomicU64,
 }
 
 impl TelemetryCollector {
@@ -63,9 +68,27 @@ impl TelemetryCollector {
             conn: Mutex::new(conn),
             stored_path: path.clone(),
             enabled: AtomicBool::new(true),
+            retention: Mutex::new(TelemetryRetentionPolicy::default()),
+            writes_since_prune: AtomicU64::new(0),
         };
         collector.init_schema()?;
         Ok(collector)
+    }
+
+    /// Update the retention policy (global config only) (#800).
+    pub fn set_retention_policy(&self, policy: TelemetryRetentionPolicy) {
+        *self.retention.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    /// Run retention pruning now (#800).
+    pub fn prune_now(&self) -> Result<usize, String> {
+        let policy = self
+            .retention
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        retention::prune_conn(&conn, &policy, chrono::Utc::now().timestamp())
     }
 
     /// Enable or disable event recording on this collector.
@@ -87,49 +110,15 @@ impl TelemetryCollector {
         }
     }
 
-    /// Initialize the database schema (idempotent).
+    /// Initialize the database schema and run idempotent migrations.
     fn init_schema(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
-        conn.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS turns (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                timestamp INTEGER NOT NULL,
-                tokens_in INTEGER NOT NULL DEFAULT 0,
-                tokens_out INTEGER NOT NULL DEFAULT 0,
-                cost_usd REAL NOT NULL DEFAULT 0.0,
-                response_time_ms INTEGER NOT NULL DEFAULT 0,
-                tools_used TEXT NOT NULL DEFAULT '[]'
-            );
-
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id TEXT PRIMARY KEY,
-                start_time INTEGER NOT NULL,
-                end_time INTEGER,
-                turns INTEGER NOT NULL DEFAULT 0,
-                total_tokens INTEGER NOT NULL DEFAULT 0,
-                total_cost REAL NOT NULL DEFAULT 0.0,
-                tools_used INTEGER NOT NULL DEFAULT 0,
-                files_changed INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_turns_session
-                ON turns(session_id);
-            CREATE INDEX IF NOT EXISTS idx_turns_timestamp
-                ON turns(timestamp);
-            CREATE INDEX IF NOT EXISTS idx_sessions_start
-                ON sessions(start_time);
-            ",
-        )
-        .map_err(|e| format!("Failed to init telemetry schema: {}", e))
+        super::schema::init_and_migrate(&conn)
     }
 
     // ── Recording ──────────────────────────────────────────────
 
-    /// Record a single conversation turn.
-    ///
-    /// `tools` is a list of tool names invoked during this turn.
+    /// Record a single conversation turn (legacy helper, defaults to `completed`).
     pub fn record_turn(
         &self,
         session_id: &str,
@@ -139,16 +128,64 @@ impl TelemetryCollector {
         response_time_ms: u64,
         tools: Vec<String>,
     ) -> Result<(), String> {
+        let calls = tools
+            .into_iter()
+            .map(|tool_name| ToolCallRecord {
+                tool_name,
+                duration_ms: 0,
+                success: true,
+                permission_decision: "allow".to_string(),
+                timed_out: false,
+            })
+            .collect();
+        self.record_turn_detailed(
+            session_id,
+            tokens_in,
+            tokens_out,
+            cost,
+            response_time_ms,
+            TurnOutcome::Completed,
+            None,
+            "",
+            calls,
+        )
+    }
+
+    /// Record a turn with terminal outcome, nullable error code, model, and
+    /// structured per-tool call records (#799), enforcing bounded retention (#800).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_detailed(
+        &self,
+        session_id: &str,
+        tokens_in: u64,
+        tokens_out: u64,
+        cost: f64,
+        response_time_ms: u64,
+        outcome: TurnOutcome,
+        error_code: Option<&str>,
+        model: &str,
+        tool_calls: Vec<ToolCallRecord>,
+    ) -> Result<(), String> {
         if !self.is_enabled() {
             return Ok(());
         }
         let now = chrono::Utc::now().timestamp();
-        let tools_json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".to_string());
+        let scrubber = WireScrubber::default();
+        let tool_names: Vec<&str> = tool_calls.iter().map(|c| c.tool_name.as_str()).collect();
+        let tools_json = serde_json::to_string(&tool_names).unwrap_or_else(|_| "[]".to_string());
+        let calls_json = serde_json::to_string(&tool_calls).unwrap_or_else(|_| "[]".to_string());
+        let scrubbed_err = error_code.map(|c| scrubber.scrub_text(c));
+        let scrubbed_model = scrubber.scrub_text(model);
 
+        let policy = self
+            .retention
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
         conn.execute(
-            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 session_id,
                 now,
@@ -157,11 +194,42 @@ impl TelemetryCollector {
                 cost,
                 response_time_ms as i64,
                 tools_json,
+                outcome.as_str(),
+                scrubbed_err,
+                scrubbed_model,
+                calls_json,
             ],
         )
         .map_err(|e| format!("Failed to record turn: {}", e))?;
 
+        let count = self.writes_since_prune.fetch_add(1, Ordering::Relaxed) + 1;
+        if count.is_multiple_of(PRUNE_EVERY_N_TURNS) {
+            let _ = retention::prune_conn(&conn, &policy, now);
+        }
         Ok(())
+    }
+
+    pub fn save_tool_health(&self, records: &[ToolHealthRecord]) -> Result<(), String> {
+        if !self.is_enabled() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::tool_health_store::save_tool_health(&conn, records)
+    }
+
+    pub fn load_tool_health(&self) -> Result<Vec<ToolHealthRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::tool_health_store::load_tool_health(&conn)
+    }
+
+    pub fn query_events(
+        &self,
+        count: Option<u32>,
+        cursor: Option<&str>,
+        since: Option<i64>,
+    ) -> Result<TelemetryEventsPage, String> {
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::events::query_events(&conn, count, cursor, since)
     }
 
     /// Record a completed session. Updates the session entry with final stats.
@@ -209,11 +277,14 @@ impl TelemetryCollector {
 
     // ── Queries ────────────────────────────────────────────────
 
-    /// Get aggregated usage statistics across all sessions.
+    /// Get aggregated usage statistics across all sessions (or since `since`).
     pub fn get_stats(&self) -> Result<UsageStats, String> {
-        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        self.get_stats_since(None)
+    }
 
-        // Aggregate from turns
+    pub fn get_stats_since(&self, since: Option<i64>) -> Result<UsageStats, String> {
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        let since_ts = since.unwrap_or(i64::MIN);
         let mut stats = UsageStats::default();
 
         let mut stmt = conn
@@ -221,13 +292,16 @@ impl TelemetryCollector {
                 "SELECT COUNT(*), COALESCE(SUM(tokens_in + tokens_out), 0),
                         COALESCE(SUM(cost_usd), 0.0),
                         COALESCE(AVG(response_time_ms), 0.0),
-                        MIN(timestamp), MAX(timestamp)
-                 FROM turns",
+                        MIN(timestamp), MAX(timestamp),
+                        COALESCE(SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN outcome = 'aborted' THEN 1 ELSE 0 END), 0)
+                 FROM turns
+                 WHERE timestamp >= ?1",
             )
             .map_err(|e| format!("Query error: {}", e))?;
 
         let row = stmt
-            .query_row([], |row| {
+            .query_row(params![since_ts], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
@@ -235,6 +309,8 @@ impl TelemetryCollector {
                     row.get::<_, f64>(3)?,
                     row.get::<_, Option<i64>>(4)?,
                     row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
                 ))
             })
             .map_err(|e| format!("Query error: {}", e))?;
@@ -245,20 +321,19 @@ impl TelemetryCollector {
         stats.avg_response_time_ms = row.3;
         stats.first_recorded_at = row.4;
         stats.last_recorded_at = row.5;
+        stats.failed_turns = row.6.max(0) as u64;
+        stats.aborted_turns = row.7.max(0) as u64;
 
-        // Count total tool calls (sum of array lengths in tools_used)
         let mut tool_stmt = conn
-            .prepare("SELECT tools_used FROM turns")
+            .prepare("SELECT tools_used FROM turns WHERE timestamp >= ?1")
             .map_err(|e| format!("Query error: {}", e))?;
-
         let tool_rows = tool_stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map(params![since_ts], |row| row.get::<_, String>(0))
             .map_err(|e| format!("Query error: {}", e))?;
 
         let mut tool_counts: std::collections::HashMap<String, u64> =
             std::collections::HashMap::new();
         let mut total_tools = 0u64;
-
         for tools_json in tool_rows.flatten() {
             if let Ok(tools) = serde_json::from_str::<Vec<String>>(&tools_json) {
                 total_tools += tools.len() as u64;
@@ -269,19 +344,22 @@ impl TelemetryCollector {
         }
         stats.total_tools_called = total_tools;
 
-        // Count sessions
-        let session_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
-            .unwrap_or(0);
+        let session_count: i64 = if since.is_some() {
+            conn.query_row(
+                "SELECT COUNT(DISTINCT session_id) FROM turns WHERE timestamp >= ?1",
+                params![since_ts],
+                |row| row.get(0),
+            )
+            .unwrap_or(0)
+        } else {
+            conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+                .unwrap_or(0)
+        };
         stats.sessions_count = session_count as u64;
-
-        // Most used tool
         stats.most_used_tool = tool_counts
             .into_iter()
             .max_by_key(|(_, count)| *count)
             .map(|(name, _)| name);
-
-        // Files modified per session
         let files_modified: i64 = conn
             .query_row(
                 "SELECT COALESCE(SUM(files_changed), 0) FROM sessions",
@@ -299,33 +377,56 @@ impl TelemetryCollector {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
 
         let mut stmt = conn
-            .prepare("SELECT tools_used FROM turns")
+            .prepare("SELECT tools_used, tool_calls FROM turns")
             .map_err(|e| format!("Query error: {}", e))?;
 
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| format!("Query error: {}", e))?;
 
-        let mut tool_map: std::collections::HashMap<String, ToolUsageStat> =
+        let mut tool_map: std::collections::HashMap<String, (ToolUsageStat, u64)> =
             std::collections::HashMap::new();
 
-        for tools_json in rows.flatten() {
+        for (tools_json, calls_json) in rows.flatten() {
+            if let Ok(calls) = serde_json::from_str::<Vec<ToolCallRecord>>(&calls_json) {
+                if !calls.is_empty() {
+                    for call in calls {
+                        let (entry, dur_sum) = tool_map
+                            .entry(call.tool_name.clone())
+                            .or_insert_with(|| (ToolUsageStat::new(call.tool_name), 0));
+                        entry.call_count += 1;
+                        if call.success {
+                            entry.success_count += 1;
+                        } else {
+                            entry.error_count += 1;
+                        }
+                        *dur_sum += call.duration_ms;
+                    }
+                    continue;
+                }
+            }
             if let Ok(tools) = serde_json::from_str::<Vec<String>>(&tools_json) {
                 for tool in tools {
-                    let entry = tool_map
+                    let (entry, _) = tool_map
                         .entry(tool.clone())
-                        .or_insert_with(|| ToolUsageStat::new(tool));
+                        .or_insert_with(|| (ToolUsageStat::new(tool), 0));
                     entry.call_count += 1;
-                    // We don't track success/error per call here;
-                    // this is a simplified count. In a full implementation,
-                    // these would come from individual tool result records.
                     entry.success_count += 1;
                 }
             }
         }
 
-        // Also collect tool names from the turns where the tools_used JSON is stored
-        let mut result: Vec<ToolUsageStat> = tool_map.into_values().collect();
+        let mut result: Vec<ToolUsageStat> = tool_map
+            .into_values()
+            .map(|(mut stat, dur_sum)| {
+                if stat.call_count > 0 {
+                    stat.avg_duration_ms = dur_sum as f64 / stat.call_count as f64;
+                }
+                stat
+            })
+            .collect();
         result.sort_by_key(|a| std::cmp::Reverse(a.call_count));
 
         Ok(result)
@@ -421,245 +522,5 @@ impl TelemetryCollector {
         }
 
         Ok(result)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    fn test_collector() -> (TelemetryCollector, tempfile::TempDir) {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("test_telemetry.db");
-        (TelemetryCollector::with_path(&path).unwrap(), dir)
-    }
-
-    #[test]
-    fn test_new_collector_and_schema() {
-        let (collector, _dir) = test_collector();
-        // Should be able to query stats with no data
-        let stats = collector.get_stats().unwrap();
-        assert_eq!(stats.total_turns, 0);
-        assert_eq!(stats.total_tokens, 0);
-    }
-
-    #[test]
-    fn test_record_turn() {
-        let (collector, _dir) = test_collector();
-        collector
-            .record_turn(
-                "session-1",
-                100,
-                50,
-                0.002,
-                1200,
-                vec!["Bash".to_string(), "FileRead".to_string()],
-            )
-            .unwrap();
-
-        let stats = collector.get_stats().unwrap();
-        assert_eq!(stats.total_turns, 1);
-        assert_eq!(stats.total_tokens, 150);
-        assert_eq!(stats.total_cost_usd, 0.002);
-        assert_eq!(stats.total_tools_called, 2);
-    }
-
-    #[test]
-    fn test_record_multiple_turns() {
-        let (collector, _dir) = test_collector();
-        collector
-            .record_turn("s1", 100, 50, 0.001, 1000, vec!["Bash".to_string()])
-            .unwrap();
-        collector
-            .record_turn("s1", 200, 100, 0.002, 1500, vec!["FileRead".to_string()])
-            .unwrap();
-        collector
-            .record_turn(
-                "s2",
-                300,
-                150,
-                0.003,
-                2000,
-                vec!["Bash".to_string(), "Grep".to_string()],
-            )
-            .unwrap();
-
-        let stats = collector.get_stats().unwrap();
-        assert_eq!(stats.total_turns, 3);
-        assert_eq!(stats.total_tokens, 900);
-        assert_eq!(stats.total_tools_called, 4);
-    }
-
-    #[test]
-    fn test_disabled_by_default_is_on() {
-        let (collector, _dir) = test_collector();
-        assert!(collector.is_enabled(), "collectors start enabled");
-    }
-
-    #[test]
-    fn test_disabled_collector_drops_events() {
-        let (collector, _dir) = test_collector();
-        collector.set_enabled(false);
-        assert!(!collector.is_enabled());
-
-        collector
-            .record_turn("s1", 100, 50, 0.001, 1000, vec!["Bash".to_string()])
-            .unwrap();
-        collector
-            .record_session("s1", 0, 10, 1, 150, 0.001, 1, 0)
-            .unwrap();
-
-        let stats = collector.get_stats().unwrap();
-        assert_eq!(stats.total_turns, 0, "disabled collector must not record");
-
-        // Re-enabling takes effect live (no restart).
-        collector.set_enabled(true);
-        collector
-            .record_turn("s1", 10, 5, 0.0001, 100, vec![])
-            .unwrap();
-        let stats = collector.get_stats().unwrap();
-        assert_eq!(stats.total_turns, 1);
-    }
-
-    #[test]
-    fn test_record_session() {
-        let (collector, _dir) = test_collector();
-        collector
-            .record_session("session-abc", 1700000000, 1700003600, 10, 5000, 0.05, 20, 5)
-            .unwrap();
-
-        let sessions = collector.get_sessions(10).unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].session_id, "session-abc");
-        assert_eq!(sessions[0].turns, 10);
-        assert_eq!(sessions[0].tokens, 5000);
-        assert_eq!(sessions[0].cost, 0.05);
-        assert_eq!(sessions[0].tools_used, 20);
-        assert_eq!(sessions[0].files_changed, 5);
-    }
-
-    #[test]
-    fn test_session_upsert() {
-        let (collector, _dir) = test_collector();
-        // Insert
-        collector
-            .record_session("s-1", 1000, 2000, 5, 100, 0.01, 10, 2)
-            .unwrap();
-        // Update (upsert)
-        collector
-            .record_session("s-1", 1000, 3000, 10, 200, 0.02, 20, 4)
-            .unwrap();
-
-        let sessions = collector.get_sessions(10).unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].turns, 10); // updated
-        assert_eq!(sessions[0].tokens, 200); // updated
-        assert_eq!(sessions[0].end_time, Some(3000)); // updated
-    }
-
-    #[test]
-    fn test_get_tool_usage() {
-        let (collector, _dir) = test_collector();
-        collector
-            .record_turn("s1", 10, 5, 0.001, 500, vec!["Bash".to_string()])
-            .unwrap();
-        collector
-            .record_turn(
-                "s1",
-                10,
-                5,
-                0.001,
-                500,
-                vec!["Bash".to_string(), "FileRead".to_string()],
-            )
-            .unwrap();
-        collector
-            .record_turn("s2", 10, 5, 0.001, 500, vec!["Grep".to_string()])
-            .unwrap();
-
-        let tool_stats = collector.get_tool_usage().unwrap();
-        assert_eq!(tool_stats.len(), 3);
-        // Bash should be most used
-        assert_eq!(tool_stats[0].tool_name, "Bash");
-        assert_eq!(tool_stats[0].call_count, 2); // Bash in 2 of 3 turns
-    }
-
-    #[test]
-    fn test_get_daily_stats() {
-        let (collector, _dir) = test_collector();
-        // Record some turns - they'll all be "today"
-        collector
-            .record_turn("s1", 100, 50, 0.001, 1000, vec!["Bash".to_string()])
-            .unwrap();
-
-        let daily = collector.get_daily_stats(30).unwrap();
-        // Should have at least today
-        assert!(!daily.is_empty());
-        let today_stats = daily.last().unwrap();
-        let today_str = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        assert_eq!(today_stats.date, today_str);
-        assert_eq!(today_stats.turns, 1);
-        assert_eq!(today_stats.tokens, 150);
-        assert_eq!(today_stats.tools, 1);
-    }
-
-    #[test]
-    fn test_get_sessions_limit() {
-        let (collector, _dir) = test_collector();
-        for i in 0..5 {
-            collector
-                .record_session(
-                    &format!("sess-{}", i),
-                    1000 + i * 100,
-                    2000 + i * 100,
-                    10,
-                    100,
-                    0.01,
-                    5,
-                    1,
-                )
-                .unwrap();
-        }
-
-        let all = collector.get_sessions(10).unwrap();
-        assert_eq!(all.len(), 5);
-
-        let limited = collector.get_sessions(2).unwrap();
-        assert_eq!(limited.len(), 2);
-    }
-
-    #[test]
-    fn test_stats_most_used_tool() {
-        let (collector, _dir) = test_collector();
-        collector
-            .record_turn(
-                "s1",
-                10,
-                5,
-                0.001,
-                500,
-                vec!["FileRead".to_string(), "FileRead".to_string()],
-            )
-            .unwrap();
-        collector
-            .record_turn("s1", 10, 5, 0.001, 500, vec!["Bash".to_string()])
-            .unwrap();
-        collector
-            .record_turn("s2", 10, 5, 0.001, 500, vec!["FileRead".to_string()])
-            .unwrap();
-
-        let stats = collector.get_stats().unwrap();
-        // FileRead appears 3 times total (2+1), Bash appears 1 time
-        assert_eq!(stats.most_used_tool, Some("FileRead".to_string()));
-        assert_eq!(stats.total_tools_called, 4);
-    }
-
-    #[test]
-    fn test_with_path_rejects_empty_sentinel() {
-        let err = TelemetryCollector::with_path(&PathBuf::new())
-            .err()
-            .expect("empty path must fail closed");
-        assert!(err.contains("empty"), "got: {err}");
     }
 }

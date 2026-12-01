@@ -1,0 +1,112 @@
+import {
+  BOLD,
+  DIM,
+  FG_GREEN,
+  FG_ORANGE,
+  FG_RED,
+  FG_WHITE,
+  RESET,
+} from "../../colors.js";
+import type {
+  TelemetryEventRecord,
+  TelemetryEventsResult,
+  TelemetryStatsResult,
+  TelemetryTrendsResult,
+} from "../../protocol/telemetry.js";
+
+/**
+ * Parse `--since <dur|date>` (e.g. `1h`, `24h`, `7d`, `30m`, Unix seconds, or
+ * ISO-8601 date) into Unix epoch seconds. Returns `null` on invalid input.
+ */
+export function parseSinceFlag(raw: string, nowMs = Date.now()): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const dur = /^(\d+)([smhdw])$/i.exec(trimmed);
+  if (dur) {
+    const qty = Number(dur[1]);
+    const unit = dur[2].toLowerCase();
+    const mult =
+      unit === "s"
+        ? 1
+        : unit === "m"
+          ? 60
+          : unit === "h"
+            ? 3600
+            : unit === "d"
+              ? 86_400
+              : 604_800;
+    return Math.floor(nowMs / 1000) - qty * mult;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? null : Math.floor(parsed / 1000);
+}
+
+export function formatTelemetryStats(result: TelemetryStatsResult): string {
+  const lines = [
+    `\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`,
+    `  ${FG_WHITE}Recording:${RESET}      ${result.enabled ? "on" : "off"}`,
+    `  ${FG_WHITE}Turns:${RESET}          ${result.total_turns}` +
+      (result.failed_turns || result.aborted_turns
+        ? ` (${result.failed_turns ?? 0} failed, ${result.aborted_turns ?? 0} aborted)`
+        : ""),
+    `  ${FG_WHITE}Tokens:${RESET}         ${(result.total_tokens / 1000).toFixed(1)}K`,
+    `  ${FG_WHITE}Cost:${RESET}           $${result.total_cost_usd.toFixed(4)}`,
+    `  ${FG_WHITE}Tools Called:${RESET}   ${result.total_tools_called}`,
+    `  ${FG_WHITE}Sessions:${RESET}       ${result.sessions_count}`,
+    `  ${FG_WHITE}Files Modified:${RESET} ${result.files_modified}`,
+    `  ${FG_WHITE}Avg Response:${RESET}   ${result.avg_response_time_ms.toFixed(0)}ms`,
+  ];
+  if (result.most_used_tool) {
+    lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function formatTelemetryTrends(result: TelemetryTrendsResult): string {
+  if (result.count === 0) {
+    return `\n${DIM}No telemetry data for the last ${result.days} days.${RESET}\n`;
+  }
+  const lines = [
+    `\n${FG_ORANGE}${BOLD}Daily Trends${RESET} ${DIM}(last ${result.days} days)${RESET}\n`,
+    `  ${DIM}Date         Turns  Tokens    Cost     Tools  Sessions${RESET}`,
+  ];
+  for (const d of result.daily) {
+    const tokensK = `${(d.tokens / 1000).toFixed(1)}K`;
+    lines.push(
+      `  ${FG_WHITE}${d.date}${RESET}  ${String(d.turns).padStart(5)}  ${tokensK.padStart(7)}  $${d.cost.toFixed(3).padStart(7)}  ${String(d.tools).padStart(5)}  ${String(d.sessions).padStart(8)}`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function formatEventLine(ev: TelemetryEventRecord): string {
+  const ts = new Date(ev.timestamp * 1000).toISOString();
+  if (ev.kind === "tool_health") {
+    const detail = ev.detail ? ` — ${ev.detail}` : "";
+    return `  ${ts}  [tool_health] ${ev.tool_name ?? "?"} -> ${ev.tool_status ?? "?"}${detail}`;
+  }
+  const statusColor = ev.outcome === "completed" ? FG_GREEN : FG_RED;
+  const errSuffix = ev.error_code ? ` (${ev.error_code})` : "";
+  const model = ev.model ? ` · ${ev.model}` : "";
+  const tokens = (ev.tokens_in ?? 0) + (ev.tokens_out ?? 0);
+  const tools = ev.tool_calls?.map((t) => t.tool_name).join(",") ?? "";
+  const toolsSuffix = tools ? ` · tools=[${tools}]` : "";
+  return `  ${ts}  ${statusColor}${ev.outcome ?? "turn"}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}`;
+}
+
+export function formatTelemetryEvents(page: TelemetryEventsResult): string {
+  if (page.events.length === 0) {
+    return `\n${DIM}No telemetry events matching filter.${RESET}\n`;
+  }
+  const lines = [
+    `\n${FG_ORANGE}${BOLD}Telemetry Events${RESET} (${page.events.length})\n`,
+    ...page.events.map(formatEventLine),
+  ];
+  if (page.has_more && page.next_cursor) {
+    lines.push(`\n  ${DIM}Next cursor: ${page.next_cursor}${RESET}`);
+  }
+  return `${lines.join("\n")}\n`;
+}

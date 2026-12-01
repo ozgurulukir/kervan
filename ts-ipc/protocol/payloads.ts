@@ -1112,6 +1112,6 @@ export interface MeshPairResult {
   };
   sas_code?: string;
 }
-
-// Projects payloads live in ./projects.ts (#788) — this file is over the cap.
+// Projects & telemetry payloads live in ./projects.ts (#788) and ./telemetry.ts.
+export * from "./telemetry.js";
 export * from "./projects.js";

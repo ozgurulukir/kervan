@@ -1254,16 +1254,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let evolution_engine = Arc::new(engine::evolution::EvolutionEngine::new(
         std::path::Path::new(&opts.cwd_str),
     ));
-    let telemetry_collector = match engine::telemetry::collector::TelemetryCollector::new() {
-        Ok(c) => {
-            c.set_enabled(kervan_config.telemetry_enabled);
-            Some(Arc::new(c))
-        }
-        Err(e) => {
-            kervan_core::log_lifecycle!(warn, "Telemetry disabled (DB open failed): {}", e);
-            None
-        }
-    };
+    let telemetry_collector =
+        engine::telemetry::retention::open_for_daemon(&kervan_config, &tool_health);
     let file_cache = Arc::new(tokio::sync::Mutex::new(
         engine::file_cache::FileCache::default_capacity(),
     ));

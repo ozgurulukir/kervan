@@ -39,6 +39,7 @@ import { checkUnknownCommand } from "./cli/unknownCommand.js";
 import { runDoctor } from "./cli/doctor.js";
 import { runSessionsCommand } from "./cli/sessions.js";
 import { runStatusCommand } from "./cli/status.js";
+import { runTelemetryCommand } from "./cli/telemetryRunner.js";
 import {
   runConfigCommand,
   runEvolutionCommand,
@@ -167,13 +168,10 @@ async function main() {
   if (args[0] === "evolution") {
     process.exit(await runEvolutionCommand(args.slice(1)));
   }
-
-  // #386: `skills` is a local filesystem scan/installer, not daemon state, so
-  // it forwards argv to the Rust subcommand. Without this dispatch the string
-  // fell through to the prompt path and was answered by the model — a
-  // diagnostics command that cost a model call and never scanned anything.
-  // The in-session `/skills` slash command (`/skills` inside the REPL) is a
-  // different surface and is deliberately untouched.
+  if (args[0] === "telemetry") {
+    process.exit(await runTelemetryCommand(args.slice(1)));
+  }
+  // #386: `skills` forwards argv locally (see oneShotCommands.ts); `/skills` stays REPL-only.
   if (args[0] === "skills") {
     process.exit(runSkillsCommand(args.slice(1), requireCoreBinary(core)));
   }
