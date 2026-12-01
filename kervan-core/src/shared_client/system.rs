@@ -376,7 +376,7 @@ pub(super) async fn scm_config_set(
                 let warn = format!(
                     "Setting '{key}' requires a daemon restart to take effect on the running daemon/API client."
                 );
-                eprintln!("[config] Warning: {warn}");
+                kervan_core::log_lifecycle!(warn, "[config] Warning: {warn}");
                 resp_json["warning"] = serde_json::Value::String(warn);
             }
             let mut conn_guard = writer.lock().await;

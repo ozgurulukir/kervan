@@ -167,7 +167,8 @@ impl FixtureEngine {
         };
         let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&content)
         else {
-            eprintln!(
+            crate::log_lifecycle!(
+                error,
                 "[fixture] ERROR: run state at {} is corrupt (torn write or bad edit); \
                  quarantining it and SKIPPING schedule fires until the state is rewritten. \
                  Event-triggered fixtures still fire and will heal the state.",
@@ -177,7 +178,8 @@ impl FixtureEngine {
             self.state_suspect = true;
             let backup = self.state_path.with_extension("json.corrupt");
             if let Err(e) = std::fs::rename(&self.state_path, &backup) {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[fixture] WARNING: could not quarantine corrupt state to {}: {}",
                     backup.display(),
                     e
@@ -212,9 +214,19 @@ impl FixtureEngine {
         match serde_json::to_string_pretty(&map) {
             Ok(body) => match crate::fs_atomic::write_atomic(&self.state_path, body.as_bytes()) {
                 Ok(()) => self.state_suspect = false,
-                Err(e) => eprintln!("[fixture] WARNING: could not persist run state: {e}"),
+                Err(e) => {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[fixture] WARNING: could not persist run state: {e}"
+                    )
+                }
             },
-            Err(e) => eprintln!("[fixture] WARNING: could not serialize run state: {e}"),
+            Err(e) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[fixture] WARNING: could not serialize run state: {e}"
+                )
+            }
         }
     }
 
@@ -281,7 +293,9 @@ impl FixtureEngine {
                 } else {
                     "non-string panic payload".to_string()
                 };
-                eprintln!(
+                crate::log_lifecycle!(
+                    error,
+                    run_id = %run_id,
                     "[fixture] ERROR: dispatcher panicked for '{}' run {run_id}: {msg}",
                     spec.id
                 );

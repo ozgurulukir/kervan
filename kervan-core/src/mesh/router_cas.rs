@@ -24,7 +24,8 @@ impl MeshStreamRouter {
             return;
         };
         let Some(peer) = self.registry.read().await.get_peer(node_id).cloned() else {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mesh-router] Dropping CAS fetch from unpinned peer '{node_id}' (tenant boundary, fail-closed)"
             );
             self.send_cas_ack(node_id, &req, false, Some("unpinned peer".to_string()))

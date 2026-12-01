@@ -378,7 +378,8 @@ pub(super) async fn scm_projects_new(
                 let kervan_dir = abs_path.join(".kervan");
                 if !kervan_dir.exists() {
                     if let Err(e) = std::fs::create_dir_all(&kervan_dir) {
-                        eprintln!(
+                        kervan_core::log_lifecycle!(
+                            warn,
                             "[projects] WARNING: could not create {}: {}",
                             kervan_dir.display(),
                             e
@@ -387,15 +388,27 @@ pub(super) async fn scm_projects_new(
                     if let Err(e) =
                         std::fs::write(kervan_dir.join("KERVAN.md"), "# Project Instructions\n\n")
                     {
-                        eprintln!("[projects] WARNING: could not write KERVAN.md: {}", e);
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "[projects] WARNING: could not write KERVAN.md: {}",
+                            e
+                        );
                     }
                     if let Err(e) =
                         std::fs::write(kervan_dir.join("mcp.json"), "{\"mcpServers\":{}}\n")
                     {
-                        eprintln!("[projects] WARNING: could not write mcp.json: {}", e);
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "[projects] WARNING: could not write mcp.json: {}",
+                            e
+                        );
                     }
                     if let Err(e) = std::fs::create_dir_all(kervan_dir.join("skills")) {
-                        eprintln!("[projects] WARNING: could not create skills dir: {}", e);
+                        kervan_core::log_lifecycle!(
+                            warn,
+                            "[projects] WARNING: could not create skills dir: {}",
+                            e
+                        );
                     }
                 }
                 drop(conn_guard);

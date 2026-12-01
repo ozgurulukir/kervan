@@ -36,7 +36,13 @@ pub(crate) fn spawn_shared_broadcast(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    eprintln!("Shared client {} lagged by {} events", client_id, n);
+                    kervan_core::log_lifecycle!(
+                        warn,
+                        client_id = client_id,
+                        "Shared client {} lagged by {} events",
+                        client_id,
+                        n
+                    );
                     let lag_event = EngineEvent::Error(EngineError {
                         code: "STREAM_LAGGED".to_string(),
                         message: format!("Stream observer lagged by {} events", n),

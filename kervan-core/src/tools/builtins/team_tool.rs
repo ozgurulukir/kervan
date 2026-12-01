@@ -107,7 +107,8 @@ impl TeamTool {
         let store = match crate::engine::catalog::CatalogStore::open(&target_db).await {
             Ok(s) => Arc::new(s),
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[team] Cannot open catalog store for target workspace '{}': {} — deliverables will be cataloged in the dispatching workspace's store",
                     target_cwd.display(),
                     e
@@ -268,9 +269,11 @@ impl TeamTool {
                         }
                         1 => {
                             let single = &projects[0];
-                            eprintln!(
+                            crate::log_lifecycle!(
+                                info,
                                 "[team-orchestration] Auto-targeted single registered project: {} ({})",
-                                single.description, single.cwd
+                                single.description,
+                                single.cwd
                             );
                             let cwd = PathBuf::from(&single.cwd);
                             let store = Arc::new(

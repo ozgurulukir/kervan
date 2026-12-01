@@ -156,7 +156,7 @@ impl Tool for FileEditTool {
 
         // Backup existing file before editing
         if let Err(e) = backup_file_before_write(&resolved, &context.cwd).await {
-            eprintln!("Warning: failed to backup file: {}", e);
+            crate::log_lifecycle!(warn, "Warning: failed to backup file: {}", e);
         }
 
         let content = tokio::fs::read_to_string(&resolved)

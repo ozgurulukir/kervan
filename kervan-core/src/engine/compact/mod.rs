@@ -127,7 +127,7 @@ pub async fn compact_messages(
             let event_result = tokio::select! {
                 r = stream.next() => r,
                 _ = crate::engine::wait_for_abort(config.abort_rx.clone()) => {
-                    eprintln!("Compact aborted by user");
+                    crate::log_lifecycle!(info, "Compact aborted by user");
                     return Err(EngineError {
                         code: "compact_aborted".to_string(),
                         message: "User aborted compaction".to_string(),
@@ -147,7 +147,7 @@ pub async fn compact_messages(
                     }
                 }
                 Err(e) => {
-                    eprintln!("Compact: stream error: {}", e);
+                    crate::log_lifecycle!(warn, "Compact: stream error: {}", e);
                     break;
                 }
             }
@@ -215,7 +215,7 @@ pub async fn context_overflow_compact(
     tx: &mpsc::Sender<EngineEvent>,
     config: &QueryLoopConfig,
 ) {
-    eprintln!("Context window exceeded, auto-compacting...");
+    crate::log_lifecycle!(info, "Context window exceeded, auto-compacting...");
     let _ = tx
         .send(EngineEvent::AssistantChunk {
             content: "🗜️ Context window full — auto-compacting conversation history...\n"
@@ -282,7 +282,7 @@ pub async fn context_overflow_compact(
                     let event_result = tokio::select! {
                         r = stream.next() => r,
                         _ = crate::engine::wait_for_abort(abort_rx.clone()) => {
-                            eprintln!("Aborted during compact summary streaming");
+                            crate::log_lifecycle!(info, "Aborted during compact summary streaming");
                             break;
                         }
                     };
@@ -327,14 +327,19 @@ pub async fn context_overflow_compact(
                     },
                 });
                 messages.extend(recent);
-                eprintln!("Auto-compact done, {} messages remaining", messages.len());
+                crate::log_lifecycle!(
+                    info,
+                    "Auto-compact done, {} messages remaining",
+                    messages.len()
+                );
             }
             Ok(_) | Err(_) => {
                 // Summary generation failed. The dropped prefix must leave an
                 // in-band marker so the model is not handed a history that
                 // begins mid-exchange with no signal (issue #560).
                 let dropped_count = split;
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "Auto-compact summary failed, dropping {} messages with a boundary marker",
                     dropped_count
                 );

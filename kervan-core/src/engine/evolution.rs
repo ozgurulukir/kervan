@@ -447,16 +447,19 @@ impl EvolutionEngine {
             if let TrajectoryOutcome::Completed { .. } = &trajectory.outcome {
                 let candidate = self.extract_skill_candidate(&trajectory);
                 self.save_skill_candidate(&dir, &candidate).await;
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
                     "Evolution: skill candidate '{}' extracted from trajectory {}",
-                    candidate.name, trajectory.id
+                    candidate.name,
+                    trajectory.id
                 );
             }
         }
 
         // Check if we should trigger self-evaluation
         if count % SELF_EVAL_INTERVAL == 0 && count > 0 {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "Evolution: self-evaluation triggered at task count {}",
                 count
             );
@@ -472,7 +475,8 @@ impl EvolutionEngine {
                 &nudge_path,
                 serde_json::to_string_pretty(&nudge).unwrap_or_default(),
             ) {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[evolution] WARNING: could not write nudge file {}: {}",
                     nudge_path.display(),
                     e
@@ -532,7 +536,8 @@ impl EvolutionEngine {
     async fn save_skill_candidate(&self, dir: &Path, candidate: &SkillCandidate) {
         let candidates_dir = dir.join("candidates");
         if let Err(e) = std::fs::create_dir_all(&candidates_dir) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[evolution] WARNING: could not create candidates dir {}: {}",
                 candidates_dir.display(),
                 e
@@ -544,7 +549,8 @@ impl EvolutionEngine {
 
         if let Ok(json) = serde_json::to_string_pretty(candidate) {
             if let Err(e) = std::fs::write(&path, json) {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[evolution] WARNING: could not write candidate {}: {}",
                     path.display(),
                     e
@@ -581,7 +587,8 @@ impl EvolutionEngine {
             .join(format!("{}.json", candidate_name));
         let _ = std::fs::remove_file(&candidate_path);
 
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "Evolution: promoted skill '{}' to {}",
             candidate_name,
             skill_path.display()
@@ -607,7 +614,8 @@ impl EvolutionEngine {
                     if let Ok(updated) = serde_json::to_string(&traj) {
                         *last = updated;
                         if let Err(e) = std::fs::write(&traj_path, lines.join("\n") + "\n") {
-                            eprintln!(
+                            crate::log_lifecycle!(
+                                warn,
                                 "[evolution] WARNING: could not update trajectory {}: {}",
                                 traj_path.display(),
                                 e
@@ -943,7 +951,9 @@ impl EvolutionEngine {
             }
         }
 
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
+            session_id = %session_id,
             "Evolution: session-close hook for '{}' — {} turns, {} tools, {} errors, ${:.4} cost",
             session_id,
             summary.turn_count,

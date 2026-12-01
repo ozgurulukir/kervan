@@ -144,7 +144,8 @@ pub(crate) async fn discover_mcp_servers_with_homes(
         if seen.insert(key) {
             deduped.push(server);
         } else {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mcp] duplicate server '{}' skipped (first definition wins)",
                 server.name
             );
@@ -193,14 +194,19 @@ pub(super) async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerI
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(e) => {
-            eprintln!("[mcp] WARNING: cannot read {}: {}", path.display(), e);
+            crate::log_lifecycle!(warn, "[mcp] WARNING: cannot read {}: {}", path.display(), e);
             return Vec::new();
         }
     };
     let config: McpJsonConfig = match serde_json::from_str(&content) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("[mcp] WARNING: failed to parse {}: {}", path.display(), e);
+            crate::log_lifecycle!(
+                warn,
+                "[mcp] WARNING: failed to parse {}: {}",
+                path.display(),
+                e
+            );
             return Vec::new();
         }
     };

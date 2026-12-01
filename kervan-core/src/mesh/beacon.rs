@@ -74,7 +74,8 @@ impl DiscoveryBeaconPayload {
         };
         while !caps.is_empty() && joined_len(&caps) > MAX_BEACON_CAPS_JOINED_CHARS {
             let dropped = caps.pop().expect("!caps.is_empty()");
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mesh-beacon] dropping capability '{dropped}' from discovery advertisement: joined caps exceed {} chars",
                 MAX_BEACON_CAPS_JOINED_CHARS
             );

@@ -528,7 +528,8 @@ impl PeerRegistry {
         let peers = match Self::parse_persisted(&data) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[mesh-registry] Warning: failed to parse modified registry on disk: {e}"
                 );
                 return Ok(None);
@@ -634,7 +635,10 @@ pub async fn refresh_registry(registry: &tokio::sync::RwLock<PeerRegistry>) -> b
     let reload = match PeerRegistry::load_if_changed(&path, last_mtime) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("[mesh-registry] Warning: failed to check registry on disk: {e}");
+            crate::log_lifecycle!(
+                warn,
+                "[mesh-registry] Warning: failed to check registry on disk: {e}"
+            );
             None
         }
     };

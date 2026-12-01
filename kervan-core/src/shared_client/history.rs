@@ -86,7 +86,8 @@ pub(super) async fn scm_search_history(
             }
         }
         Err(e) => {
-            eprintln!(
+            kervan_core::log_lifecycle!(
+                warn,
                 "CrossSessionDb error: {}, falling back to in-memory search",
                 e
             );

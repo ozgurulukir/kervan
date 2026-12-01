@@ -37,11 +37,12 @@ impl FixtureRegistry {
     ///   loop; absence is not an error).
     /// - Unreadable directory (permissions, not-a-dir) → `Err`.
     /// - Unreadable/malformed/invalid *file* → skipped with reason.
-    /// - Unknown toolbelt entries → warn-and-keep (`eprintln!` in the
+    /// - Unknown toolbelt entries → warn-and-keep (`log_lifecycle!` in the
     ///   engine's namespaced `[fixture] WARNING` idiom).
     pub fn load(dir: &Path) -> std::io::Result<Self> {
         let registry = Self::load_quiet(dir)?;
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "[fixture] loaded {} fixture(s) from {} ({} skipped)",
             registry.report.loaded,
             dir.display(),
@@ -117,10 +118,12 @@ impl FixtureRegistry {
                 // Names are validated at dispatch time (per-agent allowed_tools
                 // policy): unknown names simply match no tool, so warn-and-keep
                 // is safe.
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[fixture] WARNING: fixture '{}': toolbelt {:?} — unknown names match no \
                      tool at dispatch; kept as-is",
-                    spec.id, spec.toolbelt
+                    spec.id,
+                    spec.toolbelt
                 );
             }
             registry.report.loaded += 1;

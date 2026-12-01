@@ -218,10 +218,14 @@ pub async fn ingest_stream_events(
         // Event-driven abort: resolves immediately when abort fires,
         // vs the old 500ms polling loop.
         _ = crate::engine::wait_for_abort(config.abort_rx.clone()) => {
-            eprintln!("Query aborted during stream processing");
+            crate::log_lifecycle!(info, "Query aborted during stream processing");
             let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
             if fixed > 0 {
-                eprintln!("Cleaned up {} orphan tool_use block(s) after stream abort", fixed);
+                crate::log_lifecycle!(
+                    info,
+                    "Cleaned up {} orphan tool_use block(s) after stream abort",
+                    fixed
+                );
             }
             send_terminal_result(
                 tx,
@@ -330,8 +334,12 @@ pub async fn ingest_stream_events(
                         "tool_use" => {
                             match parse_tool_input_json(&current_tool_input_json) {
                                 ToolInputJson::Empty => {
-                                    eprintln!("[WARN] tool_use '{}' (id={}) has empty input_json — model returned no arguments",
-                                            current_tool_name, current_tool_id);
+                                    crate::log_lifecycle!(
+                                        warn,
+                                        "[WARN] tool_use '{}' (id={}) has empty input_json — model returned no arguments",
+                                        current_tool_name,
+                                        current_tool_id
+                                    );
                                     assistant_content_blocks.push(ContentBlock::ToolUse {
                                         id: current_tool_id.clone(),
                                         name: current_tool_name.clone(),
@@ -350,7 +358,8 @@ pub async fn ingest_stream_events(
                                     // to `{}`: tools would run with no arguments (no-op or
                                     // destructive defaults) while the model believes the
                                     // call succeeded. Drop the block and say so loudly.
-                                    eprintln!(
+                                    crate::log_lifecycle!(
+                                        error,
                                         "[ERROR] tool_use '{}' (id={}) has malformed input_json ({}); dropping the tool call so it cannot run with empty arguments. Buffer: {}",
                                         current_tool_name,
                                         current_tool_id,

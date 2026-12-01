@@ -232,7 +232,9 @@ async fn restore_persisted_state(
         || chrono::DateTime::parse_from_rfc3339(&persisted.created_at).is_err()
         || chrono::DateTime::parse_from_rfc3339(&persisted.last_active).is_err()
     {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
+            session_id = %session_id,
             "[session-registry] WARNING: rejected invalid snapshot for session {}",
             session_id
         );
@@ -240,7 +242,9 @@ async fn restore_persisted_state(
     }
 
     if persisted.cwd != engine.get_cwd().to_string_lossy() {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
+            session_id = %session_id,
             "[session-registry] WARNING: rejected snapshot for session {}: cwd mismatch",
             session_id
         );
@@ -338,9 +342,11 @@ impl SessionRegistry {
     /// Ensures the directory exists.
     pub fn with_persistence_dir(persistence_dir: PathBuf) -> Self {
         if let Err(e) = session_persistence::ensure_session_storage_dir(&persistence_dir) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[session-registry] WARNING: failed to create persistence dir {:?}: {}",
-                persistence_dir, e
+                persistence_dir,
+                e
             );
         }
         Self {
@@ -639,7 +645,7 @@ impl SessionRegistry {
                 "Cannot persist session {} because {}. To fix, retry persistence and inspect the sessions directory permissions and available space.",
                 session_id, e
             );
-            eprintln!("[session-registry] WARNING: {}", msg);
+            crate::log_lifecycle!(warn, session_id = %session_id, "[session-registry] WARNING: {}", msg);
             msg
         })
     }
@@ -707,7 +713,10 @@ impl SessionRegistry {
         })
         .await
         .unwrap_or_else(|error| {
-            eprintln!("[session-registry] WARNING: persisted session list failed: {error}");
+            crate::log_lifecycle!(
+                warn,
+                "[session-registry] WARNING: persisted session list failed: {error}"
+            );
             Vec::new()
         })
     }
@@ -715,9 +724,12 @@ impl SessionRegistry {
     /// Delete a session's persisted state from disk.
     pub fn delete_persisted_session(&self, session_id: &str) {
         if let Err(e) = session_persistence::delete_session(&self.persistence_dir, session_id) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
+                session_id = %session_id,
                 "[session-registry] WARNING: failed to delete persisted session {}: {}",
-                session_id, e
+                session_id,
+                e
             );
         }
     }
@@ -790,13 +802,17 @@ impl SessionRegistry {
 
         for (sid, res) in results {
             if let Err(e) = res {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
+                    session_id = %sid,
                     "[session-registry] WARNING: persist_all failed for {}: {}",
-                    sid, e
+                    sid,
+                    e
                 );
             }
         }
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "[session-registry] Persisted {} sessions to disk",
             session_ids.len()
         );

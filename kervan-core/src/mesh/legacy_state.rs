@@ -113,7 +113,8 @@ pub fn warn_unimported_cwd_identity(target_dir: &Path, cwd: &Path) {
     if target_id.exists() || fs::symlink_metadata(&planted).is_err() {
         return;
     }
-    eprintln!(
+    crate::log_lifecycle!(
+        warn,
         "[mesh] WARNING: found {} but did NOT import it (the working directory is not a trusted \
          source). To use it, inspect the file, copy it into {} and restart.",
         planted.display(),
@@ -136,7 +137,8 @@ pub fn migrate_legacy_mesh_state_with_candidates(target_dir: &Path, candidates: 
             continue;
         }
         if let Err(e) = assert_trusted_entry(candidate, true) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mesh] WARNING: skipped legacy state in {}: {}",
                 candidate.display(),
                 e
@@ -145,14 +147,16 @@ pub fn migrate_legacy_mesh_state_with_candidates(target_dir: &Path, candidates: 
         }
 
         match migrate_single_file(&legacy_id, &target_id, 0o600, validate_identity) {
-            Ok(true) => eprintln!(
+            Ok(true) => crate::log_lifecycle!(
+                info,
                 "[mesh] Migrated legacy node identity from {} to {}",
                 legacy_id.display(),
                 target_id.display()
             ),
             Ok(false) => break,
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[mesh] WARNING: skipped legacy identity {}: {}",
                     legacy_id.display(),
                     e
@@ -163,13 +167,15 @@ pub fn migrate_legacy_mesh_state_with_candidates(target_dir: &Path, candidates: 
 
         let legacy_peers = candidate.join("mesh_peers.json");
         match migrate_single_file(&legacy_peers, &target_peers, 0o600, validate_peers) {
-            Ok(true) => eprintln!(
+            Ok(true) => crate::log_lifecycle!(
+                info,
                 "[mesh] Migrated legacy peer registry from {} to {}",
                 legacy_peers.display(),
                 target_peers.display()
             ),
             Ok(false) => {}
-            Err(e) => eprintln!(
+            Err(e) => crate::log_lifecycle!(
+                warn,
                 "[mesh] WARNING: skipped legacy peer registry {}: {}",
                 legacy_peers.display(),
                 e

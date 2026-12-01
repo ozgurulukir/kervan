@@ -401,7 +401,11 @@ pub fn reconcile_pointers(
 
                 if is_temp_symlink {
                     if std::fs::remove_file(&path).is_ok() {
-                        eprintln!("[catalog] GC removed temporary symlink: {}", path.display());
+                        crate::log_lifecycle!(
+                            info,
+                            "[catalog] GC removed temporary symlink: {}",
+                            path.display()
+                        );
                         report.orphans_removed += 1;
                     }
                 } else if path.is_file() {
@@ -419,7 +423,8 @@ pub fn reconcile_pointers(
                         && !is_symlink
                         && std::fs::remove_file(&path).is_ok()
                     {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            info,
                             "[catalog] GC removed orphan deliverable: {}",
                             path.display()
                         );

@@ -264,7 +264,7 @@ pub(super) async fn scm_catalog_watch(
                         }
                         Ok(None) => break,
                         Err(e) => {
-                            eprintln!("[catalog] watcher error: {e}");
+                            kervan_core::log_lifecycle!(warn, "[catalog] watcher error: {e}");
                             break;
                         }
                     }
@@ -599,7 +599,11 @@ pub(super) async fn scm_catalog_subscribe(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    eprintln!("[catalog-subscribe] receiver lagged by {} events", n);
+                    kervan_core::log_lifecycle!(
+                        warn,
+                        "[catalog-subscribe] receiver lagged by {} events",
+                        n
+                    );
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

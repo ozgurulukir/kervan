@@ -196,7 +196,8 @@ impl TokenCounter {
                     })
                     .await;
                     if let Err(error) = result {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "[token-counter] WARNING: baseline persistence task failed: {error}"
                         );
                     }

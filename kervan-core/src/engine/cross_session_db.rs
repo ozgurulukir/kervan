@@ -313,9 +313,12 @@ impl CrossSessionDb {
                     Ok(()) => indexed_here += 1,
                     // A dropped message must be visible, or the
                     // has_messages guard would hide the gap forever.
-                    Err(e) => eprintln!(
+                    Err(e) => crate::log_lifecycle!(
+                        warn,
+                        session_id = %snapshot.session_id,
                         "[cross-session] WARNING: backfill message not indexed for {}: {}",
-                        snapshot.session_id, e
+                        snapshot.session_id,
+                        e
                     ),
                 }
             }

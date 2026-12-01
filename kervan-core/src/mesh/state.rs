@@ -33,7 +33,8 @@ pub fn resolve_mesh_state_dir_in(config: Option<&MeshConfig>, default_base: &Pat
             if candidate.is_absolute() {
                 return candidate;
             }
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mesh-state] Warning: mesh.state_dir '{}' is relative — refusing cwd-relative \
                  resolution (issue #94 bug class); falling back to default home dir {}",
                 trimmed,

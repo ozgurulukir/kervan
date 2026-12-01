@@ -80,8 +80,8 @@ impl OpenAiClient {
             .send()
             .await
         {
-            Ok(_) => eprintln!("API connection pre-warmed (OpenAI)"),
-            Err(e) => eprintln!("API pre-warm failed (non-fatal): {}", e),
+            Ok(_) => crate::log_lifecycle!(info, "API connection pre-warmed (OpenAI)"),
+            Err(e) => crate::log_lifecycle!(warn, "API pre-warm failed (non-fatal): {}", e),
         }
     }
 
@@ -386,7 +386,7 @@ impl OpenAiClient {
                 // only — roles and payload sizes, never content — so the
                 // conversation never escapes the DLP pipeline into logs.
                 if super::debug_logging_enabled() {
-                    eprintln!("=== API 400 Bad Request ===");
+                    crate::log_lifecycle!(warn, "=== API 400 Bad Request ===");
                     if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
                         for (i, m) in msgs.iter().enumerate() {
                             let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("?");
@@ -401,16 +401,21 @@ impl OpenAiClient {
                                 .and_then(|t| t.as_str())
                                 .map(|s| format!(" tool_call_id:{}", s))
                                 .unwrap_or_default();
-                            eprintln!(
+                            crate::log_lifecycle!(
+                                info,
                                 "  [{}] role={}{}{} content_len={}",
-                                i, role, tc, tid, content_len
+                                i,
+                                role,
+                                tc,
+                                tid,
+                                content_len
                             );
                         }
                     }
                     // Provider error text: first line only, truncated.
                     let first_line = message.lines().next().unwrap_or("");
                     let truncated: String = first_line.chars().take(200).collect();
-                    eprintln!("=== Response: {} ===", truncated);
+                    crate::log_lifecycle!(warn, "=== Response: {} ===", truncated);
                 }
             }
             return Err(match status {

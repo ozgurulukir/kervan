@@ -77,7 +77,7 @@ pub fn turn_boundary_context(mesh: &MeshHandleSet) -> FixtureContext {
         Err(_) => match tokio::runtime::Runtime::new() {
             Ok(rt) => rt.block_on(live_context(mesh)),
             Err(e) => {
-                eprintln!("[fixture] WARN runtime bootstrap failed: {e}");
+                crate::log_lifecycle!(warn, "[fixture] WARN runtime bootstrap failed: {e}");
                 clock_context()
             }
         },

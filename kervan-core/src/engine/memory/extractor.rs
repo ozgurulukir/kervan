@@ -571,9 +571,11 @@ pub async fn process_and_upsert_deliverable_decisions(
 
         // Validate content against memory security rules before attempting persistence
         if let Err(e) = validate_memory_content(&memory_content) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[decision-extractor] Warning: rejected decision from '{}': {}",
-                urn, e
+                urn,
+                e
             );
             summary.rejected += 1;
             continue;
@@ -603,9 +605,11 @@ pub async fn process_and_upsert_deliverable_decisions(
                 }
             }
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    error,
                     "[decision-extractor] Error upserting decision from '{}': {}",
-                    urn, e
+                    urn,
+                    e
                 );
                 summary.failed += 1;
             }

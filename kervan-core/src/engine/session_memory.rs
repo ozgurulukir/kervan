@@ -50,7 +50,9 @@ impl SessionMemory {
         match crate::engine::session_persistence::default_sessions_dir() {
             Some(sessions_dir) => Self::load_in(&sessions_dir, session_id),
             None => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
+                    session_id = %session_id,
                     "[session-memory] no state root (KERVAN_HOME / HOME) — session memory \
                      disabled for this process, nothing read or written"
                 );
@@ -81,7 +83,11 @@ impl SessionMemory {
         let parent = match file_path.parent() {
             Some(parent) if !file_path.as_os_str().is_empty() => parent,
             _ => {
-                eprintln!("[session-memory] WARNING: refusing persistence for invalid session ID");
+                crate::log_lifecycle!(
+                    warn,
+                    session_id = %session_id,
+                    "[session-memory] WARNING: refusing persistence for invalid session ID"
+                );
                 return Self {
                     file_path,
                     content: Mutex::new(String::new()),
@@ -91,7 +97,8 @@ impl SessionMemory {
             }
         };
         if let Err(error) = crate::engine::session_persistence::ensure_session_storage_dir(parent) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[session-memory] WARNING: failed to create {}: {}",
                 parent.display(),
                 error
@@ -101,7 +108,8 @@ impl SessionMemory {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[session-memory] WARNING: failed to read {}: {}",
                     file_path.display(),
                     error
@@ -113,7 +121,8 @@ impl SessionMemory {
         if file_path.exists() {
             use std::os::unix::fs::PermissionsExt;
             if let Err(error) = fs::set_permissions(&file_path, fs::Permissions::from_mode(0o600)) {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[session-memory] WARNING: failed to secure {}: {}",
                     file_path.display(),
                     error
@@ -180,7 +189,7 @@ impl SessionMemory {
     pub async fn update(&self, summary: String) {
         // Security scan before persisting memory
         if let Err(reason) = validate_memory_content(&summary) {
-            eprintln!("Memory content blocked by security scan: {}", reason);
+            crate::log_lifecycle!(warn, "Memory content blocked by security scan: {}", reason);
             return;
         }
 
@@ -209,12 +218,14 @@ impl SessionMemory {
         .await;
         match write_result {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!(
+            Ok(Err(error)) => crate::log_lifecycle!(
+                warn,
                 "[session-memory] WARNING: failed to persist {}: {}",
                 display_path.display(),
                 error
             ),
-            Err(error) => eprintln!(
+            Err(error) => crate::log_lifecycle!(
+                warn,
                 "[session-memory] WARNING: persistence task for {} failed: {}",
                 display_path.display(),
                 error
@@ -279,7 +290,8 @@ impl SessionMemory {
             return;
         }
         if let Err(error) = crate::engine::session_persistence::atomic_write(&self.file_path, "") {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[session-memory] WARNING: failed to clear {}: {}",
                 self.file_path.display(),
                 error

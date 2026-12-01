@@ -1615,7 +1615,10 @@ impl MeshStreamRouter {
             .as_ref()
             .is_none_or(|p| p.as_os_str().is_empty())
         {
-            eprintln!("[mesh] no sandbox base (no state root) — inbound execution refused");
+            crate::log_lifecycle!(
+                warn,
+                "[mesh] no sandbox base (no state root) — inbound execution refused"
+            );
         }
         let ctx = ToolContext {
             cwd: self.sandbox_base.clone().unwrap_or_default(),

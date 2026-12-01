@@ -144,7 +144,8 @@ impl MeshStreamRouter {
                             // an absent negotiated project stays unattributed.
                             match entry.project.clone() {
                                 Some(project) => store.attribute(&digest, &project).await,
-                                None => eprintln!(
+                                None => crate::log_lifecycle!(
+                                    warn,
                                     "[mesh-router] [warn] committed CAS blob '{digest}' with no negotiated project — left unattributed (fail-closed)"
                                 ),
                             }

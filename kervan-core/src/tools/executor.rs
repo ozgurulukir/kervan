@@ -101,7 +101,8 @@ pub async fn execute_tool(
         }
         ToolPermissionCheckResult::Ask { message, .. } => {
             if tool.is_read_only(&request.input) {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
                     tool_name
                 );
@@ -280,7 +281,8 @@ fn resolve_ask_boundary(
                 write_grant: None,
             },
             None => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
                     tool_name
                 );
@@ -469,13 +471,16 @@ async fn prompt_and_resolve_ask(
 
     match &decision {
         PermissionDecision::Allow => {
-            eprintln!("[permission-gate] tool='{tool_name}' decision=allow");
+            crate::log_lifecycle!(info, "[permission-gate] tool='{tool_name}' decision=allow");
         }
         PermissionDecision::AllowAlways { .. } => {
-            eprintln!("[permission-gate] tool='{tool_name}' decision=allow_always (rule derived server-side)");
+            crate::log_lifecycle!(
+                info,
+                "[permission-gate] tool='{tool_name}' decision=allow_always (rule derived server-side)"
+            );
         }
         PermissionDecision::Deny => {
-            eprintln!("[permission-gate] tool='{tool_name}' decision=deny");
+            crate::log_lifecycle!(warn, "[permission-gate] tool='{tool_name}' decision=deny");
         }
     }
 
@@ -841,7 +846,7 @@ async fn dispatch_tool_measured(
     let started = std::time::Instant::now();
     if let Some(th) = tool_health {
         if !th.is_available(tool.name()) {
-            eprintln!("[tool-health] '{}' blocked (disabled)", tool.name());
+            crate::log_lifecycle!(warn, "[tool-health] '{}' blocked (disabled)", tool.name());
             let res = ToolExecutionResult {
                 tool_use_id: request.id.clone(),
                 tool_name: tool.name().to_string(),
@@ -998,7 +1003,8 @@ impl<'a> ToolMap<'a> {
                     .get(existing)
                     .map(|t: &Arc<dyn Tool>| t.name())
                     .unwrap_or("");
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "WARNING: Tool name collision: '{}' already registered by '{}', skipping duplicate from '{}'",
                     primary,
                     existing_name,
@@ -1014,7 +1020,8 @@ impl<'a> ToolMap<'a> {
                         .get(existing)
                         .map(|t: &Arc<dyn Tool>| t.name())
                         .unwrap_or("");
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "WARNING: Tool alias collision: '{}' for '{}' already registered by '{}', skipping duplicate",
                         alias,
                         tool.name(),

@@ -93,10 +93,16 @@ fn pop_trailing_user_message(messages: &mut Vec<Message>, reason: &str) {
         // tool results the model was about to read (#637): leave history
         // untouched and let validate_and_fix_tool_messages repair it at
         // the next request.
-        eprintln!("{reason}: trailing user message is a tool-result turn; history left intact");
+        crate::log_lifecycle!(
+            warn,
+            "{reason}: trailing user message is a tool-result turn; history left intact"
+        );
         return;
     }
-    eprintln!("{reason}, removing last user message to keep history clean");
+    crate::log_lifecycle!(
+        warn,
+        "{reason}, removing last user message to keep history clean"
+    );
     messages.pop();
 }
 
@@ -138,12 +144,15 @@ async fn handle_rate_limit(
             attempt,
             delay,
         } => {
-            eprintln!("Rate limited on {model}, retrying (attempt {attempt})...");
+            crate::log_lifecycle!(
+                warn,
+                "Rate limited on {model}, retrying (attempt {attempt})..."
+            );
             tokio::time::sleep(delay).await;
             ApiCallOutcome::Retry
         }
         FallbackAction::Fallback { from, to } => {
-            eprintln!("Rate limited on {from}, falling back to {to}");
+            crate::log_lifecycle!(warn, "Rate limited on {from}, falling back to {to}");
             let _ = tx
                 .send(EngineEvent::ModelFallback {
                     from_model: from,
@@ -186,7 +195,8 @@ async fn handle_server_error(
     let retry_count = fallback_controller.server_error_count();
     if retry_count < MAX_SERVER_RETRIES {
         let delay = std::time::Duration::from_millis(1000 * 2u64.pow(retry_count));
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "Server error {} on {}, retrying in {:?} (attempt {}/{})...",
             status,
             fallback_controller.current_model(),
@@ -199,7 +209,8 @@ async fn handle_server_error(
         return ApiCallOutcome::Retry;
     }
 
-    eprintln!(
+    crate::log_lifecycle!(
+        warn,
         "Server error {} on {} after {} retries, trying fallback...",
         status,
         fallback_controller.current_model(),
@@ -255,9 +266,13 @@ async fn handle_bad_request(
     config: &mut QueryLoopConfig,
 ) -> ApiCallOutcome {
     if is_context_overflow_message(&message) {
-        eprintln!("Bad request (likely context overflow), auto-compacting...");
+        crate::log_lifecycle!(
+            warn,
+            "Bad request (likely context overflow), auto-compacting..."
+        );
         if config.compact_fail_count >= MAX_COMPACT_FAILURES {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "Compact circuit breaker: {} consecutive failures, trying reactive compact",
                 config.compact_fail_count
             );

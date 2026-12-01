@@ -156,7 +156,10 @@ impl MeshEventBridge {
                                 b_bridge.forward_local_event(envelope).await;
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                                eprintln!("[mesh-bridge] FleetEventBus receiver lagged by {n} events");
+                                crate::log_lifecycle!(
+                                    warn,
+                                    "[mesh-bridge] FleetEventBus receiver lagged by {n} events"
+                                );
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         }
@@ -308,7 +311,8 @@ impl MeshEventBridge {
                 // before the dedup slot is consumed, so refused events leave
                 // no state behind (fail-closed).
                 if !session.remote_peer.allows_project(&envelope.source_project) {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[mesh-bridge] dropped EventBroadcast for project '{}' from unauthorized peer {peer_node_id}",
                         envelope.source_project
                     );
@@ -399,7 +403,8 @@ impl MeshEventBridge {
                     .retain(|env| {
                         let ok = allowed.allows_project(&env.source_project);
                         if !ok {
-                            eprintln!(
+                            crate::log_lifecycle!(
+                                warn,
                                 "[mesh-bridge] dropped catch-up event for project '{}' from unauthorized peer {peer_node_id}",
                                 env.source_project
                             );
@@ -497,7 +502,10 @@ impl MeshEventBridge {
     /// daemon's graceful shutdown so pending seqs are not lost on exit.
     pub async fn flush_peer_seqs(&self) {
         if let Err(error) = self.peer_registry.write().await.flush_peer_seqs() {
-            eprintln!("[mesh-bridge] WARNING: failed to flush peer seqs: {error}");
+            crate::log_lifecycle!(
+                warn,
+                "[mesh-bridge] WARNING: failed to flush peer seqs: {error}"
+            );
         }
     }
 

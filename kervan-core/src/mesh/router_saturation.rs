@@ -42,7 +42,8 @@ impl MeshStreamRouter {
     /// Negative acks for inbound frames refused at the concurrency cap (#448).
     /// Expects plaintext already decrypted inline on the reader task (#746).
     pub(super) fn refuse_saturated_mailbox(&self, node_id: &str, plaintext: &[u8]) {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[mesh-router] [warn] mailbox envelope from peer '{node_id}' refused: inbound handler cap saturated"
         );
         if let Some(envelope) =
@@ -61,7 +62,8 @@ impl MeshStreamRouter {
     }
 
     pub(super) fn refuse_saturated_search(&self, node_id: &str, plaintext: &[u8]) {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[mesh-router] [warn] federated search from peer '{node_id}' refused: inbound handler cap saturated"
         );
         if let Some(request) = Self::parse_plaintext::<FederatedSearchRequest>(
@@ -82,7 +84,8 @@ impl MeshStreamRouter {
     }
 
     pub(super) fn refuse_saturated_cas_fetch(&self, node_id: &str, plaintext: &[u8]) {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[mesh-router] [warn] CAS fetch from peer '{node_id}' refused: inbound handler cap saturated"
         );
         if let Some(req) = Self::parse_plaintext::<FetchArtifactRequest>(

@@ -209,7 +209,9 @@ pub(crate) fn plan_route(
         // Fail closed: only pinned peers are reachable. An absent registry or
         // an unknown/unpinned alias drops the delivery (never fails the run).
         let Some(peer) = peers.and_then(|reg| reg.find_peer(to)) else {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
+                run_id = %run_id,
                 "[fixture-router] WARN {fixture_id} run {run_id}: mailbox_to '{to}' is not this \
                  node and not a pinned peer — delivery dropped (mailbox routing is best-effort)"
             );
@@ -238,7 +240,9 @@ pub(crate) fn plan_route(
         payload["artifact_urn"] = serde_json::json!(urn);
     }
 
-    eprintln!(
+    crate::log_lifecycle!(
+        info,
+        run_id = %run_id,
         "[fixture-router] {fixture_id} run {run_id}: {} → {} → {}{}",
         raw.as_deref().unwrap_or("-"),
         kind.as_str(),
@@ -298,7 +302,11 @@ async fn route_run_output(
     stamp_chain(&mut envelope, chain);
     let run = &spec.id;
     if let Err(e) = mailbox.send(*envelope).await {
-        eprintln!("[fixture-router] WARN {run} run {run_id}: delivery failed: {e}");
+        crate::log_lifecycle!(
+            warn,
+            run_id = %run_id,
+            "[fixture-router] WARN {run} run {run_id}: delivery failed: {e}"
+        );
     }
 }
 
@@ -323,7 +331,7 @@ pub(crate) fn route_after_execute(
         Err(_) => match tokio::runtime::Runtime::new() {
             Ok(rt) => rt.block_on(route),
             Err(e) => {
-                eprintln!("[fixture-router] WARN runtime bootstrap failed: {e}");
+                crate::log_lifecycle!(warn, "[fixture-router] WARN runtime bootstrap failed: {e}");
             }
         },
     }

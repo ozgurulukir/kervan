@@ -263,7 +263,10 @@ impl ConnectionManager {
         let mut claims = self.name_claims.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(owner) = claims.get(&key) {
             if owner != server_name {
-                eprintln!("[mcp] REFUSING tool '{registry_name}' from server '{server_name}' - claimed by '{owner}' (#459)");
+                crate::log_lifecycle!(
+                    warn,
+                    "[mcp] REFUSING tool '{registry_name}' from server '{server_name}' - claimed by '{owner}' (#459)"
+                );
                 return false;
             }
         } else {
@@ -286,7 +289,10 @@ impl ConnectionManager {
 
         let registry = self.lock_registry().clone();
         let Some(registry) = registry else {
-            eprintln!("[mcp] WARNING: no registry attached at boot; MCP tools not registered");
+            crate::log_lifecycle!(
+                warn,
+                "[mcp] WARNING: no registry attached at boot; MCP tools not registered"
+            );
             return 0;
         };
 
@@ -301,7 +307,7 @@ impl ConnectionManager {
             for def in &g.tool_defs {
                 let registry_name = composite_tool_name(&slot.spec.name, &def.name);
                 if !seen.insert(registry_name.to_lowercase()) {
-                    eprintln!("[mcp] duplicate tool '{registry_name}' skipped");
+                    crate::log_lifecycle!(warn, "[mcp] duplicate tool '{registry_name}' skipped");
                     continue;
                 }
                 if !self.try_claim_tool_name(&slot.spec.name, &registry_name) {
@@ -620,11 +626,12 @@ async fn refresh_catalog(
     {
         Ok(Ok(defs)) => defs,
         Ok(Err(e)) => {
-            eprintln!("[mcp:{}] catalog refresh failed: {e}", slot.spec.name);
+            crate::log_lifecycle!(warn, "[mcp:{}] catalog refresh failed: {e}", slot.spec.name);
             return;
         }
         Err(_) => {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mcp:{}] catalog refresh timed out ({}ms)",
                 slot.spec.name,
                 slot.cfg.call_timeout.as_millis()
@@ -645,7 +652,8 @@ async fn refresh_catalog(
         }
     }
     manager.republish_server(slot);
-    eprintln!(
+    crate::log_lifecycle!(
+        info,
         "[mcp:{}] catalog refreshed ({} tools)",
         slot.spec.name,
         slot.inner.lock().unwrap().tool_defs.len()

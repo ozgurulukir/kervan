@@ -255,7 +255,8 @@ pub fn session_memory_compact(messages: &mut Vec<Message>, summary_text: &str) -
     *messages = vec![boundary];
     messages.extend(recent);
 
-    eprintln!(
+    crate::log_lifecycle!(
+        info,
         "Session-memory compact: replaced {} old messages, kept {} recent",
         dropped,
         messages.len() - 1
@@ -312,9 +313,11 @@ pub fn reactive_compact(messages: &mut Vec<Message>, target_reduction: Option<us
     }
 
     let drop_to = turn_starts[drop_count];
-    eprintln!(
+    crate::log_lifecycle!(
+        info,
         "Reactive compact: dropping {} oldest turns ({} messages)",
-        drop_count, drop_to
+        drop_count,
+        drop_to
     );
     *messages = messages[drop_to..].to_vec();
 }

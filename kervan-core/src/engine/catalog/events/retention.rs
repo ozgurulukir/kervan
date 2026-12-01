@@ -66,11 +66,13 @@ impl CatalogEventLog {
             .and_then(|r| r);
         match pruned {
             Ok(0) => {}
-            Ok(n) => eprintln!(
+            Ok(n) => crate::log_lifecycle!(
+                info,
                 "[catalog] event-log retention pruned {} events (window: {} days)",
-                n, days
+                n,
+                days
             ),
-            Err(e) => eprintln!("[catalog] event-log retention failed: {}", e),
+            Err(e) => crate::log_lifecycle!(warn, "[catalog] event-log retention failed: {}", e),
         }
     }
 }

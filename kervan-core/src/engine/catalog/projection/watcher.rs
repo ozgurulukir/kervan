@@ -174,7 +174,11 @@ impl CatalogWatcher {
                     Err(errors) => {
                         // On watcher errors or buffer overflows, request rescan
                         for err in errors {
-                            eprintln!("[WARN] [catalog-watcher] notify error: {}", err);
+                            crate::log_lifecycle!(
+                                warn,
+                                "[WARN] [catalog-watcher] notify error: {}",
+                                err
+                            );
                         }
                         on_event(WatcherEvent::RescanNeeded);
                     }

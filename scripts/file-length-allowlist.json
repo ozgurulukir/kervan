@@ -52,16 +52,16 @@
     "reason": "lowered from 347 by #773: the workspace copy + prune moved into scripts/install-workspace-pkg.sh, so the ceiling shrinks with the file"
   },
   "kervan-core/src/api/client.rs": {
-    "max": 923,
-    "reason": "crate-visible SseStream constructor for usage regression tests (#640)"
+    "max": 925,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/fallback.rs": {
-    "max": 369,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 370,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1178,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 1183,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1310,
@@ -76,28 +76,28 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/discovery/mcp_config.rs": {
-    "max": 347,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 353,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/discovery/mcp_config_tests.rs": {
     "max": 328,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/discovery/skills.rs": {
-    "max": 1196,
-    "reason": "PR #496 skills discovery hardening"
+    "max": 1203,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/discovery/skills_tests.rs": {
     "max": 1834,
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1322,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 1334,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
-    "max": 565,
-    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
+    "max": 570,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/event_bus.rs": {
     "max": 307,
@@ -116,12 +116,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/federation/mod.rs": {
-    "max": 614,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 618,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/freshness.rs": {
-    "max": 387,
-    "reason": "extracted unit tests to tests/catalog_freshness_tests.rs (#509)"
+    "max": 388,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/history/graph.rs": {
     "max": 450,
@@ -160,12 +160,12 @@
     "reason": "poller keeps fallback stop sender alive for the daemon lifetime (#650)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
-    "max": 396,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 401,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/compact/strategies.rs": {
-    "max": 555,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 558,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/cost_tracker.rs": {
     "max": 325,
@@ -176,36 +176,36 @@
     "reason": "leveled tracing macros replace scheduler diagnostics (#604)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
-    "max": 786,
-    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
+    "max": 789,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2694,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2704,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/failover.rs": {
-    "max": 498,
-    "reason": "guard empty user content array in is_tool_result_turn + regression test (#637)"
+    "max": 513,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/engine/mod.rs": {
-    "max": 449,
-    "reason": "catch_unwind boundary and test feed sink for panic-safe fixture.run.end (#710)"
+    "max": 463,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/engine/tests.rs": {
     "max": 734,
     "reason": "regression test for panicking fixture dispatcher (#710)"
   },
   "kervan-core/src/engine/fixture/registry.rs": {
-    "max": 374,
-    "reason": "regression tests for the no-state-root sentinel (#669)"
+    "max": 377,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/render.rs": {
-    "max": 379,
-    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
+    "max": 387,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/router/mod.rs": {
-    "max": 333,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 341,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/router/tests.rs": {
     "max": 525,
@@ -216,8 +216,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/fixture_dispatch.rs": {
-    "max": 468,
-    "reason": "fixture wrapper teams opt out of the telemetry rollup they were duplicating (#708)"
+    "max": 485,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/git_info.rs": {
     "max": 340,
@@ -232,20 +232,20 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/archive.rs": {
-    "max": 440,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 454,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 409,
-    "reason": "maintenance now iterates every per-project store (#588)"
+    "max": 416,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
     "max": 594,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
-    "max": 789,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 793,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/store.rs": {
     "max": 1532,
@@ -256,15 +256,15 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/model_router/router.rs": {
-    "max": 565,
-    "reason": "bounded model_routing.json read (self-review of #639)"
+    "max": 567,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/model_router/types.rs": {
     "max": 319,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 452,
+    "max": 454,
     "reason": "project-registry persist propagates errors, owner-only tmp, no orphan tmp on failed save (#596)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
@@ -284,12 +284,12 @@
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/security.rs": {
-    "max": 1549,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 1551,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_memory.rs": {
-    "max": 464,
-    "reason": "regression tests for the no-state-root sentinel (#669)"
+    "max": 476,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
     "max": 2293,
@@ -300,16 +300,16 @@
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1358,
-    "reason": "wire TurnProgressTracker and stall threshold on SessionRegistry (#803)"
+    "max": 1374,
+    "reason": "wire TurnProgressTracker (#803) + structured log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 788,
-    "reason": "cumulative usage accounting helpers + SSE regression tests (#640)"
+    "max": 797,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1007,
@@ -320,11 +320,11 @@
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
-    "max": 1227,
-    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
+    "max": 1263,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4859,
+    "max": 4863,
     "reason": "idempotent team rollup emission on RPC abort + regression test (#709)"
   },
   "kervan-core/src/engine/team/policy.rs": {
@@ -336,8 +336,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": {
-    "max": 1144,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1158,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
     "max": 628,
@@ -356,8 +356,8 @@
     "reason": "runtime-only emit_rollup policy field and its serde/audit regression test (#708)"
   },
   "kervan-core/src/engine/team/worktree.rs": {
-    "max": 1317,
-    "reason": "digest-shape suffix closes the crafted-id collision (#641 review)"
+    "max": 1331,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
     "max": 526,
@@ -384,8 +384,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/token_counter.rs": {
-    "max": 333,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 334,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/tool_health.rs": {
     "max": 312,
@@ -400,7 +400,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/transcript.rs": {
-    "max": 1160,
+    "max": 1165,
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/trust/registry.rs": {
@@ -408,28 +408,24 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/user_profile.rs": {
-    "max": 682,
-    "reason": "add with_path seam so hermetic session-close tests never touch real ~/.kervan (#605)"
+    "max": 683,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/wake.rs": {
-    "max": 1729,
-    "reason": "shutdown now flushes the wake manager (#588)"
+    "max": 1737,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
-    "max": 655,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 656,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/warmup.rs": {
-    "max": 563,
-    "reason": "blocking stats persist moved off the runtime via spawn_blocking snapshot + tokio::fs swaps (#596)"
+    "max": 564,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/ipc/events.rs": {
     "max": 341,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
-  "kervan-core/src/ipc/lifecycle.rs": {
-    "max": 316,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/ipc/message_format.rs": {
     "max": 447,
@@ -456,40 +452,40 @@
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807)"
   },
   "kervan-core/src/mcp/client.rs": {
-    "max": 816,
-    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+    "max": 819,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mcp/http.rs": {
-    "max": 888,
-    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+    "max": 891,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mcp/manager.rs": {
-    "max": 964,
-    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+    "max": 972,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mcp/transport.rs": {
-    "max": 447,
-    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+    "max": 448,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/beacon.rs": {
-    "max": 406,
-    "reason": "dedup capabilities before trimming in DiscoveryBeaconPayload::create (#645)"
+    "max": 407,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/bridge.rs": {
-    "max": 821,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
+    "max": 829,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/cas.rs": {
-    "max": 809,
-    "reason": "cargo fmt line alignment (#447)"
+    "max": 812,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/cas_publish.rs": {
-    "max": 1342,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1343,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/discovery.rs": {
-    "max": 689,
-    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
+    "max": 708,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/events_feed.rs": {
     "max": 492,
@@ -508,28 +504,28 @@
     "reason": "atomic identity write + atomicity regression test (#645)"
   },
   "kervan-core/src/mesh/legacy_state.rs": {
-    "max": 331,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 337,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/mailbox.rs": {
-    "max": 2924,
-    "reason": "canonical credential pattern set shared across scrubbers + mailbox/attested-error pre-sign scrub (#643 review)"
+    "max": 2929,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/noise.rs": {
     "max": 503,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/peers.rs": {
-    "max": 873,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 877,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3546,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
+    "max": 3549,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
-    "max": 363,
-    "reason": "tenant-bound CAS receive + regression tests (#644)"
+    "max": 364,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/search.rs": {
     "max": 310,
@@ -564,16 +560,16 @@
     "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 713,
-    "reason": "evaluates the ported built-in write-path deny (#636) and additive matches_explicit_ask_rule query (#635)"
+    "max": 716,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
-    "max": 720,
-    "reason": "unified search resolves the session store (#588)"
+    "max": 724,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/history.rs": {
-    "max": 356,
-    "reason": "scm_session_info moved to session_info.rs; the freed 28 lines come off the cap, not into the next change (#741)"
+    "max": 357,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/mesh.rs": {
     "max": 1357,
@@ -588,12 +584,12 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/projects.rs": {
-    "max": 463,
-    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the projectsList payload moved out to projects_list.rs (#788); projectsRemove module declaration (#788 B)"
+    "max": 476,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/session.rs": {
-    "max": 418,
-    "reason": "recover poisoned model_budget mutex instead of dropping spend (#639)"
+    "max": 421,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
     "max": 657,
@@ -636,8 +632,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
-    "max": 355,
-    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
+    "max": 356,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
     "max": 591,
@@ -676,8 +672,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/tools/builtins/subagent_task.rs": {
-    "max": 814,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 815,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 398,
@@ -688,8 +684,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2543,
-    "reason": "PR #497 team budget governance"
+    "max": 2546,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 883,
@@ -712,20 +708,20 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/web_search_tool.rs": {
-    "max": 337,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 338,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3448,
-    "reason": "explicit always_ask_rules (#635) and cross-node consent gate + cancel timed-out prompts (#636)"
+    "max": 3455,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor_ask_rule_tests.rs": {
     "max": 344,
     "reason": "end-to-end executor ask-rule regression suite (#635)"
   },
   "kervan-core/src/trust_gate.rs": {
-    "max": 520,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 522,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "scripts/check-file-length.mjs": {
     "max": 887,

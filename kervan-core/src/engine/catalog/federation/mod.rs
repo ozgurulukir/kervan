@@ -134,7 +134,11 @@ impl FederatedCatalog {
                         self.handle_fleet_event(&envelope).await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        eprintln!("[federation] FleetEventBus receiver lagged by {} events", n);
+                        crate::log_lifecycle!(
+                            warn,
+                            "[federation] FleetEventBus receiver lagged by {} events",
+                            n
+                        );
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }

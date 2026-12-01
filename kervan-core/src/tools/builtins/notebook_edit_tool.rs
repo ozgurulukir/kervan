@@ -173,7 +173,7 @@ impl Tool for NotebookEditTool {
         // Backup the on-disk notebook before touching it, matching the
         // FileWrite/FileEdit siblings (.kervan/backups/).
         if let Err(e) = backup_file_before_write(&resolved, &context.cwd).await {
-            eprintln!("Warning: failed to backup notebook: {}", e);
+            crate::log_lifecycle!(warn, "Warning: failed to backup notebook: {}", e);
         }
 
         // Atomic replace (temp file + rename) so a crash, kill or ENOSPC

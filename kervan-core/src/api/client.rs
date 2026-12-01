@@ -412,8 +412,8 @@ impl AnthropicClient {
             .send()
             .await
         {
-            Ok(_) => eprintln!("API connection pre-warmed (Anthropic)"),
-            Err(e) => eprintln!("API pre-warm failed (non-fatal): {}", e),
+            Ok(_) => crate::log_lifecycle!(info, "API connection pre-warmed (Anthropic)"),
+            Err(e) => crate::log_lifecycle!(warn, "API pre-warm failed (non-fatal): {}", e),
         }
     }
 
@@ -460,10 +460,12 @@ impl AnthropicClient {
         // Opt-in diagnostics only: the endpoint URL is configuration-derived
         // and must not reach stderr during normal operation.
         if super::debug_logging_enabled() {
-            eprintln!("[DEBUG] API call URL: {}", url);
-            eprintln!(
+            crate::log_lifecycle!(info, "[DEBUG] API call URL: {}", url);
+            crate::log_lifecycle!(
+                info,
                 "[DEBUG] base_url={}, api_path={:?}",
-                self.base_url, self.api_path
+                self.base_url,
+                self.api_path
             );
         }
 
