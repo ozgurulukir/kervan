@@ -92,7 +92,7 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 | Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                           |
 | Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                      |
 | macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                       |
-| Windows         | Native ✓  | Named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                                                                                                                   |
+| Windows         | Supported | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. No CI platform smoke coverage — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                           |
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
@@ -127,19 +127,52 @@ The installer builds the Rust core, installs Node.js dependencies at the npm wor
 
 `kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
-### Windows (WSL2)
+### Windows
 
-Kervan requires a Unix environment. On Windows, use WSL2:
+Windows is supported natively: the daemon runs as the `KervanDaemon` service
+over named-pipe IPC, and the CLI/gateways meet it on a pinned rendezvous
+directory (`KERVAN_SOCKET_DIR`) — no WSL2 needed.
 
 ```powershell
-# Install WSL2 if not already installed
-wsl --install
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
+cd kervan-core && cargo build --release && cd ..
+npm install                    # workspace deps (one npm root)
+npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
-# Inside WSL2
+# Register + start the service (elevated PowerShell)
+cd deploy\windows
+PowerShell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Requires Windows 10/11 (or Server 2016+) and PowerShell 5.1+. The installer
+registers the service for auto-start with crash restart and pins
+`KERVAN_SOCKET_DIR` — plus `HOME`/`KERVAN_HOME` under the default `LocalSystem`
+account — so the service and your user session resolve the same pipe, then
+prints the pipe name and config location. Manage it with
+`Get-Service`/`Start-Service`/`Stop-Service KervanDaemon`; `uninstall.ps1`
+removes it and keeps your data unless you pass `-Purge`. Options
+(`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service logs and
+troubleshooting: [`deploy/windows/README.md`](deploy/windows/README.md) and
+[`docs/USAGE.md`](docs/USAGE.md#windows-native).
+
+> **Not exercised by CI.** The platform smoke matrix covers `ubuntu-latest` and
+> `macos-latest` only, so no job builds or runs the Windows service path and a
+> green PR says nothing about it. Verify an install with
+> `deploy\windows\verify-install.ps1`.
+
+**WSL2 alternative** — a Unix install inside Windows, run exactly as on Linux:
+
+```powershell
+wsl --install                  # only if WSL2 is not set up yet
+# inside the WSL2 shell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
 ./install.sh
 ```
+
+That daemon is a separate Linux process: pick one of the two, and do not point
+a native Windows CLI at a WSL2 daemon (or the reverse).
 
 ### Manual Setup & Local Development Workflow
 

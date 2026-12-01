@@ -685,6 +685,8 @@ cd deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 ```
 
+> **CI 不覆盖**：平台 smoke 矩阵只有 `ubuntu-latest` 与 `macos-latest`，没有 job 会构建或运行 Windows 服务路径，因此 PR 全绿并不能说明 Windows 可用；安装后用 `deploy/windows/verify-install.ps1` 验证。
+
 管理服务：`Get-Service / Start-Service / Stop-Service KervanDaemon`；卸载：`uninstall.ps1`（默认保留数据）。详见 [`deploy/windows/README.md`](../deploy/windows/README.md)。
 
 ### 使用
