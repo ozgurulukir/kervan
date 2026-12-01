@@ -109,6 +109,8 @@ existing fleet is a runbook procedure in
 
 - **Rust** — the version pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs and uses it automatically; the same version is the CI gate) — [rustup.rs](https://rustup.rs)
 - **Node.js** (22.19+) — [nodejs.org](https://nodejs.org)
+- **ShellCheck** (optional, for `npm run verify-all`) — without it that step
+  says it was skipped; CI enforces it on every `*.sh`
 - An LLM API key (Anthropic, OpenRouter, or any OpenAI-compatible provider)
 
 ### Quick Start (Linux / macOS)
@@ -171,7 +173,8 @@ make cli      # Terminal 2: runs interactive CLI connected to the daemon
 To verify your environment and run tests across workspaces:
 
 ```bash
-# Run every gate CI runs: format, shellcheck, tooling self-tests, lint, typecheck, tests
+# Run the CI gates that work offline: format, shellcheck, tooling self-tests,
+# the file/function-length ratchets, lint, typecheck, and the test suites
 npm run verify-all
 
 # Run Rust test suite

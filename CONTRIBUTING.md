@@ -73,12 +73,15 @@ scripts/check-workspace-links.sh --fix    # repoint node_modules/kervan-ipc -> .
 ## Quality Gates
 
 ```bash
-npm run verify-all   # format + shellcheck + tooling self-tests + lint + typecheck + all tests
+npm run verify-all   # format + shellcheck + self-tests + ratchets + lint + typecheck + tests
 cargo fmt --manifest-path kervan-core/Cargo.toml --all
 ```
 
 A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
-`cargo clippy`, `cargo check`, and `rustfmt` on staged files automatically.
+`cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files
+automatically. `npm run verify-all` is the superset gate: it also runs the
+`scripts/*.test.mjs` tooling self-tests, the file/function-length ratchets, and
+shellcheck over _every_ tracked script, not only the staged ones.
 
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
 suite, a Linux/macOS platform smoke, and TypeScript typecheck + ESLint + tests

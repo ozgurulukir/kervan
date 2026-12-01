@@ -46,7 +46,7 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
   - `kervan-team dot <dag.json>` — Graphviz rendering of the graph.
 - **Pre-commit gate**:
   - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files.
-  - `npm run verify-all` is the local superset gate and mirrors the CI jobs, including `shellcheck` over every tracked script and the `node --test scripts/*.test.mjs` tooling self-tests — run it before pushing, not only the pre-commit hook.
+  - `npm run verify-all` runs the CI gates that work offline — including `shellcheck` over every tracked script (`scripts/check-shell.mjs`) and the `node --test scripts/*.test.mjs` tooling self-tests; only the secret scan and the workspace-link guard stay CI-only. Run it before pushing, not only the pre-commit hook.
 - **Deploy to live daemon**:
   - `cargo build --release` (inside `kervan-core/`)
   - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.

@@ -266,7 +266,9 @@ jobs:
         run: npx eslint . --ext .ts,.tsx
 
       - name: ShellCheck
-        run: shellcheck $(git ls-files '*.sh')
+        # Same runner as `npm run verify-all`; --require so a missing linter
+        # fails here instead of passing as a gate that scanned nothing.
+        run: node scripts/check-shell.mjs --require
 
       - name: Prettier check
         run: npx prettier --check .

@@ -5,8 +5,9 @@
 # developer's rustup kept whatever stable was current the last time they
 # updated. That is exactly how `clippy::needless_bool` reached CI first and
 # turned the whole pipeline red while every local `cargo clippy -- -D warnings`
-# passed (#822). `scripts/ci-workflow.test.mjs` now fails if the four
-# `toolchain:` inputs in .github/workflows/ci.yml drift from this channel.
+# passed (#822). `scripts/ci-workflow.test.mjs` now fails if any `toolchain:`
+# input in .github/workflows, or any cargo job without one, drifts from this
+# channel.
 #
 # Bumping the compiler is now a deliberate commit: change the channel here and
 # the four `toolchain:` inputs in .github/workflows/ci.yml together.
