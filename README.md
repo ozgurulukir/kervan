@@ -146,8 +146,9 @@ cd ..
 npm install                    # workspace deps (one npm root)
 npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
-# Elevated PowerShell: register + start the service
-cd deploy\windows
+# Elevated PowerShell, from the repo root (the prompt resets its cwd when it
+# elevates): register + start the service
+cd C:\path\to\kervan\deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 ```
 
@@ -157,25 +158,31 @@ Windows 10/11, has no `&&` separator.)
 The installer registers the service for auto-start with crash restart and pins
 `KERVAN_SOCKET_DIR`, so the service and your user session resolve the same pipe
 and discovery metadata; it then prints the pipe name, the config location and
-the next steps. Under the default `LocalSystem` account it also pins
-`HOME`/`KERVAN_HOME` to `C:\ProgramData\kervan\home`, giving the service its
-own state root — which the user CLI therefore cannot see, so seed it before the
-first use:
+the next steps. Under the default `LocalSystem` account it also pins `HOME` to
+`C:\ProgramData\kervan\home` and `KERVAN_HOME` to its `.kervan` child — the
+service gets its own state root, which the user CLI therefore cannot see, so
+seed it before the first use:
 
 ```powershell
-# 1. Configure a provider as yourself (writes %USERPROFILE%\.kervan\config.json)
+# 1. As yourself, from the repo root: configure a provider.
+#    Writes %USERPROFILE%\.kervan\config.json
 node ts-ipc\dist\kervan.mjs init
 
-# 2. Seed the service's state root — LocalSystem only; with -RunAs CurrentUser
-#    the config is already shared with your CLI and there is nothing to copy
+# 2. Elevated: seed the service's state root. LocalSystem only — with
+#    -RunAs CurrentUser the config is already shared with your CLI.
+New-Item -ItemType Directory -Force 'C:\ProgramData\kervan\home\.kervan' | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
 
-# 3. New terminal (the pinned env vars reach new shells only). No launcher is
-#    installed on Windows: invoke the bundled CLI directly.
-node ts-ipc\dist\kervan.mjs health
+# 3. The daemon reads config at startup and does not watch the file, so reload:
+Restart-Service KervanDaemon
+
+# 4. New terminal (the pinned env vars reach new shells only). No launcher is
+#    installed on Windows: invoke the bundled CLI by absolute path.
+node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
 
-Manage it with `Get-Service`/`Start-Service`/`Stop-Service KervanDaemon`;
+Manage it with `Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service
+KervanDaemon`;
 re-running `install.ps1` is the upgrade path; `uninstall.ps1` removes the
 service and keeps your data unless you pass `-Purge`. Options
 (`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account

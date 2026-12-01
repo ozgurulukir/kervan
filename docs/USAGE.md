@@ -54,9 +54,17 @@ Under the default `LocalSystem` account the service keeps its own state root
 first use — `-RunAs CurrentUser` shares your config and needs no copy:
 
 ```powershell
-node ts-ipc\dist\kervan.mjs init                                     # writes %USERPROFILE%\.kervan\config.json
+# as yourself, from the repo root: writes %USERPROFILE%\.kervan\config.json
+node ts-ipc\dist\kervan.mjs init
+
+# elevated: seed the service's state root, then reload it (the daemon reads
+# config at startup and does not watch the file)
+New-Item -ItemType Directory -Force 'C:\ProgramData\kervan\home\.kervan' | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
-node ts-ipc\dist\kervan.mjs health                                   # from a NEW terminal
+Restart-Service KervanDaemon
+
+# from a NEW terminal, by absolute path (no launcher is installed on Windows)
+node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
 
 Service management:

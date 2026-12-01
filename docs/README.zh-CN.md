@@ -687,24 +687,28 @@ cd ..
 npm install                    # workspace deps (one npm root)
 npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
 
-# 管理员 PowerShell：注册并启动服务
-cd deploy\windows
+# 管理员 PowerShell，从仓库根目录进入（提权后提示符的 cwd 会重置）
+cd C:\path\to\kervan\deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 （每行一条命令：Windows 10/11 默认的 PowerShell 5.1 不支持 `&&` 分隔符。）
 
-安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。默认 `LocalSystem` 账户下它还会把 `HOME`/`KERVAN_HOME` 钉到 `C:\ProgramData\kervan\home`，即服务拥有独立的状态根 —— 用户 CLI 看不到它，因此首次使用前需要播种配置：
+安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
 ```powershell
-# 1. 以你自己的身份配置 provider（写入 %USERPROFILE%\.kervan\config.json）
+# 1. 以你自己的身份、在仓库根目录配置 provider，写入 %USERPROFILE%\.kervan\config.json
 node ts-ipc\dist\kervan.mjs init
 
-# 2. 播种服务的状态根 —— 仅 LocalSystem 需要；-RunAs CurrentUser 与 CLI 共享配置，无需复制
+# 2. 管理员：播种服务的状态根。仅 LocalSystem 需要；-RunAs CurrentUser 与 CLI 共享配置
+New-Item -ItemType Directory -Force 'C:\ProgramData\kervan\home\.kervan' | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" 'C:\ProgramData\kervan\home\.kervan\config.json'
 
-# 3. 开新终端（钉住的环境变量只对新 shell 生效）。Windows 上不安装启动器，直接调用打包后的 CLI
-node ts-ipc\dist\kervan.mjs health
+# 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
+Restart-Service KervanDaemon
+
+# 4. 开新终端（钉住的环境变量只对新 shell 生效）。Windows 上不安装启动器，用绝对路径调用打包后的 CLI
+node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
 
 服务管理：`Get-Service / Start-Service / Stop-Service / Restart-Service KervanDaemon`；重跑 `install.ps1` 即升级路径；卸载用 `uninstall.ps1`（默认保留数据，加 `-Purge` 一并删除）。所有参数（`-RunAs CurrentUser`、`-DaemonPath`、`-NonInteractive`）、服务账户取舍、日志与排错见 [`deploy/windows/README.md`](../deploy/windows/README.md) 与 [`USAGE.md`](USAGE.md#windows-native)。
