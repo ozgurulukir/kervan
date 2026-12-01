@@ -30,8 +30,8 @@
     "pdf-parse": "^2.4.5"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "@types/react": "^19.3.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
     "typescript": "^5.6.0"
   }
 }
