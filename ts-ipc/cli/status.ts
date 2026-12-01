@@ -32,20 +32,41 @@ export function formatUptime(seconds: number): string {
  * forge extra report lines in an operator's terminal.
  */
 function oneLine(value: string): string {
-  return value.split(/[\r\n]+/, 1)[0].trim();
+  // Cut at the first control character, matching the daemon's `clean`: a bare
+  // CR, an ESC sequence or a U+2028 separator must not repaint the terminal.
+  let out = "";
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      break;
+    }
+    out += ch;
+  }
+  return out.trim();
 }
 
 /** Render the health payload as a short operator report. Pure for testing. */
 export function formatStatus(data: HealthResult): string {
   const lines = [
-    `Daemon: up ${formatUptime(data.uptime_s)} · v${data.version} · ${data.live_sessions} sessions live, ${data.attached_clients} clients attached`,
+    `Daemon: up ${formatUptime(data.uptime_s)} · v${oneLine(data.version)} · ${data.live_sessions} sessions live, ${data.attached_clients} clients attached`,
   ];
   if (data.pruned_total > 0) {
     lines.push(
-      `Retention: ${data.pruned_total} archived${data.last_prune_at ? ` (last ${data.last_prune_at})` : ""}`,
+      `Retention: ${data.pruned_total} archived${data.last_prune_at ? ` (last ${oneLine(data.last_prune_at)})` : ""}`,
     );
   }
-  if (data.last_crash) {
+  // A daemon that predates #807 serves `health` without the crash keys at all.
+  // That is not the same claim as `last_crash: null` ("nothing crashed").
+  if (!("last_crash" in data)) {
+    lines.push(
+      "Last crash: not reported by this daemon (predates crash reporting)",
+    );
+  } else if (data.last_crash) {
     const crash = data.last_crash;
     lines.push(
       `Last crash: ${oneLine(crash.timestamp)} · pid ${crash.pid} · v${oneLine(crash.version)} — ${oneLine(crash.message)}`,

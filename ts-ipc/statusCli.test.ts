@@ -102,3 +102,37 @@ test("crash fields are flattened, so an artifact cannot forge report lines", () 
   assert.ok(!text.includes("FAKE"));
   assert.ok(!text.includes("Last crash: none on record"));
 });
+
+test("control characters cannot repaint a crash line", () => {
+  // `\n` is not the only line breaker: a bare ESC, a vertical tab or a U+2028
+  // separator repaints a terminal just as effectively.
+  const text = formatStatus(
+    health({
+      last_crash: {
+        timestamp: "2026-11-30T21:06:50+00:00",
+        pid: 1,
+        version: "2026.11.7",
+        message: "visible\u001b[2Khidden\u2028FORGED",
+      },
+    }),
+  );
+  assert.ok(!text.includes("\u001b"), "no raw escape sequence");
+  assert.ok(!text.includes("\u2028"), "no line separator");
+  assert.ok(!text.includes("hidden"));
+  assert.ok(!text.includes("FORGED"));
+});
+
+test("a daemon that predates crash reporting is not reported as crash-free", () => {
+  // Absent keys mean "this daemon cannot answer", not "nothing crashed".
+  const oldDaemon = {
+    uptime_s: 5,
+    version: "2026.11.6",
+    live_sessions: 0,
+    attached_clients: 0,
+    pruned_total: 0,
+    last_prune_at: null,
+  } as unknown as HealthResult;
+  const text = formatStatus(oldDaemon);
+  assert.match(text, /not reported by this daemon/);
+  assert.doesNotMatch(text, /none on record/);
+});

@@ -125,7 +125,15 @@ describe("one-shot help routing (#390)", () => {
   });
 
   it("answers help only for commands whose usage text lives in the CLI", () => {
-    const owners = ["config", "doctor", "health", "sessions", "evolution", "completion"];
+    const owners = [
+      "config",
+      "doctor",
+      "health",
+      "sessions",
+      "status",
+      "evolution",
+      "completion",
+    ];
     for (const name of owners) {
       assert.equal(typeof oneShotHelpText(name), "string", name);
     }
@@ -142,6 +150,7 @@ describe("one-shot help routing (#390)", () => {
       "doctor",
       "health",
       "sessions",
+      "status",
       "evolution",
       "completion",
     ]) {

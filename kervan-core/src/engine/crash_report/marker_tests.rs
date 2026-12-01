@@ -170,3 +170,18 @@ fn an_oversized_marker_is_clamped_on_the_next_write() {
         "the newest name survives the clamp"
     );
 }
+
+#[test]
+fn an_unreadable_marker_announces_again_rather_than_hiding_the_crash() {
+    // A marker far past the read cap must not allocate without bound on the
+    // boot path. It reads as empty, so the crash is announced again — the safe
+    // direction: a repeated warning beats a permanently buried crash.
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact(&crash, "20261130T210650.123Z", 4242, "boom");
+    fs::write(crash.join(marker::MARKER_FILE), "x".repeat(1024 * 1024)).unwrap();
+
+    let report = scan_dir(&crash);
+
+    assert!(report.is_news(), "an unreadable marker re-announces");
+}

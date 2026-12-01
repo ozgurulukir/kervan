@@ -1561,8 +1561,7 @@ and attached-client counts, plus the retention counters and the crash summary
 below) — no cwd, model, session id or config, and the crash message is the
 already-scrubbed first line of a panic this uid's own process wrote, so the
 allowlist argument in `recovery.rs` still holds.
-session id or config. The
-daemon-wide reload rate limiter applies only to `config.reload`, so health
+The daemon-wide reload rate limiter applies only to `config.reload`, so health
 polling cannot starve the trust-gate remedy.
 
 #### Session-registry retention (#805)
@@ -1654,10 +1653,10 @@ through `health` via `extend_payload` and `kervan status`. Four rules:
 stray `notes.json` sorts after a real artifact and would otherwise become "the
 last crash" and bury the real one permanently — and the name's fixed width is
 what makes lexicographic order chronological), **shallow with bounded memory**
-(one streaming `read_dir`, no recursion, at most 4096 entries visited, only the
-newest 64 names retained, and the body read capped at 64 KiB so a huge file is
-never parsed on the boot path; `symlink_metadata`, so a symlink is skipped rather
-than followed out of the directory), **never destructive** (the marker is written
+(one streaming `read_dir`, no recursion, at most 4096 entries visited, the
+marker keeping at most 64 names, and the body read capped at 256 KiB so a huge
+file is never parsed on the boot path; `symlink_metadata`, so a symlink is
+skipped rather than followed out of the directory), **never destructive** (the marker is written
 temp-then-rename, because its whole job is to survive the crash it reports; the
 artifacts themselves are never deleted, truncated or rewritten), and **small and
 scrubbed** (timestamp, pid, version and a message line, each scrubbed through

@@ -16,8 +16,8 @@
 //!   buries the genuine one forever; and it is the fixed width of that name that
 //!   makes lexicographic order chronological order.
 //! * **Shallow, bounded memory.** One streaming `read_dir`, no recursion, at
-//!   most [`MAX_SCANNED_ENTRIES`] entries visited, and only the newest
-//!   [`MAX_REMEMBERED`] names retained. The body read is capped at
+//!   most [`MAX_SCANNED_ENTRIES`] entries visited; the marker keeps at most
+//!   [`MAX_REMEMBERED`] announced names. The body read is capped at
 //!   [`MAX_ARTIFACT_BYTES`], so a giant file cannot be parsed on the boot path.
 //! * **Never destructive.** Reporting does not delete or truncate an artifact;
 //!   it records the names it reported in a `.reported.json` marker next to them
@@ -62,7 +62,8 @@ pub const MAX_REMEMBERED: usize = 64;
 pub const MAX_SCANNED_ENTRIES: usize = 4096;
 
 /// Upper bound on the bytes read from one artifact before giving up on its body.
-pub const MAX_ARTIFACT_BYTES: u64 = 64 * 1024;
+/// Large enough for a debug-build backtrace, small enough to parse cheaply.
+pub const MAX_ARTIFACT_BYTES: u64 = 256 * 1024;
 
 /// One crash artifact, reduced to what an operator needs to place it in time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

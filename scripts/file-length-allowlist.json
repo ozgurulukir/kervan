@@ -456,8 +456,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/logging.rs": {
-    "max": 403,
-    "reason": "lifecycle and crash-artifact test modules from #775 and #777 push the combined file over 300; split tracked"
+    "max": 421,
+    "reason": "hook-to-scan round-trip test pins the writer/reader name contract (#807)"
   },
   "kervan-core/src/main.rs": {
     "max": 2007,

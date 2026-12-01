@@ -180,10 +180,31 @@ fn the_hooks_name_shape_is_the_only_artifact_shape() {
         "20261130T21065.123Z-4242.json",
         "20261130T210650.123Z-.json",
         "20261130T210650.123Z-abc.json",
+        "20261130T210650.123Z-+1.json",
+        "20261130T210650.123Z-9999999999.json",
         "2026113T210650.123Z-4242.json",
     ] {
         assert!(!is_artifact_name(rejected), "{rejected} must not pass");
     }
+}
+
+#[test]
+fn the_body_pid_wins_over_the_file_name_when_they_disagree() {
+    // The hook writes `pid` as a JSON number; reading it as a string silently
+    // fell back to the name for every real artifact. Pin the numeric read.
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    let body = serde_json::json!({
+        "message": "boom",
+        "version": "2026.11.7",
+        "pid": 4242u32,
+        "timestamp": "2026-11-30T21:06:50+00:00",
+    });
+    artifact_body(&crash, "20261130T210650.123Z", 9999, body);
+
+    let summary = scan_dir(&crash).last_crash.expect("artifact reported");
+
+    assert_eq!(summary.pid, 4242, "the recorded body pid, not the name");
 }
 
 #[test]

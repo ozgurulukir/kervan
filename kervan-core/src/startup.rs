@@ -1590,8 +1590,11 @@ pub(super) async fn assemble_shared_state(
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
         started_at: std::time::Instant::now(),
         // Sampled once: the crash directory describes *previous* runs, and a
-        // second scan would see the same files (#807).
-        crash_report: engine::crash_report::scan(),
+        // second scan would see the same files (#807). Off the async worker:
+        // the scan does directory I/O even though it is bounded.
+        crash_report: tokio::task::spawn_blocking(engine::crash_report::scan)
+            .await
+            .unwrap_or_default(),
         // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
         // prompt in place after a config reload / trust mutation.
         skill_prompt: Arc::new(std::sync::RwLock::new(combined_append_prompt)),
