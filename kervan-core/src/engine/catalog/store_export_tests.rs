@@ -128,3 +128,48 @@ async fn test_drop_flushes_pending_export() {
 
     wait_for_export(&catalog_path, "urn:kervan:artifact:proj:pending").await;
 }
+
+/// #851: an insert landing between `flush_export`'s snapshot and its flush
+/// must not be dropped. Reproduce the store's ordering here — capture the
+/// generation before `list_all`, insert, then flush the stale snapshot — and
+/// assert the worker still writes the new entry.
+#[tokio::test]
+async fn test_flush_export_keeps_concurrent_insert() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join(".kervan").join("catalog.jsonl");
+    let store = CatalogStore::open(&catalog_path).await.unwrap();
+
+    // First insert writes the eager snapshot.
+    store
+        .insert(probe_entry(
+            "urn:kervan:artifact:proj:first",
+            "reports/first.md",
+        ))
+        .await
+        .unwrap();
+
+    // Mirror flush_export: capture the generation BEFORE the snapshot.
+    let expected = store.exporter.as_ref().unwrap().current_generation();
+    let stale_snapshot = store.list_all().await;
+
+    // An insert lands between the snapshot and the flush.
+    store
+        .insert(probe_entry(
+            "urn:kervan:artifact:proj:second",
+            "reports/second.md",
+        ))
+        .await
+        .unwrap();
+
+    // Flushing the stale snapshot must decline to commit it.
+    store
+        .exporter
+        .as_ref()
+        .unwrap()
+        .flush_now(expected, stale_snapshot)
+        .await
+        .unwrap();
+
+    // The debounced worker must still write the second entry.
+    wait_for_export(&catalog_path, "urn:kervan:artifact:proj:second").await;
+}

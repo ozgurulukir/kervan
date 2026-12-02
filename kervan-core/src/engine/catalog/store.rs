@@ -680,8 +680,13 @@ impl CatalogStore {
     /// Flush pending debounced exports immediately.
     pub async fn flush_export(&self) -> Result<(), CatalogError> {
         if let Some(ref exporter) = self.exporter {
+            // Capture the generation *before* the snapshot: any insert landing
+            // during `list_all` bumps it, and `flush_now` then declines to
+            // commit this stale snapshot, leaving the worker to write a fresh
+            // one that includes the new entry (#851).
+            let expected = exporter.current_generation();
             let entries = self.list_all().await;
-            exporter.flush_now(entries).await?;
+            exporter.flush_now(expected, entries).await?;
         }
         Ok(())
     }
