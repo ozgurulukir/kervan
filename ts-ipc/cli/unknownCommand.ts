@@ -1,7 +1,9 @@
 import { FG_YELLOW, RESET } from "../colors.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 import { ONE_SHOT_COMMANDS } from "./oneShotCommands.js";
 
 const BARE_COMMAND_RE = /^[a-z][a-z0-9._-]*$/;
+const MAX_SUGGESTION_INPUT_LEN = 64;
 
 export interface UnknownCommandRejection {
   message: string;
@@ -41,14 +43,15 @@ function editDistance(a: string, b: string): number {
 }
 
 function nearestCommands(word: string): string[] {
-  const scored = knownCommandNames()
-    .map((name) => ({
-      name,
-      dist: editDistance(word, name),
-      prefix: name.startsWith(word) || word.startsWith(name),
-    }))
-    .filter((entry) => entry.prefix || entry.dist <= 3)
-    .sort((a, b) => a.dist - b.dist || a.name.localeCompare(b.name));
+  if (word.length > MAX_SUGGESTION_INPUT_LEN) return [];
+  const scored: Array<{ name: string; dist: number; prefix: boolean }> = [];
+  for (const name of knownCommandNames()) {
+    const prefix = name.startsWith(word) || word.startsWith(name);
+    if (!prefix && Math.abs(word.length - name.length) > 3) continue;
+    const dist = editDistance(word, name);
+    if (prefix || dist <= 3) scored.push({ name, dist, prefix });
+  }
+  scored.sort((a, b) => a.dist - b.dist || a.name.localeCompare(b.name));
   return scored.slice(0, 2).map((entry) => entry.name);
 }
 
@@ -90,10 +93,11 @@ export function checkUnknownCommand(
       ? firstPositional
       : undefined;
   if (slashTarget) {
+    const safeTarget = sanitizeTerminalText(slashTarget);
     return {
       exitCode: 1,
       message:
-        `${FG_YELLOW}Unknown command '${slashTarget}'. Slash commands are interactive commands meant to be run inside the Kervan chat client.${RESET}\n` +
+        `${FG_YELLOW}Unknown command '${safeTarget}'. Slash commands are interactive commands meant to be run inside the Kervan chat client.${RESET}\n` +
         `Use 'kervan' without arguments to enter the chat client, or 'kervan --help' for CLI options.`,
     };
   }

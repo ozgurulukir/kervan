@@ -68,6 +68,18 @@ describe("unknown bare subcommand rejection (#815)", () => {
       assert.equal(res.exitCode, 1);
       assert.match(res.message, /Slash commands are interactive/);
     }
+
+    const ansiSlash = checkUnknownCommand(["/\u001b]52;c;ZmlsZQ==\u0007evil"]);
+    assert.ok(ansiSlash);
+    assert.equal(ansiSlash.exitCode, 1);
+    assert.ok(!ansiSlash.message.includes("\u001b]52"));
+  });
+
+  it("rejects unquoted multi-word positional tokens starting with an unknown verb", () => {
+    const res = checkUnknownCommand(["fix", "the", "tests"]);
+    assert.ok(res);
+    assert.equal(res.exitCode, 2);
+    assert.match(res.message, /unknown command: 'fix'/);
   });
 
   it("guides misplaced known subcommands and empty -p/--prompt= fallbacks", () => {
