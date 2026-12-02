@@ -120,6 +120,27 @@ git switch -
 git branch -D release-dry-run
 ```
 
+## Panic Policy
+
+`kervan-core/Cargo.toml` sets `panic = "abort"` for the release profile, so **any**
+panic terminates the process immediately — including a panic inside a spawned
+background task. That is a deliberate trade: a daemon whose exporter, watchdog or
+session writer has silently died is worse than a daemon that stops and is
+restarted.
+
+Two consequences for anyone touching the daemon:
+
+- **Never block a runtime thread.** `RwLock::blocking_read` / `blocking_write`
+  and friends panic when called from inside a runtime, and that panic is a
+  process abort in the shipped binary (#843). Use the async form, or move the
+  blocking work into `tokio::task::spawn_blocking`.
+- **The test suite does not see this class by default.** Tests run under the dev
+  profile where panics unwind, and tokio catches a panicking task inside its
+  harness; a dropped `JoinHandle` therefore turns "the worker dies" into "the
+  test passes". Anything whose death is fatal in release has to be provable in
+  dev (#848), and changes to background workers deserve a `cargo build --release`
+  run before merge.
+
 ## See also
 
 - [Operations runbook](OPERATIONS_RUNBOOK.md)

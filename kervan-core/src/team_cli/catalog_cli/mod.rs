@@ -12,6 +12,7 @@ pub mod inspect;
 pub mod list;
 pub mod prune;
 pub mod status;
+mod sync;
 pub mod tail;
 
 pub use decisions::{cmd_decisions, resolve_memory_path};
@@ -22,9 +23,10 @@ pub use fleet::{
 };
 pub use history::{cmd_catalog_history, cmd_catalog_why};
 pub use inspect::cmd_catalog_inspect;
-pub use list::{cmd_catalog_list, cmd_catalog_sync};
+pub use list::cmd_catalog_list;
 pub use prune::{cmd_catalog_prune, prune_summary_line};
 pub use status::{check_artifact_freshness, cmd_catalog_status, cmd_catalog_status_in};
+pub use sync::cmd_catalog_sync;
 pub use tail::{cmd_catalog_tail, format_event_record};
 
 pub async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {

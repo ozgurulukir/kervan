@@ -1,5 +1,7 @@
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -35,6 +37,19 @@ pub fn export_snapshot(path: &Path, entries: &[IndexEntry]) -> Result<(), Catalo
     Ok(())
 }
 
+/// Snapshot source for the debounced worker.
+///
+/// The worker runs inside a tokio task, so the getter is async by construction:
+/// a blocking read there panics with "Cannot block the current thread from
+/// within a runtime", and under the release profile (`panic = "abort"`) that
+/// panic takes the whole process down (#843).
+///
+/// The worker awaits this with no deadline. Every catalog writer holds the lock
+/// in a block scope, so a read cannot park behind a writer indefinitely; if that
+/// ever stops being true, the exporter goes quiet rather than panicking, which
+/// is exactly the failure mode #843 taught us to look for (#848).
+pub type EntriesFuture = Pin<Box<dyn Future<Output = Vec<IndexEntry>> + Send>>;
+
 /// Debounced coordinator for background atomic snapshot exports.
 pub struct DebouncedExporter {
     target_path: PathBuf,
@@ -46,7 +61,7 @@ pub struct DebouncedExporter {
 impl DebouncedExporter {
     pub fn new(
         target_path: PathBuf,
-        get_entries: impl Fn() -> Vec<IndexEntry> + Send + Sync + 'static,
+        get_entries: impl Fn() -> EntriesFuture + Send + Sync + 'static,
         debounce_duration: std::time::Duration,
     ) -> Self {
         let dirty = Arc::new(AtomicBool::new(false));
@@ -63,7 +78,7 @@ impl DebouncedExporter {
                 worker_notify.notified().await;
                 if worker_shutdown.load(Ordering::Relaxed) {
                     if worker_dirty.swap(false, Ordering::SeqCst) {
-                        let entries = get_entries();
+                        let entries = get_entries().await;
                         let path = worker_path.clone();
                         let _ =
                             tokio::task::spawn_blocking(move || export_snapshot(&path, &entries))
@@ -76,7 +91,7 @@ impl DebouncedExporter {
                 tokio::time::sleep(debounce_duration).await;
 
                 if worker_dirty.swap(false, Ordering::SeqCst) {
-                    let entries = get_entries();
+                    let entries = get_entries().await;
                     let path = worker_path.clone();
                     let _ =
                         tokio::task::spawn_blocking(move || export_snapshot(&path, &entries)).await;
