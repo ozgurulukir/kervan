@@ -444,8 +444,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/logging.rs": {
-    "max": 421,
-    "reason": "hook-to-scan round-trip test pins the writer/reader name contract (#807)"
+    "max": 463,
+    "reason": "injected panic-hook root and role metadata for hermetic crash artifacts (#847)"
   },
   "kervan-core/src/main.rs": {
     "max": 1999,
@@ -604,8 +604,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/skills_install.rs": {
-    "max": 2334,
-    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
+    "max": 2349,
+    "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
     "max": 3345,

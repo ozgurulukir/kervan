@@ -7,6 +7,7 @@
 //! its own log file; program output on stdout is never touched.
 
 use std::env;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use tracing_subscriber::filter::LevelFilter;
@@ -129,18 +130,36 @@ pub fn init() {
 pub fn install_panic_hook() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let message = panic_message(info).to_string();
-            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
-            // A failure inside the hook must never abort the process a second
-            // time: the artifact is best-effort, not an invariant.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = write_crash_artifact(&message, &backtrace);
-            }));
-            previous(info);
-        }));
+        let root = crate::brand_home::home_opt().unwrap_or_default();
+        install_panic_hook_in(root, "bin");
     });
+}
+
+/// Hook variant with an injected state root and process role.
+///
+/// Tests install this with a tempdir so a parallel `#[should_panic]` cannot
+/// write into the operator's real state root (#847). The root is captured at
+/// install time, not looked up at panic time. Unlike the public entry point
+/// this is deliberately not `Once`: a test installs it, then restores the
+/// previous hook itself.
+pub(crate) fn install_panic_hook_in(root: PathBuf, role: &'static str) {
+    install_panic_hook_with(move |message, backtrace| {
+        write_crash_artifact_in(&root, role, message, backtrace)
+    });
+}
+
+fn install_panic_hook_with(write: impl Fn(&str, &str) -> Option<PathBuf> + Send + Sync + 'static) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = panic_message(info).to_string();
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        // A failure inside the hook must never abort the process a second
+        // time: the artifact is best-effort, not an invariant.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = write(&message, &backtrace);
+        }));
+        previous(info);
+    }));
 }
 
 /// Only the two standard payload shapes are readable; `panic_any` payloads
@@ -161,18 +180,38 @@ fn panic_message<'a>(info: &'a std::panic::PanicHookInfo<'a>) -> &'a str {
 struct CrashArtifactBody<'a> {
     // Field order matters (#823): small summary fields precede `backtrace`.
     version: &'a str,
+    role: &'a str,
     pid: u32,
     timestamp: String,
     message: String,
     backtrace: String,
 }
 
-/// Write `<state root>/crash/<timestamp>-<pid>.json` (#669, #823).
-pub(crate) fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std::path::PathBuf> {
+/// Write `<state root>/crash/<timestamp>-<pid>.json` (#669, #823). Kept for
+/// callers that want the normal state-root resolution; the production hook
+/// pins the root at install time through `install_panic_hook_in` instead.
+#[cfg(test)]
+pub(crate) fn write_crash_artifact(message: &str, backtrace: &str) -> Option<PathBuf> {
+    let root = crate::brand_home::home_opt().unwrap_or_default();
+    write_crash_artifact_in(&root, "bin", message, backtrace)
+}
+
+/// Write an artifact under an explicit state root with an explicit process
+/// role. `role = "test"` artifacts are ignored by the crash scan so a test
+/// panic never surfaces as the operator's "Last crash" (#847).
+pub(crate) fn write_crash_artifact_in(
+    root: &Path,
+    role: &str,
+    message: &str,
+    backtrace: &str,
+) -> Option<PathBuf> {
+    if root.as_os_str().is_empty() {
+        return None;
+    }
     let now = chrono::Utc::now();
     let stamp = now.format("%Y%m%dT%H%M%S%.3fZ");
-    let path = crate::brand_home::state_path(&format!("crash/{stamp}-{}.json", std::process::id()));
-    if path.as_os_str().is_empty() || std::fs::create_dir_all(path.parent()?).is_err() {
+    let path = root.join(format!("crash/{stamp}-{}.json", std::process::id()));
+    if std::fs::create_dir_all(path.parent()?).is_err() {
         return None;
     }
     let scrubber = WireScrubber::default();
@@ -180,6 +219,7 @@ pub(crate) fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std
     let bt = crate::engine::crash_report::strip_format_controls(backtrace);
     let body = CrashArtifactBody {
         version: env!("CARGO_PKG_VERSION"),
+        role,
         pid: std::process::id(),
         timestamp: now.to_rfc3339(),
         message: scrubber.scrub_text(&msg),
@@ -324,15 +364,23 @@ mod tests {
         );
     }
 
+    /// The panic hook is process-global: serialize tests that install one.
+    static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn installed_hook_writes_a_json_crash_artifact_under_the_state_root() {
+        let _lock = PANIC_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
-        let _env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), Some(dir.path()));
-        install_panic_hook();
+        let previous = std::panic::take_hook();
+        // Injected root + "test" role: a parallel `#[should_panic]` cannot
+        // write into the operator's real state root (#847).
+        install_panic_hook_in(dir.path().to_path_buf(), "test");
         let outcome = std::panic::catch_unwind(|| panic!("deliberate crash artifact test"));
         assert!(outcome.is_err());
+        std::panic::set_hook(previous);
 
-        // Other parallel `#[should_panic]` tests can also hit the global hook.
+        // Other parallel `#[should_panic]` tests can also hit the hook while
+        // it is installed, so filter by message rather than counting files.
         let matching: Vec<_> = std::fs::read_dir(dir.path().join("crash"))
             .expect("crash dir exists")
             .filter_map(|entry| {
@@ -350,12 +398,10 @@ mod tests {
             "artifact stays under the state root"
         );
         assert_eq!(body["pid"], serde_json::json!(std::process::id()));
+        assert_eq!(body["role"], serde_json::json!("test"));
         assert!(body["version"].is_string());
         assert!(body["timestamp"].is_string());
         assert!(body["backtrace"].is_string());
-        // Leave the process with the default hook: a later failing test must
-        // not write into the operator's real state root (#669).
-        let _ = std::panic::take_hook();
     }
 
     #[test]

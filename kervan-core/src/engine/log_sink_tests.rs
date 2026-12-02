@@ -20,6 +20,10 @@ impl Drop for EnvRestore {
 
 struct SinkResetGuard {
     prev_sink: ActiveSinkState,
+    /// Duplicated descriptors so a test that calls `setup_daemon_stdio()`
+    /// cannot permanently sever the harness's stdout/stderr (#849).
+    #[cfg(unix)]
+    saved_stdio: Vec<(libc::c_int, libc::c_int)>,
 }
 
 impl SinkResetGuard {
@@ -28,12 +32,31 @@ impl SinkResetGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        Self { prev_sink }
+        #[cfg(unix)]
+        let saved_stdio = [(1, 1), (2, 2)]
+            .into_iter()
+            .filter_map(|(target, source)| {
+                let saved = unsafe { libc::dup(source) };
+                (saved >= 0).then_some((saved, target))
+            })
+            .collect();
+        Self {
+            prev_sink,
+            #[cfg(unix)]
+            saved_stdio,
+        }
     }
 }
 
 impl Drop for SinkResetGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            for (saved, target) in self.saved_stdio.drain(..) {
+                let _ = io_ops::dup2_retry(saved, target);
+                unsafe { libc::close(saved) };
+            }
+        }
         USE_FILE_SINK.store(self.prev_sink.kind == "file", Ordering::Relaxed);
         *file_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
         *sink_cell().lock().unwrap_or_else(|e| e.into_inner()) = self.prev_sink.clone();
@@ -180,4 +203,74 @@ async fn current_snapshot_lazily_rotates_oversized_active_log() {
     assert!(snap.log_rotated_at.is_some());
     assert!(rotated_generation_path(&log_file, 1).exists());
     assert!(snap.log_bytes.is_some_and(|b| b < DEFAULT_LOG_MAX_BYTES));
+    assert!(
+        !fd_is_devnull(1),
+        "lazy rotation on a read path must not redirect stdout (#849)"
+    );
+}
+
+#[cfg(unix)]
+fn fd_is_devnull(fd: libc::c_int) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(null) = std::fs::metadata("/dev/null") else {
+        return false;
+    };
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        return false;
+    }
+    stat.st_dev == null.dev() && stat.st_ino == null.ino()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_redirection_is_explicit_and_fully_restored() {
+    let _guard = SYSTEMD_ENV_LOCK.lock().await;
+    let _restore = EnvRestore(vec![
+        ("JOURNAL_STREAM", std::env::var_os("JOURNAL_STREAM")),
+        ("INVOCATION_ID", std::env::var_os("INVOCATION_ID")),
+        (
+            "KERVAN_INHERITED_LOG",
+            std::env::var_os("KERVAN_INHERITED_LOG"),
+        ),
+    ]);
+    std::env::remove_var("JOURNAL_STREAM");
+    std::env::remove_var("INVOCATION_ID");
+    std::env::remove_var("KERVAN_INHERITED_LOG");
+
+    // The seam still redirects when explicitly asked — production daemon
+    // behavior is unchanged, it is only the read path that opts out.
+    {
+        let _sink_reset = SinkResetGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let log_file = dir.path().join("logs").join("daemon.log");
+        let (mut f, _) = open_and_rotate_at(&log_file, DEFAULT_LOG_MAX_BYTES, 2).unwrap();
+        f.write_all(&vec![b'x'; DEFAULT_LOG_MAX_BYTES as usize])
+            .unwrap();
+        f.flush().unwrap();
+        install_file_handle(f, log_file.clone(), None, false, false);
+        let _ = current_snapshot_with_redirect(true);
+        assert!(fd_is_devnull(1), "explicit redirect seam must still work");
+    }
+    assert!(
+        !fd_is_devnull(1),
+        "guard restores stdout after an explicit redirect"
+    );
+
+    // A test that calls setup_daemon_stdio() redirects stdout by design, but
+    // the guard must put the harness's descriptor back when the test ends.
+    {
+        let _sink_reset = SinkResetGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let _env = HomeEnv::new(Some(dir.path()), Some(dir.path()));
+        setup_daemon_stdio();
+        assert!(
+            fd_is_devnull(1),
+            "setup_daemon_stdio redirects stdout by design"
+        );
+    }
+    assert!(
+        !fd_is_devnull(1),
+        "guard restores stdout after setup_daemon_stdio"
+    );
 }

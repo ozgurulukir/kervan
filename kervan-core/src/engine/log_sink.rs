@@ -174,7 +174,16 @@ pub fn setup_daemon_stdio() {
 
 /// Snapshot current daemon log sink metadata, serializing lazy size rotation
 /// so concurrent RPC probes cannot double-rotate at the cap boundary.
+///
+/// This is a read path: it must never redirect stdio. A health/sessions probe
+/// that rotated an oversized log used to replace fd 1 with `/dev/null`, which
+/// silently severed the test harness's output channel (#849). The `redirect`
+/// seam exists only for callers that intentionally install new descriptors.
 pub fn current_snapshot() -> LogSinkSnapshot {
+    current_snapshot_with_redirect(false)
+}
+
+fn current_snapshot_with_redirect(redirect: bool) -> LogSinkSnapshot {
     let _rot_lock = ROTATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state = sink_cell()
         .lock()
@@ -203,7 +212,7 @@ pub fn current_snapshot() -> LogSinkSnapshot {
     if bytes.is_some_and(|len| len >= DEFAULT_LOG_MAX_BYTES) {
         match open_and_rotate_at(path, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_KEEP_ARCHIVES) {
             Ok((new_file, rotated_at)) => {
-                install_file_handle(new_file, path.clone(), rotated_at.clone(), true, false);
+                install_file_handle(new_file, path.clone(), rotated_at.clone(), redirect, false);
                 let fresh_bytes = fs::symlink_metadata(path)
                     .ok()
                     .filter(|m| m.is_file())

@@ -41,6 +41,18 @@ pub(super) fn is_artifact_name(name: &str) -> bool {
         && pid.parse::<u32>().is_ok()
 }
 
+/// True when the body marks this artifact as a test panic. The injected-root
+/// hook writes `role: "test"`; those files must never become the operator's
+/// "Last crash" in `kervan status` (#847). A body without `role` predates the
+/// field and stays visible, so older artifacts keep reporting normally.
+pub(super) fn is_test_artifact(path: &Path) -> bool {
+    read_body(path)
+        .as_ref()
+        .and_then(|value| value.get("role"))
+        .and_then(|value| value.as_str())
+        == Some("test")
+}
+
 /// Build a summary from the artifact body, falling back to the name.
 pub(super) fn summarize(name: &str, path: &Path, scrubber: &WireScrubber) -> CrashSummary {
     let body = read_body(path);
