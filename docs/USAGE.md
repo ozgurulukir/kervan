@@ -576,7 +576,7 @@ node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ### Where are the logs?
 
 - **systemd user unit (`JOURNAL_STREAM` / `INVOCATION_ID` set)**: `kervan-core --daemon` keeps stderr attached to journald instead of diverting it to tmpfs, so `journalctl --user -u kervan.service --since -1h` shows daemon logs directly (`log_sink: "journal"`).
-- **Detached / non-systemd daemon (including Windows Service)**: stderr writes to `<state root>/logs/daemon.log` (`$KERVAN_HOME/logs/daemon.log` or `~/.kervan/logs/daemon.log`), rotated on startup and past 8 MiB across 3 generations (`.1`..`.3`) — never `/run/.../kervan.log` tmpfs.
+- **Detached / non-systemd daemon (including Windows Service)**: stderr writes to `<state root>/logs/daemon.log` (`$KERVAN_HOME/logs/daemon.log` or `~/.kervan/logs/daemon.log`), rotated on startup and lazily past 8 MiB during `health` / `sessionsList` probes across 3 generations (`.1`..`.3`) — never `/run/.../kervan.log` tmpfs.
 - Run `kervan doctor` or inspect `health` / `sessionsList` (`log_sink`, `log_path`, `log_bytes`, `log_rotated_at`) to see the active sink and size.
 
 ---

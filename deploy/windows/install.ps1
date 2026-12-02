@@ -1,4 +1,4 @@
-﻿# Kervan Windows Service - User-First Installation Script
+# Kervan Windows Service - User-First Installation Script
 #
 # The main onboarding gate for Windows: registers the Kervan daemon as a
 # Windows service and pins ONE rendezvous directory (KERVAN_SOCKET_DIR) so

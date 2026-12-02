@@ -221,8 +221,11 @@ export function formatDaemonLogSummary(
   }
   const hasFallback = fallbackPath !== "";
   const targetPath =
-    health?.log_path ??
-    (hasFallback && fs.existsSync(fallbackPath) ? fallbackPath : null);
+    health?.log_sink !== undefined
+      ? (health.log_path ?? null)
+      : hasFallback && fs.existsSync(fallbackPath)
+        ? fallbackPath
+        : null;
   if (!targetPath) {
     if (health?.log_sink) return `${health.log_sink} (no file path)`;
     return hasFallback

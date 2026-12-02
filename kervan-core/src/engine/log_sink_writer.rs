@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::{file_cell, sink_cell};
+use super::{file_cell, is_file_sink_active};
 
 /// Shared tracing writer routing logs to the active rotated `File` sink when
 /// configured, or `io::stderr()` in CLI/systemd journal mode (#813).
@@ -50,12 +50,7 @@ impl<'a> MakeWriter<'a> for DaemonMakeWriter {
     type Writer = DaemonLogWriter<'a>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        let kind = sink_cell()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .kind
-            .clone();
-        if kind == "file" {
+        if is_file_sink_active() {
             DaemonLogWriter::File(file_cell())
         } else {
             DaemonLogWriter::Stderr(io::stderr())

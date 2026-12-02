@@ -1,17 +1,18 @@
 //! Daemon stderr/log sink selection, bounded size rotation, and health reporting (#813).
 
-use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use chrono::Utc;
 use serde_json::Value;
 
-use crate::platform::perms::{secure_dir, secure_file};
-
+#[path = "log_sink_io.rs"]
+mod io_ops;
 #[path = "log_sink_writer.rs"]
 mod writer;
+
+pub use io_ops::open_and_rotate_at;
 pub use writer::{DaemonLogWriter, DaemonMakeWriter};
 
 /// Maximum bytes before `daemon.log` rotates to `daemon.log.1` (8 MiB).
@@ -34,9 +35,14 @@ struct ActiveSinkState {
     rotated_at: Option<String>,
 }
 
+static USE_FILE_SINK: AtomicBool = AtomicBool::new(false);
 static ROTATE_LOCK: Mutex<()> = Mutex::new(());
 static ACTIVE_SINK: OnceLock<Mutex<ActiveSinkState>> = OnceLock::new();
 static ACTIVE_LOG_FILE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
+
+pub(crate) fn is_file_sink_active() -> bool {
+    USE_FILE_SINK.load(Ordering::Relaxed)
+}
 
 fn sink_cell() -> &'static Mutex<ActiveSinkState> {
     ACTIVE_SINK.get_or_init(|| {
@@ -76,73 +82,34 @@ pub(crate) fn rotated_generation_path(base: &Path, gen: usize) -> PathBuf {
     base.with_file_name(format!("{name}.{gen}"))
 }
 
-/// Open `path` after rotating if existing size meets `max_bytes`, keeping up to
-/// `keep` archives (`.1` .. `.keep`). Sets `rotated_at` only on actual rename.
-pub fn open_and_rotate_at(
-    path: &Path,
-    max_bytes: u64,
-    keep: usize,
-) -> io::Result<(File, Option<String>)> {
-    if path.as_os_str().is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Daemon log path is empty (no state root)",
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-            let _ = secure_dir(parent);
-        }
-    }
-
-    let mut rotated_at = None;
-    let oversized = fs::metadata(path).is_ok_and(|m| m.len() >= max_bytes && max_bytes > 0);
-    if oversized && keep > 0 {
-        let _ = fs::remove_file(rotated_generation_path(path, keep));
-        for gen in (1..keep).rev() {
-            let src = rotated_generation_path(path, gen);
-            let dst = rotated_generation_path(path, gen + 1);
-            if src.exists() {
-                let _ = fs::rename(&src, &dst);
-            }
-        }
-        if path.exists() && fs::rename(path, rotated_generation_path(path, 1)).is_ok() {
-            rotated_at = Some(Utc::now().to_rfc3339());
-        }
-    }
-
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let file = opts.open(path)?;
-    let _ = secure_file(path);
-    Ok((file, rotated_at))
-}
-
 fn install_file_handle(
     file: File,
     path: PathBuf,
     rotated_at: Option<String>,
     redirect_stdio: bool,
+    close_inherited: bool,
 ) {
-    #[cfg(unix)]
-    if redirect_stdio {
-        dup2_to_fd(&file, 2);
-        redirect_stdout_devnull();
-    }
-    #[cfg(not(unix))]
-    let _ = redirect_stdio;
-
     if let Ok(dup) = file.try_clone() {
         *file_cell().lock().unwrap_or_else(|e| e.into_inner()) = Some(dup);
+        if redirect_stdio {
+            #[cfg(unix)]
+            {
+                io_ops::redirect_fd(file, 2);
+                io_ops::redirect_stdout_devnull();
+            }
+            #[cfg(windows)]
+            {
+                io_ops::redirect_windows_stderr(&file, close_inherited);
+                drop(file);
+            }
+        }
     } else {
         *file_cell().lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
     }
+    #[cfg(not(windows))]
+    let _ = close_inherited;
+
+    USE_FILE_SINK.store(true, Ordering::Relaxed);
     let mut guard = sink_cell().lock().unwrap_or_else(|e| e.into_inner());
     guard.kind = "file".to_string();
     guard.path = Some(path);
@@ -164,6 +131,7 @@ pub fn service_child_stderr() -> std::process::Stdio {
 /// Configure daemon stderr/stdout after printing `SOCKET:<path>` (#813).
 pub fn setup_daemon_stdio() {
     if is_systemd_managed() {
+        USE_FILE_SINK.store(false, Ordering::Relaxed);
         {
             let mut guard = sink_cell().lock().unwrap_or_else(|e| e.into_inner());
             guard.kind = "journal".to_string();
@@ -171,7 +139,7 @@ pub fn setup_daemon_stdio() {
         }
         *file_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
         #[cfg(unix)]
-        redirect_stdout_devnull();
+        io_ops::redirect_stdout_devnull();
         return;
     }
 
@@ -179,42 +147,28 @@ pub fn setup_daemon_stdio() {
     let _rot_lock = ROTATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let inherited = std::env::var_os("KERVAN_INHERITED_LOG").is_some_and(|v| v == "1");
     if inherited && !path.as_os_str().is_empty() {
-        if let Ok(f) = OpenOptions::new().create(true).append(true).open(&path) {
-            install_file_handle(f, path, None, false);
+        if let Ok(f) = io_ops::open_private_append(&path) {
+            install_file_handle(f, path, None, cfg!(windows), true);
             return;
         }
     }
 
     match open_and_rotate_at(&path, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_KEEP_ARCHIVES) {
-        Ok((file, rotated_at)) => install_file_handle(file, path, rotated_at, true),
-        Err(_) => {
+        Ok((file, rotated_at)) => install_file_handle(file, path, rotated_at, true, false),
+        Err(err) => {
+            USE_FILE_SINK.store(false, Ordering::Relaxed);
             *file_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
             let mut guard = sink_cell().lock().unwrap_or_else(|e| e.into_inner());
             guard.kind = "stderr".to_string();
             guard.path = None;
             #[cfg(unix)]
-            redirect_stdout_devnull();
+            io_ops::redirect_stdout_devnull();
+            crate::log_lifecycle!(
+                warn,
+                error = %err,
+                "Failed to open detached daemon log file; falling back to stderr"
+            );
         }
-    }
-}
-
-#[cfg(unix)]
-fn dup2_to_fd(file: &File, target: libc::c_int) {
-    use std::os::unix::io::AsRawFd;
-    let raw = file.as_raw_fd();
-    if raw != target {
-        unsafe {
-            libc::dup2(raw, target);
-        }
-    } else if let Ok(kept) = file.try_clone() {
-        std::mem::forget(kept);
-    }
-}
-
-#[cfg(unix)]
-fn redirect_stdout_devnull() {
-    if let Ok(devnull) = File::open("/dev/null") {
-        dup2_to_fd(&devnull, 1);
     }
 }
 
@@ -242,19 +196,33 @@ pub fn current_snapshot() -> LogSinkSnapshot {
             log_rotated_at: None,
         };
     };
-    let bytes = fs::metadata(path).map(|m| m.len()).ok();
+    let bytes = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len());
     if bytes.is_some_and(|len| len >= DEFAULT_LOG_MAX_BYTES) {
-        if let Ok((new_file, rotated_at)) =
-            open_and_rotate_at(path, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_KEEP_ARCHIVES)
-        {
-            install_file_handle(new_file, path.clone(), rotated_at.clone(), cfg!(unix));
-            let fresh_bytes = fs::metadata(path).map(|m| m.len()).ok();
-            return LogSinkSnapshot {
-                log_sink: "file".to_string(),
-                log_path: Some(path.to_string_lossy().into_owned()),
-                log_bytes: fresh_bytes,
-                log_rotated_at: rotated_at.or(state.rotated_at),
-            };
+        match open_and_rotate_at(path, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_KEEP_ARCHIVES) {
+            Ok((new_file, rotated_at)) => {
+                install_file_handle(new_file, path.clone(), rotated_at.clone(), true, false);
+                let fresh_bytes = fs::symlink_metadata(path)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len());
+                return LogSinkSnapshot {
+                    log_sink: "file".to_string(),
+                    log_path: Some(path.to_string_lossy().into_owned()),
+                    log_bytes: fresh_bytes,
+                    log_rotated_at: rotated_at.or(state.rotated_at),
+                };
+            }
+            Err(err) => {
+                crate::log_lifecycle!(
+                    warn,
+                    path = %path.display(),
+                    error = %err,
+                    "Lazy daemon log rotation failed"
+                );
+            }
         }
     }
     LogSinkSnapshot {
@@ -265,12 +233,10 @@ pub fn current_snapshot() -> LogSinkSnapshot {
     }
 }
 
-/// Merge `log_sink`, `log_path`, `log_bytes`, `log_rotated_at` onto `health` / `sessionsList`.
-pub fn extend_payload(payload: &mut Value) {
+pub(crate) fn apply_snapshot_to_payload(payload: &mut Value, snap: LogSinkSnapshot) {
     let Some(obj) = payload.as_object_mut() else {
         return;
     };
-    let snap = current_snapshot();
     obj.entry("log_sink")
         .or_insert_with(|| Value::String(snap.log_sink));
     obj.entry("log_path")
@@ -282,6 +248,18 @@ pub fn extend_payload(payload: &mut Value) {
             .map(Value::String)
             .unwrap_or(Value::Null)
     });
+}
+
+/// Merge `log_sink`, `log_path`, `log_bytes`, `log_rotated_at` onto `health` / `sessionsList`
+/// via `spawn_blocking` so `ROTATE_LOCK` and disk rotation never block Tokio workers.
+pub async fn extend_payload(payload: &mut Value) {
+    if !payload.is_object() {
+        return;
+    }
+    let Ok(snap) = tokio::task::spawn_blocking(current_snapshot).await else {
+        return;
+    };
+    apply_snapshot_to_payload(payload, snap);
 }
 
 #[cfg(test)]

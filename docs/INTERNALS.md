@@ -1638,7 +1638,7 @@ attached to journald (`log_sink: "journal"`) and sends stdout to `/dev/null`
 instead of diverting stderr to tmpfs. When detached (or spawned by the Windows
 Service wrapper), it rotates and opens `<state root>/logs/daemon.log` via
 `brand_home::state_path` (`8 MiB` threshold across `.1`..`.3` generations, `0600`
-on Unix). Both `health` and `sessionsList` surface `log_sink`, `log_path`,
+on Unix; runtime rotation runs lazily during `health`/`sessionsList` probes). Both `health` and `sessionsList` surface `log_sink`, `log_path`,
 `log_bytes`, and `log_rotated_at` through `extend_payload`.
 
 `logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact

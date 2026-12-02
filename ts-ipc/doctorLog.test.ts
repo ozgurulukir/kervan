@@ -52,4 +52,24 @@ describe("doctor daemon log sink reporting (#813)", () => {
     const line = formatDaemonLogSummary(null, "");
     assert.match(line, /no state root/);
   });
+
+  it("does not report stale fallback daemon.log when live daemon logs to stderr", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-doc-stderr-"));
+    try {
+      const staleFile = path.join(dir, "daemon.log");
+      fs.writeFileSync(staleFile, "stale", "utf8");
+      const line = formatDaemonLogSummary(
+        {
+          log_sink: "stderr",
+          log_path: null,
+          log_bytes: null,
+          log_rotated_at: null,
+        },
+        staleFile,
+      );
+      assert.equal(line, "stderr (no file path)");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

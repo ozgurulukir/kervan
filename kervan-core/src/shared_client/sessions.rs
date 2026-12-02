@@ -39,7 +39,7 @@ where
         .await
         .unwrap_or_else(|_| fallback.clone());
     kervan_core::engine::crash_report::extend_payload(&mut payload, &report);
-    kervan_core::engine::log_sink::extend_payload(&mut payload);
+    kervan_core::engine::log_sink::extend_payload(&mut payload).await;
     payload
 }
 
@@ -62,7 +62,7 @@ pub(super) async fn scm_sessions_list(shared: &SharedState, writer: WriterRef<'_
     let persisted = shared.session_registry.list_persisted_sessions().await;
     let merge = session_snapshot::merge_persisted(&mut snapshot.sessions, persisted, &live_ids);
     let mut payload = session_snapshot::sessions_payload(&snapshot, merge.total, merge.hidden);
-    kervan_core::engine::log_sink::extend_payload(&mut payload);
+    kervan_core::engine::log_sink::extend_payload(&mut payload).await;
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, payload).await;
 }
