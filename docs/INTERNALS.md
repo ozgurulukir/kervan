@@ -1591,10 +1591,14 @@ on the blocking pool, so no async worker parks on file I/O.
 **What "archived" means.** A pass moves the session's whole footprint —
 `<id>.json`, `<id>.jsonl`, `<id>.memory.md`, `<id>.baseline.json` and the tool
 results directory — into `sessions/archive/`, then removes the row from
-`registry.json`. Nothing reads `archive/`: an archived session is no longer
-listed and `--resume` will not find it. That is the retention policy the
-documented window describes, and `archive/` is never pruned itself — deleting
-it by hand is the operator's call.
+`registry.json`. Nothing restores from `archive/`: an archived session is no
+longer listed and `--resume` will not find it. That is the retention policy the
+documented window describes. A load that resolves to an archived id is now
+reported as such (`SessionLoadError::Archived`) instead of silently creating an
+empty session, and the daemon logs that distinction when it re-creates the id.
+`archive/` is pruned on the same cadence as the live index: generations whose
+newest artifact is older than `session_archive_max_days` are deleted, at most a
+bounded batch per pass, so the archive no longer grows without limit.
 
 Age is a heuristic about absence, so a pass holds the registry lifecycle lock
 (the one `get_or_create_with_restore` takes before it loads a snapshot), then
@@ -1608,8 +1612,10 @@ what stops a restore from slipping in between the snapshot and the walk (which
 would have archived a row the client was at that moment loading, leaving it
 with an empty session). The same keep set protects orphan `*.jsonl`
 transcripts: an open session whose index row is already gone must not lose its
-transcript either. The set is process-scoped, so this assumes one daemon per
-state root — a second daemon's live sessions are not in this process's map.
+transcript either. The set is process-scoped, so a daemon takes an exclusive
+`daemon.lock` in the state root at startup: a second daemon against the same
+root fails closed instead of archiving sessions it cannot see. The retention
+pass also skips entirely while another daemon holds that lock.
 
 Two further rules keep the pass from stalling on its own garbage. A row whose
 id is re-created after archiving (ids are stable: `<cwd-hash>-<client>`) is
@@ -1621,11 +1627,11 @@ is **only** dropped when its whole footprint is gone: `memory.md`,
 dropping the row while leaving those behind would hand the next session with the
 same id the memory of the one just declared dead.
 
-`session_retention_days` (default 7) and `session_prune_interval_hours`
-(default 6) are registered at the `global` and `config.set` tiers only, so a
-workspace config cannot rewrite the window over the daemon's state root. `0` in
-either slot is accepted and substituted with the documented default, and the
-window is clamped to `MAX_RETENTION_DAYS` (10 years) so an absurd `u64` cannot
+`session_retention_days` (default 7), `session_archive_max_days` (default 30)
+and `session_prune_interval_hours` (default 6) are registered at the `global`
+and `config.set` tiers only, so a workspace config cannot rewrite either window
+over the daemon's state root. `0` in any slot is accepted and substituted with
+the documented default, and each window is clamped so an absurd `u64` cannot
 reach the archiver's `i64` day arithmetic as a negative duration.
 
 `SessionRegistry::prune_stats()` records `pruned_total`, `last_batch` and
