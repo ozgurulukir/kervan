@@ -3,18 +3,33 @@
 //! `TelemetryExporter` can export collected telemetry data to
 //! JSON, CSV, and Markdown summary formats.
 
+use std::borrow::Borrow;
+
 use super::collector::TelemetryCollector;
 use super::types::{DailyStats, SessionSnapshot, ToolUsageStat, UsageStats};
 
 /// Exports telemetry data to various formats.
-pub struct TelemetryExporter {
-    collector: TelemetryCollector,
+pub struct TelemetryExporter<C = TelemetryCollector> {
+    collector: C,
 }
 
-impl TelemetryExporter {
-    /// Create a new exporter bound to the given collector.
+impl TelemetryExporter<TelemetryCollector> {
+    /// Create a new exporter owning the given collector.
     pub fn new(collector: TelemetryCollector) -> Self {
         Self { collector }
+    }
+}
+
+impl<'a> TelemetryExporter<&'a TelemetryCollector> {
+    /// Create an exporter borrowing an existing shared collector (#799/#814).
+    pub fn from_ref(collector: &'a TelemetryCollector) -> Self {
+        Self { collector }
+    }
+}
+
+impl<C: Borrow<TelemetryCollector>> TelemetryExporter<C> {
+    fn collector(&self) -> &TelemetryCollector {
+        self.collector.borrow()
     }
 
     /// Export all telemetry data as JSON.
@@ -22,10 +37,11 @@ impl TelemetryExporter {
     /// If `path` is provided, writes to that file; otherwise returns
     /// the JSON string without writing to disk.
     pub fn export_json(&self, path: Option<&str>) -> Result<String, String> {
-        let stats = self.collector.get_stats()?;
-        let tool_usage = self.collector.get_tool_usage()?;
-        let daily_stats = self.collector.get_daily_stats(365)?;
-        let sessions = self.collector.get_sessions(1000)?;
+        let collector = self.collector();
+        let stats = collector.get_stats()?;
+        let tool_usage = collector.get_tool_usage()?;
+        let daily_stats = collector.get_daily_stats(365)?;
+        let sessions = collector.get_sessions(1000)?;
 
         let export = ExportPayload {
             exported_at: chrono::Utc::now().to_rfc3339(),
@@ -50,9 +66,10 @@ impl TelemetryExporter {
     /// If `path` is provided, writes to that file; otherwise returns
     /// the CSV string. The CSV contains daily stats and tool usage.
     pub fn export_csv(&self, path: Option<&str>) -> Result<String, String> {
-        let daily_stats = self.collector.get_daily_stats(365)?;
-        let tool_usage = self.collector.get_tool_usage()?;
-        let sessions = self.collector.get_sessions(1000)?;
+        let collector = self.collector();
+        let daily_stats = collector.get_daily_stats(365)?;
+        let tool_usage = collector.get_tool_usage()?;
+        let sessions = collector.get_sessions(1000)?;
 
         let mut csv = String::new();
 
@@ -111,9 +128,10 @@ impl TelemetryExporter {
 
     /// Generate a Markdown summary of current usage statistics.
     pub fn export_summary(&self) -> Result<String, String> {
-        let stats = self.collector.get_stats()?;
-        let tool_usage = self.collector.get_tool_usage()?;
-        let daily_stats = self.collector.get_daily_stats(7)?;
+        let collector = self.collector();
+        let stats = collector.get_stats()?;
+        let tool_usage = collector.get_tool_usage()?;
+        let daily_stats = collector.get_daily_stats(7)?;
 
         let mut md = String::new();
 
@@ -248,81 +266,5 @@ fn format_unix(ts: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    fn setup_exporter() -> (TelemetryExporter, tempfile::TempDir) {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("test_export.db");
-        let collector = TelemetryCollector::with_path(&path).unwrap();
-
-        // Seed some data
-        collector
-            .record_session("sess-1", 1700000000, 1700003600, 5, 1000, 0.01, 10, 2)
-            .unwrap();
-        collector
-            .record_session("sess-2", 1700086400, 1700090000, 8, 1600, 0.02, 15, 3)
-            .unwrap();
-
-        (TelemetryExporter::new(collector), dir)
-    }
-
-    #[test]
-    fn test_export_json_no_path() {
-        let (exporter, _dir) = setup_exporter();
-        let json = exporter.export_json(None).unwrap();
-        assert!(json.contains("sess-1"));
-        assert!(json.contains("sess-2"));
-        assert!(json.contains("\"total_turns\""));
-    }
-
-    #[test]
-    fn test_export_json_with_path() {
-        let (exporter, _dir) = setup_exporter();
-        let dir = tempdir().unwrap();
-        let out_path = dir.path().join("export.json");
-        let _json = exporter
-            .export_json(Some(out_path.to_str().unwrap()))
-            .unwrap();
-        assert!(std::path::Path::new(out_path.to_str().unwrap()).exists());
-    }
-
-    #[test]
-    fn test_export_csv_no_path() {
-        let (exporter, _dir) = setup_exporter();
-        let csv = exporter.export_csv(None).unwrap();
-        assert!(csv.contains("Daily Statistics"));
-        assert!(csv.contains("Tool Usage"));
-        assert!(csv.contains("sess-1"));
-        assert!(csv.contains("sess-2"));
-    }
-
-    #[test]
-    fn test_export_csv_with_path() {
-        let (exporter, _dir) = setup_exporter();
-        let dir = tempdir().unwrap();
-        let out_path = dir.path().join("export.csv");
-        let _csv = exporter
-            .export_csv(Some(out_path.to_str().unwrap()))
-            .unwrap();
-        assert!(std::path::Path::new(out_path.to_str().unwrap()).exists());
-    }
-
-    #[test]
-    fn test_export_summary() {
-        let (exporter, _dir) = setup_exporter();
-        let summary = exporter.export_summary().unwrap();
-        assert!(summary.contains("Kervan Telemetry Summary"));
-        assert!(summary.contains("## Overview"));
-        assert!(summary.contains("Total Turns"));
-        assert!(summary.contains("Overview"));
-    }
-
-    #[test]
-    fn test_format_number() {
-        assert_eq!(format_number(5.0), "5");
-        assert_eq!(format_number(1500.0), "1.5K");
-        assert_eq!(format_number(2_500_000.0), "2.5M");
-    }
-}
+#[path = "export_tests.rs"]
+mod tests;

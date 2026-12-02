@@ -77,6 +77,8 @@ const TURN_MIGRATIONS: &[(&str, &str)] = &[
 
 /// Initialize tables and apply idempotent column migrations for pre-P2 DBs.
 pub fn init_and_migrate(conn: &Connection) -> Result<(), String> {
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.execute_batch("PRAGMA journal_mode = WAL;");
     conn.execute_batch(BASE_SCHEMA_SQL)
         .map_err(|e| format!("Failed to init telemetry schema: {e}"))?;
 

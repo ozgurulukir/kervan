@@ -7,6 +7,7 @@ import {
   FG_WHITE,
   RESET,
 } from "../../colors.js";
+import { sanitizeTerminalText } from "../../sanitize.js";
 import type {
   TelemetryEventRecord,
   TelemetryEventsResult,
@@ -85,16 +86,23 @@ export function formatTelemetryTrends(result: TelemetryTrendsResult): string {
 function formatEventLine(ev: TelemetryEventRecord): string {
   const ts = new Date(ev.timestamp * 1000).toISOString();
   if (ev.kind === "tool_health") {
-    const detail = ev.detail ? ` — ${ev.detail}` : "";
-    return `  ${ts}  [tool_health] ${ev.tool_name ?? "?"} -> ${ev.tool_status ?? "?"}${detail}`;
+    const detail = ev.detail ? ` — ${sanitizeTerminalText(ev.detail)}` : "";
+    const name = sanitizeTerminalText(ev.tool_name ?? "?");
+    const status = sanitizeTerminalText(ev.tool_status ?? "?");
+    return `  ${ts}  [tool_health] ${name} -> ${status}${detail}`;
   }
   const statusColor = ev.outcome === "completed" ? FG_GREEN : FG_RED;
-  const errSuffix = ev.error_code ? ` (${ev.error_code})` : "";
-  const model = ev.model ? ` · ${ev.model}` : "";
+  const errSuffix = ev.error_code
+    ? ` (${sanitizeTerminalText(ev.error_code)})`
+    : "";
+  const model = ev.model ? ` · ${sanitizeTerminalText(ev.model)}` : "";
   const tokens = (ev.tokens_in ?? 0) + (ev.tokens_out ?? 0);
-  const tools = ev.tool_calls?.map((t) => t.tool_name).join(",") ?? "";
+  const tools =
+    ev.tool_calls?.map((t) => sanitizeTerminalText(t.tool_name)).join(",") ??
+    "";
   const toolsSuffix = tools ? ` · tools=[${tools}]` : "";
-  return `  ${ts}  ${statusColor}${ev.outcome ?? "turn"}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}`;
+  const outcome = sanitizeTerminalText(ev.outcome ?? "turn");
+  return `  ${ts}  ${statusColor}${outcome}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}`;
 }
 
 export function formatTelemetryEvents(page: TelemetryEventsResult): string {
@@ -106,7 +114,9 @@ export function formatTelemetryEvents(page: TelemetryEventsResult): string {
     ...page.events.map(formatEventLine),
   ];
   if (page.has_more && page.next_cursor) {
-    lines.push(`\n  ${DIM}Next cursor: ${page.next_cursor}${RESET}`);
+    lines.push(
+      `\n  ${DIM}Next cursor: ${sanitizeTerminalText(page.next_cursor)}${RESET}`,
+    );
   }
   return `${lines.join("\n")}\n`;
 }

@@ -690,7 +690,7 @@ pub(super) async fn handle_shared_client(
                             let _ = scm_telemetry_trends(&shared, &writer, id, days).await;
                         }
                         ClientMethod::TelemetryExport { format } => {
-                            let _ = scm_telemetry_export(&writer, id, format).await;
+                            let _ = scm_telemetry_export(&shared, &writer, id, format).await;
                         }
                         ClientMethod::TelemetryEvents(p) => {
                             let _ = scm_telemetry_events(

@@ -136,7 +136,9 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
   }
 
   if (subCmd === "events") {
-    const count = parseInt(parts[1], 10) || 20;
+    const parsedCount = parts[1] ? Number(parts[1]) : 20;
+    const count =
+      Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : 20;
     ctx.startSpinner(`Loading last ${count} telemetry events...`);
     try {
       const result = await ctx.client.request<TelemetryEventsResult>(
@@ -149,7 +151,6 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
       ctx.stopSpinner();
       console.error(`${FG_RED}${err}${RESET}`);
     }
-    ctx.rl.prompt();
     return;
   }
 

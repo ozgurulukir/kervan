@@ -869,7 +869,8 @@ pub async fn run_query_loop(
                 turn_input_tokens_at_start,
                 total_usage.output_tokens,
                 turn_output_tokens_at_start,
-            );
+            )
+            .await;
             record_query_trajectory(
                 &config,
                 &traj_prompt,
@@ -1404,11 +1405,7 @@ async fn execute_tool_turn(
     for (res, timed_out) in tool_results.iter().zip(timed_out_flags) {
         if res.is_error {
             if config.tools.iter().any(|t| t.name() == res.tool_name) {
-                let reason: String = serde_json::to_string(&res.output)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(200)
-                    .collect();
+                let reason = telemetry_record::format_tool_failure_reason(&res.output);
                 config
                     .tool_health
                     .record_failure_with_kind(&res.tool_name, &reason, timed_out);
@@ -1529,7 +1526,8 @@ async fn execute_tool_turn(
         TurnOutcome::Completed,
         None,
         tool_calls,
-    );
+    )
+    .await;
 }
 
 use crate::engine::session_memory_bg::maybe_spawn_session_memory_update;
@@ -1577,7 +1575,7 @@ pub(crate) async fn record_query_trajectory(
     outcome: crate::engine::evolution::TrajectoryOutcome,
     duration_ms: u64,
 ) {
-    telemetry_record::record_terminal_outcome(config, &outcome, duration_ms);
+    telemetry_record::record_terminal_outcome(config, &outcome, duration_ms).await;
     use crate::engine::evolution::{Trajectory, TRAJECTORY_SCHEMA_VERSION};
     let Some(evolution) = config.evolution.as_ref() else {
         return;

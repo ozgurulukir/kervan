@@ -138,7 +138,7 @@ pub async fn serve(
             send_recovery_result(
                 conn,
                 id,
-                crate::shared_client::telemetry::reply_export(&format).await,
+                crate::shared_client::telemetry::reply_export(shared, &format).await,
             )
             .await;
         }

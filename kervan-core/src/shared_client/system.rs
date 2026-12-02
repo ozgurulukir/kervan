@@ -321,8 +321,13 @@ pub(super) async fn scm_config_set(
                     &mut live_cfg,
                     Some(std::path::Path::new(&shared.workspace_cwd)),
                 );
-                let mut cfg_guard = shared.kervan_config.write().unwrap();
+                let mut cfg_guard = shared
+                    .kervan_config
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 *cfg_guard = live_cfg.clone();
+                drop(cfg_guard);
+                super::telemetry::apply_live_config(shared, &live_cfg);
                 (Ok(ret.unwrap()), Some(live_cfg))
             }
             Err(e) => {
@@ -350,7 +355,6 @@ pub(super) async fn scm_config_set(
                     .memory_archive
                     .set_max_entries(new_cfg.memory.max_entries);
                 shared.memory_cleanup.update_config(new_cfg.memory.clone());
-                super::telemetry::apply_live_config(shared, &new_cfg);
                 {
                     // #420: apply permissions block live (both set and removal).
                     let pm = shared.permission_manager.write().await;

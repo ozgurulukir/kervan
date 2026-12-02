@@ -109,8 +109,13 @@ export function parseTelemetryArgs(
       else if (flagName === "--out") outPath = val;
       continue;
     }
-    if (!token.startsWith("-") && sub === undefined) {
+    if (token.startsWith("-")) {
+      throw new Error(`Unknown flag: '${token}'`);
+    }
+    if (sub === undefined) {
       sub = token.toLowerCase();
+    } else {
+      throw new Error(`Unexpected argument: '${token}'`);
     }
   }
 

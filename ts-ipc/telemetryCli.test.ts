@@ -171,5 +171,21 @@ describe("telemetry CLI formatting and helpers", () => {
       () => parseTelemetryArgs(["export", "--out"]),
       /Missing value for --out/,
     );
+    assert.throws(
+      () => parseTelemetryArgs(["events", "--limit", "10"]),
+      /Unknown flag: '--limit'/,
+    );
+    assert.throws(
+      () => parseTelemetryArgs(["stats", "--bogus"]),
+      /Unknown flag: '--bogus'/,
+    );
+    assert.throws(
+      () => parseTelemetryArgs(["--bogus", "stats"]),
+      /Unknown flag: '--bogus'/,
+    );
+    assert.throws(
+      () => parseTelemetryArgs(["stats", "extra"]),
+      /Unexpected argument: 'extra'/,
+    );
   });
 });

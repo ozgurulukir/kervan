@@ -38,7 +38,17 @@ where
 }
 
 pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> RpcOut {
-    let enabled = shared.telemetry.as_ref().is_some_and(|c| c.is_enabled());
+    let enabled = shared
+        .telemetry
+        .as_ref()
+        .map(|c| c.is_enabled())
+        .unwrap_or_else(|| {
+            shared
+                .kervan_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .telemetry_enabled
+        });
     let mut stats = run_collector(shared, move |c| {
         c.get_stats_since(since)
             .map_err(|e| (-32000, format!("Failed to get stats: {e}")))
@@ -85,12 +95,10 @@ pub(crate) async fn reply_trends(shared: &SharedState, days: u32) -> RpcOut {
     Ok(serde_json::json!({"days": days, "daily": daily_list, "count": daily_list.len()}))
 }
 
-pub(crate) async fn reply_export(format: &str) -> RpcOut {
+pub(crate) async fn reply_export(shared: &SharedState, format: &str) -> RpcOut {
     let fmt = format.to_string();
-    let data = tokio::task::spawn_blocking(move || {
-        let collector = TelemetryCollector::new()
-            .map_err(|e| (-32000, format!("Telemetry unavailable: {e}")))?;
-        let exporter = engine::telemetry::export::TelemetryExporter::new(collector);
+    let data = run_collector(shared, move |collector| {
+        let exporter = engine::telemetry::export::TelemetryExporter::from_ref(collector);
         let raw = match fmt.to_lowercase().as_str() {
             "json" => exporter.export_json(None),
             "csv" => exporter.export_csv(None),
@@ -105,8 +113,7 @@ pub(crate) async fn reply_export(format: &str) -> RpcOut {
         .map_err(|e| (-32000, format!("Export failed: {e}")))?;
         Ok(WireScrubber::default().scrub_text(&raw))
     })
-    .await
-    .map_err(|e| (-32000, format!("Telemetry export task failed: {e}")))??;
+    .await?;
     Ok(serde_json::json!({"format": format, "data": data}))
 }
 
@@ -151,7 +158,7 @@ pub(crate) async fn reply_set_enabled(shared: &SharedState, enabled: bool) -> Rp
             Some(std::path::Path::new(&workspace_cwd)),
         );
         {
-            let mut cfg_guard = kervan_config.write().unwrap();
+            let mut cfg_guard = kervan_config.write().unwrap_or_else(|e| e.into_inner());
             *cfg_guard = live_cfg;
         }
         if let Some(ref t) = telemetry {
@@ -201,11 +208,12 @@ pub(super) async fn scm_telemetry_trends(
 }
 
 pub(super) async fn scm_telemetry_export(
+    shared: &SharedState,
     writer: WriterRef<'_>,
     id: RequestId,
     format: String,
 ) -> ScmFlow {
-    send_rpc_out(writer, id, reply_export(&format).await).await
+    send_rpc_out(writer, id, reply_export(shared, &format).await).await
 }
 
 pub(super) async fn scm_telemetry_events(
