@@ -35,6 +35,7 @@ import {
 } from "./cli/oneShot.js";
 import { completer, registerInlineCompletions } from "./cli/completions.js";
 import { printHelp, printVersion, printWelcome } from "./cli/helpText.js";
+import { checkUnknownCommand } from "./cli/unknownCommand.js";
 import { runDoctor } from "./cli/doctor.js";
 import { runSessionsCommand } from "./cli/sessions.js";
 import { runStatusCommand } from "./cli/status.js";
@@ -207,12 +208,10 @@ async function main() {
     process.exit(2);
   }
 
-  if (args[0]?.startsWith("/")) {
-    console.error(
-      `${FG_YELLOW}Unknown command '${args[0]}'. Slash commands are interactive commands meant to be run inside the Kervan chat client.${RESET}\n` +
-        `Use 'kervan' without arguments to enter the chat client, or 'kervan --help' for CLI options.`,
-    );
-    process.exit(1);
+  const unknown = checkUnknownCommand(args);
+  if (unknown) {
+    console.error(unknown.message);
+    process.exit(unknown.exitCode);
   }
 
   let thinkingEnabled = false;
