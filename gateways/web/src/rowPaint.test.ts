@@ -31,6 +31,19 @@ const length = (value: string) => {
   return match ? parseFloat(match[1]) : null;
 };
 
+/** Normalize CSS `font-family` lists across jsdom 30 (quoted) and 31 (unquoted CSSOM). */
+const normalizeFont = (value: string) =>
+  value
+    .split(",")
+    .map((part) =>
+      part
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .replace(/\s+/g, " ")
+        .toLowerCase(),
+    )
+    .join(", ");
+
 /** The sides that can push a box out of a 240px sidebar. */
 const DISPLACEMENT = [
   "marginTop",
@@ -164,8 +177,8 @@ function assertLegible(reading: Reading, label: string) {
     }
     // And in the page's own font: a symbol font renders the label as shapes nobody reads.
     assert.equal(
-      style.fontFamily.replace(/\s+/g, " ").toLowerCase(),
-      reading.bodyFont.replace(/\s+/g, " ").toLowerCase(),
+      normalizeFont(style.fontFamily),
+      normalizeFont(reading.bodyFont),
       `${label}: ${node} is set in the page's font (${style.fontFamily})`,
     );
   }
