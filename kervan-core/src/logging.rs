@@ -177,12 +177,14 @@ pub(crate) fn write_crash_artifact(message: &str, backtrace: &str) -> Option<std
         return None;
     }
     let scrubber = WireScrubber::default();
+    let msg = crate::engine::crash_report::strip_format_controls(message);
+    let bt = crate::engine::crash_report::strip_format_controls(backtrace);
     let body = CrashArtifactBody {
         version: env!("CARGO_PKG_VERSION"),
         pid: std::process::id(),
         timestamp: now.to_rfc3339(),
-        message: scrubber.scrub_text(message),
-        backtrace: scrubber.scrub_text(backtrace),
+        message: scrubber.scrub_text(&msg),
+        backtrace: scrubber.scrub_text(&bt),
     };
     let bytes = serde_json::to_vec_pretty(&body).ok()?;
     std::fs::write(&path, bytes).ok()?;
@@ -369,7 +371,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let _env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), Some(dir.path()));
         let path = write_crash_artifact(
-            "provider failed with api_key: \"sk-abcdefghijklmnopqrstuvwxyz012345\"",
+            "provider failed with api_key: \"sk-\u{200B}abcdefghijklmnopqrstuvwxyz012345\"",
             "frame",
         )
         .expect("artifact written");
@@ -378,7 +380,7 @@ mod tests {
                 .expect("artifact is JSON");
         let message = body["message"].as_str().expect("message is text");
         assert!(
-            !message.contains("sk-abcdefghijklmnopqrstuvwxyz012345"),
+            !message.contains("abcdefghijklmnopqrstuvwxyz012345"),
             "credential-shaped panic text must be redacted: {message}"
         );
         assert!(message.contains("[REDACTED_SECRET]"));

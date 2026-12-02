@@ -19,10 +19,12 @@
 //!   most [`MAX_SCANNED_ENTRIES`] entries visited; the marker keeps at most
 //!   [`MAX_REMEMBERED`] announced names. The body read is capped at
 //!   [`MAX_ARTIFACT_BYTES`], so a giant file cannot be parsed on the boot path.
-//! * **Never destructive.** Reporting does not delete or truncate an artifact;
-//!   it records the names it reported in a `.reported.json` marker next to them
-//!   (temp + rename, so a crash mid-write cannot tear it). The operator keeps
-//!   every file.
+//! * **Bounded, non-destructive retention.** Reporting records the names it
+//!   reported in a `.reported.json` marker next to them (temp + rename, so a
+//!   crash mid-write cannot tear it), and once more than
+//!   [`rotate::MAX_RETAINED_CRASH_FILES`] raw artifacts exist, already-announced
+//!   files beyond the cap are folded into `crash/archive.jsonl`. Unannounced
+//!   artifacts are never removed.
 //! * **Small and scrubbed.** A payload carries timestamp, pid, version and the
 //!   first line of the panic message — each scrubbed through `WireScrubber`
 //!   (the hook scrubs on the way in, but the journal and the pre-handshake
@@ -38,6 +40,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 mod artifact;
+pub(crate) use artifact::strip_format_controls;
 mod marker;
 #[cfg(test)]
 mod marker_tests;
@@ -161,7 +164,6 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
         return CrashReport::default();
     };
     let reported = marker::read(&dir.join(marker::MARKER_FILE));
-    let scrubber = crate::mesh::wire_scrubber::WireScrubber::default();
     let mut report = CrashReport::default();
     let mut newest: Option<String> = None;
     let mut visited = 0usize;
@@ -193,6 +195,7 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
     }
     report.last_crash_reported = newest.as_ref().is_some_and(|name| reported.contains(name));
     if let Some(name) = newest.as_deref() {
+        let scrubber = crate::mesh::wire_scrubber::WireScrubber::default();
         report.last_crash = Some(artifact::summarize(name, &dir.join(name), &scrubber));
     }
     report.last_crash_name = newest;

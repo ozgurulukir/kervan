@@ -106,7 +106,11 @@ pub(crate) fn rotate_reported(dir: &Path) {
         );
         return;
     }
-    let _ = crate::platform::perms::secure_file(&archive_path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = archive.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     let scrubber = WireScrubber::default();
 
     for name in candidates {
@@ -148,6 +152,7 @@ fn open_archive_append(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
 }

@@ -182,10 +182,15 @@ fn open_read_only(path: &Path) -> std::io::Result<std::fs::File> {
 /// printed from the middle of an escape sequence. And scrubbing runs **before**
 /// the cap: capping first can cut a credential in half and leave a fragment no
 /// pattern recognises.
+/// Strip Unicode format controls (`Cf` and `U+180E`) from `value` (#821).
+pub(crate) fn strip_format_controls(value: &str) -> String {
+    value.chars().filter(|c| !is_format_control(*c)).collect()
+}
+
 pub(super) fn clean(scrubber: &WireScrubber, value: &str) -> Option<String> {
     // Strip bidi/zero-width format controls before scrubbing so an embedded
     // ZWSP cannot split a secret token pattern or spoof line ordering (#821).
-    let stripped: String = value.chars().filter(|c| !is_format_control(*c)).collect();
+    let stripped = strip_format_controls(value);
     let scrubbed = scrubber.scrub_text(&stripped);
     let line: String = scrubbed
         .trim_start()

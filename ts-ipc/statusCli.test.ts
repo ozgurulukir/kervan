@@ -158,17 +158,19 @@ test("bidi and zero-width format controls are stripped from crash fields (#821)"
 });
 
 test("leading control characters before message are skipped like Rust clean", () => {
-  const text = formatStatus(
-    health({
-      last_crash: {
-        timestamp: "2026-11-30T21:06:50+00:00",
-        pid: 1,
-        version: "2026.11.7",
-        message: "\r\n\t  boom ",
-      },
-    }),
-  );
-  assert.match(text, /— boom$/m);
+  for (const message of ["\r\n\t  boom ", "\u{200B}\r\n\t  boom "]) {
+    const text = formatStatus(
+      health({
+        last_crash: {
+          timestamp: "2026-11-30T21:06:50+00:00",
+          pid: 1,
+          version: "2026.11.7",
+          message,
+        },
+      }),
+    );
+    assert.match(text, /— boom$/m);
+  }
 });
 
 test("truncated scans are flagged rather than reported as crash-free (#818)", () => {

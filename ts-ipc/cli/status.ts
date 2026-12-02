@@ -35,9 +35,11 @@ function oneLine(value: string): string {
   // Cut at the first control character, matching the daemon's `clean`: a bare
   // CR, an ESC sequence or a U+2028 separator must not repaint the terminal.
   // Strip Unicode format controls (`Cf` bidi overrides/isolates, zero-width
-  // joiners/spaces) so they cannot visually reorder output (#821).
+  // joiners/spaces) before trimming so leading ZWSP cannot conceal a leading
+  // control character (#821).
+  const stripped = value.replace(/[\u180e\p{Cf}]/gu, "");
   let out = "";
-  for (const ch of value.trimStart()) {
+  for (const ch of stripped.trimStart()) {
     const code = ch.codePointAt(0) ?? 0;
     if (
       code <= 0x1f ||
@@ -46,9 +48,6 @@ function oneLine(value: string): string {
       code === 0x2029
     ) {
       break;
-    }
-    if (code === 0x180e || /^\p{Cf}$/u.test(ch)) {
-      continue;
     }
     out += ch;
   }
