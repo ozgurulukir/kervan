@@ -18,6 +18,7 @@ pub mod discovery;
 pub mod events_feed;
 pub mod extraction;
 pub mod framing;
+mod handshake_io;
 pub mod identity;
 pub mod legacy_state;
 pub mod mailbox;

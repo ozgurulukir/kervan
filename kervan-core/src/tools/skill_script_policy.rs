@@ -229,7 +229,7 @@ pub(crate) fn emit_skill_script_allowed(audit: Option<(std::path::PathBuf, Strin
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::json;

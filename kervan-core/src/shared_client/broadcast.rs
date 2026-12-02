@@ -81,7 +81,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let sock = dir.path().join("lag.sock");
         let server = IpcServer::bind(&sock).await.unwrap();
-        let client = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        let client = kervan_core::platform::ipc::connect(&sock).await.unwrap();
         let conn = server.accept().await.unwrap();
         let (_reader, writer) = conn.into_split();
 

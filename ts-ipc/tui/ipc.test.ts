@@ -13,6 +13,7 @@ import {
 } from "./ipc.js";
 import type { IpcClient } from "../client.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "../cli/oneShot.js";
+import { unixSocketTest } from "../socketTestSupport.js";
 import type { Action } from "./types.js";
 
 function createFakeClient() {
@@ -107,29 +108,35 @@ describe("tui/ipc", () => {
     assert.equal(custom.cwd, "/tmp/proj");
   });
 
-  test("createIpcConnection sends initialize and tolerates initialize errors", async () => {
-    let seenMethod = "";
-    await withMockSocketServer(
-      (req) => {
-        seenMethod = req.method;
-        return { result: { session_id: "tui" } };
-      },
-      async (socketPath) => {
-        const client = await createIpcConnection({ socketPath, cwd: "/tmp/x" });
-        assert.equal(seenMethod, "initialize");
-        client.disconnect();
-      },
-    );
+  unixSocketTest(
+    "createIpcConnection sends initialize and tolerates initialize errors",
+    async () => {
+      let seenMethod = "";
+      await withMockSocketServer(
+        (req) => {
+          seenMethod = req.method;
+          return { result: { session_id: "tui" } };
+        },
+        async (socketPath) => {
+          const client = await createIpcConnection({
+            socketPath,
+            cwd: "/tmp/x",
+          });
+          assert.equal(seenMethod, "initialize");
+          client.disconnect();
+        },
+      );
 
-    await withMockSocketServer(
-      () => ({ error: { code: -32601, message: "method not found" } }),
-      async (socketPath) => {
-        const client = await createIpcConnection({ socketPath });
-        assert.ok(client);
-        client.disconnect();
-      },
-    );
-  });
+      await withMockSocketServer(
+        () => ({ error: { code: -32601, message: "method not found" } }),
+        async (socketPath) => {
+          const client = await createIpcConnection({ socketPath });
+          assert.ok(client);
+          client.disconnect();
+        },
+      );
+    },
+  );
 
   test("attachTuiControlChannel falls back to main client when socket fails", async () => {
     const { client, requests } = createFakeClient();

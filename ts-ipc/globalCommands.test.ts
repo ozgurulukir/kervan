@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { unixSocketTest } from "./socketTestSupport.js";
 import {
   GLOBAL_COMMANDS,
   isGlobalCommand,
@@ -135,55 +136,61 @@ describe("kervan config reload recovery path (#370)", () => {
     return path.join(dir, `${tag}.sock`);
   }
 
-  test("sends config.reload as the first request — never initialize", async () => {
-    const socketPath = tmpSocket("reload");
-    const seen: string[] = [];
-    const server = serve(
-      socketPath,
-      (method) => {
-        seen.push(method);
-        return JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          result: { success: true, non_reloadable_ignored: ["api_type"] },
-        });
-      },
-      () => {},
-    );
-    await new Promise<void>((r) => setTimeout(r, 50));
+  unixSocketTest(
+    "sends config.reload as the first request — never initialize",
+    async () => {
+      const socketPath = tmpSocket("reload");
+      const seen: string[] = [];
+      const server = serve(
+        socketPath,
+        (method) => {
+          seen.push(method);
+          return JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { success: true, non_reloadable_ignored: ["api_type"] },
+          });
+        },
+        () => {},
+      );
+      await new Promise<void>((r) => setTimeout(r, 50));
 
-    const outcome = await reloadDaemonConfig(socketPath);
-    assert.deepEqual(seen, ["config.reload"], "no initialize handshake");
-    assert.deepEqual(outcome, {
-      status: "reloaded",
-      nonReloadableIgnored: ["api_type"],
-    });
+      const outcome = await reloadDaemonConfig(socketPath);
+      assert.deepEqual(seen, ["config.reload"], "no initialize handshake");
+      assert.deepEqual(outcome, {
+        status: "reloaded",
+        nonReloadableIgnored: ["api_type"],
+      });
 
-    await new Promise<void>((r) => server.close(() => r()));
-  });
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  );
 
-  test("reports a pre-#370 daemon instead of pretending it reloaded", async () => {
-    const socketPath = tmpSocket("stale");
-    const server = serve(
-      socketPath,
-      () =>
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          error: {
-            code: -32600,
-            message: "Expected 'initialize' as first request",
-          },
-        }),
-      () => {},
-    );
-    await new Promise<void>((r) => setTimeout(r, 50));
+  unixSocketTest(
+    "reports a pre-#370 daemon instead of pretending it reloaded",
+    async () => {
+      const socketPath = tmpSocket("stale");
+      const server = serve(
+        socketPath,
+        () =>
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            error: {
+              code: -32600,
+              message: "Expected 'initialize' as first request",
+            },
+          }),
+        () => {},
+      );
+      await new Promise<void>((r) => setTimeout(r, 50));
 
-    const outcome = await reloadDaemonConfig(socketPath);
-    assert.equal(outcome.status, "stale-daemon");
+      const outcome = await reloadDaemonConfig(socketPath);
+      assert.equal(outcome.status, "stale-daemon");
 
-    await new Promise<void>((r) => server.close(() => r()));
-  });
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  );
 
   test("treats an absent daemon as nothing to reload", async () => {
     const socketPath = path.join(os.tmpdir(), "k370-absent", "none.sock");

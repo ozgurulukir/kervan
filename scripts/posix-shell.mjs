@@ -2,11 +2,10 @@
 //
 // Every shell script Kervan ships is a bash script — `#!/usr/bin/env bash`,
 // `[[ ]]`, `${BASH_SOURCE[0]}` — and those scripts are the product on
-// Linux/macOS. On Windows native there is no `bash` on PATH unless the user
-// installed Git Bash or has WSL, so the `sh`-driven parts of
-// `npm run verify-all` cannot run there. They used to fail with a raw
-// `spawnSync` ENOENT (`status: null`) that read like a broken test rather than
-// an absent prerequisite (#826).
+// Linux/macOS. On Windows native, even when WSL (`WindowsApps\bash.exe`) or
+// Git Bash is on PATH, the `*.sh` gates cannot run reliably: WSL cannot execute
+// Windows temp paths (`C:\...`) and Git Bash lacks POSIX file modes and signal
+// delivery. Those suites used to fail with exit 127 / ENOENT / hangs (#826).
 //
 // Policy: a missing bash is a *skip with a reason*, never a silent pass and
 // never a failure. CI always has bash and stays the authority — CI sets
@@ -45,11 +44,13 @@ export function posixShell(candidates = DEFAULT_CANDIDATES) {
   const key = candidates.join(",");
   if (probes.has(key)) return probes.get(key);
   let found = null;
-  for (const candidate of candidates) {
-    const probe = spawnSync(candidate, ["-c", "exit 0"], { stdio: "ignore" });
-    if (!probe.error && probe.status === 0) {
-      found = candidate;
-      break;
+  if (process.platform !== "win32") {
+    for (const candidate of candidates) {
+      const probe = spawnSync(candidate, ["-c", "exit 0"], { stdio: "ignore" });
+      if (!probe.error && probe.status === 0) {
+        found = candidate;
+        break;
+      }
     }
   }
   probes.set(key, found);

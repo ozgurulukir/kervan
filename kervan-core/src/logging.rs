@@ -332,23 +332,22 @@ mod tests {
         let outcome = std::panic::catch_unwind(|| panic!("deliberate crash artifact test"));
         assert!(outcome.is_err());
 
-        let crash_dir = dir.path().join("crash");
-        let files: Vec<_> = std::fs::read_dir(&crash_dir)
+        // Other parallel `#[should_panic]` tests can also hit the global hook.
+        let matching: Vec<_> = std::fs::read_dir(dir.path().join("crash"))
             .expect("crash dir exists")
-            .map(|entry| entry.expect("readable entry").path())
+            .filter_map(|entry| {
+                let path = entry.expect("readable entry").path();
+                let body: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+                (body["message"] == serde_json::json!("deliberate crash artifact test"))
+                    .then_some((path, body))
+            })
             .collect();
-        assert_eq!(files.len(), 1, "one panic, one artifact");
-        let path = &files[0];
+        assert_eq!(matching.len(), 1, "one panic, one artifact");
+        let (path, body) = &matching[0];
         assert!(
             path.starts_with(dir.path()),
             "artifact stays under the state root"
-        );
-        let body: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).expect("artifact readable"))
-                .expect("artifact is JSON");
-        assert_eq!(
-            body["message"],
-            serde_json::json!("deliberate crash artifact test")
         );
         assert_eq!(body["pid"], serde_json::json!(std::process::id()));
         assert!(body["version"].is_string());

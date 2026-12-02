@@ -1957,6 +1957,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_live_skill_is_never_observed_partially_written() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1993,10 +1994,8 @@ mod tests {
                     if let Ok(entries) = std::fs::read_dir(alpha.join("scripts")) {
                         let count = entries.filter_map(Result::ok).count();
                         if count != 300 {
-                            violations
-                                .lock()
-                                .unwrap()
-                                .push(format!("live scripts/ held {count} of 300 files"));
+                            let msg = format!("live scripts/ held {count} of 300 files");
+                            violations.lock().unwrap().push(msg);
                         }
                     }
                     if let Ok(bytes) = std::fs::read(alpha.join("SKILL.md")) {
@@ -2030,6 +2029,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn concurrent_installs_of_different_content_end_on_exactly_one_version() {
         let source_a = tempdir().unwrap();

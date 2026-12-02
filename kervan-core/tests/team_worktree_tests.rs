@@ -28,6 +28,12 @@ async fn init_test_git_repo() -> TempDir {
     .expect("git config user.email");
     assert!(config_email.success());
 
+    let config_autocrlf =
+        run_command_async("git", &["config", "core.autocrlf", "false"], Some(path))
+            .await
+            .expect("git config core.autocrlf");
+    assert!(config_autocrlf.success());
+
     // Create initial commit so HEAD is valid
     let readme = path.join("README.md");
     tokio::fs::write(&readme, "# Kervan Worktree Test\n")

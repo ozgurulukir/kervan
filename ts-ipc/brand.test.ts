@@ -123,7 +123,7 @@ test("brandUserHomeOpt resolves null with no real home", () => {
 test("expandTilde uses the real home, and refuses `~` without one", () => {
   assert.equal(
     expandTilde("~/notes/a.md", "/home/operator"),
-    "/home/operator/notes/a.md",
+    path.join("/home/operator", "notes", "a.md"),
   );
   assert.equal(expandTilde("rel/a.md", "/home/operator"), "rel/a.md");
   // No home: refused rather than left as a cwd-relative literal (#669).

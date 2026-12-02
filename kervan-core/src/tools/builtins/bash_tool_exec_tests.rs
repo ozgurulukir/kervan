@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(unix)]
 use serde_json::json;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,6 +13,7 @@ impl ProgressSender for NoopProgress {
     async fn send_progress(&self, _id: &str, _data: Value) {}
 }
 
+#[cfg(unix)]
 fn make_context() -> ToolContext {
     let (tx, rx) = tokio::sync::watch::channel(false);
     std::mem::forget(tx);

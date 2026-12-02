@@ -265,9 +265,20 @@ async fn record_recall_trailing_write_persists_last_boost_in_burst() {
         .await;
     assert!((store.list().await[0].importance - 0.7).abs() < 1e-9);
 
-    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
-    let reloaded = MemoryStore::load_with_path(_dir.path().join("memory.jsonl"));
-    let persisted = reloaded.list().await;
+    tokio::time::sleep(std::time::Duration::from_millis(520)).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut persisted;
+    loop {
+        persisted = MemoryStore::load_with_path(_dir.path().join("memory.jsonl"))
+            .list()
+            .await;
+        if persisted.first().is_some_and(|m| m.recall_count == 2)
+            || std::time::Instant::now() >= deadline
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(
         persisted[0].recall_count, 2,
         "trailing write must persist the final recall of the burst"

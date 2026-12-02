@@ -77,6 +77,7 @@ fn write_atomic_with_mode(
         }
     }
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut opts = atomic_write_file::AtomicWriteFile::options();
     #[cfg(unix)]
     if let Some(m) = mode {

@@ -22,9 +22,14 @@ use tokio::sync::{mpsc, Mutex as TokioMutex};
 
 async fn make_ipc_pair(
     sock_path: &std::path::Path,
-) -> (Arc<TokioMutex<IpcWriter>>, tokio::net::UnixStream) {
+) -> (
+    Arc<TokioMutex<IpcWriter>>,
+    kervan_core::platform::ipc::TransportStream,
+) {
     let server = IpcServer::bind(sock_path).await.unwrap();
-    let client = tokio::net::UnixStream::connect(sock_path).await.unwrap();
+    let client = kervan_core::platform::ipc::connect(sock_path)
+        .await
+        .unwrap();
     let conn = server.accept().await.unwrap();
     let (_reader, writer) = conn.into_split();
     (writer, client)
@@ -106,7 +111,7 @@ fn empty_usage() -> Usage {
 #[tokio::test]
 async fn closed_channel_without_terminal_sends_error_response() {
     let dir = tempdir().unwrap();
-    let (writer, client) = make_ipc_pair(&dir.path().join("t.sock")).await;
+    let (writer, client) = make_ipc_pair(&dir.path().join("t-closed.sock")).await;
     let (budget, registry, session) = make_state(dir.path(), "s1").await;
     let (tx, rx) = mpsc::channel::<EngineEvent>(4);
     drop(tx);
@@ -134,7 +139,7 @@ async fn closed_channel_without_terminal_sends_error_response() {
 #[tokio::test]
 async fn socket_write_failure_still_persists_partial_turn() {
     let dir = tempdir().unwrap();
-    let (writer, client) = make_ipc_pair(&dir.path().join("t.sock")).await;
+    let (writer, client) = make_ipc_pair(&dir.path().join("t-disc.sock")).await;
     let (budget, registry, session) = make_state(dir.path(), "s_disc").await;
     drop(client);
 
@@ -166,7 +171,7 @@ async fn socket_write_failure_still_persists_partial_turn() {
 async fn result_cost_updates_budget_only_when_positive() {
     let dir = tempdir().unwrap();
     let budget_path = dir.path().join("budget.json");
-    let (writer, _client) = make_ipc_pair(&dir.path().join("t.sock")).await;
+    let (writer, _client) = make_ipc_pair(&dir.path().join("t-cost.sock")).await;
     let (budget, registry, session) = make_state(dir.path(), "s0").await;
 
     // Zero cost must not write budget.json

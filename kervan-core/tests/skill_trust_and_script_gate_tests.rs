@@ -6,17 +6,22 @@ use kervan_core::discovery::skills::{
 };
 use kervan_core::engine::query_engine::NoopProgressSender;
 use kervan_core::engine::trust::{self, TrustGateConfig, TrustGrantVia, TrustScope};
-use kervan_core::tools::builtins::skill_tool::{SkillScriptDirs, SkillTool, SkillTrustCell};
+#[cfg(unix)]
+use kervan_core::tools::builtins::skill_tool::SkillScriptDirs;
+use kervan_core::tools::builtins::skill_tool::{SkillTool, SkillTrustCell};
+#[cfg(unix)]
 use kervan_core::tools::skill_script_policy::{
     skill_script_dir_allowed, skill_script_forbidden_flag,
 };
 use kervan_core::tools::{Tool, ToolContext, ToolResult};
 use serde_json::json;
+#[cfg(unix)]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tempfile::tempdir;
 
+#[cfg(unix)]
 fn bash_input(command: &str) -> serde_json::Value {
     json!({ "command": command })
 }
@@ -49,6 +54,7 @@ async fn write_skill(dir: &Path, name: &str, desc: &str) -> PathBuf {
 // 1. Script-execution gating: forbidden metacharacters & flags (#361)
 // ══════════════════════════════════════════════════════════════════════
 
+#[cfg(unix)]
 #[tokio::test]
 async fn script_execution_gate_forbids_metachars_and_permits_safe_commands() {
     let tmp = tempdir().unwrap();

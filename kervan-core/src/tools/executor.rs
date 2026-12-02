@@ -1724,7 +1724,7 @@ mod tests {
     /// an activated directory into another — a leak would silently keep the
     /// allowance armed for whatever ran later in the same process.
     struct ActivatedSkill {
-        tmp: tempfile::TempDir,
+        _tmp: tempfile::TempDir,
         cell: crate::tools::builtins::SkillScriptDirs,
         script: String,
     }
@@ -1752,7 +1752,7 @@ mod tests {
             .expect("cell lock")
             .insert(skill_dir.canonicalize().expect("canonical skill dir"));
         ActivatedSkill {
-            tmp,
+            _tmp: tmp,
             cell,
             script: script.canonicalize().unwrap().to_string_lossy().to_string(),
         }
@@ -1796,10 +1796,9 @@ mod tests {
         );
     }
 
-    /// Knob ON + an absolute path under an ACTIVATED dir ⇒ the trust-scope
-    /// denial is skipped. The allowance skips ONLY that denial: an explicit
-    /// allow rule is still required to execute (defense in depth), which this
-    /// test seeds so the execution path itself is observable.
+    /// Knob ON + an absolute path under an ACTIVATED dir ⇒ skip trust-scope denial.
+    /// An explicit allow rule is still required to execute (defense in depth).
+    #[cfg(unix)]
     #[tokio::test]
     async fn allowance_on_permits_an_activated_script_but_still_resolves_rules() {
         let skill = activated_skill_dir();
@@ -1864,18 +1863,19 @@ mod tests {
 
     /// The pure decision function: every refusal rule from the security model,
     /// each with its own reason, in one table-driven pass.
+    #[cfg(unix)]
     #[test]
     fn allowance_refuses_out_of_contract_invocations() {
         let skill = activated_skill_dir();
         let script = skill.script.clone();
         let cell = Arc::clone(&skill.cell);
-        let outside = skill.tmp.path().join("outside.sh");
+        let outside = skill._tmp.path().join("outside.sh");
         std::fs::write(&outside, "echo nope\n").unwrap();
         let outside = outside
             .canonicalize()
             .unwrap()
             .to_string_lossy()
-            .to_string();
+            .into_owned();
         let dirs = Some(&cell);
 
         // (a) knob OFF ⇒ inert even for a perfect invocation.
@@ -2057,7 +2057,7 @@ mod tests {
     #[test]
     fn allowance_denies_symlink_escape_from_an_activated_dir() {
         let skill = activated_skill_dir();
-        let outside = skill.tmp.path().join("secret.sh");
+        let outside = skill._tmp.path().join("secret.sh");
         std::fs::write(&outside, "echo secret\n").unwrap();
         let activated = std::path::Path::new(&skill.script)
             .parent()

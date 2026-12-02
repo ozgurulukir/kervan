@@ -3530,7 +3530,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         // Spawn disconnect_peer while route_frame is parked on bridge.read()
-        // (cleanup_peer_state also awaits bridge.read(), after sending cancel).
         let router_disc = router.clone();
         let peer_id = id_remote.node_id.clone();
         let disc_handle = tokio::spawn(async move { router_disc.disconnect_peer(&peer_id).await });
@@ -3541,9 +3540,10 @@ mod tests {
         let next = tokio::time::timeout(Duration::from_secs(2), client_reader.next())
             .await
             .expect("reader/writer tasks must exit after in-flight disconnect_peer");
+        // Unix delivers clean FIN (`None`); Windows may emit RST (`ConnectionReset`).
         assert!(
-            next.is_none(),
-            "expected EOF on peer TcpStream after disconnect_peer"
+            matches!(next, None | Some(Err(_))),
+            "expected closed/EOF, got {next:?}"
         );
     }
 }

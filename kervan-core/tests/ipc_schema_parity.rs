@@ -26,9 +26,11 @@ fn test_ipc_schema_parity_with_typescript() {
     );
 
     let router_source = fs::read_to_string(&router_path)
-        .unwrap_or_else(|e| panic!("Failed to read router.rs: {}", e));
+        .unwrap_or_else(|e| panic!("Failed to read router.rs: {}", e))
+        .replace("\r\n", "\n");
     let protocol_source = fs::read_to_string(&protocol_path)
-        .unwrap_or_else(|e| panic!("Failed to read protocol.ts: {}", e));
+        .unwrap_or_else(|e| panic!("Failed to read protocol.ts: {}", e))
+        .replace("\r\n", "\n");
 
     // Extract #[serde(rename = "...")] from router.rs ClientMethod definition
     let mut rust_methods = BTreeSet::new();

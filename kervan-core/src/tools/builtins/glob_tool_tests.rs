@@ -62,9 +62,13 @@ async fn test_glob_tool_call_offload_preserves_every_input() {
 
     assert_eq!(result.data["count"], 1);
     let files: Vec<String> = serde_json::from_value(result.data["files"].clone()).unwrap();
+    let expected = std::path::PathBuf::from("subdir")
+        .join("inner.rs")
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(
         files,
-        vec!["subdir/inner.rs".to_string()],
+        vec![expected],
         "results must be relative to cwd and scoped to the `path` base"
     );
     assert!(!result.data["truncated"].as_bool().unwrap());

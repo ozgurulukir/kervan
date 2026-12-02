@@ -2,7 +2,6 @@
 
 use kervan_core::engine::evolution::EvolutionEngine;
 use kervan_core::engine::memory::{DecayConfig, MemoryArchive, MemoryCategory, MemoryStore};
-use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
 
 #[tokio::test]
@@ -38,8 +37,10 @@ async fn memory_archive_failure_preserves_active_store() {
     assert!(reloaded.list().await.iter().any(|e| e.id == id));
 }
 
+#[cfg(unix)]
 #[test]
 fn memory_store_unreadable_file_returns_error() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempdir().unwrap();
     let path = dir.path().join("memory.jsonl");
     std::fs::write(&path, "").unwrap();

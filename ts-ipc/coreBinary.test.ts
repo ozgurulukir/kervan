@@ -77,7 +77,7 @@ describe("resolveCoreBinary candidate ordering (#462)", () => {
   });
 
   it("prefers an explicit KERVAN_CORE_BIN override when it is valid", () => {
-    const override = "/opt/custom/kervan-core";
+    const override = path.resolve("/opt/custom/kervan-core");
     const result = resolveWith(
       { [override]: regularFile(), [INSTALLED_BIN]: regularFile() },
       { KERVAN_CORE_BIN: override },
@@ -96,7 +96,7 @@ describe("resolveCoreBinary candidate ordering (#462)", () => {
   });
 
   it("honors an explicit dev-override path when given", () => {
-    const devBin = "/work/local-build/kervan-core";
+    const devBin = path.resolve("/work/local-build/kervan-core");
     const result = resolveWith(
       { [devBin]: regularFile(), [INSTALLED_BIN]: regularFile() },
       { KERVAN_DEV_WORKSPACE_BIN: devBin },

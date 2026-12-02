@@ -58,20 +58,42 @@ function runScript(src: string, dest: string) {
 }
 
 describe("scripts/install-binary.sh (#712)", () => {
-  it("installs 0755 even from a group-writable source under umask 002", () => {
-    const dir = tempdir();
-    const src = groupWritableBinary(dir, "kervan-core", "#!/bin/sh\nexit 0\n");
-    const dest = path.join(dir, "bin", "kervan-core");
+  // install-binary.sh and POSIX 0755 mode checks require a POSIX host: on
+  // Windows native, Node synthesizes 0o666 for regular files and `bash` on
+  // PATH may be a WSL shim that rejects Windows temp paths.
+  const posixIt =
+    process.platform === "win32"
+      ? (name: string, fn: () => void | Promise<void>) =>
+          it(
+            name,
+            {
+              skip: "install-binary.sh and POSIX mode checks require a POSIX host",
+            },
+            fn,
+          )
+      : it;
 
-    const res = runScript(src, dest);
-    assert.equal(res.status, 0, res.stderr);
+  posixIt(
+    "installs 0755 even from a group-writable source under umask 002",
+    () => {
+      const dir = tempdir();
+      const src = groupWritableBinary(
+        dir,
+        "kervan-core",
+        "#!/bin/sh\nexit 0\n",
+      );
+      const dest = path.join(dir, "bin", "kervan-core");
 
-    assert.equal(fs.statSync(dest).mode & 0o777, 0o755);
-    // The contract that actually broke: the CLI's own gate accepts the result.
-    assert.doesNotThrow(() => verifyCoreBinary(dest));
-  });
+      const res = runScript(src, dest);
+      assert.equal(res.status, 0, res.stderr);
 
-  it("keeps the replaced binary as <dest>.prev", () => {
+      assert.equal(fs.statSync(dest).mode & 0o777, 0o755);
+      // The contract that actually broke: the CLI's own gate accepts the result.
+      assert.doesNotThrow(() => verifyCoreBinary(dest));
+    },
+  );
+
+  posixIt("keeps the replaced binary as <dest>.prev", () => {
     const dir = tempdir();
     const dest = path.join(dir, "bin", "kervan-core");
     const first = groupWritableBinary(dir, "first", "old\n");
@@ -90,17 +112,20 @@ describe("scripts/install-binary.sh (#712)", () => {
     );
   });
 
-  it("refuses a missing source instead of leaving a broken install behind", () => {
-    const dir = tempdir();
-    const dest = path.join(dir, "bin", "kervan-core");
+  posixIt(
+    "refuses a missing source instead of leaving a broken install behind",
+    () => {
+      const dir = tempdir();
+      const dest = path.join(dir, "bin", "kervan-core");
 
-    const res = runScript(path.join(dir, "does-not-exist"), dest);
-    assert.notEqual(res.status, 0);
-    assert.match(res.stderr, /source not found/);
-    assert.equal(fs.existsSync(dest), false);
-  });
+      const res = runScript(path.join(dir, "does-not-exist"), dest);
+      assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /source not found/);
+      assert.equal(fs.existsSync(dest), false);
+    },
+  );
 
-  it("refuses to overwrite a non-regular destination", () => {
+  posixIt("refuses to overwrite a non-regular destination", () => {
     const dir = tempdir();
     const src = groupWritableBinary(dir, "kervan-core", "#!/bin/sh\nexit 0\n");
     const dest = path.join(dir, "bin", "kervan-core");
@@ -114,7 +139,7 @@ describe("scripts/install-binary.sh (#712)", () => {
     assert.equal(fs.existsSync(path.join(dest, "kervan-core.new")), false);
   });
 
-  it("keeps the rollback copy executable, not umask-derived", () => {
+  posixIt("keeps the rollback copy executable, not umask-derived", () => {
     const dir = tempdir();
     const dest = path.join(dir, "bin", "kervan-core");
     assert.equal(
@@ -135,7 +160,7 @@ describe("scripts/install-binary.sh (#712)", () => {
     assert.doesNotThrow(() => verifyCoreBinary(`${dest}.prev`));
   });
 
-  it("creates the destination directory 0755, not group-writable", () => {
+  posixIt("creates the destination directory 0755, not group-writable", () => {
     const dir = tempdir();
     const src = groupWritableBinary(dir, "kervan-core", "#!/bin/sh\nexit 0\n");
     const dest = path.join(dir, "created", "bin", "kervan-core");

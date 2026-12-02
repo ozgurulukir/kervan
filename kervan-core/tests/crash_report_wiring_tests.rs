@@ -10,6 +10,7 @@
 //! No LLM call and no real `~/.kervan` is touched: `HOME` is a tempdir, the
 //! model profile is a local mock endpoint that is never dialled, and the whole
 //! fixture is removed on drop.
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
