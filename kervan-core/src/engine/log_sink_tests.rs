@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use tracing_subscriber::fmt::MakeWriter;
 
-static SYSTEMD_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SYSTEMD_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct EnvRestore(Vec<(&'static str, Option<OsString>)>);
 impl Drop for EnvRestore {
@@ -73,7 +73,7 @@ fn open_and_rotate_refuses_empty_sentinel_and_resolves_state_root() {
 
 #[tokio::test]
 async fn systemd_detection_and_make_writer_route_cleanly() {
-    let _guard = SYSTEMD_ENV_LOCK.lock().unwrap();
+    let _guard = SYSTEMD_ENV_LOCK.lock().await;
     let _sink_reset = SinkResetGuard::new();
     let _restore = EnvRestore(vec![
         ("JOURNAL_STREAM", std::env::var_os("JOURNAL_STREAM")),
@@ -111,7 +111,7 @@ async fn systemd_detection_and_make_writer_route_cleanly() {
 
 #[tokio::test]
 async fn fallback_reports_stderr_without_home_or_file_sink() {
-    let _guard = SYSTEMD_ENV_LOCK.lock().unwrap();
+    let _guard = SYSTEMD_ENV_LOCK.lock().await;
     let _sink_reset = SinkResetGuard::new();
     let _restore = EnvRestore(vec![
         ("JOURNAL_STREAM", std::env::var_os("JOURNAL_STREAM")),
@@ -163,9 +163,9 @@ fn refuses_symlink_log_path_and_enforces_private_modes() {
     );
 }
 
-#[test]
-fn current_snapshot_lazily_rotates_oversized_active_log() {
-    let _guard = SYSTEMD_ENV_LOCK.lock().unwrap();
+#[tokio::test]
+async fn current_snapshot_lazily_rotates_oversized_active_log() {
+    let _guard = SYSTEMD_ENV_LOCK.lock().await;
     let _sink_reset = SinkResetGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let log_file = dir.path().join("logs").join("daemon.log");
