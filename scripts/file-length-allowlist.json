@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2687,
-    "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy and the close-code table moved to reconnect.js and closeCodes.js (#779); +80 for releaseDeadTabUi and for the three places a parked tab has to say why an action cannot go (submitPrompt, panelRpc, connectTab's Connecting repaint)"
+    "max": 2699,
+    "reason": "wire read-only Live sessions panel (#804)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
@@ -68,8 +68,8 @@
     "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3347,
-    "reason": "global-only retention knobs plus the regression tests that pin them (#805)"
+    "max": 3348,
+    "reason": "add turn_stall_threshold_secs global knob (#803)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
@@ -300,8 +300,8 @@
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1344,
-    "reason": "lifecycle guard, retention counters and the live-set acceptance test for the retention pass (#805)"
+    "max": 1358,
+    "reason": "wire TurnProgressTracker and stall threshold on SessionRegistry (#803)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
@@ -596,8 +596,8 @@
     "reason": "recover poisoned model_budget mutex instead of dropping spend (#639)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 656,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 657,
+    "reason": "reload turn_stall_threshold_secs live on config reload/set (#803)"
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 976,
@@ -736,8 +736,8 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608)"
   },
   "ts-ipc/cli.ts": {
-    "max": 1448,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433); sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
+    "max": 1449,
+    "reason": "wire kervan diag subcommand (#806)"
   },
   "ts-ipc/cli/commandTable.ts": {
     "max": 301,

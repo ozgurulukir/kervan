@@ -34,6 +34,7 @@ describe("static client scope gate (#734)", () => {
       "public/closeCodes.js",
       "public/entryAuth.js",
       "public/graphVisualizer.js",
+      "public/livePanel.js",
       "public/mailboxPanel.js",
       "public/moduleGuard.js",
       "public/panels.js",

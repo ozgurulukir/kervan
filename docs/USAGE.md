@@ -429,6 +429,7 @@ help — and exits 0:
 ```bash
 kervan init [--preset <id> ...]     # interactive / scripted provider setup (alias: onboard)
 kervan doctor [--probe]             # local diagnostics; --probe is a free metadata call
+kervan diag [--json] [--timeout N]  # pre-handshake daemon & process diagnostic probe
 kervan health [all] [--json]        # daemon tool health (exit 1 if a tool is Disabled)
 kervan sessions [--json]            # live daemon sessions (read-only snapshot)
 kervan status [--json]              # daemon uptime + last crash (pre-handshake health)
@@ -506,6 +507,12 @@ Retention: 7 archived (last 2026-11-30T06:00:00+00:00)
 Last crash: 2026-11-30T21:06:50+00:00 · pid 4242 · v2026.11.7 — deliberate crash
   2 crash artifact(s) on disk
 ```
+
+For deeper live diagnostics:
+
+- `kervan diag [--json] [--timeout <ms>]` sends a pre-handshake `health` probe with a strict deadline (default `2500ms`), reporting process stats (RSS, CPU, open FDs, threads), stalled-turn counts, the bounded recent-stalls ring, and local client facts; it exits `1` explicitly if a wedged daemon does not reply in time.
+- On Unix, sending `SIGUSR1` (or `SIGQUIT`) to the daemon atomically overwrites `<state root>/diag/task-dump.json` with a secret-scrubbed snapshot of active sessions, turn progress, and recent tools (no prompt text or config secrets).
+- The web gateway also includes a read-only **Live** panel (`sessionsList`) displaying per-session busy/stalled state and token/cost totals.
 
 When the daemon panics, the panic hook writes
 `<state root>/crash/<timestamp>-<pid>.json` (version, pid, timestamp, message,

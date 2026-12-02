@@ -161,6 +161,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   // properties, but the snapshot map is explicit so a NEW bare import in
   // an extracted module fails loudly instead of being defaulted to [].
   "cli/spinner.ts": [],
+  "cli/diag.ts": ["node:fs", "node:os"],
   "cli/doctor.ts": ["fs"],
   "cli/globalRunners.ts": ["child_process", "fs"],
   "cli/sessions.ts": ["node:fs"],

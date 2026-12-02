@@ -2678,7 +2678,19 @@ moduleGuard.loadModule("mailboxPanel.js", window.KervanMailboxPanel, {
   $,
   esc,
   getActiveWs,
-  // Mailbox wrapper compares this to `tab.cwd`: the cwd string.
+  getActiveTab: () => activeTab,
+  getHandleTabMessage: () => handleTabMessage,
+  setHandleTabMessage: (fn) => {
+    handleTabMessage = fn;
+  },
+});
+moduleGuard.loadModule("livePanel.js", window.KervanLivePanel, {
+  $,
+  esc,
+  openPanel,
+  panelOverlay,
+  panelBody,
+  panelRpc,
   getActiveTab: () => activeTab,
   getHandleTabMessage: () => handleTabMessage,
   setHandleTabMessage: (fn) => {

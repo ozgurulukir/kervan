@@ -66,4 +66,17 @@ describe("formatSessions", () => {
     );
     assert.match(text, /20 older persisted sessions not shown/);
   });
+
+  it("renders stalled status and token/cost usage without regressing compact layout", () => {
+    const base = snapshot();
+    base.stalled_sessions = 1;
+    base.sessions[0].turn_stalled = true;
+    base.sessions[0].tokens_in = 1200;
+    base.sessions[0].tokens_out = 300;
+    base.sessions[0].cost_usd = 0.042;
+    const text = formatSessions(base);
+    assert.match(text, /1 stalled/);
+    assert.match(text, /stalled/);
+    assert.match(text, /1\.5K\/\$0\.04/);
+  });
 });

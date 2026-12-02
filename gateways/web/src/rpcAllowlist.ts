@@ -31,6 +31,7 @@ export const RPC_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   "talkTail",
   "searchHistory",
   "projectsList",
+  "sessionsList",
   // Model panel
   "config.model",
   "switchModel",

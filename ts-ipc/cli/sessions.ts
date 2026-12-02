@@ -1,9 +1,5 @@
 /**
- * `kervan sessions [--json]`: read-only snapshot of live daemon sessions (#776).
- *
- * The RPC is post-handshake by design — its rows carry per-session cwd/model —
- * so this command opens a short IPC connection but never a chat turn or a
- * model call. The pre-handshake aggregate view is the separate `health` RPC.
+ * `kervan sessions [--json]`: read-only snapshot of live daemon sessions (#776, #803, #804).
  */
 import * as fs from "node:fs";
 import { IpcClient } from "../client.js";
@@ -12,28 +8,51 @@ import {
   fsProbeSupported,
   resolveDaemonConnectPath,
 } from "../platform.js";
-import type { SessionsListResult } from "../protocol/payloads.js";
+import type {
+  SessionsListEntry,
+  SessionsListResult,
+} from "../protocol/payloads.js";
+
+function formatUsageCol(row: SessionsListEntry): string {
+  const inTok = row.tokens_in ?? null;
+  const outTok = row.tokens_out ?? null;
+  const cost = row.cost_usd ?? null;
+  if (inTok === null && outTok === null && cost === null) {
+    return "-";
+  }
+  const totalTok = (inTok ?? 0) + (outTok ?? 0);
+  const tokStr =
+    totalTok >= 1000 ? `${(totalTok / 1000).toFixed(1)}K` : String(totalTok);
+  return `${tokStr}/$${(cost ?? 0).toFixed(2)}`;
+}
 
 /** Render the snapshot as a compact, fixed-width table. Pure for testing. */
 export function formatSessions(data: SessionsListResult): string {
-  // The retention counters are reported, never silent: a shrunken registry is
-  // an explained registry (#805).
   const pruned =
     data.pruned_total > 0
       ? `, ${data.pruned_total} pruned${data.last_prune_at ? ` (last ${data.last_prune_at})` : ""}`
       : "";
+  const stalled =
+    (data.stalled_sessions ?? 0) > 0
+      ? `, ${data.stalled_sessions} stalled`
+      : "";
   const lines = [
-    `Sessions: ${data.live_sessions} live, ${data.attached_clients} clients attached (uptime ${data.uptime_s}s)${pruned}`,
+    `Sessions: ${data.live_sessions} live, ${data.attached_clients} clients attached (uptime ${data.uptime_s}s)${stalled}${pruned}`,
   ];
   if (data.sessions.length === 0) {
     lines.push("  (no sessions)");
   } else {
     lines.push(
-      "  SESSION                KIND         CLIENTS  BUSY  LAST ACTIVE        CWD / MODEL",
+      "  SESSION                KIND         CLIENTS  BUSY      USAGE       LAST ACTIVE        CWD / MODEL",
     );
     for (const row of data.sessions) {
+      const busyLabel = row.turn_stalled
+        ? "stalled"
+        : row.turn_busy
+          ? "yes"
+          : "no";
       lines.push(
-        `  ${row.session_id.padEnd(21)} ${row.kind.padEnd(11)} ${String(row.attached_clients).padEnd(7)} ${(row.turn_busy ? "yes" : "no").padEnd(5)} ${row.last_active_at.padEnd(18)} ${row.cwd}${row.model ? ` (${row.model})` : ""}`,
+        `  ${row.session_id.padEnd(21)} ${row.kind.padEnd(11)} ${String(row.attached_clients).padEnd(7)} ${busyLabel.padEnd(8)} ${formatUsageCol(row).padEnd(10)} ${row.last_active_at.padEnd(18)} ${row.cwd}${row.model ? ` (${row.model})` : ""}`,
       );
     }
   }
@@ -46,8 +65,6 @@ export function formatSessions(data: SessionsListResult): string {
 export async function runSessionsCommand(args: string[]): Promise<number> {
   const asJson = args.includes("--json");
   const socketPath = resolveDaemonConnectPath(process.cwd());
-  // POSIX: stat the socket file. win32: named pipes cannot be stat'ed, so the
-  // connect itself reports absence.
   if (fsProbeSupported() && !fs.existsSync(socketPath)) {
     console.error("No running daemon found. Start one with: kervan");
     return 1;

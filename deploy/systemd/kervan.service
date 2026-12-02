@@ -4,7 +4,8 @@ Documentation=https://github.com/ozgurulukir/kervan
 After=network.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 # daemon 二进制路径（install.sh 安装到 ~/.kervan/bin/）
 ExecStart=%h/.kervan/bin/kervan-core --daemon
 # 或从源码编译：ExecStart=%h/Kervan/target/release/kervan-core --daemon
@@ -14,12 +15,15 @@ Environment=RUST_LOG=info
 Environment=KERVAN_LOG_FORMAT=json
 Environment=KERVAN_DAEMON_MODE=1
 Environment=PATH=%h/.kervan/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# 重启策略
+# 重启策略与看门狗 (#802)
 Restart=on-failure
 RestartSec=5
+WatchdogSec=60s
 # 资源限制
 LimitNOFILE=4096
 MemoryMax=2G
+CPUQuota=200%
+TasksMax=512
 
 [Install]
 WantedBy=default.target

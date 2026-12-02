@@ -1,0 +1,162 @@
+use super::*;
+
+fn row(id: &str, clients: usize) -> SessionSnapshot {
+    SessionSnapshot {
+        session_id: id.to_string(),
+        kind: session_kind(id).to_string(),
+        cwd: "/tmp/ws".to_string(),
+        model: "test-model".to_string(),
+        attached_clients: clients,
+        turn_busy: id == "abc-web",
+        last_active_at: "2026-11-30T00:00:00Z".to_string(),
+        turn_started_at: None,
+        last_progress_at: None,
+        turn_stalled: false,
+        tokens_in: Some(120),
+        tokens_out: Some(45),
+        cost_usd: Some(0.002),
+        recent_tools: Vec::new(),
+    }
+}
+
+#[test]
+fn session_kind_uses_the_id_the_daemon_constructs() {
+    assert_eq!(session_kind("home"), "home");
+    assert_eq!(session_kind("abc-web"), "web");
+    assert_eq!(session_kind("abc-tui"), "tui");
+    assert_eq!(session_kind("abc-mesh-cli"), "mesh-cli");
+    assert_eq!(session_kind("team-t1-a0"), "team_agent");
+    assert_eq!(session_kind("fixture-7"), "fixture");
+    assert_eq!(session_kind("abc-cli"), "user");
+}
+
+#[test]
+fn build_snapshot_aggregates_one_sample_of_each_row() {
+    let started = Instant::now();
+    let snapshot = build_snapshot(
+        vec![row("abc-web", 2), row("home", 1)],
+        2,
+        3,
+        PruneStats::default(),
+        started,
+    );
+    assert_eq!(snapshot.live_sessions, 2);
+    assert_eq!(snapshot.attached_clients, 3);
+    assert_eq!(snapshot.sessions.len(), 2);
+    assert_eq!(snapshot.sessions[0].kind, "web");
+    assert!(snapshot.sessions[0].turn_busy);
+    assert!(!snapshot.sessions[1].turn_busy);
+    assert_eq!(snapshot.version, env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn health_payload_never_carries_session_workspace_details() {
+    let snapshot = build_snapshot(
+        vec![row("abc-web", 2)],
+        1,
+        2,
+        PruneStats::default(),
+        Instant::now(),
+    );
+    let payload = health_payload(&snapshot);
+    assert_eq!(payload["live_sessions"], serde_json::json!(1));
+    assert_eq!(payload["attached_clients"], serde_json::json!(2));
+    assert!(payload.get("sessions").is_none());
+    assert!(payload.get("cwd").is_none());
+    assert!(payload["version"].is_string());
+    assert!(payload["uptime_s"].is_number());
+    assert!(payload["process"].is_object());
+    assert!(payload["recent_stalls"].is_array());
+}
+
+#[test]
+fn merge_persisted_is_bounded_and_skips_live_sessions() {
+    let live: HashSet<String> = ["abc-web".to_string()].into_iter().collect();
+    let persisted: Vec<(String, String)> = (0..MAX_PERSISTED_SESSIONS + 5)
+        .map(|i| (format!("old-{i}"), format!("/tmp/ws-{i}")))
+        .chain(std::iter::once((
+            "abc-web".to_string(),
+            "/tmp/live".to_string(),
+        )))
+        .collect();
+    let mut rows = vec![row("abc-web", 1)];
+    let merge = merge_persisted(&mut rows, persisted, &live);
+    assert_eq!(merge.total, MAX_PERSISTED_SESSIONS + 6);
+    assert_eq!(merge.hidden, 6);
+    assert_eq!(rows.len(), MAX_PERSISTED_SESSIONS);
+    assert_eq!(rows[0].session_id, "abc-web");
+    assert_eq!(rows[0].cwd, "/tmp/ws");
+    assert_eq!(rows[1].session_id, "old-6");
+    assert_eq!(rows.last().unwrap().session_id, "old-104");
+    assert_eq!(rows[1].attached_clients, 0);
+    assert!(rows[1].tokens_in.is_none());
+}
+
+#[test]
+fn sessions_payload_reports_the_bound_and_new_fields() {
+    let snapshot = build_snapshot(
+        vec![row("home", 1)],
+        1,
+        1,
+        PruneStats::default(),
+        Instant::now(),
+    );
+    let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1, 1);
+    assert_eq!(payload["truncated"], serde_json::json!(true));
+    assert_eq!(payload["persisted_total"], serde_json::json!(101));
+    assert_eq!(payload["persisted_hidden"], serde_json::json!(1));
+    assert_eq!(
+        payload["sessions"][0]["session_id"],
+        serde_json::json!("home")
+    );
+    assert_eq!(payload["sessions"][0]["tokens_in"], serde_json::json!(120));
+    assert_eq!(
+        payload["sessions"][0]["turn_stalled"],
+        serde_json::json!(false)
+    );
+}
+
+#[test]
+fn both_payloads_report_the_retention_counters() {
+    let pruning = PruneStats {
+        pruned_total: 3,
+        last_batch: 1,
+        last_prune_at: Some("2026-11-30T00:00:00+00:00".to_string()),
+    };
+    let snapshot = build_snapshot(vec![row("home", 1)], 1, 1, pruning, Instant::now());
+    for payload in [health_payload(&snapshot), sessions_payload(&snapshot, 1, 0)] {
+        assert_eq!(payload["pruned_total"], serde_json::json!(3));
+        assert_eq!(
+            payload["last_prune_at"],
+            serde_json::json!("2026-11-30T00:00:00+00:00")
+        );
+    }
+}
+
+#[test]
+fn a_never_run_retention_pass_reports_null_not_a_fake_zero() {
+    let snapshot = build_snapshot(
+        vec![row("home", 1)],
+        1,
+        1,
+        PruneStats::default(),
+        Instant::now(),
+    );
+    let payload = sessions_payload(&snapshot, 1, 0);
+    assert_eq!(payload["pruned_total"], serde_json::json!(0));
+    assert_eq!(payload["last_prune_at"], serde_json::Value::Null);
+}
+
+#[test]
+fn sessions_payload_is_not_truncated_when_only_live_duplicates_were_dropped() {
+    let snapshot = build_snapshot(
+        vec![row("home", 1)],
+        1,
+        1,
+        PruneStats::default(),
+        Instant::now(),
+    );
+    let payload = sessions_payload(&snapshot, MAX_PERSISTED_SESSIONS + 1, 0);
+    assert_eq!(payload["truncated"], serde_json::json!(false));
+    assert_eq!(payload["persisted_hidden"], serde_json::json!(0));
+}

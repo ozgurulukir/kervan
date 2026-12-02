@@ -30,6 +30,8 @@ pub(super) async fn scm_session_info(
     // the turn it was watching is still running — a restarted gateway's
     // in-memory turn record knows nothing (#741).
     let turn_busy = session.has_active_submitter().await;
+    let threshold = shared.session_registry.stall_threshold_secs();
+    let progress = session.peek_progress_for_busy(turn_busy, threshold).await;
 
     let result = info_payload(
         session_id,
@@ -40,6 +42,9 @@ pub(super) async fn scm_session_info(
         &created_at,
         &last_active,
         turn_busy,
+        progress.turn_started_at.as_deref(),
+        progress.last_progress_at.as_deref(),
+        progress.turn_stalled,
     );
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;
@@ -48,6 +53,7 @@ pub(super) async fn scm_session_info(
 /// The reply body. Split out so the wire shape — in particular `turn_busy`,
 /// which a reconnecting web tab reconciles its whole busy state against
 /// (#741) — is testable without a live daemon.
+#[allow(clippy::too_many_arguments)]
 fn info_payload(
     session_id: &str,
     cwd: &str,
@@ -57,6 +63,9 @@ fn info_payload(
     created_at: &str,
     last_active: &str,
     turn_busy: bool,
+    turn_started_at: Option<&str>,
+    last_progress_at: Option<&str>,
+    turn_stalled: bool,
 ) -> serde_json::Value {
     serde_json::json!({
         "session_id": session_id,
@@ -67,6 +76,9 @@ fn info_payload(
         "created_at": created_at,
         "last_active": last_active,
         "turn_busy": turn_busy,
+        "turn_started_at": turn_started_at,
+        "last_progress_at": last_progress_at,
+        "turn_stalled": turn_stalled,
     })
 }
 
@@ -76,11 +88,25 @@ mod tests {
 
     #[test]
     fn reports_the_submitter_lock_as_a_boolean_turn_busy() {
-        let busy = info_payload("home", "/tmp", 7, 2, "m", "c", "l", true);
-        // The gateway reads this as tri-state (`true` / `false` / absent), so a
-        // non-boolean or a missing field would silently read as "unknown".
+        let busy = info_payload(
+            "home",
+            "/tmp",
+            7,
+            2,
+            "m",
+            "c",
+            "l",
+            true,
+            Some("t0"),
+            Some("t1"),
+            false,
+        );
         assert_eq!(busy["turn_busy"], serde_json::json!(true));
-        let idle = info_payload("home", "/tmp", 7, 2, "m", "c", "l", false);
+        assert_eq!(busy["turn_started_at"], serde_json::json!("t0"));
+        assert_eq!(busy["turn_stalled"], serde_json::json!(false));
+        let idle = info_payload(
+            "home", "/tmp", 7, 2, "m", "c", "l", false, None, None, false,
+        );
         assert_eq!(idle["turn_busy"], serde_json::json!(false));
         assert_eq!(idle["message_count"], serde_json::json!(7));
         assert_eq!(idle["client_count"], serde_json::json!(2));
