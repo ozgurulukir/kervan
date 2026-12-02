@@ -16,6 +16,9 @@ fn row(id: &str, clients: usize) -> SessionSnapshot {
         tokens_out: Some(45),
         cost_usd: Some(0.002),
         recent_tools: Vec::new(),
+        current_tool: None,
+        current_tool_elapsed_ms: None,
+        tool_overdue: false,
     }
 }
 
@@ -114,6 +117,41 @@ fn sessions_payload_reports_the_bound_and_new_fields() {
         payload["sessions"][0]["turn_stalled"],
         serde_json::json!(false)
     );
+}
+
+#[test]
+fn sessions_payload_names_the_tool_without_carrying_its_arguments() {
+    let mut snapshot = build_snapshot(
+        vec![row("abc-web", 1)],
+        1,
+        1,
+        PruneStats::default(),
+        Instant::now(),
+    );
+    let session = &mut snapshot.sessions[0];
+    session.current_tool = Some("Bash".to_string());
+    session.current_tool_elapsed_ms = Some(42_000);
+    session.tool_overdue = true;
+    session.recent_tools = vec!["Bash".to_string(), "Read".to_string()];
+
+    let payload = sessions_payload(&snapshot, 1, 0);
+    assert_eq!(
+        payload["sessions"][0]["current_tool"],
+        serde_json::json!("Bash")
+    );
+    assert_eq!(
+        payload["sessions"][0]["current_tool_elapsed_ms"],
+        serde_json::json!(42_000)
+    );
+    assert_eq!(
+        payload["sessions"][0]["tool_overdue"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        payload["sessions"][0]["recent_tools"][0],
+        serde_json::json!("Bash")
+    );
+    assert!(!payload.to_string().contains("secret"));
 }
 
 #[test]

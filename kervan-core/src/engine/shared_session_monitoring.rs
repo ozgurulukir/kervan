@@ -102,6 +102,9 @@ impl SessionRegistry {
             }
             active += 1;
             let (view, newly_stalled) = session.evaluate_progress_for_busy(busy, threshold).await;
+            // `turn_stalled` is false while a tool is in flight (#850), so an
+            // overdue tool can never create a stall incident here. `evaluate`
+            // still gates `newly_stalled` on it, preserving warn-once semantics.
             if view.turn_stalled {
                 stalled += 1;
             }

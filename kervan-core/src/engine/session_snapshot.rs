@@ -32,8 +32,10 @@ pub struct SessionSnapshot {
     pub tokens_in: Option<u64>,
     pub tokens_out: Option<u64>,
     pub cost_usd: Option<f64>,
-    #[serde(skip)]
     pub recent_tools: Vec<String>,
+    pub current_tool: Option<String>,
+    pub current_tool_elapsed_ms: Option<u64>,
+    pub tool_overdue: bool,
 }
 
 /// Aggregate process/session stats (#777, #802, #803, #805).
@@ -213,6 +215,9 @@ async fn sample_session(
         tokens_out: Some(view.tokens_out),
         cost_usd: Some(view.cost_usd),
         recent_tools: view.recent_tools,
+        current_tool: view.current_tool,
+        current_tool_elapsed_ms: view.current_tool_elapsed_ms,
+        tool_overdue: view.tool_overdue,
     }
 }
 
@@ -255,6 +260,9 @@ pub fn merge_persisted(
             tokens_out: None,
             cost_usd: None,
             recent_tools: Vec::new(),
+            current_tool: None,
+            current_tool_elapsed_ms: None,
+            tool_overdue: false,
         });
         represented += 1;
     }

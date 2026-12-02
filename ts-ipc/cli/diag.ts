@@ -50,9 +50,19 @@ function formatProcessLine(p?: ProcessStats): string | null {
   const parts: string[] = [];
   if (p.rss_bytes !== null)
     parts.push(`rss ${(p.rss_bytes / (1024 * 1024)).toFixed(1)}MiB`);
-  if (p.cpu_secs !== null) parts.push(`cpu ${p.cpu_secs.toFixed(1)}s`);
+  if (p.cpu_secs !== null) {
+    const pct = p.cpu_pct != null ? ` (${p.cpu_pct.toFixed(1)}%)` : "";
+    parts.push(`cpu ${p.cpu_secs.toFixed(1)}s${pct}`);
+  }
   if (p.open_fds !== null) parts.push(`fds ${p.open_fds}`);
   if (p.threads !== null) parts.push(`threads ${p.threads}`);
+  if (p.loop_lag_p99_ms != null) parts.push(`lag p99 ${p.loop_lag_p99_ms}ms`);
+  if (p.runtime_starved !== undefined || p.loop_lag_p99_ms != null) {
+    parts.push(`starved ${p.runtime_starved === true ? "yes" : "no"}`);
+  }
+  if ((p.blocking_in_flight ?? 0) > 0) {
+    parts.push(`blocking ${p.blocking_in_flight}`);
+  }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -69,7 +79,7 @@ export function formatDiagReport(report: DiagReport): string {
   if (health.recent_stalls && health.recent_stalls.length > 0) {
     const latest = health.recent_stalls[0];
     lines.push(
-      `Latest stall: ${sanitizeLine(latest.timestamp)} · ${sanitizeLine(latest.session_id)} (${latest.stalled_secs}s)`,
+      `Latest stall: ${sanitizeLine(latest.timestamp)} · ${sanitizeLine(latest.session_id)} (${latest.stalled_secs}s model silence)`,
     );
   }
   if (health.last_crash) {
