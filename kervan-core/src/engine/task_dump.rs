@@ -1,7 +1,7 @@
 //! On-demand bounded task dump (`SIGUSR1` / `SIGQUIT`) for wedged daemons (#806).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -12,6 +12,8 @@ use super::shared_session::SessionRegistry;
 use super::turn_progress::StallIncident;
 use crate::fs_atomic::write_atomic_private;
 use crate::mesh::wire_scrubber::WireScrubber;
+
+static SCRUBBER: LazyLock<WireScrubber> = LazyLock::new(WireScrubber::default);
 
 /// Path of the single overwritten task-dump artifact under the brand state root.
 pub fn task_dump_path() -> PathBuf {
@@ -54,7 +56,6 @@ pub async fn write_task_dump_to(
     if path.as_os_str().is_empty() {
         return Err("Task dump path is empty (no state root)".to_string());
     }
-    let scrubber = WireScrubber::default();
     let live = registry.live_sessions().await;
     let threshold = registry.stall_threshold_secs();
     let mut stalled_sessions = 0usize;
@@ -71,9 +72,9 @@ pub async fn write_task_dump_to(
             stalled_sessions += 1;
         }
         sessions.push(TaskDumpSession {
-            session_id: scrubber.scrub_text(&id),
+            session_id: SCRUBBER.scrub_text(&id),
             kind: session_kind(&id).to_string(),
-            model: scrubber.scrub_text(&model),
+            model: SCRUBBER.scrub_text(&model),
             attached_clients: clients,
             turn_busy: busy,
             turn_started_at: view.turn_started_at,
@@ -82,7 +83,7 @@ pub async fn write_task_dump_to(
             recent_tools: view
                 .recent_tools
                 .into_iter()
-                .map(|t| scrubber.scrub_text(&t))
+                .map(|t| SCRUBBER.scrub_text(&t))
                 .collect(),
         });
     }
@@ -135,8 +136,10 @@ pub fn spawn_signal_task(registry: Arc<SessionRegistry>, started_at: Instant) {
                 } => {},
             }
             match write_task_dump(&registry, started_at).await {
-                Ok(p) => tracing::warn!(path = %p.display(), "Wrote on-demand task dump"),
-                Err(e) => tracing::warn!(error = %e, "Failed to write task dump"),
+                Ok(p) => {
+                    crate::log_lifecycle!(warn, path = %p.display(), "Wrote on-demand task dump")
+                }
+                Err(e) => crate::log_lifecycle!(warn, error = %e, "Failed to write task dump"),
             }
         }
     });

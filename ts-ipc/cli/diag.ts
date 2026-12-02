@@ -14,6 +14,7 @@ import type { HealthResult, ProcessStats } from "../protocol/payloads.js";
 import { formatUptime } from "./status.js";
 
 const DEFAULT_TIMEOUT_MS = 2500;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface DiagReport {
   health: HealthResult;
@@ -35,8 +36,10 @@ export function parseDiagTimeout(args: readonly string[]): number | null {
     if (t === "--timeout" || t.startsWith("--timeout=")) {
       const raw =
         t === "--timeout" ? args[i + 1] : t.slice("--timeout=".length);
-      if (!raw || !/^\d+$/.test(raw) || Number(raw) < 1) return null;
-      return Number(raw);
+      if (!raw || !/^\d+$/.test(raw)) return null;
+      const ms = Number(raw);
+      if (!Number.isFinite(ms) || ms < 1 || ms > MAX_TIMEOUT_MS) return null;
+      return ms;
     }
   }
   return DEFAULT_TIMEOUT_MS;

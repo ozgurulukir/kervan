@@ -101,12 +101,13 @@ impl SessionRegistry {
                 continue;
             }
             active += 1;
-            let (view, newly_stalled) = session.evaluate_progress(threshold).await;
+            let (view, newly_stalled) = session.evaluate_progress_for_busy(busy, threshold).await;
             if view.turn_stalled {
                 stalled += 1;
             }
             if let Some(secs) = newly_stalled {
-                tracing::warn!(
+                crate::log_lifecycle!(
+                    warn,
                     session_id = %id,
                     stalled_secs = secs,
                     "Turn progress stalled past threshold"

@@ -84,8 +84,31 @@ pub fn notify_ready() {
     let _ = send_notify("READY=1");
 }
 
+/// Build the `RELOADING=1` payload, including `MONOTONIC_USEC=<usec>` on Unix
+/// as required by systemd >= 253 `sd_notify(3)`.
+pub fn reloading_payload() -> String {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, properly aligned `libc::timespec` pointer.
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } == 0
+            && ts.tv_sec >= 0
+            && ts.tv_nsec >= 0
+        {
+            let usec = (ts.tv_sec as u128)
+                .saturating_mul(1_000_000)
+                .saturating_add((ts.tv_nsec as u128) / 1_000);
+            return format!("RELOADING=1\nMONOTONIC_USEC={usec}");
+        }
+    }
+    "RELOADING=1".to_string()
+}
+
 pub fn notify_reloading() {
-    let _ = send_notify("RELOADING=1");
+    let _ = send_notify(&reloading_payload());
 }
 
 /// RAII guard sending `RELOADING=1` on creation and `READY=1` on drop so even
@@ -171,9 +194,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock_path = dir.path().join("notify.sock");
         let server = UnixDatagram::bind(&sock_path).unwrap();
-        assert!(send_notify_to(sock_path.as_os_str(), "READY=1"));
-        let mut buf = [0u8; 32];
+        let payload = reloading_payload();
+        assert!(payload.starts_with("RELOADING=1\nMONOTONIC_USEC="));
+        assert!(send_notify_to(sock_path.as_os_str(), &payload));
+        let mut buf = [0u8; 64];
         let n = server.recv(&mut buf).unwrap();
-        assert_eq!(&buf[..n], b"READY=1");
+        let text = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(text.starts_with("RELOADING=1\nMONOTONIC_USEC="));
     }
 }

@@ -1642,7 +1642,7 @@ pub(super) async fn assemble_shared_state(
     let stall_secs = shared
         .kervan_config
         .read()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .turn_stall_threshold_secs;
     shared.session_registry.set_stall_threshold_secs(stall_secs);
     (shared, should_exit)

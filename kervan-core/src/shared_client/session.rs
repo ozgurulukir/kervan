@@ -48,13 +48,21 @@ pub(super) async fn scm_submit_message(
     let task_writer = writer.clone();
     let task_session_id = session_id.to_string();
     let task_client_id = client_id;
+    let pre_guard = SubmitterGuard {
+        session: session.clone(),
+        client_id,
+        armed: true,
+    };
     tokio::spawn(async move {
+        let mut pre_guard = pre_guard;
         let rx = {
             let mut engine = task_session.engine_write().await;
             engine
                 .submit_message_with_attachments(prompt_str, attachments)
                 .await
         };
+        pre_guard.armed = false;
+        drop(pre_guard);
         drain_submit_events(
             rx,
             task_shared.model_budget.clone(),

@@ -132,9 +132,18 @@
 
       panelBody.innerHTML = html;
       clearRefreshTimer();
-      if (!panelOverlay.classList.contains("hidden")) {
+      const titleNow = $("panel-title");
+      const liveVisible =
+        !panelOverlay.classList.contains("hidden") &&
+        (!titleNow || String(titleNow.textContent || "").includes("Live"));
+      if (liveVisible) {
         refreshTimer = setTimeout(() => {
-          if (!panelOverlay.classList.contains("hidden")) {
+          const titleCheck = $("panel-title");
+          if (
+            !panelOverlay.classList.contains("hidden") &&
+            (!titleCheck ||
+              String(titleCheck.textContent || "").includes("Live"))
+          ) {
             panelRpc("sessionsList", {}, "live");
           }
         }, 3000);
@@ -144,6 +153,7 @@
     const btnLive = $("btn-live");
     if (btnLive) {
       btnLive.onclick = () => {
+        clearRefreshTimer();
         openPanel(
           "🟢 Live Sessions",
           '<div class="empty-msg">Loading live sessions...</div>',

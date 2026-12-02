@@ -1,6 +1,7 @@
 //! Stuck-turn detection, monotonic progress heartbeat, and bounded stall ring (#803).
 
 use std::collections::VecDeque;
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -8,6 +9,8 @@ use serde::Serialize;
 
 use super::query_engine::EngineEvent;
 use crate::mesh::wire_scrubber::WireScrubber;
+
+static SCRUBBER: LazyLock<WireScrubber> = LazyLock::new(WireScrubber::default);
 
 /// Default threshold before an active turn without progress events is flagged
 /// as stalled (#803): 5 minutes.
@@ -46,15 +49,14 @@ pub struct StallIncidentRing {
 
 impl StallIncidentRing {
     pub fn push(&mut self, session_id: &str, stalled_secs: u64, model: &str) {
-        let scrubber = WireScrubber::default();
         if self.entries.len() >= STALL_RING_CAP {
             self.entries.pop_front();
         }
         self.entries.push_back(StallIncident {
             timestamp: Utc::now().to_rfc3339(),
-            session_id: scrubber.scrub_text(session_id),
+            session_id: SCRUBBER.scrub_text(session_id),
             stalled_secs,
-            model: scrubber.scrub_text(model),
+            model: SCRUBBER.scrub_text(model),
         });
     }
 
@@ -83,6 +85,7 @@ pub struct TurnProgressTracker {
     last_progress_mono: Option<Instant>,
     last_progress_at: Option<DateTime<Utc>>,
     warned_this_episode: bool,
+    saw_turn_end: bool,
     total_tokens_in: u64,
     total_tokens_out: u64,
     total_cost_usd: f64,
@@ -104,6 +107,7 @@ impl TurnProgressTracker {
         self.last_progress_mono = Some(mono_now);
         self.last_progress_at = Some(ts);
         self.warned_this_episode = false;
+        self.saw_turn_end = false;
     }
 
     pub fn observe_event(
@@ -135,14 +139,18 @@ impl TurnProgressTracker {
                 output_tokens,
                 ..
             } => {
+                self.saw_turn_end = true;
                 self.total_tokens_in = self.total_tokens_in.saturating_add(*input_tokens);
                 self.total_tokens_out = self.total_tokens_out.saturating_add(*output_tokens);
             }
             EngineEvent::Result(res) => {
                 self.total_cost_usd += res.total_cost_usd;
-                if self.total_tokens_in == 0 && self.total_tokens_out == 0 {
-                    self.total_tokens_in = res.usage.input_tokens;
-                    self.total_tokens_out = res.usage.output_tokens;
+                if !self.saw_turn_end {
+                    self.total_tokens_in =
+                        self.total_tokens_in.saturating_add(res.usage.input_tokens);
+                    self.total_tokens_out = self
+                        .total_tokens_out
+                        .saturating_add(res.usage.output_tokens);
                 }
             }
             _ => {}
@@ -153,6 +161,7 @@ impl TurnProgressTracker {
         self.turn_started_mono = None;
         self.turn_started_at = None;
         self.warned_this_episode = false;
+        self.saw_turn_end = false;
     }
 
     /// Read-only view of turn progress and stall state without mutating `warned_this_episode` (#803).

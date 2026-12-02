@@ -13,6 +13,7 @@ describe("kervan diag CLI helper (#806)", () => {
     assert.equal(parseDiagTimeout(["--timeout", "500"]), 500);
     assert.equal(parseDiagTimeout(["--timeout=1200", "--json"]), 1200);
     assert.equal(parseDiagTimeout(["--timeout", "0"]), null);
+    assert.equal(parseDiagTimeout(["--timeout", "2147483648"]), null);
     assert.equal(parseDiagTimeout(["--timeout", "abc"]), null);
     assert.equal(parseDiagTimeout(["--timeout"]), null);
   });

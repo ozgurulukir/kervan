@@ -8,7 +8,6 @@ describe("unknown bare subcommand rejection (#815)", () => {
   it("rejects unknown bare verbs with exit 2 and a -p/--prompt hint", () => {
     for (const argv of [
       ["metrics"],
-      ["diag"],
       ["stats"],
       ["monitor"],
       ["watch"],

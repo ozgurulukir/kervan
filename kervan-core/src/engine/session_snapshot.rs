@@ -147,7 +147,12 @@ pub async fn sample(
                 stalled_sessions += 1;
             }
             if let Some(secs) = newly_stalled {
-                tracing::warn!(session_id = %id, stalled_secs = secs, "Turn progress stalled past threshold");
+                crate::log_lifecycle!(
+                    warn,
+                    session_id = %id,
+                    stalled_secs = secs,
+                    "Turn progress stalled past threshold"
+                );
                 registry.record_stall(&id, secs, "");
             }
         }
@@ -185,7 +190,12 @@ async fn sample_session(
         .evaluate_progress_for_busy(turn_busy, threshold_secs)
         .await;
     if let Some(secs) = newly_stalled {
-        tracing::warn!(session_id = %id, stalled_secs = secs, "Turn progress stalled past threshold");
+        crate::log_lifecycle!(
+            warn,
+            session_id = %id,
+            stalled_secs = secs,
+            "Turn progress stalled past threshold"
+        );
         registry.record_stall(id, secs, &model);
     }
     SessionSnapshot {
