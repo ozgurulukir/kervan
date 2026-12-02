@@ -716,9 +716,18 @@ impl SessionRegistry {
     /// `get_or_create` restores new sessions before exposing them by default.
     /// Returns `true` if any persisted state was restored, `false` otherwise.
     pub async fn restore_session_messages(&self, session_id: &str) -> bool {
-        let persisted = match self.load_persisted_session_async(session_id).await {
-            Some(p) => p,
-            None => return false,
+        let persisted = match self.load_persisted_session_checked_async(session_id).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return false,
+            Err(error) => {
+                crate::log_lifecycle!(
+                    warn,
+                    session_id = %session_id,
+                    reason = %error,
+                    "Cannot restore session messages"
+                );
+                return false;
+            }
         };
 
         let session = {

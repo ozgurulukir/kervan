@@ -274,13 +274,32 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
     // leaves `archive/` growing forever (#810). Never deletes live sessions.
     let archive_dir = sessions_dir.clone();
     let archive_max_days = policy.archive_max_days;
-    match tokio::task::spawn_blocking(move || prune_archive(&archive_dir, archive_max_days)).await {
-        Ok(Ok(deleted)) if deleted > 0 => info!(
-            count = deleted,
-            after_days = archive_max_days,
-            "[session-maintenance] deleted expired archived generations"
-        ),
-        Ok(Ok(_)) => {}
+    match tokio::task::spawn_blocking(move || {
+        let deleted = prune_archive(&archive_dir, archive_max_days)?;
+        // Report the surviving archive size so an operator can see the tier is
+        // actually bounded without a separate RPC (#810).
+        Ok::<_, std::io::Error>((
+            deleted,
+            session_persistence::archived_session_count(&archive_dir),
+        ))
+    })
+    .await
+    {
+        Ok(Ok((deleted, remaining))) => {
+            if deleted > 0 {
+                info!(
+                    count = deleted,
+                    after_days = archive_max_days,
+                    remaining,
+                    "[session-maintenance] deleted expired archived generations"
+                );
+            } else {
+                info!(
+                    remaining,
+                    "[session-maintenance] archive within the retention window"
+                );
+            }
+        }
         Ok(Err(error)) => warn!("[session-maintenance] WARNING: archive prune failed: {error}"),
         Err(error) => warn!("[session-maintenance] WARNING: archive prune task aborted: {error}"),
     }

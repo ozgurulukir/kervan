@@ -288,8 +288,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_maintenance.rs": {
-    "max": 332,
-    "reason": "bounded idempotent archive pruning with a zero-window footgun guard and second-daemon skip in the retention pass (#810, #812)"
+    "max": 351,
+    "reason": "report surviving archive count alongside the prune result (#810)"
   },
   "kervan-core/src/engine/session_memory.rs": {
     "max": 476,
@@ -304,8 +304,8 @@
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1438,
-    "reason": "typed archived-load notice wired through the session registry so an archived id is not recreated empty (#810)"
+    "max": 1447,
+    "reason": "surface archived-load errors from explicit message restore (#810)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
