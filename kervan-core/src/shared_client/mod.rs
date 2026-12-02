@@ -683,23 +683,20 @@ pub(super) async fn handle_shared_client(
                         }
 
                         // ── Telemetry handlers ──
-                        ClientMethod::TelemetryStats => {
-                            match scm_telemetry_stats(&shared, &writer, id).await {
-                                ScmFlow::Break => break,
-                                ScmFlow::Continue => continue,
-                            }
+                        ClientMethod::TelemetryStats { since } => {
+                            let _ = scm_telemetry_stats(&shared, &writer, id, since).await;
                         }
                         ClientMethod::TelemetryTrends { days } => {
-                            match scm_telemetry_trends(&writer, id, days).await {
-                                ScmFlow::Break => break,
-                                ScmFlow::Continue => continue,
-                            }
+                            let _ = scm_telemetry_trends(&shared, &writer, id, days).await;
                         }
                         ClientMethod::TelemetryExport { format } => {
-                            match scm_telemetry_export(&writer, id, format).await {
-                                ScmFlow::Break => break,
-                                ScmFlow::Continue => continue,
-                            }
+                            let _ = scm_telemetry_export(&shared, &writer, id, format).await;
+                        }
+                        ClientMethod::TelemetryEvents(p) => {
+                            let _ = scm_telemetry_events(
+                                &shared, &writer, id, p.count, p.cursor, p.since,
+                            )
+                            .await;
                         }
                         ClientMethod::TelemetrySetEnabled { enabled } => {
                             scm_telemetry_set_enabled(&shared, &writer, id, enabled).await;

@@ -152,6 +152,23 @@ describe("formatToolHealth", () => {
     assert.ok(out.includes("• Edit — 5 calls · 1 failures"));
   });
 
+  test("healthy tools with past failures surface last failure reason (#799)", () => {
+    const sample = data([
+      record({
+        tool_name: "Bash",
+        total_calls: 440,
+        success_count: 428,
+        failure_count: 12,
+        recent_failures: ["Tool timed out after 120000ms"],
+      }),
+    ]);
+    const compact = formatToolHealth(sample);
+    assert.ok(compact.includes("last failure: Tool timed out after 120000ms"));
+    const verbose = formatToolHealth(sample, { verbose: true });
+    assert.ok(verbose.includes("• Bash — 440 calls · 12 failures"));
+    assert.ok(verbose.includes("last failure: Tool timed out after 120000ms"));
+  });
+
   test("long single-line failure reasons are truncated", () => {
     const out = formatToolHealth(
       data([

@@ -31,24 +31,35 @@ use crate::SharedState;
 
 /// Every RPC reachable before `initialize`. The enum exists so a future entry
 /// has to be added deliberately (rationale + router variant) rather than by
-/// widening a name list. Today: `config.reload` (the trust-gate remedy) and
-/// `health` (daemon-wide aggregate counts, no workspace data).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// widening a name list: `config.reload`, `health`, and the sessionless
+/// telemetry recovery/query RPCs (#800, #814).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryRpc {
     /// `config.reload` — re-reads the GLOBAL config file into the daemon's
-    /// live state, including `trust_gate.trusted_workspaces`. Opens no
-    /// session, reads no workspace file, grants nothing by itself: it is
-    /// exactly the step that makes `kervan trust add '<path>'` visible to a
-    /// running daemon without a restart.
+    /// live state, including `trust_gate.trusted_workspaces`.
     ConfigReload,
-    /// `health` — daemon-wide counts and state (uptime, version, live sessions,
-    /// attached clients, retention counters, and the newest crash artifact's
-    /// scrubbed first line, #807). Opens no session and reads no workspace
-    /// file, and it carries no per-session cwd/model, so answering it before
-    /// the gate confers nothing on an untrusted workspace; the crash summary is
-    /// this uid's own state root, already scrubbed and truncated to one line by
-    /// `engine::crash_report`.
+    /// `health` — daemon-wide counts and crash summary (#777, #807).
     Health,
+    /// Daemon-wide telemetry queries and global recording switch (#814, #800):
+    /// reads/writes only `~/.kervan/telemetry.db` and global `telemetry_enabled`,
+    /// opens no session and evaluates no workspace.
+    TelemetryStats {
+        since: Option<i64>,
+    },
+    TelemetryTrends {
+        days: u32,
+    },
+    TelemetryExport {
+        format: String,
+    },
+    TelemetryEvents {
+        count: Option<u32>,
+        cursor: Option<String>,
+        since: Option<i64>,
+    },
+    TelemetrySetEnabled {
+        enabled: bool,
+    },
 }
 
 impl RecoveryRpc {
@@ -59,6 +70,23 @@ impl RecoveryRpc {
         match method {
             ClientMethod::ConfigReload => Some(RecoveryRpc::ConfigReload),
             ClientMethod::Health => Some(RecoveryRpc::Health),
+            ClientMethod::TelemetryStats { since } => {
+                Some(RecoveryRpc::TelemetryStats { since: *since })
+            }
+            ClientMethod::TelemetryTrends { days } => {
+                Some(RecoveryRpc::TelemetryTrends { days: *days })
+            }
+            ClientMethod::TelemetryExport { format } => Some(RecoveryRpc::TelemetryExport {
+                format: format.clone(),
+            }),
+            ClientMethod::TelemetryEvents(p) => Some(RecoveryRpc::TelemetryEvents {
+                count: p.count,
+                cursor: p.cursor.clone(),
+                since: p.since,
+            }),
+            ClientMethod::TelemetrySetEnabled { enabled } => {
+                Some(RecoveryRpc::TelemetrySetEnabled { enabled: *enabled })
+            }
             _ => None,
         }
     }
@@ -89,6 +117,65 @@ pub async fn serve(
         RecoveryRpc::Health => {
             let payload = crate::shared_client::sessions::health_reply(shared).await;
             let _ = conn.send_response(id, payload).await;
+        }
+        RecoveryRpc::TelemetryStats { since } => {
+            send_recovery_result(
+                conn,
+                id,
+                crate::shared_client::telemetry::reply_stats(shared, since).await,
+            )
+            .await;
+        }
+        RecoveryRpc::TelemetryTrends { days } => {
+            send_recovery_result(
+                conn,
+                id,
+                crate::shared_client::telemetry::reply_trends(shared, days).await,
+            )
+            .await;
+        }
+        RecoveryRpc::TelemetryExport { format } => {
+            send_recovery_result(
+                conn,
+                id,
+                crate::shared_client::telemetry::reply_export(shared, &format).await,
+            )
+            .await;
+        }
+        RecoveryRpc::TelemetryEvents {
+            count,
+            cursor,
+            since,
+        } => {
+            send_recovery_result(
+                conn,
+                id,
+                crate::shared_client::telemetry::reply_events(shared, count, cursor, since).await,
+            )
+            .await;
+        }
+        RecoveryRpc::TelemetrySetEnabled { enabled } => {
+            send_recovery_result(
+                conn,
+                id,
+                crate::shared_client::telemetry::reply_set_enabled(shared, enabled).await,
+            )
+            .await;
+        }
+    }
+}
+
+async fn send_recovery_result(
+    conn: &mut IpcConnection,
+    id: RequestId,
+    out: Result<serde_json::Value, (i32, String)>,
+) {
+    match out {
+        Ok(val) => {
+            let _ = conn.send_response(id, val).await;
+        }
+        Err((code, msg)) => {
+            let _ = conn.send_error(Some(id), code, msg).await;
         }
     }
 }
@@ -175,10 +262,27 @@ mod tests {
 
     /// `config.show` returns the daemon's whole live config; it is
     /// workspace-independent too, but it is deliberately NOT part of the
-    /// recovery path — the allowlist stays at the two documented entries.
+    /// recovery path — the allowlist stays limited to `RecoveryRpc` variants.
     #[test]
     fn only_the_documented_recovery_methods_are_exempt() {
         let method = parse("config.show", serde_json::json!({}));
         assert!(RecoveryRpc::from_method(&method).is_none());
+    }
+
+    #[test]
+    fn telemetry_methods_are_served_before_initialize() {
+        for (name, params) in [
+            ("telemetryStats", serde_json::json!({})),
+            ("telemetryTrends", serde_json::json!({"days": 7})),
+            ("telemetryExport", serde_json::json!({"format": "json"})),
+            ("telemetryEvents", serde_json::json!({"count": 10})),
+            ("telemetry.setEnabled", serde_json::json!({"enabled": true})),
+        ] {
+            let method = parse(name, params);
+            assert!(
+                RecoveryRpc::from_method(&method).is_some(),
+                "'{name}' must be reachable without opening a session (#814, #800)"
+            );
+        }
     }
 }

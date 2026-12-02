@@ -97,6 +97,16 @@ export function formatToolHealth(
     lines.push(
       `✅ All ${summary.tracked} tracked tool${summary.tracked === 1 ? "" : "s"} healthy (${callsLabel}).`,
     );
+    if (!options.verbose) {
+      for (const tool of tools) {
+        const last = tool.failure_count > 0 ? lastFailure(tool) : undefined;
+        if (last) {
+          lines.push(
+            `   • ${tool.tool_name} (${tool.failure_count} failure${tool.failure_count === 1 ? "" : "s"}) — last failure: ${truncate(last)}`,
+          );
+        }
+      }
+    }
   } else {
     for (const tool of tools) {
       if (tool.status === "Healthy") continue;
@@ -132,6 +142,8 @@ export function formatToolHealth(
       lines.push(
         `   • ${tool.tool_name} — ${tool.total_calls} calls · ${tool.failure_count} failures`,
       );
+      const last = tool.failure_count > 0 ? lastFailure(tool) : undefined;
+      if (last) lines.push(`     last failure: ${truncate(last)}`);
     }
   }
 

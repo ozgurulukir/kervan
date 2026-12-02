@@ -122,6 +122,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "telemetryStats",
   "telemetryTrends",
   "telemetryExport",
+  "telemetryEvents",
   "telemetry.setEnabled",
 
   // Permission Gate & Rules

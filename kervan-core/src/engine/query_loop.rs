@@ -12,15 +12,17 @@ use crate::engine::transcript::{TranscriptEntry, TranscriptEntryType, Transcript
 use crate::models::message::{
     ApiAssistantMessage, ApiUserMessage, ContentBlock, Message, MessageContent, Usage,
 };
-use crate::tools::executor::{execute_tools, ToolUseRequest};
+use crate::tools::executor::{execute_tools_measured, ToolUseRequest};
 use crate::tools::trait_def::ToolContext;
 
 use crate::engine::query_engine::{
     estimate_tokens, EngineError, EngineEvent, NoopProgressSender, QueryLoopConfig, QueryStatus,
     EMPTY_USAGE,
 };
+use crate::engine::telemetry::types::{ToolCallRecord, TurnOutcome};
 use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_tool_uses};
 
+mod telemetry_record;
 mod turn_retry_state;
 
 use turn_retry_state::{BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState};
@@ -860,17 +862,15 @@ pub async fn run_query_loop(
                         .saturating_sub(turn_output_tokens_at_start),
                 })
                 .await;
-            record_telemetry_turn(
+            telemetry_record::record_completed_turn(
                 &config,
-                turn_start_time.elapsed().as_millis() as u64,
-                total_usage
-                    .input_tokens
-                    .saturating_sub(turn_input_tokens_at_start),
-                total_usage
-                    .output_tokens
-                    .saturating_sub(turn_output_tokens_at_start),
-                Vec::new(),
-            );
+                turn_start_time,
+                total_usage.input_tokens,
+                turn_input_tokens_at_start,
+                total_usage.output_tokens,
+                turn_output_tokens_at_start,
+            )
+            .await;
             record_query_trajectory(
                 &config,
                 &traj_prompt,
@@ -1360,7 +1360,7 @@ async fn execute_tool_turn(
                 bridge: p.clone(),
                 event_tx: tx.clone(),
             });
-    let tool_results = execute_tools(
+    let measured_results = execute_tools_measured(
         &config.tools,
         tool_uses,
         &tool_context,
@@ -1369,6 +1369,9 @@ async fn execute_tool_turn(
         Some(&config.tool_health),
     )
     .await;
+    let tool_calls: Vec<ToolCallRecord> = measured_results.iter().map(|m| m.to_record()).collect();
+    let timed_out_flags: Vec<bool> = measured_results.iter().map(|m| m.timed_out).collect();
+    let tool_results: Vec<_> = measured_results.into_iter().map(|m| m.result).collect();
 
     // Emit ToolResult events
     for result in &tool_results {
@@ -1398,17 +1401,14 @@ async fn execute_tool_turn(
 
     // Feed the shared tool-health tracker. Only real tools are recorded —
     // unknown-tool results would otherwise pile garbage records under the
-    // raw (misspelled) names the model sent. The reason is truncated by
-    // CHARS, not bytes, to avoid panicking inside a multi-byte character.
-    for res in &tool_results {
+    // raw (misspelled) names the model sent.
+    for (res, timed_out) in tool_results.iter().zip(timed_out_flags) {
         if res.is_error {
             if config.tools.iter().any(|t| t.name() == res.tool_name) {
-                let reason: String = serde_json::to_string(&res.output)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(200)
-                    .collect();
-                config.tool_health.record_failure(&res.tool_name, &reason);
+                let reason = telemetry_record::format_tool_failure_reason(&res.output);
+                config
+                    .tool_health
+                    .record_failure_with_kind(&res.tool_name, &reason, timed_out);
             }
         } else {
             config.tool_health.record_success(&res.tool_name);
@@ -1514,7 +1514,7 @@ async fn execute_tool_turn(
         })
         .await;
 
-    record_telemetry_turn(
+    telemetry_record::record_turn(
         config,
         turn_start_time.elapsed().as_millis() as u64,
         total_usage
@@ -1523,8 +1523,11 @@ async fn execute_tool_turn(
         total_usage
             .output_tokens
             .saturating_sub(turn_output_tokens_at_start),
-        tool_uses.iter().map(|tu| tu.name.clone()).collect(),
-    );
+        TurnOutcome::Completed,
+        None,
+        tool_calls,
+    )
+    .await;
 }
 
 use crate::engine::session_memory_bg::maybe_spawn_session_memory_update;
@@ -1572,6 +1575,7 @@ pub(crate) async fn record_query_trajectory(
     outcome: crate::engine::evolution::TrajectoryOutcome,
     duration_ms: u64,
 ) {
+    telemetry_record::record_terminal_outcome(config, &outcome, duration_ms).await;
     use crate::engine::evolution::{Trajectory, TRAJECTORY_SCHEMA_VERSION};
     let Some(evolution) = config.evolution.as_ref() else {
         return;
@@ -1603,35 +1607,6 @@ pub(crate) async fn record_query_trajectory(
             task_id: config.task_id.clone(),
         })
         .await;
-}
-
-/// Record one turn into the local telemetry database (best-effort; no-op
-/// when telemetry is disabled or the DB cannot be opened).
-fn record_telemetry_turn(
-    config: &QueryLoopConfig,
-    duration_ms: u64,
-    input_tokens: u64,
-    output_tokens: u64,
-    tool_names: Vec<String>,
-) {
-    let Some(telemetry) = config.telemetry.as_ref() else {
-        return;
-    };
-    let mut usage = EMPTY_USAGE;
-    usage.input_tokens = input_tokens;
-    usage.output_tokens = output_tokens;
-    let cost = CostTracker::new().calculate_cost(&usage, &config.model);
-    let session = config.session_id.clone().unwrap_or_default();
-    if let Err(e) = telemetry.record_turn(
-        &session,
-        input_tokens,
-        output_tokens,
-        cost,
-        duration_ms,
-        tool_names,
-    ) {
-        warn!("Telemetry record_turn failed: {}", e);
-    }
 }
 
 pub use crate::engine::tool_repair::{

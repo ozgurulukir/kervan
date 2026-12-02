@@ -9,6 +9,8 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { formatTelemetryEvents } from "./telemetryFmt.js";
+import type { TelemetryEventsResult } from "../../protocol/telemetry.js";
 
 /**
  * The extended subcommands (stats|trends|export) live in this private
@@ -133,20 +135,40 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
     return;
   }
 
+  if (subCmd === "events") {
+    const parsedCount = parts[1] ? Number(parts[1]) : 20;
+    const count =
+      Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : 20;
+    ctx.startSpinner(`Loading last ${count} telemetry events...`);
+    try {
+      const result = await ctx.client.request<TelemetryEventsResult>(
+        "telemetryEvents",
+        { count },
+      );
+      ctx.stopSpinner();
+      console.log(formatTelemetryEvents(result));
+    } catch (err) {
+      ctx.stopSpinner();
+      console.error(`${FG_RED}${err}${RESET}`);
+    }
+    return;
+  }
+
   // Falls through to /telemetry on|off handler
 }
 
 export const telemetryCommand: CliCommand = {
   name: "/telemetry",
   section: "Telemetry & Permissions",
-  description: "Telemetry: /telemetry [status|on|off|stats|trends|export]",
+  description:
+    "Telemetry: /telemetry [status|on|off|stats|trends|events|export]",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const arg = args.trim().toLowerCase();
-    // Subcommands (stats|trends|export) live in the extended handler —
+    // Subcommands (stats|trends|events|export) live in the extended handler —
     // delegation instead of an unreachable duplicate registry entry.
     // Match on the first token so "export json" / "trends 30" pass
     // their arguments through.
-    if (["stats", "trends", "export"].includes(arg.split(/\s+/)[0])) {
+    if (["stats", "trends", "events", "export"].includes(arg.split(/\s+/)[0])) {
       await telemetryExtended(arg, ctx);
       ctx.rl.prompt();
       return;
@@ -175,7 +197,7 @@ export const telemetryCommand: CliCommand = {
       );
       console.log(`${DIM}  Storage: ~/.kervan/telemetry.db${RESET}`);
       console.log(
-        `${DIM}  Usage: /telemetry <on|off|stats|trends|export>${RESET}\n`,
+        `${DIM}  Usage: /telemetry <on|off|stats|trends|events|export>${RESET}\n`,
       );
     } catch (err) {
       console.error(`${FG_RED}Failed to get telemetry status: ${err}${RESET}`);

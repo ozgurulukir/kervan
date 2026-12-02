@@ -114,8 +114,8 @@ import type {
 } from "./types.js";
 import type { McpRefreshResult, McpServerList } from "../mcp.js";
 import type { ToolHealthData } from "../toolHealth.js";
-
-export interface IpcMethodMap {
+import type { TelemetryMethodMap } from "./telemetry.js";
+export interface IpcMethodMap extends TelemetryMethodMap {
   // ── Session & Core Lifecycle ──
   initialize: { params: InitializeParams; result: InitializeResult };
   submitMessage: { params: SubmitMessageParams; result: SubmitMessageResult };
@@ -202,7 +202,6 @@ export interface IpcMethodMap {
   searchHistory: { params: SearchHistoryParams; result: SearchHistoryResult };
   docUpload: { params: { file_path: string }; result: unknown };
   export: { params: ExportParams; result: ExportResult };
-
   // ── Spec Workflow ──
   specNew: { params: SpecNewParams; result: SpecNewResult };
   specList: { params: void; result: SpecListResult };
@@ -210,7 +209,6 @@ export interface IpcMethodMap {
   specStatus: { params: SpecParams; result: SpecStatusResult };
   specRun: { params: SpecRunParams; result: SpecRunResult };
   specEdit: { params: SpecEditParams; result: unknown };
-
   // ── Team Collaboration ──
   teamSpawn: { params: TeamSpawnParams; result: unknown };
   teamList: { params: void; result: { teams: TeamListItem[]; count: number } };
@@ -226,7 +224,6 @@ export interface IpcMethodMap {
   teamResume: { params: TeamResumeParams; result: TeamActionAck };
   teamInjectState: { params: TeamInjectStateParams; result: unknown };
   teamSubscribe: { params: TeamParams; result: unknown };
-
   // ── Prompt & Flow Templates ──
   templateList: { params: void; result: { templates: unknown[] } };
   templateCreate: { params: { json: string }; result: unknown };
@@ -238,12 +235,6 @@ export interface IpcMethodMap {
   modelList: { params: void; result: { models: unknown[] } };
   modelRoute: { params: { task: string }; result: unknown };
   modelBudget: { params: void; result: unknown };
-
-  // ── Telemetry & Observability ──
-  telemetryStats: { params: void; result: unknown };
-  telemetryTrends: { params: { days: number }; result: unknown };
-  telemetryExport: { params: { format: string }; result: unknown };
-  "telemetry.setEnabled": { params: { enabled: boolean }; result: unknown };
 
   // ── Permission Gate & Rules ──
   permissionStatus: { params: void; result: unknown };

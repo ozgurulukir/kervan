@@ -235,31 +235,25 @@ pub struct KervanConfig {
     /// turn; excess requests queue on a semaphore (default 8).
     #[serde(default = "default_max_parallel_tools")]
     pub max_parallel_tools: usize,
-    /// Session-registry retention (#805): a registry row inactive for more
-    /// than this many days is archived out of the index. Registered at
-    /// `global` + `config.set` only — never the project tier — so a workspace
-    /// cannot rewrite the window over the daemon's state root.
+    /// Session-registry retention (#805, global + `config.set` only).
     #[serde(default = "default_session_retention_days")]
     pub session_retention_days: u64,
-    /// How often the session-registry retention pass runs, in hours (#805).
-    /// Global config only. `0` is accepted but substituted with the documented
-    /// default, since a zero cadence would spin.
+    /// Session-registry retention cadence in hours (#805, global only; `0` = default).
     #[serde(default = "default_session_prune_interval_hours")]
     pub session_prune_interval_hours: u64,
-    /// Micro-compact: a tool result older than this many seconds may be
-    /// replaced with a placeholder before each API call (default 86_400 = 24h).
+    /// Micro-compact min age in seconds (default 86_400 = 24h).
     #[serde(default = "default_micro_compact_min_age_secs")]
     pub micro_compact_min_age_secs: u64,
-    /// Micro-compact: only tool results serialized larger than this many
-    /// chars are eligible for placeholder replacement (default 8192 = 8KB).
+    /// Micro-compact min serialized chars (default 8192).
     #[serde(default = "default_micro_compact_min_chars")]
     pub micro_compact_min_chars: usize,
-    /// Master switch for telemetry recording. When false, the daemon drops
-    /// turn/session events instead of writing them to ~/.kervan/telemetry.db.
-    /// Toggled at runtime via the `telemetry.setEnabled` RPC (/telemetry on|off)
-    /// and persisted back to this field.
+    /// Master switch for telemetry recording (#800 retention knobs stay global-only).
     #[serde(default = "default_telemetry_enabled")]
     pub telemetry_enabled: bool,
+    #[serde(default = "crate::engine::telemetry::retention::default_telemetry_max_rows")]
+    pub telemetry_max_rows: u64,
+    #[serde(default = "crate::engine::telemetry::retention::default_telemetry_retention_days")]
+    pub telemetry_retention_days: u64,
     /// MCP client master switch. When false, configured MCP servers are not
     /// connected and their tools are not registered (default true).
     #[serde(default = "default_mcp_enabled")]
@@ -1454,6 +1448,9 @@ impl Default for KervanConfig {
             micro_compact_min_age_secs: default_micro_compact_min_age_secs(),
             micro_compact_min_chars: default_micro_compact_min_chars(),
             telemetry_enabled: default_telemetry_enabled(),
+            telemetry_max_rows: crate::engine::telemetry::retention::default_telemetry_max_rows(),
+            telemetry_retention_days:
+                crate::engine::telemetry::retention::default_telemetry_retention_days(),
             mcp_enabled: default_mcp_enabled(),
             mcp_startup_timeout_secs: default_mcp_startup_timeout_secs(),
             mcp_call_timeout_secs: default_mcp_call_timeout_secs(),

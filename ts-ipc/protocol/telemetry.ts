@@ -1,0 +1,108 @@
+/** Shared TypeScript schemas for telemetry RPCs (#799, #800, #814). */
+
+export interface TelemetryStatsParams {
+  since?: number;
+}
+
+export interface TelemetryStatsResult {
+  total_turns: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  total_tools_called: number;
+  sessions_count: number;
+  files_modified: number;
+  avg_response_time_ms: number;
+  most_used_tool: string | null;
+  first_recorded_at?: number | null;
+  last_recorded_at?: number | null;
+  failed_turns?: number;
+  aborted_turns?: number;
+  enabled: boolean;
+}
+
+export interface TelemetryDailyEntry {
+  date: string;
+  turns: number;
+  tokens: number;
+  cost: number;
+  tools: number;
+  sessions: number;
+}
+
+export interface TelemetryTrendsResult {
+  days: number;
+  daily: TelemetryDailyEntry[];
+  count: number;
+}
+
+export interface TelemetryExportResult {
+  format: string;
+  data: string;
+}
+
+export interface TelemetrySetEnabledResult {
+  success: boolean;
+  enabled: boolean;
+  message?: string;
+}
+
+export interface TelemetryToolCallRecord {
+  tool_name: string;
+  duration_ms: number;
+  success: boolean;
+  permission_decision: string;
+  timed_out?: boolean;
+}
+
+export interface TelemetryEventRecord {
+  id: number;
+  kind: "turn" | "tool_health" | string;
+  timestamp: number;
+  session_id: string | null;
+  model: string | null;
+  outcome: string | null;
+  error_code: string | null;
+  duration_ms: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_usd: number | null;
+  tool_calls?: TelemetryToolCallRecord[];
+  tool_name: string | null;
+  tool_status: string | null;
+  detail: string | null;
+}
+
+export interface TelemetryEventsParams {
+  count?: number;
+  cursor?: string;
+  since?: number;
+}
+
+export interface TelemetryEventsResult {
+  events: TelemetryEventRecord[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
+export interface TelemetryMethodMap {
+  telemetryStats: {
+    params: TelemetryStatsParams | void;
+    result: TelemetryStatsResult;
+  };
+  telemetryTrends: {
+    params: { days: number };
+    result: TelemetryTrendsResult;
+  };
+  telemetryExport: {
+    params: { format: string };
+    result: TelemetryExportResult;
+  };
+  telemetryEvents: {
+    params: TelemetryEventsParams | void;
+    result: TelemetryEventsResult;
+  };
+  "telemetry.setEnabled": {
+    params: { enabled: boolean };
+    result: TelemetrySetEnabledResult;
+  };
+}

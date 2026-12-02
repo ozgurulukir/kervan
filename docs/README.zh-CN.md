@@ -256,6 +256,7 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 
 ### 运行时可观测性
 
+- `kervan telemetry [status|stats|trends|events|export|on|off]`（#799、#800、#814）：通过预握手 `RecoveryRpc` 直接查询或导出 `telemetry.db`，无需打开会话或手写 `sqlite3`；`turns` 表记录 `outcome`、`error_code`、`model` 与工具明细（含中断/预算/超时终止路径），`tool_health_state` 跨重启持久化工具健康状态，并由 `telemetry_max_rows`（默认 `50000`，限幅 `100..=1000000`，`0` 回退默认值）与 `telemetry_retention_days`（默认 `90`，限幅 `1..=3650`，`0` 回退默认值）在启动及每 100 条写入时裁剪，`telemetryEvents` 返回经 `WireScrubber` 脱敏的游标分页事件流。
 - `kervan sessions [--json]`：只读查看当前守护进程的活跃会话（类型、工作目录、模型、连接客户端数、是否正在执行、最后活跃时间），并合并数量受限的持久化会话；不会提交消息或占用模型调用。
 - `health` RPC：无需握手即可调用，返回运行时间、版本、活跃会话数、客户端数、保留期计数（`pruned_total`、`last_prune_at`）与最新崩溃摘要（`last_crash`、`crash_artifacts`、`scan_truncated`，见下文）。它不包含工作区路径、模型或会话详情；崩溃摘要是同一用户状态根里已经脱敏并截断的单行文本，因此会话路径卡住时仍能诊断。
 - 会话注册表保留期（`session_retention_days`，默认 7 天；`session_prune_interval_hours`，默认 6 小时）：守护进程启动时执行一次、之后按周期执行，把长期不活跃的行连同其全部文件（快照、转录、记忆、基线、工具结果目录）移入 `sessions/archive/` 并从 `registry.json` 中移除；本进程内存中的会话（空闲、已连接、正在执行）永不归档。计数同时出现在 `kervan sessions` 输出中，归档动作因此可见而非静默。

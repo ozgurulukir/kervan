@@ -12,7 +12,7 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2700,
+    "max": 2687,
     "reason": "graph and mailbox modules wired through typed dependency getters (#770); the close policy and the close-code table moved to reconnect.js and closeCodes.js (#779); +80 for releaseDeadTabUi and for the three places a parked tab has to say why an action cannot go (submitPrompt, panelRpc, connectTab's Connecting repaint)"
   },
   "gateways/web/public/graphVisualizer.js": {
@@ -32,7 +32,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1355,
+    "max": 1351,
     "reason": "connection body extracted as an injected seam (#786) and SIGTERM/SIGINT transport shutdown wired (#787)"
   },
   "gateways/whatsapp/src/gateway.ts": {
@@ -48,7 +48,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.sh": {
-    "max": 308,
+    "max": 307,
     "reason": "lowered from 347 by #773: the workspace copy + prune moved into scripts/install-workspace-pkg.sh, so the ceiling shrinks with the file"
   },
   "kervan-core/src/api/client.rs": {
@@ -68,7 +68,7 @@
     "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3350,
+    "max": 3347,
     "reason": "global-only retention knobs plus the regression tests that pin them (#805)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
@@ -244,7 +244,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/extractor.rs": {
-    "max": 793,
+    "max": 789,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/store.rs": {
@@ -264,7 +264,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 459,
+    "max": 452,
     "reason": "project-registry persist propagates errors, owner-only tmp, no orphan tmp on failed save (#596)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
@@ -276,7 +276,7 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2379,
+    "max": 2354,
     "reason": "leveled tracing macros replace query-loop diagnostics (#604)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
@@ -292,15 +292,15 @@
     "reason": "regression tests for the no-state-root sentinel (#669)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 2318,
+    "max": 2293,
     "reason": "whole-footprint dating and detection so a row with only memory/baseline/tool-results is archived instead of dropped, plus the rollback pin (#805)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 388,
+    "max": 385,
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1366,
+    "max": 1344,
     "reason": "lifecycle guard, retention counters and the live-set acceptance test for the retention pass (#805)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
@@ -324,7 +324,7 @@
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4880,
+    "max": 4859,
     "reason": "idempotent team rollup emission on RPC abort + regression test (#709)"
   },
   "kervan-core/src/engine/team/policy.rs": {
@@ -360,20 +360,12 @@
     "reason": "digest-shape suffix closes the crafted-id collision (#641 review)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 665,
+    "max": 526,
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
-  },
-  "kervan-core/src/engine/telemetry/export.rs": {
-    "max": 328,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
     "max": 415,
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
-  },
-  "kervan-core/src/engine/telemetry/types.rs": {
-    "max": 370,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/template/builtins.rs": {
     "max": 334,
@@ -396,7 +388,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/tool_health.rs": {
-    "max": 384,
+    "max": 312,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/tool_loop.rs": {
@@ -408,7 +400,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/transcript.rs": {
-    "max": 1181,
+    "max": 1160,
     "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/trust/registry.rs": {
@@ -448,7 +440,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 625,
+    "max": 624,
     "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509); projectsRemove ClientMethod variant (#788 B); sessionsList and health RPC variants (#776, #777)"
   },
   "kervan-core/src/ipc/server.rs": {
@@ -460,7 +452,7 @@
     "reason": "hook-to-scan round-trip test pins the writer/reader name contract (#807)"
   },
   "kervan-core/src/main.rs": {
-    "max": 2007,
+    "max": 1999,
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -588,7 +580,7 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1018,
+    "max": 1015,
     "reason": "register the session_info module extracted from the capped history.rs (#741); projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); sessionsList and health RPC dispatch (#776, #777)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
@@ -604,7 +596,7 @@
     "reason": "recover poisoned model_budget mutex instead of dropping spend (#639)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 660,
+    "max": 656,
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/shared_client/team.rs": {
@@ -724,7 +716,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3454,
+    "max": 3448,
     "reason": "explicit always_ask_rules (#635) and cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/tools/executor_ask_rule_tests.rs": {
@@ -744,7 +736,7 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608)"
   },
   "ts-ipc/cli.ts": {
-    "max": 1451,
+    "max": 1448,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433); sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
   },
   "ts-ipc/cli/commandTable.ts": {
@@ -800,7 +792,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 410,
+    "max": 401,
     "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
   },
   "ts-ipc/protocol/payloads.ts": {

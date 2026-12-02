@@ -398,7 +398,7 @@ kervan-whatsapp         # long-running process
 /health      Tool health overview (/health all for every tracked tool)
 /rate        Rate the last interaction (good|bad|neutral) for preference data
 /evolution   (CLI-only) Trajectory attribution: /evolution [stats [--json]|export --out <path>]
-/telemetry   (CLI-only) Telemetry recording: /telemetry [status|on|off|stats|trends|export] (local telemetry DB)
+/telemetry   (CLI-only) Telemetry recording: /telemetry [status|on|off|stats|trends|events|export] (local telemetry DB; also `kervan telemetry`)
 /search      Search conversation history: /search <query> [limit]
 /find        Omni-discovery across memory, decisions, and deliverables: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]
 /export      Export transcript to Markdown: /export [path]
@@ -432,6 +432,7 @@ kervan doctor [--probe]             # local diagnostics; --probe is a free metad
 kervan health [all] [--json]        # daemon tool health (exit 1 if a tool is Disabled)
 kervan sessions [--json]            # live daemon sessions (read-only snapshot)
 kervan status [--json]              # daemon uptime + last crash (pre-handshake health)
+kervan telemetry [command]          # stats [--since] | trends | events | export | on | off
 kervan mesh [command]               # fleet mesh: status|peers|scan|pending|pair|approve|…
 kervan evolution [command]          # trajectory attribution: stats [--json] | export --out <p>
 kervan skills [command]             # skills scan/install: status [--json] | install --bundled
@@ -526,6 +527,17 @@ on stderr, so `--json` output is pure):
 kervan skills status                        # what the catalog scans, per scope
 kervan skills status --json --cwd <path>    # machine-readable scan of <path>
 kervan skills install --bundled --source .kervan/skills  # (re)install the bundled set
+```
+
+`kervan telemetry` queries the daemon's telemetry store through the same
+pre-handshake `RecoveryRpc` path (no session opened, no raw `sqlite3` required):
+
+```bash
+kervan telemetry stats --since 24h [--json]     # turns (with failed/aborted), tokens, cost
+kervan telemetry trends --days 7 [--json]       # daily breakdown
+kervan telemetry events --count 50 [--since 1h] # DLP-scrubbed turn & tool-health stream
+kervan telemetry export --format json [--out path]
+kervan telemetry on | off                       # toggle runtime recording
 ```
 
 ---

@@ -99,14 +99,24 @@ impl ToolHealthTracker {
 
     /// Record a failed tool call.
     pub fn record_failure(&self, tool_name: &str, reason: &str) {
+        self.record_failure_with_kind(tool_name, reason, false);
+    }
+
+    /// Record a failed tool call, distinguishing timeouts so `timeout_count`
+    /// is tracked accurately (#799) and scrubbing secrets before storing.
+    pub fn record_failure_with_kind(&self, tool_name: &str, reason: &str, timed_out: bool) {
+        let scrubbed = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(reason);
         let mut records = self.records.lock().unwrap_or_else(|p| p.into_inner());
         let record = records
             .entry(tool_name.to_string())
             .or_insert_with(|| ToolHealthRecord::new(tool_name));
         record.total_calls += 1;
         record.failure_count += 1;
+        if timed_out {
+            record.timeout_count += 1;
+        }
         record.consecutive_failures += 1;
-        record.recent_failures.push(reason.to_string());
+        record.recent_failures.push(scrubbed);
         if record.recent_failures.len() > 10 {
             record.recent_failures.drain(0..1);
         }
@@ -117,6 +127,24 @@ impl ToolHealthTracker {
         } else if record.consecutive_failures >= self.degrade_threshold {
             record.status = ToolStatus::Degraded;
             record.last_status_change = chrono::Utc::now().to_rfc3339();
+        }
+    }
+
+    /// Export all tracked records for persistence (#799).
+    pub fn export_records(&self) -> Vec<ToolHealthRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Seed the tracker from persisted records on daemon boot (#799).
+    pub fn load_records(&self, persisted: Vec<ToolHealthRecord>) {
+        let mut map = self.records.lock().unwrap_or_else(|p| p.into_inner());
+        for rec in persisted {
+            map.entry(rec.tool_name.clone()).or_insert(rec);
         }
     }
 
@@ -280,105 +308,5 @@ impl ToolHealthRecord {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn thresholds_degrade_then_disable() {
-        let t = ToolHealthTracker::new();
-        for _ in 0..3 {
-            t.record_failure("Bash", "boom");
-        }
-        assert_eq!(t.degraded_tools(), vec!["Bash".to_string()]);
-        for _ in 0..3 {
-            t.record_failure("Bash", "boom");
-        }
-        assert_eq!(t.disabled_tools(), vec!["Bash".to_string()]);
-        assert!(!t.is_available("Bash"));
-        assert!(t.is_available("FileRead")); // untouched tools stay available
-    }
-
-    #[tokio::test]
-    async fn disabled_tool_recovers_after_recovery_minutes() {
-        let t = ToolHealthTracker::new();
-        for _ in 0..6 {
-            t.record_failure("Bash", "boom");
-        }
-        assert!(!t.is_available("Bash"));
-
-        // Age the status change past the recovery window (30 min default).
-        {
-            let mut records = t.records.lock().unwrap();
-            let record = records.get_mut("Bash").unwrap();
-            record.last_status_change =
-                (chrono::Utc::now() - chrono::Duration::minutes(31)).to_rfc3339();
-        }
-        assert!(t.is_available("Bash")); // lazily recovered
-        assert!(t.get_warnings().is_empty());
-
-        // And a fresh failure counts from zero again — the full threshold
-        // is needed to re-degrade (fresh-start semantics).
-        t.record_failure("Bash", "boom again");
-        assert!(t.degraded_tools().is_empty());
-        assert!(t.is_available("Bash"));
-    }
-
-    #[tokio::test]
-    async fn degraded_tool_recovers_on_successes() {
-        let t = ToolHealthTracker::new();
-        for _ in 0..3 {
-            t.record_failure("Grep", "nope");
-        }
-        assert_eq!(t.degraded_tools(), vec!["Grep".to_string()]);
-        for _ in 0..5 {
-            t.record_success("Grep");
-        }
-        assert!(t.degraded_tools().is_empty());
-        assert!(t.is_available("Grep"));
-    }
-
-    #[test]
-    fn snapshot_recovers_and_orders_problem_tools_first() {
-        let t = ToolHealthTracker::new();
-        for _ in 0..6 {
-            t.record_failure("Bash", "boom");
-        } // Disabled
-        for _ in 0..3 {
-            t.record_failure("Grep", "meh");
-        } // Degraded
-        t.record_success("Read");
-        t.record_success("Read");
-        t.record_success("Edit");
-
-        // Age the Disabled record past the recovery window; snapshot()
-        // must apply the same lazy recovery as is_available/get_warnings.
-        {
-            let mut records = t.records.lock().unwrap();
-            records.get_mut("Bash").unwrap().last_status_change =
-                (chrono::Utc::now() - chrono::Duration::minutes(31)).to_rfc3339();
-        }
-        let snap = t.snapshot();
-        let names: Vec<&str> = snap.tools.iter().map(|r| r.tool_name.as_str()).collect();
-        // Degraded first; recovered Bash sorts among Healthy by call count.
-        assert_eq!(names, vec!["Grep", "Bash", "Read", "Edit"]);
-        let bash = snap.tools.iter().find(|r| r.tool_name == "Bash").unwrap();
-        assert_eq!(bash.status, ToolStatus::Healthy);
-        assert_eq!(bash.consecutive_failures, 0);
-        assert_eq!(snap.disable_threshold, 6);
-    }
-
-    #[test]
-    fn warnings_describe_degraded_and_disabled() {
-        let t = ToolHealthTracker::new();
-        for _ in 0..3 {
-            t.record_failure("FileWrite", "disk on fire");
-        }
-        for _ in 0..6 {
-            t.record_failure("Bash", "segfault");
-        }
-        let warnings = t.get_warnings();
-        assert_eq!(warnings.len(), 2);
-        assert!(warnings.iter().any(|w| w.contains("degraded")));
-        assert!(warnings.iter().any(|w| w.contains("disabled")));
-    }
-}
+#[path = "tool_health_tests.rs"]
+mod tests;

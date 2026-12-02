@@ -1,0 +1,103 @@
+//! SQLite schema initialization and idempotent column migrations (#799, #800).
+
+use std::collections::HashSet;
+
+use rusqlite::Connection;
+
+const BASE_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    response_time_ms INTEGER NOT NULL DEFAULT 0,
+    tools_used TEXT NOT NULL DEFAULT '[]',
+    outcome TEXT NOT NULL DEFAULT 'completed',
+    error_code TEXT,
+    model TEXT NOT NULL DEFAULT '',
+    tool_calls TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    start_time INTEGER NOT NULL,
+    end_time INTEGER,
+    turns INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cost REAL NOT NULL DEFAULT 0.0,
+    tools_used INTEGER NOT NULL DEFAULT 0,
+    files_changed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tool_health_state (
+    tool_name TEXT PRIMARY KEY,
+    total_calls INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    timeout_count INTEGER NOT NULL DEFAULT 0,
+    recent_failures TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'Healthy',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_status_change TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tool_health_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp INTEGER NOT NULL,
+    tool_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    detail TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id);
+CREATE INDEX IF NOT EXISTS idx_turns_timestamp ON turns(timestamp);
+CREATE INDEX IF NOT EXISTS idx_sessions_start ON sessions(start_time);
+CREATE INDEX IF NOT EXISTS idx_tool_health_events_ts ON tool_health_events(timestamp);
+";
+
+const TURN_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "outcome",
+        "ALTER TABLE turns ADD COLUMN outcome TEXT NOT NULL DEFAULT 'completed'",
+    ),
+    ("error_code", "ALTER TABLE turns ADD COLUMN error_code TEXT"),
+    (
+        "model",
+        "ALTER TABLE turns ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "tool_calls",
+        "ALTER TABLE turns ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]'",
+    ),
+];
+
+/// Initialize tables and apply idempotent column migrations for pre-P2 DBs.
+pub fn init_and_migrate(conn: &Connection) -> Result<(), String> {
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.execute_batch("PRAGMA journal_mode = WAL;");
+    conn.execute_batch(BASE_SCHEMA_SQL)
+        .map_err(|e| format!("Failed to init telemetry schema: {e}"))?;
+
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(turns)")
+        .map_err(|e| format!("Failed to inspect turns columns: {e}"))?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read turns columns: {e}"))?
+        .filter_map(Result::ok)
+        .collect();
+
+    for (name, sql) in TURN_MIGRATIONS {
+        if !cols.contains(*name) {
+            conn.execute(sql, [])
+                .map_err(|e| format!("Failed to migrate turns.{name}: {e}"))?;
+        }
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_turns_outcome ON turns(outcome);")
+        .map_err(|e| format!("Failed to create turns.outcome index: {e}"))?;
+    Ok(())
+}
