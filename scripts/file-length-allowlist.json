@@ -611,10 +611,6 @@
     "max": 3345,
     "reason": "session-registry retention pruner spawned in start_background_tasks (#805); boot-path crash report announce and mark-reported block (#807)"
   },
-  "kervan-core/src/team_cli/catalog_cli/list.rs": {
-    "max": 341,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 650,
     "reason": "split unit tests into sibling test modules under 300 lines (#509)"

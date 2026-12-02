@@ -8,7 +8,7 @@ use super::events::{
     apply, import_legacy_catalog_if_empty, CatalogEventLog, CatalogState, InputRef, Precondition,
     UncommittedEvent,
 };
-use super::export::{export_snapshot, DebouncedExporter};
+use super::export::{export_snapshot, DebouncedExporter, EntriesFuture};
 use super::freshness::FreshnessEngine;
 use super::layers::{default_layers, IndexLayer, SkillLayer, SyncReport};
 use super::projection::{EngineFreshnessChecker, FreshnessProjection, ProjectionMode};
@@ -283,13 +283,9 @@ impl CatalogStore {
         let state_for_export = state.clone();
         let exporter = Arc::new(DebouncedExporter::new(
             export_jsonl_path.clone(),
-            move || {
-                state_for_export
-                    .blocking_read()
-                    .entries
-                    .values()
-                    .cloned()
-                    .collect()
+            move || -> EntriesFuture {
+                let state = state_for_export.clone();
+                Box::pin(async move { state.read().await.entries.values().cloned().collect() })
             },
             std::time::Duration::from_millis(100),
         ));
@@ -2353,3 +2349,7 @@ mod tests {
         assert_eq!(after_twice, 1);
     }
 }
+
+#[cfg(test)]
+#[path = "store_export_tests.rs"]
+mod export_tests;
