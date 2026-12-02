@@ -2,7 +2,7 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -50,12 +50,38 @@ pub fn export_snapshot(path: &Path, entries: &[IndexEntry]) -> Result<(), Catalo
 /// is exactly the failure mode #843 taught us to look for (#848).
 pub type EntriesFuture = Pin<Box<dyn Future<Output = Vec<IndexEntry>> + Send>>;
 
+/// Commit a snapshot only if no newer snapshot has already reached disk.
+///
+/// An explicit flush and a worker write can both be queued on the blocking pool
+/// at the same time. Without this guard a slow worker write of an older snapshot
+/// could land after the flush and roll `catalog.jsonl` back to a stale tail.
+/// The mutex serialises check-and-commit; it is held only inside the blocking
+/// task, never across an await.
+fn write_if_current(
+    path: &Path,
+    entries: &[IndexEntry],
+    generation: u64,
+    committed: &std::sync::Mutex<u64>,
+) -> Result<(), CatalogError> {
+    let mut guard = committed.lock().unwrap_or_else(|e| e.into_inner());
+    if generation > *guard {
+        export_snapshot(path, entries)?;
+        *guard = generation;
+    }
+    Ok(())
+}
+
 /// Debounced coordinator for background atomic snapshot exports.
 pub struct DebouncedExporter {
     target_path: PathBuf,
     dirty: Arc<AtomicBool>,
     notify: Arc<Notify>,
     shutdown: Arc<AtomicBool>,
+    /// Bumped on every dirty signal and every explicit flush: a snapshot is
+    /// identified by the generation observed when it was taken.
+    generation: Arc<AtomicU64>,
+    /// Highest generation whose snapshot has reached disk.
+    committed_generation: Arc<std::sync::Mutex<u64>>,
 }
 
 impl DebouncedExporter {
@@ -67,10 +93,14 @@ impl DebouncedExporter {
         let dirty = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(Notify::new());
         let shutdown = Arc::new(AtomicBool::new(false));
+        let generation = Arc::new(AtomicU64::new(0));
+        let committed_generation = Arc::new(std::sync::Mutex::new(0));
 
         let worker_dirty = dirty.clone();
         let worker_notify = notify.clone();
         let worker_shutdown = shutdown.clone();
+        let worker_generation = generation.clone();
+        let worker_committed = committed_generation.clone();
         let worker_path = target_path.clone();
 
         tokio::spawn(async move {
@@ -78,11 +108,14 @@ impl DebouncedExporter {
                 worker_notify.notified().await;
                 if worker_shutdown.load(Ordering::Relaxed) {
                     if worker_dirty.swap(false, Ordering::SeqCst) {
+                        let gen = worker_generation.load(Ordering::SeqCst);
                         let entries = get_entries().await;
                         let path = worker_path.clone();
-                        let _ =
-                            tokio::task::spawn_blocking(move || export_snapshot(&path, &entries))
-                                .await;
+                        let committed = worker_committed.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            write_if_current(&path, &entries, gen, &committed)
+                        })
+                        .await;
                     }
                     break;
                 }
@@ -91,10 +124,14 @@ impl DebouncedExporter {
                 tokio::time::sleep(debounce_duration).await;
 
                 if worker_dirty.swap(false, Ordering::SeqCst) {
+                    let gen = worker_generation.load(Ordering::SeqCst);
                     let entries = get_entries().await;
                     let path = worker_path.clone();
-                    let _ =
-                        tokio::task::spawn_blocking(move || export_snapshot(&path, &entries)).await;
+                    let committed = worker_committed.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        write_if_current(&path, &entries, gen, &committed)
+                    })
+                    .await;
                 }
             }
         });
@@ -104,20 +141,25 @@ impl DebouncedExporter {
             dirty,
             notify,
             shutdown,
+            generation,
+            committed_generation,
         }
     }
 
     /// Mark the catalog as dirty and signal the debounced worker.
     pub fn schedule_export(&self) {
         self.dirty.store(true, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.notify.notify_one();
     }
 
     /// Flush the snapshot immediately if dirty.
     pub async fn flush_now(&self, entries: Vec<IndexEntry>) -> Result<(), CatalogError> {
         self.dirty.store(false, Ordering::SeqCst);
+        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let path = self.target_path.clone();
-        tokio::task::spawn_blocking(move || export_snapshot(&path, &entries))
+        let committed = self.committed_generation.clone();
+        tokio::task::spawn_blocking(move || write_if_current(&path, &entries, gen, &committed))
             .await
             .map_err(|e| CatalogError::Storage(format!("Export flush join error: {}", e)))?
     }
@@ -131,43 +173,5 @@ impl Drop for DebouncedExporter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Utc;
-    use std::path::PathBuf;
-    use tempfile::tempdir;
-
-    use crate::engine::catalog::entry::{IndexCategory, Provenance};
-
-    fn make_test_entry(urn: &str) -> IndexEntry {
-        IndexEntry {
-            urn: urn.to_string(),
-            category: IndexCategory::Artifact,
-            name: "test".to_string(),
-            relative_path: PathBuf::from("artifacts/test.txt"),
-            content_hash: "abcd".to_string(),
-            size_bytes: 42,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            provenance: Provenance::default(),
-            metadata: serde_json::json!({}),
-        }
-    }
-
-    #[test]
-    fn test_atomic_export_and_read() {
-        let dir = tempdir().unwrap();
-        let export_path = dir.path().join("catalog.jsonl");
-
-        let entries = vec![
-            make_test_entry("urn:kervan:artifact:proj:1"),
-            make_test_entry("urn:kervan:artifact:proj:2"),
-        ];
-
-        export_snapshot(&export_path, &entries).unwrap();
-
-        let content = std::fs::read_to_string(&export_path).unwrap();
-        let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines.len(), 2);
-    }
-}
+#[path = "export_tests.rs"]
+mod tests;
