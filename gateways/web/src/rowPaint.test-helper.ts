@@ -274,7 +274,11 @@ export function auditRow(css: string, theme: Theme, spec: Spec): RowAudit {
   // rewritten to a class no element carries, which keeps both the match and the
   // specificity.
   const interactiveSheet = rewriteSelectors(css, (head) =>
-    unescapeSelector(head).replace(INTERACTIVE, `:not(${STATE_PROBE})`),
+    unescapeSelector(head)
+      .replace(INTERACTIVE, `:not(${STATE_PROBE})`)
+      // CSS Selectors Level 4 forbids `:not(...)` after a `::pseudo-element`; move the
+      // probe before the pseudo-element so jsdom 31 keeps the rule without dropping it.
+      .replace(/(::[a-zA-Z0-9_-]+)((?::not\([^)]+\))+)/g, "$2$1"),
   );
   // How many rules the sheet declares, counted before the rewrite: a rewrite that drops
   // one shows up as the engine coming back short.
