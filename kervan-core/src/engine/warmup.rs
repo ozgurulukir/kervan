@@ -139,7 +139,7 @@ impl WarmupConfig {
                     cfg
                 }
                 Err(e) => {
-                    eprintln!("warmup.json parse error, using defaults: {}", e);
+                    crate::log_lifecycle!(warn, "warmup.json parse error, using defaults: {}", e);
                     Self::default()
                 }
             },
@@ -314,7 +314,8 @@ impl WarmupManager {
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e)));
         if let Err(e) = saved {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[warmup] WARNING: could not save stats to {}: {}",
                 self.stats_path.display(),
                 e

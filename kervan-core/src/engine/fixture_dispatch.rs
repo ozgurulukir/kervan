@@ -181,7 +181,8 @@ pub fn outcome_from_team_result(result: &TeamResult, cost_cap: Option<f64>) -> F
 
     if let Some(cap) = cost_cap {
         if cost_usd > cap {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[fixture-dispatch] WARN cost cap exceeded: ${cost_usd:.4} > ${cap:.4} (team {})",
                 result.team.id
             );
@@ -223,7 +224,13 @@ impl FixtureDispatcher for TeamDispatcher {
         run_id: &str,
         chain: &str,
     ) -> FixtureRunOutcome {
-        eprintln!("[fixture-dispatch] firing {} (run {})", spec.id, run_id);
+        crate::log_lifecycle!(
+            info,
+            run_id = %run_id,
+            "[fixture-dispatch] firing {} (run {})",
+            spec.id,
+            run_id
+        );
         let team = build_team_spec(spec, &rendered_prompt, run_id);
         match block_on_execute(&self.executor, team) {
             Ok(result) => {
@@ -235,17 +242,27 @@ impl FixtureDispatcher for TeamDispatcher {
                 // Never fails the run.
                 route_after_execute(&self.mesh, spec, &result, run_id, chain);
                 let outcome = outcome_from_team_result(&result, spec.budget.max_cost_usd);
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
+                    run_id = %run_id,
                     "[fixture-dispatch] done {} (run {}): ok={} tokens={} cost=${:.4} dur={}ms summary={}",
-                    spec.id, run_id, outcome.ok, outcome.tokens_used, outcome.cost_usd,
-                    outcome.duration_ms, outcome.summary
+                    spec.id,
+                    run_id,
+                    outcome.ok,
+                    outcome.tokens_used,
+                    outcome.cost_usd,
+                    outcome.duration_ms,
+                    outcome.summary
                 );
                 outcome
             }
             Err(err) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    error,
+                    run_id = %run_id,
                     "[fixture-dispatch] error {} (run {}): {err}",
-                    spec.id, run_id
+                    spec.id,
+                    run_id
                 );
                 FixtureRunOutcome {
                     ok: false,

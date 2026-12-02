@@ -39,9 +39,12 @@ pub async fn run_reconciliation_sweep(
             if is_drift {
                 drift_count += 1;
                 projection.drift_detections.fetch_add(1, Ordering::SeqCst);
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[WARN] [freshness-drift] URN '{}': recorded {:?}, actual {:?}",
-                    entry.urn, rec.kind, actual
+                    entry.urn,
+                    rec.kind,
+                    actual
                 );
                 projection.mark_needs_recheck(&entry.urn).await;
             }

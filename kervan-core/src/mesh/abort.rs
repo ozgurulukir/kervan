@@ -119,7 +119,8 @@ impl DistributedAbortHandler {
     /// Warn-level journal + fleet-feed audit record for a refused abort, so
     /// operators see cancellation attempts against work a peer does not own.
     fn journal_refusal(execution_id: &str, requester_node_id: &str, reason: &str) {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[mesh-abort] [warn] abort for execution '{execution_id}' from peer '{requester_node_id}' refused: {reason}"
         );
         emit_global(

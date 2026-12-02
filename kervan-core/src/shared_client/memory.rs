@@ -51,7 +51,7 @@ pub(super) async fn scm_memory_add(
                 .await;
         }
         Err(e) => {
-            eprintln!("ERROR: memory add failed: {}", e);
+            kervan_core::log_lifecycle!(error, "ERROR: memory add failed: {}", e);
             let _ = conn_guard
                 .send_error(Some(id), -32000, format!("Memory write failed: {}", e))
                 .await;
@@ -75,7 +75,7 @@ pub(super) async fn scm_memory_delete(
                 .await;
         }
         Err(e) => {
-            eprintln!("ERROR: memory delete failed: {}", e);
+            kervan_core::log_lifecycle!(error, "ERROR: memory delete failed: {}", e);
             let _ = conn_guard
                 .send_error(Some(id), -32000, format!("Memory delete failed: {}", e))
                 .await;
@@ -98,7 +98,7 @@ pub(super) async fn scm_memory_clear(
                 .await;
         }
         Err(e) => {
-            eprintln!("ERROR: memory clear failed: {}", e);
+            kervan_core::log_lifecycle!(error, "ERROR: memory clear failed: {}", e);
             let _ = conn_guard
                 .send_error(Some(id), -32000, format!("Memory clear failed: {}", e))
                 .await;
@@ -156,7 +156,12 @@ pub(super) async fn scm_memory_archive(
             let _ = conn_guard.send_response(id, payload).await;
         }
         Err(message) => {
-            eprintln!("ERROR: memory archive failed for {}: {}", mem_id, message);
+            kervan_core::log_lifecycle!(
+                error,
+                "ERROR: memory archive failed for {}: {}",
+                mem_id,
+                message
+            );
             let _ = conn_guard.send_error(Some(id), -32000, message).await;
         }
     }

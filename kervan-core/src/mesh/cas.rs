@@ -356,7 +356,10 @@ impl CasStore {
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string()))
         {
-            eprintln!("[cas-memo] persist failed (memo stays in memory): {e}");
+            crate::log_lifecycle!(
+                warn,
+                "[cas-memo] persist failed (memo stays in memory): {e}"
+            );
         }
     }
 

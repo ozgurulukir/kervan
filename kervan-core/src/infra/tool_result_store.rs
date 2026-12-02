@@ -131,7 +131,7 @@ impl ToolResultStore {
         match self.persist(content, tool_use_id) {
             Ok(persisted) => Some(self.format_persisted_output(&persisted)),
             Err(e) => {
-                eprintln!("Warning: failed to persist tool result: {}", e);
+                crate::log_lifecycle!(warn, "Warning: failed to persist tool result: {}", e);
                 None
             }
         }

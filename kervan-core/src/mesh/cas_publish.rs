@@ -80,7 +80,7 @@ fn emit_cas_publish(call_id: &str, path: &str, status: &str, reason: &str) {
 }
 
 fn skip_loudly(call_id: &str, path: &str, status: &str, reason: &str) {
-    eprintln!("[cas-publish] skipping '{path}' ({status}): {reason}");
+    crate::log_lifecycle!(warn, "[cas-publish] skipping '{path}' ({status}): {reason}");
     emit_cas_publish(call_id, path, status, reason);
 }
 
@@ -177,7 +177,7 @@ async fn publish_deliverables_inner(
             requested.len(),
             MAX_CAS_DELIVERABLES
         );
-        eprintln!("[cas-publish] {reason}");
+        crate::log_lifecycle!(warn, "[cas-publish] {reason}");
         emit_cas_publish(call_id, "*", "manifest_truncated", &reason);
     }
     let mut manifest = Vec::new();
@@ -271,7 +271,8 @@ async fn publish_deliverables_inner(
     // per-file hashing or cache writing happened.
     let taken = requested.len().min(MAX_CAS_DELIVERABLES);
     if memo_hits > 0 && memo_hits == taken {
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "[cas-publish] resumable: {memo_hits}/{taken} cache-hit — manifest unchanged, no re-hash"
         );
     }

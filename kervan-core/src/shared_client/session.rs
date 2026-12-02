@@ -153,9 +153,12 @@ pub(super) async fn drain_submit_events(
     // Always sync/persist partial or completed turns cleanly without holding engine locks (#666).
     task_session.sync_turn_messages().await;
     if let Err(e) = session_registry.persist_session(&task_session_id).await {
-        eprintln!(
+        kervan_core::log_lifecycle!(
+            warn,
+            session_id = %task_session_id,
             "[daemon] session {} persistence warning: {}",
-            task_session_id, e
+            task_session_id,
+            e
         );
     }
 
@@ -213,7 +216,7 @@ pub(super) async fn scm_shutdown(
     // Shutdown terminates the daemon for all clients. The graceful work
     // (persist_all + MCP teardown) runs in main.rs after the accept loop
     // breaks on this flag — see `startup::graceful_stop` (issue #419).
-    eprintln!("Shutdown requested — setting should_exit flag");
+    kervan_core::log_lifecycle!(info, "Shutdown requested — setting should_exit flag");
     shared.should_exit.store(true, Ordering::Relaxed);
     ScmFlow::Break
 }

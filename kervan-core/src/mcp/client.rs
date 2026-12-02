@@ -190,7 +190,8 @@ impl McpClient {
             )
             .await?;
         if let Some(version) = init_result.get("protocolVersion").and_then(Value::as_str) {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "[mcp:{}] server negotiated protocol version {version}",
                 client.inner.server_name
             );
@@ -289,7 +290,8 @@ impl McpClient {
                     Duration::from_secs(2),
                 );
                 if let Err(e) = notify.await {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[mcp:{}] cancel notification failed: {e}",
                         self.inner.server_name
                     );
@@ -339,7 +341,8 @@ impl McpClient {
                 return Ok(out);
             }
         }
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[mcp:{}] tools/list pagination cap reached; catalog may be truncated",
             self.inner.server_name
         );

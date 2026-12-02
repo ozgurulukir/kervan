@@ -163,7 +163,7 @@ pub async fn dispatch_completion_hook(
         .await
     {
         // fire_inline already recorded the skip in the history.
-        eprintln!("Wake: inline completion hook not fired: {reason}");
+        crate::log_lifecycle!(info, "Wake: inline completion hook not fired: {reason}");
     }
 }
 
@@ -457,7 +457,10 @@ impl WakeManager {
             // again; drop it so the map stays bounded by live subscriptions.
             self.dedup_state.lock().await.remove(id);
             if let Err(error) = self.save_subscriptions_async(&snapshot).await {
-                eprintln!("Wake: failed to persist removed subscription: {error}");
+                crate::log_lifecycle!(
+                    warn,
+                    "Wake: failed to persist removed subscription: {error}"
+                );
             }
         }
         removed
@@ -480,7 +483,10 @@ impl WakeManager {
         };
         if result.is_some() {
             if let Err(error) = self.save_subscriptions_async(&snapshot).await {
-                eprintln!("Wake: failed to persist toggled subscription: {error}");
+                crate::log_lifecycle!(
+                    warn,
+                    "Wake: failed to persist toggled subscription: {error}"
+                );
             }
         }
         result
@@ -802,7 +808,7 @@ impl WakeManager {
             subscriptions.clone()
         };
         if let Err(error) = self.save_subscriptions_async(&snapshot).await {
-            eprintln!("Wake: failed to persist fire timestamp: {error}");
+            crate::log_lifecycle!(warn, "Wake: failed to persist fire timestamp: {error}");
         }
         Ok(())
     }
@@ -820,7 +826,7 @@ impl WakeManager {
             subscriptions.clone()
         };
         if let Err(error) = self.save_subscriptions_async(&snapshot).await {
-            eprintln!("Wake: failed to persist result: {error}");
+            crate::log_lifecycle!(warn, "Wake: failed to persist result: {error}");
         }
     }
 
@@ -867,7 +873,8 @@ impl WakeManager {
     fn load_subscriptions(path: &Path) -> Vec<WakeSubscription> {
         match std::fs::read_to_string(path) {
             Ok(content) => serde_json::from_str(&content).unwrap_or_else(|error| {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "Wake: cannot load {} because the state is malformed: {}. No subscriptions loaded.",
                     path.display(),
                     error
@@ -876,7 +883,8 @@ impl WakeManager {
             }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "Wake: cannot load {} because the state file could not be read: {}. No subscriptions loaded.",
                     path.display(),
                     error
@@ -915,7 +923,7 @@ impl WakeManager {
         let _persist = self.persist_lock.lock().await;
         let subscriptions = self.subscriptions.lock().await.clone();
         if let Err(error) = self.save_subscriptions_async(&subscriptions).await {
-            eprintln!("[wake] flush failed: {error}");
+            crate::log_lifecycle!(warn, "[wake] flush failed: {error}");
         }
     }
 }

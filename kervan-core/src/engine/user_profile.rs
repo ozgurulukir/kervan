@@ -410,7 +410,8 @@ impl UserProfileManager {
             UserProfile::default()
         };
 
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "Loaded user profile from {} (name={:?})",
             file_path.display(),
             profile.name
@@ -556,7 +557,7 @@ impl UserProfileManager {
         }
 
         if let Err(e) = std::fs::write(&self.file_path, &md) {
-            eprintln!("Failed to save USER.md: {}", e);
+            crate::log_lifecycle!(warn, "Failed to save USER.md: {}", e);
         }
     }
 

@@ -47,9 +47,10 @@ pub async fn start_webhook_listener(
     let token = effective_token(token);
     let listener = TcpListener::bind(addr).await?;
     if token.is_some() {
-        eprintln!("Wake: webhook listener on {}", listener.local_addr()?);
+        crate::log_lifecycle!(info, "Wake: webhook listener on {}", listener.local_addr()?);
     } else {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "Wake: webhook listener on {} but {} is not set — every request will be rejected",
             listener.local_addr()?,
             WEBHOOK_TOKEN_ENV
@@ -79,7 +80,7 @@ pub async fn serve(listener: TcpListener, token: Option<String>, wake: Arc<WakeM
                 });
             }
             Err(error) => {
-                eprintln!("Wake: webhook accept failed: {error}");
+                crate::log_lifecycle!(warn, "Wake: webhook accept failed: {error}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
@@ -127,7 +128,7 @@ async fn handle_conn(
         return Ok(());
     };
     if !authorized(&request, expected) {
-        eprintln!("Wake: webhook auth rejected from {peer}");
+        crate::log_lifecycle!(warn, "Wake: webhook auth rejected from {peer}");
         let body = serde_json::json!({ "error": "invalid token" }).to_string();
         respond!(401, "Unauthorized", body);
         return Ok(());

@@ -94,11 +94,14 @@ impl CasHashMemo {
         let parsed = match serde_json::from_slice::<CasMemoFile>(&bytes) {
             Ok(f) if f.version == 1 => f,
             Ok(_) => {
-                eprintln!("[cas-memo] unknown memo version — starting empty");
+                crate::log_lifecycle!(warn, "[cas-memo] unknown memo version — starting empty");
                 return Self::default();
             }
             Err(e) => {
-                eprintln!("[cas-memo] unreadable memo file — starting empty: {e}");
+                crate::log_lifecycle!(
+                    warn,
+                    "[cas-memo] unreadable memo file — starting empty: {e}"
+                );
                 return Self::default();
             }
         };

@@ -74,7 +74,10 @@ fn configured_headers(
     for (k, v) in headers {
         let lower = k.to_ascii_lowercase();
         if RESERVED_HEADERS.contains(&lower.as_str()) {
-            eprintln!("[mcp] WARNING: ignoring reserved header '{lower}' in mcp.json headers");
+            crate::log_lifecycle!(
+                warn,
+                "[mcp] WARNING: ignoring reserved header '{lower}' in mcp.json headers"
+            );
             continue;
         }
         out.push((k.clone(), v.clone()));

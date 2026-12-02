@@ -1378,7 +1378,8 @@ impl RedactionRules {
                 Err(e) => {
                     // Never drop a credential class silently: a broken rule
                     // must be visible instead of quietly leaking that shape.
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[security] redaction pattern #{idx} failed to compile and was skipped: {e}"
                     );
                 }
@@ -1417,7 +1418,8 @@ pub fn redact_secrets(input: &str) -> String {
         // A capped-out result is not proven secret-free. Fail closed: report
         // the escalation loudly and hand back a fully masked value rather than
         // presenting a partial scrub as complete redaction.
-        eprintln!(
+        crate::log_lifecycle!(
+            error,
             "[security] redaction hit the {MAX_REDACTION_PASSES}-pass cap without reaching a fixed point; failing closed"
         );
         return REDACTION_MARKER.to_string();

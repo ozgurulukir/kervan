@@ -79,7 +79,8 @@ impl MemoryArchive {
     /// Bind an archive to `file_path`, reading whatever is already there.
     fn bind(file_path: PathBuf, label: &str) -> Self {
         let entries = Self::read_file(&file_path);
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "Loaded {} archived {label} from {}",
             entries.len(),
             file_path.display()
@@ -173,7 +174,11 @@ impl MemoryArchive {
         let line = match serde_json::to_string(&memory) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[memory-archive] WARNING: serialization failed: {}", e);
+                crate::log_lifecycle!(
+                    warn,
+                    "[memory-archive] WARNING: serialization failed: {}",
+                    e
+                );
                 return memory;
             }
         };
@@ -195,7 +200,8 @@ impl MemoryArchive {
         {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(format!("{}\n", line).as_bytes()).await {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[memory-archive] WARNING: append failed: {} — entry may be lost",
                         e
                     );
@@ -206,7 +212,8 @@ impl MemoryArchive {
                 }
             }
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[memory-archive] WARNING: open failed for append {}: {}",
                     fp.display(),
                     e
@@ -227,7 +234,7 @@ impl MemoryArchive {
         self.try_archive_memories(memories)
             .await
             .unwrap_or_else(|e| {
-                eprintln!("[memory-archive] WARNING: archive write failed: {e}");
+                crate::log_lifecycle!(warn, "[memory-archive] WARNING: archive write failed: {e}");
                 ArchiveResult {
                     archived_ids: Vec::new(),
                     deleted_count: 0,
@@ -267,9 +274,11 @@ impl MemoryArchive {
                 let delete_count = entries.len() - max;
                 // Remove oldest entries (at the beginning)
                 entries.drain(0..delete_count);
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
                     "Archive cleanup: removed {} old entries (limit: {})",
-                    delete_count, max
+                    delete_count,
+                    max
                 );
                 delete_count
             } else {
@@ -313,10 +322,10 @@ impl MemoryArchive {
         // Update file without holding entries lock
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            eprintln!("[memory-archive] WARNING: {e}");
+            crate::log_lifecycle!(warn, "[memory-archive] WARNING: {e}");
         }
 
-        eprintln!("Restored memory {} from archive", memory.id);
+        crate::log_lifecycle!(info, "Restored memory {} from archive", memory.id);
         Some(memory)
     }
 
@@ -354,7 +363,7 @@ impl MemoryArchive {
         if let Some(snapshot) = entries_snapshot {
             let fp = self.file_path.lock().await.clone();
             if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-                eprintln!("[memory-archive] WARNING: {e}");
+                crate::log_lifecycle!(warn, "[memory-archive] WARNING: {e}");
             }
         }
         deleted
@@ -374,7 +383,8 @@ impl MemoryArchive {
 
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = tokio::fs::write(&fp, b"").await {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[memory-archive] WARNING: could not truncate archive {}: {}",
                 fp.display(),
                 e
@@ -416,10 +426,14 @@ impl MemoryArchive {
         };
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            eprintln!("[memory-archive] WARNING: {e}");
+            crate::log_lifecycle!(warn, "[memory-archive] WARNING: {e}");
         }
 
-        eprintln!("Archive cleanup: removed {} old entries", delete_count);
+        crate::log_lifecycle!(
+            info,
+            "Archive cleanup: removed {} old entries",
+            delete_count
+        );
         delete_count
     }
 

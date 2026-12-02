@@ -57,7 +57,8 @@ pub fn socket_dir_in(temp_root: PathBuf) -> PathBuf {
 
 fn ensure_socket_dir(dir: PathBuf) -> PathBuf {
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[ipc] WARNING: could not create socket dir {}: {}",
             dir.display(),
             e

@@ -242,16 +242,18 @@ pub(super) async fn run_cas_return_leg(
             manifest.len(),
             MAX_CAS_DELIVERABLES
         );
-        eprintln!("[cas-return] {reason}");
+        crate::log_lifecycle!(warn, "[cas-return] {reason}");
         emit_cas_outcome(peer, agent_id, "*", "manifest_truncated", Some(&reason));
     }
     for d in manifest.into_iter().take(MAX_CAS_DELIVERABLES) {
         // 1. Path gate BEFORE any fetch: the manifest is peer-supplied, and an
         //    absolute path would replace the join base below entirely.
         if let Err(e) = validate_in_tree_rel(Path::new(&d.path)) {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[cas-return] rejected deliverable path '{}' from peer '{}': {e}",
-                d.path, peer.alias
+                d.path,
+                peer.alias
             );
             emit_cas_outcome(
                 peer,
@@ -274,7 +276,8 @@ pub(super) async fn run_cas_return_leg(
                     .and_then(|r| r.as_ref().err())
                     .map(|e| e.to_string())
                     .unwrap_or_else(|| "dispatcher lacks CAS fetch".into());
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[cas-return] deliverable fetch failed: {} ({reason}) — keeping remote reference",
                     d.path
                 );
@@ -286,7 +289,8 @@ pub(super) async fn run_cas_return_leg(
         //    at fetch time; this second check stands on its own so the local
         //    workspace never holds bytes that fail the advertised sha.
         if let Err(e) = verify_file_sha256(&cache_path, &d.sha256).await {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[cas-return] sha verification failed for {} ({e}) — keeping remote reference",
                 d.path
             );
@@ -300,7 +304,7 @@ pub(super) async fn run_cas_return_leg(
         if let Some(parent) = dest.parent() {
             if let Err(e) = tokio::fs::create_dir_all(parent).await {
                 let reason = format!("mkdir {}: {e}", parent.display());
-                eprintln!("[cas-return] {reason} — keeping remote reference");
+                crate::log_lifecycle!(warn, "[cas-return] {reason} — keeping remote reference");
                 emit_cas_outcome(peer, agent_id, &d.path, "copy_failed", Some(&reason));
                 continue;
             }
@@ -316,9 +320,11 @@ pub(super) async fn run_cas_return_leg(
                 let reason = format!(
                     "symlinked parent escapes the workspace (cwd={cwd_r:?}, parent={parent_r:?})"
                 );
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
-                    d.path, peer.alias
+                    d.path,
+                    peer.alias
                 );
                 emit_cas_outcome(peer, agent_id, &d.path, "path_rejected", Some(&reason));
                 continue;
@@ -330,9 +336,11 @@ pub(super) async fn run_cas_return_leg(
             .unwrap_or(false)
         {
             let reason = "deliverable path is a pre-existing symlink".to_string();
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
-                d.path, peer.alias
+                d.path,
+                peer.alias
             );
             emit_cas_outcome(peer, agent_id, &d.path, "path_rejected", Some(&reason));
             continue;
@@ -350,7 +358,8 @@ pub(super) async fn run_cas_return_leg(
         {
             match verify_file_sha256(&dest, &d.sha256).await {
                 Ok(()) => {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        info,
                         "[cas-return] {} already holds identical bytes — re-landing allowed",
                         d.path
                     );
@@ -360,9 +369,11 @@ pub(super) async fn run_cas_return_leg(
                         "landing conflict: '{}' already exists with different content — refusing peer-supplied overwrite (delete the file first if the replacement is intended)",
                         d.path
                     );
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
-                        d.path, peer.alias
+                        d.path,
+                        peer.alias
                     );
                     emit_cas_outcome(peer, agent_id, &d.path, "landing_conflict", Some(&reason));
                     continue;
@@ -373,13 +384,15 @@ pub(super) async fn run_cas_return_leg(
         match tokio::fs::copy(&cache_path, &dest).await {
             Err(e) => {
                 let reason = format!("copy to {}: {e}", dest.display());
-                eprintln!("[cas-return] {reason} — keeping remote reference");
+                crate::log_lifecycle!(warn, "[cas-return] {reason} — keeping remote reference");
                 emit_cas_outcome(peer, agent_id, &d.path, "copy_failed", Some(&reason));
             }
             Ok(_) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
                     "[cas-return] landed {} (sha ok) from {}",
-                    d.path, peer.alias
+                    d.path,
+                    peer.alias
                 );
                 emit_cas_outcome(peer, agent_id, &d.path, "landed", None);
                 // 6. Register the landed deliverable in the node-local catalog
@@ -391,7 +404,8 @@ pub(super) async fn run_cas_return_leg(
                     if let Err(e) =
                         register_cas_landing(catalog, peer, agent_id, team_id, &d, &dest).await
                     {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "[cas-return] catalog registration failed for {}: {e} — transfer unaffected",
                             d.path
                         );

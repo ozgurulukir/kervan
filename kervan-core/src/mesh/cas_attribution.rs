@@ -31,11 +31,17 @@ impl CasAttribution {
         let parsed = match serde_json::from_slice::<CasAttributionFile>(&bytes) {
             Ok(f) if f.version == 1 => f,
             Ok(_) => {
-                eprintln!("[cas-attribution] unknown attribution version — starting empty");
+                crate::log_lifecycle!(
+                    warn,
+                    "[cas-attribution] unknown attribution version — starting empty"
+                );
                 return Self::default();
             }
             Err(e) => {
-                eprintln!("[cas-attribution] unreadable attribution file — starting empty: {e}");
+                crate::log_lifecycle!(
+                    warn,
+                    "[cas-attribution] unreadable attribution file — starting empty: {e}"
+                );
                 return Self::default();
             }
         };
@@ -115,7 +121,10 @@ impl CasStore {
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string()))
         {
-            eprintln!("[cas-attribution] persist failed (entry stays in memory): {e}");
+            crate::log_lifecycle!(
+                warn,
+                "[cas-attribution] persist failed (entry stays in memory): {e}"
+            );
         }
     }
 
@@ -195,7 +204,8 @@ impl CasStore {
             }
         }
         if !evicted.is_empty() {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "[cas-store] budget {} bytes exceeded — evicted {} blob(s), store now {total} bytes",
                 self.budget_bytes,
                 evicted.len()
@@ -206,7 +216,7 @@ impl CasStore {
                 attribution.snapshot()
             };
             if let Err(e) = persist_attribution(&self.root, &snapshot) {
-                eprintln!("[cas-attribution] post-eviction persist failed: {e}");
+                crate::log_lifecycle!(warn, "[cas-attribution] post-eviction persist failed: {e}");
             }
         }
     }

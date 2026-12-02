@@ -44,7 +44,7 @@ impl ProjectRegistry {
         // State path (#669): override, user home, then the inert sentinel.
         let file_path = crate::brand::state_path(PROJECTS_FILE);
         let entries = Self::load(&file_path);
-        eprintln!("Projects: loaded {} entries", entries.len());
+        crate::log_lifecycle!(info, "Projects: loaded {} entries", entries.len());
         Self {
             entries: Mutex::new(entries),
             save_lock: Mutex::new(()),
@@ -392,7 +392,8 @@ impl ProjectRegistry {
         let json = match serde_json::to_string_pretty(entries) {
             Ok(json) => json,
             Err(error) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[projects] WARNING: could not serialize registry for {}: {}",
                     self.file_path.display(),
                     error
@@ -430,7 +431,8 @@ impl ProjectRegistry {
         .await
         .unwrap_or_else(|error| Err(std::io::Error::other(error)));
         if let Err(error) = result {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[projects] WARNING: could not persist registry to {}: {}",
                 self.file_path.display(),
                 error

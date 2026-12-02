@@ -201,7 +201,8 @@ impl ModelRouter {
             return router;
         };
         if meta.len() > MAX_ROUTING_CONFIG_BYTES {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[model-router] WARN: {} exceeds {MAX_ROUTING_CONFIG_BYTES} bytes — built-in defaults in use",
                 path.display()
             );
@@ -211,7 +212,8 @@ impl ModelRouter {
             return router;
         };
         let Ok(config) = serde_json::from_str::<RoutingConfigFile>(&contents) else {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[model-router] WARN: failed to parse {} — built-in defaults in use",
                 path.display()
             );

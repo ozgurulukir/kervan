@@ -67,14 +67,18 @@ fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> 
     if base_dir.as_os_str().is_empty() {
         // No state root means no fixture directory: a relative join here would
         // silently read the process cwd (#669).
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[fixture-render] WARN no fixture directory (no state root) — ignoring '{path_str}'"
         );
         return None;
     }
     let rel = Path::new(path_str.trim());
     if let Err(e) = crate::fs_atomic::validate_in_tree_rel(rel) {
-        eprintln!("[fixture-render] WARN rejecting template path '{path_str}': {e}");
+        crate::log_lifecycle!(
+            warn,
+            "[fixture-render] WARN rejecting template path '{path_str}': {e}"
+        );
         return None;
     }
     let path = base_dir.join(rel);
@@ -91,7 +95,8 @@ fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> 
         }
         Ok(())
     }) {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[fixture-render] WARN refusing template file '{}': {e}",
             path.display()
         );
@@ -100,7 +105,8 @@ fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> 
     match std::fs::read_to_string(&path) {
         Ok(content) => Some(content),
         Err(e) => {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[fixture-render] WARN failed to read template file '{}': {e}",
                 path.display()
             );
@@ -208,7 +214,9 @@ impl FixtureDispatcher for NoopDispatcher {
         run_id: &str,
         _chain: &str,
     ) -> FixtureRunOutcome {
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
+            run_id = %run_id,
             "[fixture] noop dispatch id={} run_id={} prompt_bytes={}",
             spec.id,
             run_id,

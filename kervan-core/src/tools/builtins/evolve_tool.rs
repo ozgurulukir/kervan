@@ -264,7 +264,8 @@ Guidelines for skill creation:
                 let (data, summary) = self.evolution.export_training_data_with_summary().await;
                 let count = data.len();
                 if summary.rated == 0 {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[evolution] WARNING: training export has 0 rated trajectories \
                          ({} rows, all neutral) — there is no preference signal to learn from. \
                          Use /rate to rate recent runs.",

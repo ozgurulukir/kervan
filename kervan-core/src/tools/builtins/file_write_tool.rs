@@ -129,7 +129,7 @@ impl Tool for FileWriteTool {
 
         // Backup existing file before overwriting
         if let Err(e) = backup_file_before_write(&resolved, &context.cwd).await {
-            eprintln!("Warning: failed to backup file: {}", e);
+            crate::log_lifecycle!(warn, "Warning: failed to backup file: {}", e);
         }
 
         // Atomic write: temp file + rename via fs_atomic (creates parent

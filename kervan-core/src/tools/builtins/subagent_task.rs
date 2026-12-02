@@ -320,7 +320,8 @@ impl Tool for SubagentTaskTool {
                     .filter(|s| !s.trim().is_empty());
                 match fallback {
                     Some(t) => {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "[mesh-worker] WARNING: remote subagent_task received without 'prompt'; falling back to the task headline (degraded instructions)"
                         );
                         t.to_string()

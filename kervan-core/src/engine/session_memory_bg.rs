@@ -157,7 +157,10 @@ pub async fn update_session_memory_background(
                     }
                 }
                 Err(e) => {
-                    eprintln!("Session memory background update stream error: {e}");
+                    crate::log_lifecycle!(
+                        warn,
+                        "Session memory background update stream error: {e}"
+                    );
                     return Err(format!("Stream error: {e}"));
                 }
                 _ => {}
@@ -170,7 +173,8 @@ pub async fn update_session_memory_background(
             if !summary_text.trim().is_empty() {
                 session_memory.update(summary_text).await;
                 session_memory.set_message_count(msg_count);
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
                     "Session memory updated ({} chars, at msg #{})",
                     session_memory.get().len(),
                     msg_count
@@ -178,10 +182,13 @@ pub async fn update_session_memory_background(
             }
         }
         Ok(Err(e)) => {
-            eprintln!("Session memory background update failed: {e}");
+            crate::log_lifecycle!(warn, "Session memory background update failed: {e}");
         }
         Err(_) => {
-            eprintln!("Session memory background update timed out after {timeout_secs}s");
+            crate::log_lifecycle!(
+                warn,
+                "Session memory background update timed out after {timeout_secs}s"
+            );
         }
     }
 }

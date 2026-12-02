@@ -176,7 +176,7 @@ pub(crate) async fn spawn_stdio(
             } else {
                 line
             };
-            eprintln!("[mcp:{err_name}] {shown}");
+            crate::log_lifecycle!(info, "[mcp:{err_name}] {shown}");
         }
     });
 
@@ -196,7 +196,8 @@ pub(crate) async fn spawn_stdio(
                 }
                 Ok(None) => break, // EOF
                 Err(e) => {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[mcp:{stdout_name}] stdio line error: {e} — closing sender and terminating child"
                     );
                     sender_for_stdout.close().await;

@@ -1611,7 +1611,7 @@ impl CatalogStore {
 
     async fn compact_logged(&self) {
         if let Err(e) = self.compact().await {
-            eprintln!("[catalog] compaction failed: {}", e);
+            crate::log_lifecycle!(warn, "[catalog] compaction failed: {}", e);
         }
         let days = *self.event_retention_days.read().unwrap();
         self.log.prune_retention_logged(days).await;

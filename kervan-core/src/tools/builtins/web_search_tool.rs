@@ -177,7 +177,8 @@ async fn search(
         if attempt > 0 {
             // Exponential backoff: 2s, 4s, 8s
             let delay = std::time::Duration::from_secs(2u64.pow(attempt as u32));
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "WebSearch: retrying in {}s (attempt {}/{})",
                 delay.as_secs(),
                 attempt,
@@ -196,7 +197,7 @@ async fn search(
             Ok(resp) => resp,
             Err(e) => {
                 let error_msg = format!("Search API connection error: {}", e);
-                eprintln!("WebSearch: {}", error_msg);
+                crate::log_lifecycle!(warn, "WebSearch: {}", error_msg);
                 last_error = Some(error_msg);
                 continue; // Retry on network errors
             }

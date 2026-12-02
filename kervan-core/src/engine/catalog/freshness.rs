@@ -301,7 +301,8 @@ impl FreshnessEngine {
             .ok()?;
 
         if !res.status.success() {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[freshness] git diff {diff_range} failed ({}): {} — freshness left indeterminate",
                 res.status,
                 String::from_utf8_lossy(&res.stderr).trim()

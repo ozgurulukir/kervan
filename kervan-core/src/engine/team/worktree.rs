@@ -219,7 +219,8 @@ impl WorktreeManager {
         let unmerged_branch = match Self::find_unmerged_worktree_branches(repo_root).await {
             Ok(unmerged) => unmerged.contains(&branch_name),
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[team] WARN: cannot enumerate worktree branches ({e}); preserving residue"
                 );
                 true
@@ -245,7 +246,8 @@ impl WorktreeManager {
                     .unwrap_or_default()
                     .to_string_lossy();
                 let archived_dir = parent_dir.join(format!("{}_archived_{stamp}", file_name));
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
                     "[team] Preserving worktree residue from '{}' to '{}' (dirty: {:?}, unmerged: {})",
                     worktree_dir.display(),
                     archived_dir.display(),
@@ -253,7 +255,8 @@ impl WorktreeManager {
                     unmerged_branch
                 );
                 if let Err(e) = tokio::fs::rename(&worktree_dir, &archived_dir).await {
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "[team] WARN: failed to archive worktree '{}' to '{}': {e}",
                         worktree_dir.display(),
                         archived_dir.display()
@@ -262,7 +265,7 @@ impl WorktreeManager {
                 if let Err(e) =
                     run_command_async("git", &["worktree", "prune"], Some(repo_root)).await
                 {
-                    eprintln!("[team] WARN: git worktree prune failed: {e}");
+                    crate::log_lifecycle!(warn, "[team] WARN: git worktree prune failed: {e}");
                 }
             }
             // Rename the branch so its commits survive and the name is free
@@ -277,11 +280,12 @@ impl WorktreeManager {
                 .await
                 {
                     Ok(out) if out.success() => {}
-                    Ok(out) => eprintln!(
+                    Ok(out) => crate::log_lifecycle!(
+                        warn,
                         "[team] WARN: failed to rename branch '{branch_name}' to '{archived_branch}': {}",
                         out.stderr.trim()
                     ),
-                    Err(e) => eprintln!("[team] WARN: git branch -m failed: {e}"),
+                    Err(e) => crate::log_lifecycle!(warn, "[team] WARN: git branch -m failed: {e}"),
                 }
             }
         } else {
@@ -717,7 +721,10 @@ impl WorktreeManager {
             Err(e) => {
                 // Fail closed: without a reliable branch census, pruning could
                 // delete committed-but-unmerged agent work.
-                eprintln!("[team] WARN: cannot enumerate worktree branches ({e}); skipping prune");
+                crate::log_lifecycle!(
+                    warn,
+                    "[team] WARN: cannot enumerate worktree branches ({e}); skipping prune"
+                );
                 return Ok(0);
             }
         };
@@ -743,7 +750,8 @@ impl WorktreeManager {
                         if let Some(ref branch) = branch {
                             preserved_branches.insert(branch.clone());
                         }
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            info,
                             "[team] Preserving worktree '{}' (dirty state: {:?})",
                             path.display(),
                             dirty_state
@@ -769,7 +777,10 @@ impl WorktreeManager {
         let branch_tips = match Self::local_branch_tips(repo_root).await {
             Ok(tips) => tips,
             Err(e) => {
-                eprintln!("[team] WARN: cannot enumerate local branches ({e}); skipping deletes");
+                crate::log_lifecycle!(
+                    warn,
+                    "[team] WARN: cannot enumerate local branches ({e}); skipping deletes"
+                );
                 return Ok(pruned);
             }
         };
@@ -797,7 +808,8 @@ impl WorktreeManager {
                 }
             }
             Ok(output) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[team] Cannot determine dirty state of worktree '{}' (git status exited {}): {}",
                     path.display(),
                     output.status,
@@ -806,7 +818,8 @@ impl WorktreeManager {
                 WorktreeDirtyState::Unknown
             }
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[team] Cannot determine dirty state of worktree '{}': {}",
                     path.display(),
                     e
@@ -886,7 +899,8 @@ impl WorktreeManager {
             }
             if Self::has_commits_outside(repo_root, tip, &stable_tips).await {
                 unmerged.insert(name.clone());
-                eprintln!(
+                crate::log_lifecycle!(
+                    info,
                     "[team] Preserving unmerged worktree branch '{name}' (commits not reachable from any branch)"
                 );
             }

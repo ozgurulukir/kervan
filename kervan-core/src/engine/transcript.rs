@@ -144,20 +144,25 @@ impl TranscriptWriter {
         let current = match tokio::fs::metadata(path).await {
             Ok(meta) => meta.len(),
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[transcript] WARNING: could not stat transcript for rollback: {e}; deferring to torn-tail repair"
                 );
                 return;
             }
         };
         if current != expected {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[transcript] WARNING: skipped rollback — file length {current} != expected {expected}; deferring to torn-tail repair"
             );
             return;
         }
         if let Err(e) = Self::truncate_len(path, pre_write_len).await {
-            eprintln!("[transcript] WARNING: could not roll back torn append: {e}");
+            crate::log_lifecycle!(
+                warn,
+                "[transcript] WARNING: could not roll back torn append: {e}"
+            );
         }
     }
 

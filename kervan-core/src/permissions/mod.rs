@@ -123,7 +123,8 @@ pub fn persist_context_to_config(ctx: &manager::ToolPermissionContext) {
     cfg.permissions = Some(ctx.clone());
     cfg.extra.remove("permissions");
     if let Err(e) = cfg.save() {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "[permissions] WARN: could not persist allow-always rule to config: {}",
             e
         );

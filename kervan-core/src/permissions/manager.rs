@@ -21,7 +21,10 @@ impl<'de> Deserialize<'de> for PermissionMode {
             "Plan" => Ok(PermissionMode::Plan),
             "BypassPermissions" => Ok(PermissionMode::BypassPermissions),
             "Auto" => {
-                eprintln!("[permissions] WARNING: mode 'Auto' is not implemented; falling back to Default");
+                crate::log_lifecycle!(
+                    warn,
+                    "[permissions] WARNING: mode 'Auto' is not implemented; falling back to Default"
+                );
                 Ok(PermissionMode::Default)
             }
             other => Err(serde::de::Error::unknown_variant(

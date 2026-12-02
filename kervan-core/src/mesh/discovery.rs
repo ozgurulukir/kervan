@@ -89,9 +89,11 @@ impl MeshDiscoveryManager {
         let actual_port = transport_server.as_ref().map(|s| s.local_addr.port());
         let effective_port = beacon_port(config.listen_port, actual_port);
         if effective_port != config.listen_port {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "[mesh] beacon announcing actual bound port {} (config said {})",
-                effective_port, config.listen_port
+                effective_port,
+                config.listen_port
             );
         }
 
@@ -122,9 +124,11 @@ impl MeshDiscoveryManager {
             .enable_addr_auto();
 
             daemon.register(service_info).map_err(io::Error::other)?;
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "[mesh-discovery] Registered mDNS service '{}' on port {}",
-                instance_name, effective_port
+                instance_name,
+                effective_port
             );
 
             // Periodic mDNS announcement refresh task (every 30 seconds)
@@ -293,7 +297,10 @@ impl MeshDiscoveryManager {
 
         // Cryptographically verify beacon payload (allow 120s for DNS-SD caching TTL)
         if beacon.verify(Some(120)).is_err() {
-            eprintln!("[mesh-discovery] Warning: rejected invalid beacon signature from {alias}");
+            crate::log_lifecycle!(
+                warn,
+                "[mesh-discovery] Warning: rejected invalid beacon signature from {alias}"
+            );
             return;
         }
 
@@ -433,22 +440,28 @@ impl MeshDiscoveryManager {
                                                     super::bridge::MeshSubscriptionFilter::all(),
                                                 )
                                                 .await;
-                                            eprintln!(
+                                            crate::log_lifecycle!(
+                                                info,
                                                 "[mesh-discovery] Auto-attached peer '{}' stream (epoch {epoch})",
                                                 a_name
                                             );
                                         }
                                     }
-                                    eprintln!(
+                                    crate::log_lifecycle!(
+                                        info,
                                         "[mesh-discovery] Zero-touch auto-connected to trusted LAN peer '{}' at {}",
-                                        a_name, ep
+                                        a_name,
+                                        ep
                                     );
                                 }
                                 Ok((HandshakeOutcome::Quarantined { .. }, _)) => {}
                                 Err(e) => {
-                                    eprintln!(
+                                    crate::log_lifecycle!(
+                                        warn,
                                         "[mesh-discovery] Auto-connect attempt to '{}' at {} failed: {}",
-                                        a_name, ep, e
+                                        a_name,
+                                        ep,
+                                        e
                                     );
                                 }
                             }
@@ -457,9 +470,12 @@ impl MeshDiscoveryManager {
                 }
             }
         } else {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "[mesh-discovery] Discovered new Kervan peer on LAN: '{}' ({}) at {:?}",
-                alias, node_urn, endpoints
+                alias,
+                node_urn,
+                endpoints
             );
         }
     }
@@ -469,7 +485,10 @@ impl MeshDiscoveryManager {
         let channel = match MulticastBeaconChannel::bind(multicast_addr).await {
             Ok(c) => Arc::new(c),
             Err(e) => {
-                eprintln!("[mesh-discovery] UDP multicast fallback disabled: {e}");
+                crate::log_lifecycle!(
+                    warn,
+                    "[mesh-discovery] UDP multicast fallback disabled: {e}"
+                );
                 return;
             }
         };

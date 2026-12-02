@@ -290,9 +290,12 @@ async fn resolve_artifact_targets(
     ) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
-                versioned_rel, agent.id, e
+                versioned_rel,
+                agent.id,
+                e
             );
             emit_team_error(
                 event_tx,
@@ -315,9 +318,12 @@ async fn resolve_artifact_targets(
     ) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[team] Security: rejected invalid pointer target '{:?}' for agent '{}': {}",
-                pointer_rel, agent.id, e
+                pointer_rel,
+                agent.id,
+                e
             );
             emit_team_error(
                 event_tx,
@@ -380,7 +386,8 @@ async fn is_blocked_by_authored_no_clobber(
             Err(_) => target.exists(), // unreadable/binary existing files must not be clobbered (#515)
         };
         if is_different {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[team] No-clobber: deliverable already authored by agent '{}' at {}; \
                  final message not persisted there",
                 agent.id,
@@ -458,7 +465,7 @@ fn catalog_registration_ok(
     match registration {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("[team] Failed to register artifact in catalog: {}", e);
+            crate::log_lifecycle!(warn, "[team] Failed to register artifact in catalog: {}", e);
             emit_team_error(
                 event_tx,
                 team_id,
@@ -513,6 +520,72 @@ async fn finalize_saved_artifact(
     }
     extract_and_upsert_decisions_if_any(memory_store, content, decision_urn, normalized_versioned)
         .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_artifact_conflict(
+    agent: &mut SubAgent,
+    normalized_versioned: &Path,
+    content: &str,
+    stream_id: String,
+    expected_version: Option<i64>,
+    actual_version: Option<i64>,
+    kept_as: Option<std::path::PathBuf>,
+    conflict_policy: crate::engine::catalog::ConflictPolicy,
+    event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+    team_id: &str,
+) {
+    let kept_path_display = kept_as
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    // Under `reject` the versioned file was already removed, so
+    // preserve the losing content at a deterministic sidecar path
+    // and point saved_artifact at it — otherwise the output exists
+    // only inside the agent result and is lost to search/readers.
+    let sidecar = conflict_sidecar_path(normalized_versioned, content);
+    match crate::fs_atomic::write_atomic_async(sidecar.clone(), content.as_bytes().to_vec()).await {
+        Ok(()) => {
+            let sidecar_display = sidecar.display().to_string();
+            agent
+                .metadata
+                .insert("saved_artifact".to_string(), sidecar_display.clone());
+            agent
+                .metadata
+                .insert("conflict_sidecar".to_string(), sidecar_display);
+        }
+        Err(e) => {
+            crate::log_lifecycle!(
+                warn,
+                "[team] Failed to write conflict sidecar to '{}': {}",
+                sidecar.display(),
+                e
+            );
+            emit_team_error(
+                event_tx,
+                team_id,
+                &agent.id,
+                format!("Failed to preserve conflicted artifact: {e}"),
+            );
+        }
+    }
+    if let Some(ref kept) = kept_as {
+        agent.metadata.insert(
+            "conflicted_artifact".to_string(),
+            kept.display().to_string(),
+        );
+    }
+    if let Some(ref tx) = event_tx {
+        let _ = tx.send(TeamEvent::ArtifactConflict {
+            team_id: team_id.to_string(),
+            agent_id: agent.id.clone(),
+            stream_id,
+            expected_version,
+            actual_version,
+            path: kept_path_display,
+            policy: conflict_policy.to_string(),
+        });
+    }
 }
 
 /// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
@@ -700,67 +773,26 @@ pub async fn maybe_persist_agent_artifact(
                 actual_version,
                 kept_as,
             }) => {
-                let stream_id = targets.pointer_key.1.clone();
-                let kept_path_display = kept_as
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                // Under `reject` the versioned file was already removed, so
-                // preserve the losing content at a deterministic sidecar path
-                // and point saved_artifact at it — otherwise the output exists
-                // only inside the agent result and is lost to search/readers.
-                let sidecar = conflict_sidecar_path(&targets.normalized_versioned, &content);
-                match crate::fs_atomic::write_atomic_async(
-                    sidecar.clone(),
-                    content.as_bytes().to_vec(),
+                handle_artifact_conflict(
+                    agent,
+                    &targets.normalized_versioned,
+                    &content,
+                    targets.pointer_key.1.clone(),
+                    expected_version,
+                    actual_version,
+                    kept_as,
+                    conflict_policy,
+                    event_tx,
+                    team_id,
                 )
-                .await
-                {
-                    Ok(()) => {
-                        let sidecar_display = sidecar.display().to_string();
-                        agent
-                            .metadata
-                            .insert("saved_artifact".to_string(), sidecar_display.clone());
-                        agent
-                            .metadata
-                            .insert("conflict_sidecar".to_string(), sidecar_display);
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "[team] Failed to write conflict sidecar to '{}': {}",
-                            sidecar.display(),
-                            e
-                        );
-                        emit_team_error(
-                            event_tx,
-                            team_id,
-                            &agent.id,
-                            format!("Failed to preserve conflicted artifact: {e}"),
-                        );
-                    }
-                }
-                if let Some(ref kept) = kept_as {
-                    agent.metadata.insert(
-                        "conflicted_artifact".to_string(),
-                        kept.display().to_string(),
-                    );
-                }
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactConflict {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        stream_id,
-                        expected_version,
-                        actual_version,
-                        path: kept_path_display,
-                        policy: conflict_policy.to_string(),
-                    });
-                }
+                .await;
             }
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[team] Failed to persist artifact to '{:?}': {}",
-                    targets.normalized_versioned, e
+                    targets.normalized_versioned,
+                    e
                 );
                 emit_team_error(
                     event_tx,
@@ -785,9 +817,11 @@ pub async fn maybe_persist_agent_artifact(
                     )
                     .await
                     {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "[team] Failed to update artifact pointer '{:?}': {}",
-                            targets.normalized_pointer, e
+                            targets.normalized_pointer,
+                            e
                         );
                     }
                 }
@@ -809,9 +843,11 @@ pub async fn maybe_persist_agent_artifact(
                 .await;
             }
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[team] Failed to write artifact to '{:?}': {}",
-                    targets.normalized_versioned, e
+                    targets.normalized_versioned,
+                    e
                 );
                 emit_team_error(
                     event_tx,

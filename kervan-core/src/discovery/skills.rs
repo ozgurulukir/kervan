@@ -49,9 +49,8 @@ pub(crate) enum Scope {
 //
 // Discovery has always reported skip/hide reasons to stderr only. In daemon
 // mode there is no TTY, so an operator cannot answer "why is my skill not
-// showing up?". These types are the machine-readable form of exactly the
-// reasons the pre-existing `eprintln!` sites report; the stderr lines stay
-// (they are the one-shot CLI fallback) and discovery semantics are
+// showing up?". These types are the machine-readable form of the diagnostic
+// warnings logged via `log_lifecycle!`; discovery semantics are
 // unchanged — this is a diagnostics-only refactor.
 // ══════════════════════════════════════════════════════════════════════
 
@@ -483,7 +482,11 @@ async fn scan_scoped_with_homes(
             // the legacy root that the operator should move.
             if let Some(brand_root) = user_roots.iter().find(|r| !r.legacy) {
                 if root.path.join("skills").is_dir() {
-                    eprintln!("{}", legacy_root_advisory(&root.path, &brand_root.path));
+                    crate::log_lifecycle!(
+                        info,
+                        "{}",
+                        legacy_root_advisory(&root.path, &brand_root.path)
+                    );
                 }
             }
         }
@@ -625,7 +628,8 @@ fn dedupe_personal_first_wins(
         .map(|(skill, _)| (skill.name.as_str(), skill.path.as_str()))
         .collect();
     for skill in &shadowed {
-        eprintln!(
+        crate::log_lifecycle!(
+            warn,
             "kervan skills: '{}' from {} is shadowed by an earlier scan root (precedence: project/.kervan > project/.agents > brand home <KERVAN_HOME|~/.kervan>/skills > legacy ~/.kervan/skills > ~/.agents/skills); dropped {}",
             skill.name, skill.source, skill.path
         );
@@ -821,13 +825,15 @@ async fn scan_skills_dir(
                     // #333: the same reason the stderr line carries, in
                     // machine-readable form — collected, not re-derived.
                     let reason = if had_frontmatter {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "kervan skills: skipping skill '{dirname}' ({}): missing or empty frontmatter description",
                             skill_file.display()
                         );
                         SkipReason::MissingDescription
                     } else {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "kervan skills: skipping skill '{dirname}' ({}): no parseable frontmatter",
                             skill_file.display()
                         );
@@ -930,7 +936,7 @@ fn resolve_dir_skill_name(fm_name: Option<&str>, dirname: &str, display_path: &s
         return dirname.to_string();
     };
     if let Some(diagnostic) = dir_skill_name_diagnostic(candidate, dirname, display_path) {
-        eprintln!("{diagnostic}");
+        crate::log_lifecycle!(warn, "{diagnostic}");
     }
     candidate.to_string()
 }

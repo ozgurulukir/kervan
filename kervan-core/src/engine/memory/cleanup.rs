@@ -141,7 +141,7 @@ impl MemoryCleanupScheduler {
         let start = std::time::Instant::now();
         let timestamp = chrono::Utc::now().to_rfc3339();
 
-        eprintln!("Memory cleanup: starting maintenance run...");
+        crate::log_lifecycle!(info, "Memory cleanup: starting maintenance run...");
 
         // Run maintenance on every live store: the registry (when attached)
         // covers the global store plus each project, so per-session memory is
@@ -165,9 +165,12 @@ impl MemoryCleanupScheduler {
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
-        eprintln!(
+        crate::log_lifecycle!(
+            info,
             "Memory cleanup: complete ({} archived, {} deleted, {}ms)",
-            archived_count, deleted_count, duration_ms
+            archived_count,
+            deleted_count,
+            duration_ms
         );
 
         // Update state
@@ -227,7 +230,8 @@ impl MemoryCleanupScheduler {
     /// A handle to the background task. The task will run until shutdown.
     pub fn start(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "Memory cleanup scheduler started (interval: {}h)",
                 self.interval_secs / 3600
             );
@@ -235,16 +239,19 @@ impl MemoryCleanupScheduler {
             loop {
                 // Check for shutdown
                 if self.is_shutdown().await {
-                    eprintln!("Memory cleanup scheduler: shutting down");
+                    crate::log_lifecycle!(info, "Memory cleanup scheduler: shutting down");
                     break;
                 }
 
                 // Check if cleanup is due
                 if self.is_cleanup_due().await {
                     let result = self.run_cleanup().await;
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        info,
                         "Memory cleanup: archived {}, deleted {}, took {}ms",
-                        result.archived_count, result.deleted_count, result.duration_ms
+                        result.archived_count,
+                        result.deleted_count,
+                        result.duration_ms
                     );
                 }
 
@@ -252,7 +259,7 @@ impl MemoryCleanupScheduler {
                 tokio::time::sleep(Duration::from_secs(CLEANUP_CHECK_INTERVAL_SECS)).await;
             }
 
-            eprintln!("Memory cleanup scheduler stopped");
+            crate::log_lifecycle!(info, "Memory cleanup scheduler stopped");
         })
     }
 

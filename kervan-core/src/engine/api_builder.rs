@@ -108,9 +108,11 @@ pub fn load_project_instructions_with_caps(
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[instructions] Failed to read instruction file {}: {}",
-                    label, e
+                    label,
+                    e
                 );
                 continue;
             }
@@ -140,9 +142,11 @@ pub fn load_project_instructions_with_caps(
             // No room for even the header. Tell the model the file exists but
             // was dropped, so the omission is visible instead of silent
             // (issue #560).
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[instructions] Omitting {} ({} bytes): instruction budget exhausted",
-                label, byte_len
+                label,
+                byte_len
             );
             if let Some(marker) = omission_marker(label, remaining) {
                 budget_used = budget_used
@@ -160,9 +164,11 @@ pub fn load_project_instructions_with_caps(
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                eprintln!(
+                crate::log_lifecycle!(
+                    warn,
                     "[instructions] Failed to read instruction file {}: {}",
-                    label, e
+                    label,
+                    e
                 );
                 continue;
             }
@@ -172,7 +178,8 @@ pub fn load_project_instructions_with_caps(
         }
 
         let body = if byte_len > effective_cap {
-            eprintln!(
+            crate::log_lifecycle!(
+                info,
                 "[instructions] Truncating {} from {} bytes to {} bytes",
                 label,
                 byte_len,
@@ -192,7 +199,8 @@ pub fn load_project_instructions_with_caps(
     }
 
     // One greppable line per load, on the happy path too (issue #548).
-    eprintln!(
+    crate::log_lifecycle!(
+        info,
         "project instructions: {} B from {} files ({})",
         budget_used,
         breakdown.len(),
@@ -258,7 +266,8 @@ pub fn load_rules_with_paths(cwd: &Path, recent_file_paths: &[String]) -> Vec<St
                         })
                     }
                     Err(e) => {
-                        eprintln!(
+                        crate::log_lifecycle!(
+                            warn,
                             "Warning: invalid glob pattern '{}' in {}: {}",
                             pattern,
                             path.display(),
@@ -507,7 +516,7 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                         _ => message.content.is_null(),
                     };
                     if is_empty {
-                        eprintln!("Skipping empty user message");
+                        crate::log_lifecycle!(debug, "Skipping empty user message");
                         return None;
                     }
                     Some(serde_json::json!({
@@ -518,7 +527,7 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                 MessageContent::Assistant { message, .. } => {
                     // Skip empty assistant messages
                     if message.content.is_empty() {
-                        eprintln!("Skipping empty assistant message");
+                        crate::log_lifecycle!(debug, "Skipping empty assistant message");
                         return None;
                     }
                     // Also check if all content blocks are empty
@@ -529,7 +538,10 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                         _ => false,
                     });
                     if !has_content {
-                        eprintln!("Skipping assistant message with no valid content");
+                        crate::log_lifecycle!(
+                            debug,
+                            "Skipping assistant message with no valid content"
+                        );
                         return None;
                     }
                     let content_value =

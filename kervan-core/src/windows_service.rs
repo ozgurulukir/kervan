@@ -62,7 +62,7 @@ pub fn windows_service_main(_arguments: Vec<OsString>) {
     let status_handle = match service_control_handler::register(SERVICE_NAME, event_handler) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("Failed to register service control handler: {}", e);
+            kervan_core::log_lifecycle!(error, "Failed to register service control handler: {}", e);
             return;
         }
     };

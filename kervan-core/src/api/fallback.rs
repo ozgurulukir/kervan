@@ -65,7 +65,8 @@ impl FallbackController {
                     chain.push(fallback_profile.model.clone());
                 } else {
                     // Fallback profile name not found, skip
-                    eprintln!(
+                    crate::log_lifecycle!(
+                        warn,
                         "Warning: fallback profile '{}' not found in model_profiles, skipping",
                         fallback_name
                     );

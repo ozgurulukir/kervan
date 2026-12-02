@@ -80,14 +80,15 @@ pub fn enforce_workspace_trust(
             let canonical = trust::canonicalize(cwd);
             let entry = trust::build_entry(cwd, scope, trust::TrustGrantVia::Env);
             trust::emit_to(feed, trust::granted_event(&entry, true));
-            eprintln!(
+            kervan_core::log_lifecycle!(
+                info,
                 "[trust] one-shot env grant for '{}' (scope={scope:?}, not persisted)",
                 trust::sanitize_display(&canonical.to_string_lossy())
             );
             Ok(())
         }
         GateOutcome::Allow { scope, .. } => {
-            eprintln!("[trust] workspace trusted (scope={scope:?})");
+            kervan_core::log_lifecycle!(info, "[trust] workspace trusted (scope={scope:?})");
             Ok(())
         }
         GateOutcome::NeedsPrompt { canonical_path, .. } => {
@@ -114,7 +115,8 @@ pub fn enforce_workspace_trust(
                         format!("workspace trust gate: failed to persist grant: {e}")
                     })?;
                     trust::emit_to(feed, trust::granted_event(&entry, false));
-                    eprintln!(
+                    kervan_core::log_lifecycle!(
+                        info,
                         "[trust] granted {scope:?} trust to '{}' (persisted)",
                         trust::sanitize_display(&canonical_path)
                     );

@@ -670,10 +670,10 @@ impl AgentMailbox {
         match serde_json::to_string(&entry) {
             Ok(line) => {
                 if let Err(e) = append_journal_line(&store.path, &line).await {
-                    eprintln!("[mailbox-journal] append failed: {e}");
+                    crate::log_lifecycle!(warn, "[mailbox-journal] append failed: {e}");
                 }
             }
-            Err(e) => eprintln!("[mailbox-journal] serialize failed: {e}"),
+            Err(e) => crate::log_lifecycle!(warn, "[mailbox-journal] serialize failed: {e}"),
         }
         // Compact once per journal window so the file never grows without
         // bound: rewrite it with exactly the in-memory entries. A raced
@@ -683,7 +683,7 @@ impl AgentMailbox {
         {
             store.appends_since_compact.store(0, Ordering::Relaxed);
             if let Err(e) = self.compact_journal(&store.path, journal_len).await {
-                eprintln!("[mailbox-journal] compaction failed: {e}");
+                crate::log_lifecycle!(warn, "[mailbox-journal] compaction failed: {e}");
             }
         }
     }
@@ -742,7 +742,10 @@ impl AgentMailbox {
             }
         }
         if skipped > 0 {
-            eprintln!("[mailbox-journal] skipped {skipped} malformed line(s) while restoring");
+            crate::log_lifecycle!(
+                warn,
+                "[mailbox-journal] skipped {skipped} malformed line(s) while restoring"
+            );
         }
         let mut state = self.state.lock().await;
         let next_seq = loaded
@@ -1153,9 +1156,11 @@ impl AgentMailbox {
         let now = now_secs();
         let clamped_expiry = now.saturating_add(MAX_MAILBOX_TTL_SECS);
         if stored.expires_at > clamped_expiry {
-            eprintln!(
+            crate::log_lifecycle!(
+                warn,
                 "[mailbox] clamped over-long TTL on envelope '{}': expires_at {} -> {clamped_expiry} (server-side maximum)",
-                stored.message_id, stored.expires_at
+                stored.message_id,
+                stored.expires_at
             );
             stored.expires_at = clamped_expiry;
         }

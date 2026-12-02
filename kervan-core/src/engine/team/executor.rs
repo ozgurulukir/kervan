@@ -1438,9 +1438,13 @@ impl TeamExecutor {
             .await
             {
                 Ok(()) => agent.worktree_branch = None,
-                Err(e) => eprintln!(
+                Err(e) => crate::log_lifecycle!(
+                    info,
                     "[team] Preserving worktree '{}' for agent '{}': [{}] {}",
-                    wt_path, agent.id, e.code, e.message
+                    wt_path,
+                    agent.id,
+                    e.code,
+                    e.message
                 ),
             }
             return false;
