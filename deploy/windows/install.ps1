@@ -358,8 +358,8 @@ if ($skillHomes.Count -gt 0) {
     Write-Host 'Skills:          NONE installed (see warnings above)'
 }
 Write-Host ''
-Write-Host 'Logs: the daemon logs to stdout only; service-mode file logging is a'
-Write-Host 'follow-up. Start/stop errors: Event Viewer > Windows Logs > Application.'
+Write-Host 'Logs: service-mode stderr writes to <state root>\logs\daemon.log (8 MiB x 3 rotation).'
+Write-Host 'Check `kervan doctor` for the active log path; start/stop errors: Event Viewer > Application.'
 Write-Host ''
 Write-Host 'Next steps:'
 if ($serviceHome) {

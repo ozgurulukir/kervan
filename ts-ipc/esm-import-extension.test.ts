@@ -162,7 +162,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   // an extracted module fails loudly instead of being defaulted to [].
   "cli/spinner.ts": [],
   "cli/diag.ts": ["node:fs", "node:os"],
-  "cli/doctor.ts": ["fs"],
+  "cli/doctor.ts": ["fs", "node:path"],
   "cli/globalRunners.ts": ["child_process", "fs"],
   "cli/sessions.ts": ["node:fs"],
   "cli/status.ts": ["node:fs"],

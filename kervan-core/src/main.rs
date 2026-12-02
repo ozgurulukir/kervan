@@ -998,9 +998,10 @@ pub fn run_daemon_main_with_shutdown_check() {
         .arg("--daemon")
         .arg("--cwd")
         .arg(&cwd)
+        .env("KERVAN_INHERITED_LOG", "1")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(kervan_core::engine::log_sink::service_child_stderr())
         .spawn()
     {
         Ok(c) => c,
@@ -1010,9 +1011,8 @@ pub fn run_daemon_main_with_shutdown_check() {
         }
     };
 
-    // Monitor loop: wait for SCM shutdown or child exit
+    // Monitor loop: wait for SCM shutdown or child exit (#813).
     loop {
-        // Check if SCM requested shutdown
         if windows_service::is_shutdown_requested() {
             kervan_core::log_lifecycle!(
                 info,

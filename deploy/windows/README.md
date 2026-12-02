@@ -135,13 +135,13 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1 -Purge
 - `%USERPROFILE%\.kervan` — 你的个人数据（**没有 `-Purge` 绝不触碰**）
 - `C:\Windows\System32\config\systemprofile\.kervan` — 早期安装遗留的 LocalSystem profile 数据（若存在）
 
-## 日志说明（当前缺口）
+## 日志说明
 
-daemon 目前只向 stdout/stderr 打日志，而 **Windows Service 模式下 stdout 会丢失**：`--daemon` 模式的 `<socket>.log` 重定向是 `#[cfg(unix)]`，Windows 上该文件为空。因此：
+daemon 默认将运行日志输出到 `stderr`；在 Windows Service（或 `--daemon` 脱离终端启动）模式下，父进程/守护进程会把 `stderr` 写入 `<state root>\logs\daemon.log`（8 MiB 上限，最多保留 3 代 `.1`..`.3` 轮转）：
 
-- 服务模式下暂无文件日志（已记录 follow-up：daemon 需要文件日志支持，例如 `KERVAN_LOG_FILE`）
-- 服务启动/停止错误看 **Event Viewer → Windows Logs → Application**
-- 需要看实时日志时，前台运行：`kervan-core.exe --daemon`
+- 使用 `kervan doctor` 或 `health` RPC 查看实际日志文件位置与大小（`log_sink` / `log_path` / `log_bytes`）
+- 服务启动/停止控制面错误仍记录在 **Event Viewer → Windows Logs → Application**
+- 需要实时前台观察时，可直接前台启动而不加 `--daemon`：`kervan-core.exe`（`--daemon` 会重定向日志到 `<state root>\logs\daemon.log`）
 
 ## 故障排查
 
@@ -196,7 +196,7 @@ Kervan 采用**单 daemon + 多客户端**架构：
 
 - 使用 [`windows-service`](https://crates.io/crates/windows-service) crate 与 Windows SCM 交互；服务宿主进程（管理 SCM 连接）+ `--daemon` 子进程。
 - **停止是强制的**：SCM Stop 只置位服务宿主进程内的 shutdown 标志，宿主随后 `child.kill()`（`TerminateProcess`）——子进程的优雅持久化路径（`is_shutdown_requested`）在子进程内看不到该标志，依赖周期性保存兜底。（文档旧版声称"子进程优雅退出"，与代码不符，已更正；graceful 传播是 follow-up。）
-- 服务宿主以管道方式捕获子进程 stdout/stderr 但**不排空**：日志量大的 daemon 可能因管道缓冲区写满而阻塞（follow-up）。
+- 服务宿主直接将子进程 stderr 重定向到状态根目录 `<state root>\logs\daemon.log`（`Stdio::null()` stdout），避免未排空管道阻塞。
 - 命名管道 ACL 阶段尚未实现（`perms.rs` 在 Windows 上是 no-op）；`KERVAN_SOCKET_DIR` 指向的目录对 Users 可写，多用户机器上的隔离是 follow-up。
 - 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响。
 

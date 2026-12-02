@@ -5,6 +5,10 @@
  */
 
 import * as fs from "fs";
+import * as path from "node:path";
+import { IpcClient } from "../client.js";
+import { connectUntilClosed, resolveDaemonConnectPath } from "../platform.js";
+import type { HealthResult } from "../protocol/payloads.js";
 import {
   BOLD,
   DIM,
@@ -15,7 +19,12 @@ import {
   FG_YELLOW,
   RESET,
 } from "../colors.js";
-import { configPath, loadConfig, resolveApiKey } from "../config.js";
+import {
+  configPath,
+  kervanHomeOpt,
+  loadConfig,
+  resolveApiKey,
+} from "../config.js";
 import { selectCoreBinary } from "../coreBinary.js";
 import { maskKeyDisplay } from "../onboard.js";
 import { isLoopbackBaseUrl, probeProvider } from "../providerProbe.js";
@@ -148,6 +157,15 @@ export async function runDoctor(withProbe = false): Promise<boolean> {
   console.log(
     `  ${socketColor}${socketStatus.mark}${RESET} Daemon Socket: ${socketColor}${socketStatus.text}${RESET}`,
   );
+  const healthLog =
+    socketStatus.level === "active" ? await probeDaemonLogHealth() : null;
+  const homeRoot = kervanHomeOpt();
+  const fallbackLogPath = homeRoot
+    ? path.join(homeRoot, "logs", "daemon.log")
+    : "";
+  console.log(
+    `  ${FG_CYAN}○${RESET} Daemon Log: ${DIM}${formatDaemonLogSummary(healthLog, fallbackLogPath)}${RESET}`,
+  );
 
   // 5. Sandbox backend
   let hasBwrap = false;
@@ -189,4 +207,61 @@ export async function runDoctor(withProbe = false): Promise<boolean> {
     );
   }
   return allGood;
+}
+
+export function formatDaemonLogSummary(
+  health: Pick<
+    HealthResult,
+    "log_sink" | "log_path" | "log_bytes" | "log_rotated_at"
+  > | null,
+  fallbackPath: string,
+): string {
+  if (health?.log_sink === "journal") {
+    return "systemd journal (journalctl --user -u kervan.service)";
+  }
+  const hasFallback = fallbackPath !== "";
+  const targetPath =
+    health?.log_sink !== undefined
+      ? (health.log_path ?? null)
+      : hasFallback && fs.existsSync(fallbackPath)
+        ? fallbackPath
+        : null;
+  if (!targetPath) {
+    if (health?.log_sink) return `${health.log_sink} (no file path)`;
+    return hasFallback
+      ? `${fallbackPath} (not created yet)`
+      : "unavailable (no state root)";
+  }
+  let bytes = health?.log_bytes ?? null;
+  if (bytes === null) {
+    try {
+      bytes = fs.statSync(targetPath).size;
+    } catch {
+      bytes = null;
+    }
+  }
+  const sizePart = bytes !== null ? ` (${(bytes / 1024).toFixed(1)} KB)` : "";
+  const rotPart = health?.log_rotated_at
+    ? `, rotated ${health.log_rotated_at}`
+    : "";
+  return `${targetPath}${sizePart}${rotPart}`;
+}
+
+async function probeDaemonLogHealth(): Promise<HealthResult | null> {
+  const client = new IpcClient({ requestTimeoutMs: 1500 });
+  try {
+    if (
+      !(await connectUntilClosed(
+        client,
+        resolveDaemonConnectPath(process.cwd()),
+      ))
+    ) {
+      return null;
+    }
+    return await client.request<HealthResult>("health", {});
+  } catch {
+    return null;
+  } finally {
+    await client.disconnect();
+  }
 }

@@ -137,14 +137,13 @@ if [ "$(uname -s)" = "Darwin" ]; then
 else
   systemctl --user status kervan
   journalctl --user -u kervan --since "15 minutes ago" --no-pager
-  # The daemon redirects its own stdout/stderr here, so this is where startup
-  # warnings and tool errors actually are (tmpfs: gone after a reboot).
-  tail -n 200 "/run/user/$(id -u)/kervan.log" 2>/dev/null
+  # Detached daemons write to <state root>/logs/daemon.log instead of journald.
+  tail -n 200 "${KERVAN_HOME:-$HOME/.kervan}/logs/daemon.log" 2>/dev/null
 fi
 ```
 
 Do not attach prompts, tool output, session files, provider responses, or
-credentials. Local logs rotate at 5 MiB with three retained files.
+credentials. Detached logs rotate at 8 MiB across three generations (`.1`..`.3`).
 
 ## Enabling the Trust Gate
 

@@ -85,11 +85,10 @@ impl Fixture {
         self.xdg.join("kervan.sock")
     }
 
-    /// Where the daemon's own output lands. In `--daemon` mode the process
-    /// re-points its stdout/stderr at `kervan.log` next to the socket, so the
-    /// stderr file handed to `spawn` stays empty — the journal is this file.
+    /// Where the daemon's own output lands. In detached `--daemon` mode stderr
+    /// writes to `<state root>/logs/daemon.log` (#813).
     fn log_path(&self) -> PathBuf {
-        self.xdg.join("kervan.log")
+        self.home.join(".kervan/logs/daemon.log")
     }
 
     /// Plant the artifact exactly where the panic hook would have written it.
@@ -117,6 +116,8 @@ impl Fixture {
             .env("USERPROFILE", &self.home)
             .env("XDG_RUNTIME_DIR", &self.xdg)
             .env_remove("KERVAN_HOME")
+            .env_remove("JOURNAL_STREAM")
+            .env_remove("INVOCATION_ID")
             .stdout(Stdio::null())
             .stderr(Stdio::from(
                 std::fs::File::create(self.xdg.join("daemon.stderr")).unwrap(),

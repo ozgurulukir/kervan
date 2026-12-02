@@ -19,6 +19,7 @@ pub mod fixture;
 pub mod fixture_dispatch;
 pub mod git_info;
 pub mod kit;
+pub mod log_sink;
 pub mod memory;
 pub mod process_stats;
 pub mod projects;

@@ -110,16 +110,15 @@ pub fn init() {
         let format = parse_log_format(env::var("KERVAN_LOG_FORMAT").ok().as_deref());
         let filter = build_filter(env::var("RUST_LOG").ok().as_deref());
         let registry = tracing_subscriber::registry().with(filter);
-        // Pin stderr explicitly: `fmt::layer()` defaults to stdout in this
-        // subscriber version, and daemon mode redirects stdout to /dev/null.
-        // The `io::stderr` function (not a cached handle) re-resolves fd 2 per
-        // event, so logs follow the daemon's stderr redirect to its log file.
+        // Route tracing through DaemonMakeWriter (state-root file when detached, stderr otherwise).
         let result = match format {
-            LogFormat::Text => registry.with(text_layer(std::io::stderr)).try_init(),
-            LogFormat::Json => registry.with(json_layer(std::io::stderr)).try_init(),
+            LogFormat::Text => registry
+                .with(text_layer(crate::engine::log_sink::DaemonMakeWriter))
+                .try_init(),
+            LogFormat::Json => registry
+                .with(json_layer(crate::engine::log_sink::DaemonMakeWriter))
+                .try_init(),
         };
-        // An embedder may already own the global subscriber; our events then
-        // flow through theirs, which is a valid outcome — not a startup error.
         let _ = result;
     });
 }
