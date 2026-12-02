@@ -7,7 +7,7 @@ import { checkUnknownCommand } from "./cli/unknownCommand.js";
 describe("unknown bare subcommand rejection (#815)", () => {
   it("rejects unknown bare verbs with exit 2 and a -p/--prompt hint", () => {
     for (const argv of [
-      ["telemetry"],
+      ["metrics"],
       ["diag"],
       ["stats"],
       ["monitor"],
@@ -34,13 +34,13 @@ describe("unknown bare subcommand rejection (#815)", () => {
     assert.match(docTypo.message, /did you mean .*'doctor'/);
   });
 
-  it("treats diag and telemetry uniformly through the same check", () => {
-    const diag = checkUnknownCommand(["diag"]);
-    const tel = checkUnknownCommand(["telemetry"]);
-    assert.ok(diag && tel);
-    assert.equal(diag.exitCode, tel.exitCode);
-    assert.match(diag.message, /^unknown command: 'diag'/);
-    assert.match(tel.message, /^unknown command: 'telemetry'/);
+  it("treats unknown monitoring verbs uniformly through the same check", () => {
+    const mon = checkUnknownCommand(["monitor"]);
+    const watch = checkUnknownCommand(["watch"]);
+    assert.ok(mon && watch);
+    assert.equal(mon.exitCode, watch.exitCode);
+    assert.match(mon.message, /^unknown command: 'monitor'/);
+    assert.match(watch.message, /^unknown command: 'watch'/);
   });
 
   it("allows explicit -p/--prompt, multi-word positional prompts, and REPL", () => {
@@ -89,13 +89,13 @@ describe("unknown bare subcommand rejection (#815)", () => {
     assert.match(misplaced.message, /unknown command placement for 'status'/);
 
     for (const argv of [
-      ["-p", "", "telemetry"],
-      ["--prompt=", "telemetry"],
+      ["-p", "", "metrics"],
+      ["--prompt=", "metrics"],
     ]) {
       const res = checkUnknownCommand(argv);
       assert.ok(res);
       assert.equal(res.exitCode, 2);
-      assert.match(res.message, /unknown command: 'telemetry'/);
+      assert.match(res.message, /unknown command: 'metrics'/);
     }
   });
 
