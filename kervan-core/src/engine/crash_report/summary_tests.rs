@@ -221,3 +221,41 @@ fn the_cap_counts_the_ellipsis() {
     assert_eq!(clean_line.chars().count(), MAX_MESSAGE_CHARS);
     assert!(clean_line.ends_with('…'));
 }
+
+#[test]
+fn an_oversized_backtrace_still_preserves_the_message_and_version() {
+    let dir = TempDir::new().unwrap();
+    let _env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), Some(dir.path()));
+    let huge_backtrace = format!(
+        "{}{}",
+        "frame\n".repeat((MAX_ARTIFACT_BYTES as usize / 6) + 5000),
+        "🦀".repeat(64)
+    );
+    let path = crate::logging::write_crash_artifact("boom past backtrace cap", &huge_backtrace)
+        .expect("artifact written");
+    assert!(std::fs::metadata(&path).unwrap().len() > MAX_ARTIFACT_BYTES);
+
+    let summary = scan().last_crash.expect("artifact reported");
+    assert_eq!(summary.message, "boom past backtrace cap");
+    assert_eq!(summary.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(summary.pid, std::process::id());
+}
+
+#[test]
+fn bidi_and_zero_width_format_controls_are_stripped() {
+    let scrubber = WireScrubber::default();
+    let cleaned = clean(
+        &scrubber,
+        "bad\u{202E}evil\u{202C}\u{200B}\u{2066}spoof\u{2069}\u{061C}\u{FEFF}",
+    )
+    .expect("visible text remains");
+    assert_eq!(cleaned, "badevilspoof");
+    assert_eq!(clean(&scrubber, "\u{202E}\u{200B}\u{FEFF}"), None);
+
+    // A ZWSP, soft hyphen, or Unicode tag injected inside a secret cannot evade WireScrubber.
+    for ch in ["\u{200B}", "\u{00AD}", "\u{E0020}"] {
+        let obfuscated = format!("key sk-{ch}{}", &PLANTED_KEY[3..]);
+        let scrubbed = clean(&scrubber, &obfuscated).unwrap();
+        assert!(scrubbed.contains("[REDACTED_SECRET]"), "{scrubbed}");
+    }
+}

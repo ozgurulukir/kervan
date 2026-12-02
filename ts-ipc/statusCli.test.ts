@@ -20,6 +20,7 @@ function health(overrides: Partial<HealthResult> = {}): HealthResult {
     last_prune_at: null,
     last_crash: null,
     crash_artifacts: 0,
+    scan_truncated: false,
     ...overrides,
   };
 }
@@ -135,4 +136,64 @@ test("a daemon that predates crash reporting is not reported as crash-free", () 
   const text = formatStatus(oldDaemon);
   assert.match(text, /not reported by this daemon/);
   assert.doesNotMatch(text, /none on record/);
+});
+
+test("bidi and zero-width format controls are stripped from crash fields (#821)", () => {
+  const text = formatStatus(
+    health({
+      last_crash: {
+        timestamp: "2026-11-30T21:06:50+00:00",
+        pid: 1,
+        version: "2026.11.7",
+        message: "bad\u202Eevil\u202C\u200B\u2066spoof\u2069",
+      },
+    }),
+  );
+  assert.ok(!text.includes("\u202E"));
+  assert.ok(!text.includes("\u202C"));
+  assert.ok(!text.includes("\u200B"));
+  assert.ok(!text.includes("\u2066"));
+  assert.ok(!text.includes("\u2069"));
+  assert.ok(text.includes("badevilspoof"));
+});
+
+test("leading control characters before message are skipped like Rust clean", () => {
+  for (const message of ["\r\n\t  boom ", "\u{200B}\r\n\t  boom "]) {
+    const text = formatStatus(
+      health({
+        last_crash: {
+          timestamp: "2026-11-30T21:06:50+00:00",
+          pid: 1,
+          version: "2026.11.7",
+          message,
+        },
+      }),
+    );
+    assert.match(text, /— boom$/m);
+  }
+});
+
+test("truncated scans are flagged rather than reported as crash-free (#818)", () => {
+  const emptyTruncated = formatStatus(
+    health({ last_crash: null, crash_artifacts: 0, scan_truncated: true }),
+  );
+  assert.match(emptyTruncated, /scan truncated/);
+  assert.doesNotMatch(emptyTruncated, /none on record/);
+
+  const crashTruncated = formatStatus(
+    health({
+      last_crash: {
+        timestamp: "2026-11-30T21:06:50+00:00",
+        pid: 42,
+        version: "2026.11.7",
+        message: "boom",
+      },
+      crash_artifacts: 12,
+      scan_truncated: true,
+    }),
+  );
+  assert.match(
+    crashTruncated,
+    /12 crash artifact\(s\) on disk \(scan truncated\)/,
+  );
 });

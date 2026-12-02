@@ -101,7 +101,58 @@ fn read_body(path: &Path) -> Option<serde_json::Value> {
     let mut reader = file.take(MAX_ARTIFACT_BYTES);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    serde_json::from_slice(&bytes)
+        .ok()
+        .or_else(|| parse_truncated_object(&bytes))
+}
+
+/// Recover complete top-level fields from a JSON object truncated at
+/// [`MAX_ARTIFACT_BYTES`] (e.g. a huge `backtrace` after `message`) (#823).
+fn parse_truncated_object(bytes: &[u8]) -> Option<serde_json::Value> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(valid) => valid,
+        Err(err) if err.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..err.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    let mut rest = text.trim_start().strip_prefix('{')?;
+    let mut map = serde_json::Map::new();
+    let mut first = true;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('}') {
+            break;
+        }
+        if !first {
+            let Some(after_comma) = rest.strip_prefix(',') else {
+                break;
+            };
+            rest = after_comma.trim_start();
+        }
+        first = false;
+        let mut key_stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let Some(Ok(key)) = key_stream.next() else {
+            break;
+        };
+        rest = rest[key_stream.byte_offset()..].trim_start();
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            break;
+        };
+        rest = after_colon.trim_start();
+        let mut val_stream =
+            serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = val_stream.next() else {
+            break;
+        };
+        let tail = &rest[val_stream.byte_offset()..];
+        if tail.is_empty() && !value.is_string() && !value.is_object() && !value.is_array() {
+            break;
+        }
+        rest = tail;
+        map.insert(key, value);
+    }
+    (!map.is_empty()).then_some(serde_json::Value::Object(map))
 }
 
 /// Open a crash artifact without blocking on a FIFO (Unix only; Windows has no
@@ -131,8 +182,16 @@ fn open_read_only(path: &Path) -> std::io::Result<std::fs::File> {
 /// printed from the middle of an escape sequence. And scrubbing runs **before**
 /// the cap: capping first can cut a credential in half and leave a fragment no
 /// pattern recognises.
+/// Strip Unicode format controls (`Cf` and `U+180E`) from `value` (#821).
+pub(crate) fn strip_format_controls(value: &str) -> String {
+    value.chars().filter(|c| !is_format_control(*c)).collect()
+}
+
 pub(super) fn clean(scrubber: &WireScrubber, value: &str) -> Option<String> {
-    let scrubbed = scrubber.scrub_text(value);
+    // Strip bidi/zero-width format controls before scrubbing so an embedded
+    // ZWSP cannot split a secret token pattern or spoof line ordering (#821).
+    let stripped = strip_format_controls(value);
+    let scrubbed = scrubber.scrub_text(&stripped);
     let line: String = scrubbed
         .trim_start()
         .chars()
@@ -154,4 +213,33 @@ pub(super) fn clean(scrubber: &WireScrubber, value: &str) -> Option<String> {
 /// return, ESC, vertical tab, `U+0085`) and the two Unicode line separators.
 fn is_line_breaker(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Unicode format controls (`Cf` bidi overrides/isolates, soft hyphen,
+/// LRM/RLM/ALM, zero-width joiners/spaces, BOM, tag characters) that do not
+/// break lines but visually reorder or conceal text (#821).
+fn is_format_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }

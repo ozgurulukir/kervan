@@ -41,15 +41,38 @@ pub(super) fn read(path: &Path) -> Vec<String> {
 /// Write the marker atomically: a crash mid-write must not leave a torn file
 /// that reads as "nothing has been reported" and re-announces everything.
 pub(super) fn write(marker: &Path, names: &[String]) {
-    let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::json!({ "reported": names })) else {
-        return;
+    let bytes = match serde_json::to_vec_pretty(&serde_json::json!({ "reported": names })) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log_write_failure(marker, &error);
+            return;
+        }
     };
     let tmp = marker.with_extension(format!("tmp-{}", std::process::id()));
-    if std::fs::write(&tmp, &bytes).is_err() {
+    if let Err(error) = std::fs::write(&tmp, &bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        log_write_failure(marker, &error);
         return;
     }
-    let _ = crate::platform::perms::secure_file(&tmp);
-    if std::fs::rename(&tmp, marker).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(error) = crate::platform::perms::secure_file(&tmp) {
+        crate::log_lifecycle!(
+            warn,
+            path = %tmp.display(),
+            error = %error,
+            "could not restrict permissions on crash report marker temp file"
+        );
     }
+    if let Err(error) = std::fs::rename(&tmp, marker) {
+        let _ = std::fs::remove_file(&tmp);
+        log_write_failure(marker, &error);
+    }
+}
+
+fn log_write_failure(marker: &Path, error: &dyn std::fmt::Display) {
+    crate::log_lifecycle!(
+        warn,
+        path = %marker.display(),
+        error = %error,
+        "could not record the crash report marker; this crash will be announced again on the next boot"
+    );
 }
