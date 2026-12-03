@@ -114,6 +114,8 @@ describe("web gateway Live sessions panel (#804)", () => {
             attached_clients: 2,
             turn_busy: true,
             turn_stalled: false,
+            current_tool: "Bash",
+            current_tool_elapsed_ms: 42_000,
             last_active_at: "2026-12-01T10:00:00Z",
             tokens_in: 800,
             tokens_out: 200,
@@ -139,6 +141,7 @@ describe("web gateway Live sessions panel (#804)", () => {
     assert.match(h.panelBody.innerHTML, /home/);
     assert.match(h.panelBody.innerHTML, /Busy/);
     assert.match(h.panelBody.innerHTML, /1000 tok · \$0\.0125/);
+    assert.match(h.panelBody.innerHTML, /busy · Bash · 42s/);
     assert.match(h.panelBody.innerHTML, /proj-web/);
     assert.match(h.panelBody.innerHTML, /STALLED/);
     assert.match(h.panelBody.innerHTML, /RSS 50\.0 MiB/);

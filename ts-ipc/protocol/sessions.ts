@@ -5,6 +5,12 @@ export interface ProcessStats {
   cpu_secs: number | null;
   open_fds: number | null;
   threads: number | null;
+  /** CPU percent over the trailing 60s window; null before a second sample. */
+  cpu_pct?: number | null;
+  loop_lag_ms?: number | null;
+  loop_lag_p99_ms?: number | null;
+  runtime_starved?: boolean;
+  blocking_in_flight?: number;
 }
 
 export interface StallIncident {
@@ -26,6 +32,9 @@ export interface SessionInfoResult {
   turn_started_at?: string | null;
   last_progress_at?: string | null;
   turn_stalled?: boolean;
+  current_tool?: string | null;
+  current_tool_elapsed_ms?: number | null;
+  tool_overdue?: boolean;
 }
 
 /** One row from `sessionsList`; overlapping names mirror `session.info` (#776, #803, #804). */
@@ -43,6 +52,10 @@ export interface SessionsListEntry {
   tokens_in?: number | null;
   tokens_out?: number | null;
   cost_usd?: number | null;
+  recent_tools?: string[];
+  current_tool?: string | null;
+  current_tool_elapsed_ms?: number | null;
+  tool_overdue?: boolean;
 }
 
 export interface SessionsListResult {

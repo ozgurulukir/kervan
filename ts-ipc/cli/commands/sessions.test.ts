@@ -79,4 +79,36 @@ describe("formatSessions", () => {
     assert.match(text, /stalled/);
     assert.match(text, /1\.5K\/\$0\.04/);
   });
+
+  it("names the in-flight tool only for busy sessions and marks an overdue tool separately", () => {
+    const data = snapshot({ stalled_sessions: 0 });
+    data.sessions[0].current_tool = "Bash";
+    data.sessions[0].current_tool_elapsed_ms = 42_000;
+    data.sessions[0].tool_overdue = true;
+    const text = formatSessions(data);
+    assert.match(text, /TOOL/);
+    assert.match(text, /Bash 42s!/);
+    assert.match(text, /1 tool overdue/);
+    assert.doesNotMatch(text, /, 1 stalled/);
+
+    const idle = snapshot({
+      live_sessions: 1,
+      sessions: [{ ...data.sessions[0], turn_busy: false }],
+    });
+    const idleText = formatSessions(idle);
+    assert.doesNotMatch(idleText, /TOOL/);
+    assert.doesNotMatch(idleText, /Bash/);
+    assert.doesNotMatch(idleText, /tool overdue/);
+  });
+
+  it("keeps the idle table byte-for-byte compact", () => {
+    const data = snapshot();
+    data.sessions[0].turn_busy = false;
+    const text = formatSessions(data);
+    assert.match(
+      text,
+      /  SESSION                KIND         CLIENTS  BUSY      USAGE       LAST ACTIVE        CWD \/ MODEL/,
+    );
+    assert.doesNotMatch(text, /TOOL/);
+  });
 });

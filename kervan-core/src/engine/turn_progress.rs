@@ -21,6 +21,19 @@ pub const MIN_TURN_STALL_THRESHOLD_SECS: u64 = 5;
 pub const MAX_TURN_STALL_THRESHOLD_SECS: u64 = 86_400;
 const STALL_RING_CAP: usize = 16;
 const RECENT_TOOLS_CAP: usize = 8;
+/// Tool execution is progress, not provider silence (#850). A tool is only
+/// "overdue" past its own budget plus grace, never a turn stall.
+pub const TOOL_BUDGET_SECS: u64 = 300;
+pub const TOOL_GRACE_SECS: u64 = 30;
+const TOOL_OVERDUE_MS: u128 = (TOOL_BUDGET_SECS as u128 + TOOL_GRACE_SECS as u128) * 1000;
+
+/// Identity and monotonic start of the tool currently executing (#844). Tool
+/// arguments and output are deliberately never retained.
+#[derive(Clone, Debug)]
+struct ToolInFlight {
+    name: String,
+    started_at: Instant,
+}
 
 /// Normalize global-only `turn_stall_threshold_secs`: `0` falls back to default,
 /// non-zero values clamp safely within `5..=86400` seconds.
@@ -75,6 +88,9 @@ pub struct TurnProgressView {
     pub tokens_out: u64,
     pub cost_usd: f64,
     pub recent_tools: Vec<String>,
+    pub current_tool: Option<String>,
+    pub current_tool_elapsed_ms: Option<u64>,
+    pub tool_overdue: bool,
 }
 
 /// Per-session live turn-progress state protected by a short synchronous lock.
@@ -90,6 +106,7 @@ pub struct TurnProgressTracker {
     total_tokens_out: u64,
     total_cost_usd: f64,
     recent_tools: VecDeque<String>,
+    current_tool: Option<ToolInFlight>,
 }
 
 impl TurnProgressTracker {
@@ -108,6 +125,9 @@ impl TurnProgressTracker {
         self.last_progress_at = Some(ts);
         self.warned_this_episode = false;
         self.saw_turn_end = false;
+        // Defensive: a missed `end_turn` must not leak a stale tool into the
+        // next turn and suppress its stall detection.
+        self.current_tool = None;
     }
 
     pub fn observe_event(
@@ -133,6 +153,13 @@ impl TurnProgressTracker {
                     self.recent_tools.pop_front();
                 }
                 self.recent_tools.push_back(tool_name.clone());
+                self.current_tool = Some(ToolInFlight {
+                    name: tool_name.clone(),
+                    started_at: mono_now,
+                });
+            }
+            EngineEvent::ToolResult { .. } => {
+                self.current_tool = None;
             }
             EngineEvent::TurnEnd {
                 input_tokens,
@@ -162,6 +189,7 @@ impl TurnProgressTracker {
         self.turn_started_at = None;
         self.warned_this_episode = false;
         self.saw_turn_end = false;
+        self.current_tool = None;
     }
 
     /// Read-only view of turn progress and stall state without mutating `warned_this_episode` (#803).
@@ -174,7 +202,16 @@ impl TurnProgressTracker {
         let elapsed_secs = self
             .last_progress_mono
             .map(|t| mono_now.saturating_duration_since(t).as_secs());
-        let turn_stalled = turn_busy && elapsed_secs.is_some_and(|secs| secs >= threshold_secs);
+        let tool_elapsed_ms = self
+            .current_tool
+            .as_ref()
+            .map(|t| mono_now.saturating_duration_since(t.started_at).as_millis() as u64);
+        let tool_overdue = tool_elapsed_ms.is_some_and(|ms| u128::from(ms) >= TOOL_OVERDUE_MS);
+        // A tool in flight is progress on the model axis even when it runs far
+        // past the silence threshold; only a genuinely silent turn stalls (#850).
+        let turn_stalled = turn_busy
+            && self.current_tool.is_none()
+            && elapsed_secs.is_some_and(|secs| secs >= threshold_secs);
         TurnProgressView {
             turn_started_at: if turn_busy {
                 self.turn_started_at.map(|t| t.to_rfc3339())
@@ -187,6 +224,13 @@ impl TurnProgressTracker {
             tokens_out: self.total_tokens_out,
             cost_usd: self.total_cost_usd,
             recent_tools: self.recent_tools.iter().cloned().collect(),
+            current_tool: if turn_busy {
+                self.current_tool.as_ref().map(|t| t.name.clone())
+            } else {
+                None
+            },
+            current_tool_elapsed_ms: if turn_busy { tool_elapsed_ms } else { None },
+            tool_overdue: turn_busy && tool_overdue,
         }
     }
 
@@ -210,59 +254,5 @@ impl TurnProgressTracker {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn threshold_normalizes_zero_and_clamps_bounds() {
-        assert_eq!(
-            normalize_stall_threshold(0),
-            DEFAULT_TURN_STALL_THRESHOLD_SECS
-        );
-        assert_eq!(normalize_stall_threshold(1), MIN_TURN_STALL_THRESHOLD_SECS);
-        assert_eq!(
-            normalize_stall_threshold(1_000_000),
-            MAX_TURN_STALL_THRESHOLD_SECS
-        );
-        assert_eq!(normalize_stall_threshold(45), 45);
-    }
-
-    #[test]
-    fn stall_episode_warns_once_then_clears_on_resumed_stream() {
-        let mut tracker = TurnProgressTracker::default();
-        let t0 = Instant::now();
-        let w0 = Utc::now();
-        tracker.begin_turn(t0, w0);
-
-        let (v0, newly0) = tracker.evaluate(true, t0 + Duration::from_secs(10), 30);
-        assert!(!v0.turn_stalled);
-        assert!(newly0.is_none());
-
-        // Crosses threshold -> stalled + single newly_stalled trigger.
-        let (v1, newly1) = tracker.evaluate(true, t0 + Duration::from_secs(31), 30);
-        assert!(v1.turn_stalled);
-        assert_eq!(newly1, Some(31));
-
-        // Second check during same episode stays stalled without re-warning.
-        let (v2, newly2) = tracker.evaluate(true, t0 + Duration::from_secs(45), 30);
-        assert!(v2.turn_stalled);
-        assert!(newly2.is_none());
-
-        // Stream resumes with a chunk -> clears stall and preserves monotonicity.
-        let chunk = EngineEvent::AssistantChunk {
-            content: "hello".into(),
-            tool_use_id: None,
-        };
-        tracker.observe_event(&chunk, t0 + Duration::from_secs(50), w0);
-        let (v3, newly3) = tracker.evaluate(true, t0 + Duration::from_secs(52), 30);
-        assert!(!v3.turn_stalled);
-        assert!(newly3.is_none());
-        assert!(v3.last_progress_at >= v1.last_progress_at);
-
-        // Stalling again opens a second distinct episode.
-        let (v4, newly4) = tracker.evaluate(true, t0 + Duration::from_secs(85), 30);
-        assert!(v4.turn_stalled);
-        assert_eq!(newly4, Some(35));
-    }
-}
+#[path = "turn_progress_tests.rs"]
+mod tests;

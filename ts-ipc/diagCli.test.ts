@@ -43,6 +43,11 @@ describe("kervan diag CLI helper (#806)", () => {
           cpu_secs: 12.5,
           open_fds: 24,
           threads: 6,
+          cpu_pct: 0.7,
+          loop_lag_ms: 2,
+          loop_lag_p99_ms: 3,
+          runtime_starved: false,
+          blocking_in_flight: 0,
         },
       },
       local: {
@@ -53,8 +58,14 @@ describe("kervan diag CLI helper (#806)", () => {
       },
     });
     assert.match(out, /Stalled sessions: 1/);
-    assert.match(out, /rss 100\.0MiB · cpu 12\.5s · fds 24 · threads 6/);
-    assert.match(out, /Latest stall: 2026-12-01T12:00:00Z · home \(305s\)/);
+    assert.match(
+      out,
+      /rss 100\.0MiB · cpu 12\.5s \(0\.7%\) · fds 24 · threads 6 · lag p99 3ms · starved no/,
+    );
+    assert.match(
+      out,
+      /Latest stall: 2026-12-01T12:00:00Z · home \(305s model silence\)/,
+    );
     assert.match(out, /Local: linux\/x64 · pid 999/);
   });
 

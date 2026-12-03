@@ -10,9 +10,15 @@ const MIN_WATCHDOG_INTERVAL: Duration = Duration::from_millis(100);
 const STALL_SWEEP_CAP: Duration = Duration::from_secs(30);
 
 /// Pure watchdog decision: hold back pings ONLY when >= 1 active turn exists and
-/// **every** active turn is stalled (so an idle or healthy busy daemon stays up).
-pub fn should_ping_watchdog(active_turns: usize, stalled_turns: usize) -> bool {
-    !(active_turns > 0 && stalled_turns >= active_turns)
+/// **every** active turn is unhealthy — stalled on model silence or past its
+/// tool budget — so an idle or healthy busy daemon stays up (#802, #850).
+pub fn should_ping_watchdog(
+    active_turns: usize,
+    stalled_turns: usize,
+    overdue_turns: usize,
+) -> bool {
+    let unhealthy = stalled_turns.saturating_add(overdue_turns);
+    !(active_turns > 0 && unhealthy >= active_turns)
 }
 
 /// Return `NOTIFY_SOCKET` when non-empty.
@@ -129,8 +135,8 @@ pub fn reloading_guard() -> ReloadingGuard {
 /// Evaluate all live turns (recording single-episode stall warnings + ring entries)
 /// and send `WATCHDOG=1` when `NOTIFY_SOCKET` is present and progress has not stalled.
 pub async fn evaluate_and_ping_watchdog(registry: &SessionRegistry) -> bool {
-    let (active, stalled) = registry.sweep_stalls().await;
-    if should_ping_watchdog(active, stalled) {
+    let (active, stalled, overdue) = registry.sweep_stalls().await;
+    if should_ping_watchdog(active, stalled, overdue) {
         send_notify("WATCHDOG=1")
     } else {
         false
@@ -163,11 +169,20 @@ mod tests {
 
     #[test]
     fn watchdog_only_withholds_ping_when_all_active_turns_are_stalled() {
-        assert!(should_ping_watchdog(0, 0));
-        assert!(should_ping_watchdog(2, 0));
-        assert!(should_ping_watchdog(2, 1));
-        assert!(!should_ping_watchdog(1, 1));
-        assert!(!should_ping_watchdog(3, 3));
+        assert!(should_ping_watchdog(0, 0, 0));
+        assert!(should_ping_watchdog(2, 0, 0));
+        assert!(should_ping_watchdog(2, 1, 0));
+        assert!(!should_ping_watchdog(1, 1, 0));
+        assert!(!should_ping_watchdog(3, 3, 0));
+    }
+
+    #[test]
+    fn watchdog_withholds_ping_for_an_overdue_tool() {
+        // A hung tool is not "model silence", but it must still stop the
+        // heartbeat so systemd can restart a wedged daemon (#850).
+        assert!(should_ping_watchdog(2, 0, 1));
+        assert!(!should_ping_watchdog(1, 0, 1));
+        assert!(!should_ping_watchdog(3, 1, 2));
     }
 
     #[test]

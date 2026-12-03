@@ -1940,6 +1940,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Start cron scheduler, event-driven wake system, memory cleanup, and
     // shutdown signal handlers
+    kervan_core::engine::process_stats::start_lag_probe(opts.is_daemon);
     startup::start_cron_scheduler(&shared).await;
     startup::start_wake_system(&shared);
     startup::start_background_tasks(&shared, opts.is_daemon);

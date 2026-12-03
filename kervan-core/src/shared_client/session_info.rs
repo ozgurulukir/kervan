@@ -45,6 +45,9 @@ pub(super) async fn scm_session_info(
         progress.turn_started_at.as_deref(),
         progress.last_progress_at.as_deref(),
         progress.turn_stalled,
+        progress.current_tool.as_deref(),
+        progress.current_tool_elapsed_ms,
+        progress.tool_overdue,
     );
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;
@@ -66,6 +69,9 @@ fn info_payload(
     turn_started_at: Option<&str>,
     last_progress_at: Option<&str>,
     turn_stalled: bool,
+    current_tool: Option<&str>,
+    current_tool_elapsed_ms: Option<u64>,
+    tool_overdue: bool,
 ) -> serde_json::Value {
     serde_json::json!({
         "session_id": session_id,
@@ -79,6 +85,9 @@ fn info_payload(
         "turn_started_at": turn_started_at,
         "last_progress_at": last_progress_at,
         "turn_stalled": turn_stalled,
+        "current_tool": current_tool,
+        "current_tool_elapsed_ms": current_tool_elapsed_ms,
+        "tool_overdue": tool_overdue,
     })
 }
 
@@ -100,16 +109,23 @@ mod tests {
             Some("t0"),
             Some("t1"),
             false,
+            Some("Bash"),
+            Some(42_000),
+            true,
         );
         assert_eq!(busy["turn_busy"], serde_json::json!(true));
         assert_eq!(busy["turn_started_at"], serde_json::json!("t0"));
         assert_eq!(busy["turn_stalled"], serde_json::json!(false));
+        assert_eq!(busy["current_tool"], serde_json::json!("Bash"));
+        assert_eq!(busy["current_tool_elapsed_ms"], serde_json::json!(42_000));
+        assert_eq!(busy["tool_overdue"], serde_json::json!(true));
         let idle = info_payload(
-            "home", "/tmp", 7, 2, "m", "c", "l", false, None, None, false,
+            "home", "/tmp", 7, 2, "m", "c", "l", false, None, None, false, None, None, false,
         );
         assert_eq!(idle["turn_busy"], serde_json::json!(false));
         assert_eq!(idle["message_count"], serde_json::json!(7));
         assert_eq!(idle["client_count"], serde_json::json!(2));
         assert_eq!(idle["session_id"], serde_json::json!("home"));
+        assert_eq!(idle["current_tool"], serde_json::Value::Null);
     }
 }

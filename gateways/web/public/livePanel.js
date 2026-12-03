@@ -119,6 +119,14 @@
             (s.last_progress_at
               ? " · Progress: " + esc(s.last_progress_at)
               : "") +
+            (s.turn_busy
+              ? " · busy" +
+                (s.current_tool ? " · " + esc(s.current_tool) : "") +
+                (s.current_tool_elapsed_ms != null
+                  ? " · " + Math.floor(s.current_tool_elapsed_ms / 1000) + "s"
+                  : "") +
+                (s.tool_overdue ? " · overdue" : "")
+              : "") +
             "</div></div>";
         }
       }

@@ -89,12 +89,18 @@ impl SessionRegistry {
     }
 
     /// Sweep all live sessions for newly crossed stall episodes, logging once
-    /// per episode and returning `(active_turns, stalled_turns)` (#802, #803).
-    pub async fn sweep_stalls(&self) -> (usize, usize) {
+    /// per episode and returning `(active_turns, stalled_turns, overdue_turns)`
+    /// (#802, #803, #850).
+    ///
+    /// An overdue tool is not model silence, so it never creates a stall
+    /// incident, but it *is* an unhealthy turn: the watchdog must withhold its
+    /// heartbeat for it or a hung tool would keep the daemon "healthy" forever.
+    pub async fn sweep_stalls(&self) -> (usize, usize, usize) {
         let live = self.live_sessions().await;
         let threshold = self.stall_threshold_secs();
         let mut active = 0usize;
         let mut stalled = 0usize;
+        let mut overdue = 0usize;
         for (id, session) in live {
             let busy = session.has_active_submitter().await;
             if !busy {
@@ -102,8 +108,14 @@ impl SessionRegistry {
             }
             active += 1;
             let (view, newly_stalled) = session.evaluate_progress_for_busy(busy, threshold).await;
+            // `turn_stalled` is false while a tool is in flight (#850), so an
+            // overdue tool can never create a stall incident here. `evaluate`
+            // still gates `newly_stalled` on it, preserving warn-once semantics.
             if view.turn_stalled {
                 stalled += 1;
+            }
+            if view.tool_overdue {
+                overdue += 1;
             }
             if let Some(secs) = newly_stalled {
                 crate::log_lifecycle!(
@@ -115,6 +127,6 @@ impl SessionRegistry {
                 self.record_stall(&id, secs, "");
             }
         }
-        (active, stalled)
+        (active, stalled, overdue)
     }
 }

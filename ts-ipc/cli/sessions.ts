@@ -26,34 +26,69 @@ function formatUsageCol(row: SessionsListEntry): string {
   return `${tokStr}/$${(cost ?? 0).toFixed(2)}`;
 }
 
+/** Tool names are model-supplied; strip control characters before printing. */
+function sanitizeToolName(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
+function formatToolCol(row: SessionsListEntry): string {
+  if (!row.current_tool) return "-";
+  const elapsed =
+    row.current_tool_elapsed_ms != null
+      ? ` ${Math.floor(row.current_tool_elapsed_ms / 1000)}s`
+      : "";
+  return `${sanitizeToolName(row.current_tool)}${elapsed}${row.tool_overdue ? "!" : ""}`;
+}
+
 /** Render the snapshot as a compact, fixed-width table. Pure for testing. */
 export function formatSessions(data: SessionsListResult): string {
   const pruned =
     data.pruned_total > 0
       ? `, ${data.pruned_total} pruned${data.last_prune_at ? ` (last ${data.last_prune_at})` : ""}`
       : "";
+  // `stalled_sessions` comes from the daemon and now counts only genuine model
+  // silence; an overdue tool is a separate axis (#850).
   const stalled =
     (data.stalled_sessions ?? 0) > 0
       ? `, ${data.stalled_sessions} stalled`
       : "";
+  const overdue = data.sessions.filter(
+    (row) => row.turn_busy && row.tool_overdue,
+  ).length;
+  const overdueLabel = overdue > 0 ? `, ${overdue} tool overdue` : "";
+  const showTool = data.sessions.some((row) => row.turn_busy);
   const lines = [
-    `Sessions: ${data.live_sessions} live, ${data.attached_clients} clients attached (uptime ${data.uptime_s}s)${stalled}${pruned}`,
+    `Sessions: ${data.live_sessions} live, ${data.attached_clients} clients attached (uptime ${data.uptime_s}s)${stalled}${overdueLabel}${pruned}`,
   ];
   if (data.sessions.length === 0) {
     lines.push("  (no sessions)");
   } else {
-    lines.push(
-      "  SESSION                KIND         CLIENTS  BUSY      USAGE       LAST ACTIVE        CWD / MODEL",
-    );
+    // Keep the historical idle header byte-for-byte; the TOOL column is
+    // spliced in only when a session is busy (#844).
+    const header =
+      "  SESSION                KIND         CLIENTS  BUSY      " +
+      (showTool ? "TOOL         " : "") +
+      "USAGE       LAST ACTIVE        CWD / MODEL";
+    lines.push(header);
     for (const row of data.sessions) {
       const busyLabel = row.turn_stalled
         ? "stalled"
         : row.turn_busy
           ? "yes"
           : "no";
-      lines.push(
-        `  ${row.session_id.padEnd(21)} ${row.kind.padEnd(11)} ${String(row.attached_clients).padEnd(7)} ${busyLabel.padEnd(8)} ${formatUsageCol(row).padEnd(10)} ${row.last_active_at.padEnd(18)} ${row.cwd}${row.model ? ` (${row.model})` : ""}`,
+      const cells = [
+        row.session_id.padEnd(21),
+        row.kind.padEnd(11),
+        String(row.attached_clients).padEnd(7),
+        busyLabel.padEnd(8),
+      ];
+      if (showTool) cells.push(formatToolCol(row).padEnd(12));
+      cells.push(
+        formatUsageCol(row).padEnd(10),
+        row.last_active_at.padEnd(18),
+        `${row.cwd}${row.model ? ` (${row.model})` : ""}`,
       );
+      lines.push(`  ${cells.join(" ")}`);
     }
   }
   if (data.truncated) {
