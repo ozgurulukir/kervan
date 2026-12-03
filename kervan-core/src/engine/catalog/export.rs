@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use atomic_write_file::AtomicWriteFile;
 
@@ -82,6 +83,11 @@ pub struct DebouncedExporter {
     generation: Arc<AtomicU64>,
     /// Highest generation whose snapshot has reached disk.
     committed_generation: Arc<std::sync::Mutex<u64>>,
+    /// Retained so shutdown can await the worker and surface a stored panic
+    /// (#848). Behind a mutex so `shutdown_and_check(&self)` can take the
+    /// handle out of an `Arc<DebouncedExporter>` without holding the lock
+    /// across the await.
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl DebouncedExporter {
@@ -103,7 +109,7 @@ impl DebouncedExporter {
         let worker_committed = committed_generation.clone();
         let worker_path = target_path.clone();
 
-        tokio::spawn(async move {
+        let worker = tokio::spawn(async move {
             loop {
                 worker_notify.notified().await;
                 if worker_shutdown.load(Ordering::Relaxed) {
@@ -143,25 +149,82 @@ impl DebouncedExporter {
             shutdown,
             generation,
             committed_generation,
+            worker: std::sync::Mutex::new(Some(worker)),
         }
     }
 
     /// Mark the catalog as dirty and signal the debounced worker.
     pub fn schedule_export(&self) {
-        self.dirty.store(true, Ordering::SeqCst);
+        // Bump the generation *before* setting `dirty`. `flush_now` clears
+        // `dirty` and then re-checks the generation; with the reversed order a
+        // flush could pass its CAS, clear `dirty`, and miss a not-yet-applied
+        // bump, leaving the store clean while an insert is still unexported
+        // (#851).
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.dirty.store(true, Ordering::SeqCst);
         self.notify.notify_one();
     }
 
-    /// Flush the snapshot immediately if dirty.
-    pub async fn flush_now(&self, entries: Vec<IndexEntry>) -> Result<(), CatalogError> {
+    /// Generation of the current catalog state (#851). Capture this before
+    /// taking a snapshot so `flush_now` can detect an insert landing between
+    /// the two steps.
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Flush a snapshot taken at `expected_generation` immediately.
+    ///
+    /// If any writer bumped the generation since that snapshot, it is stale:
+    /// leave `dirty` set so the worker writes a fresh snapshot instead (#851).
+    pub async fn flush_now(
+        &self,
+        expected_generation: u64,
+        entries: Vec<IndexEntry>,
+    ) -> Result<(), CatalogError> {
+        // Atomically reserve `expected + 1`. It is newer than any worker
+        // snapshot already in flight (those read <= expected) and older than
+        // any insert landing later, so `write_if_current` keeps the ordering.
+        // A failed CAS means an insert landed after the snapshot was taken.
+        let gen = expected_generation.wrapping_add(1);
+        if self
+            .generation
+            .compare_exchange(expected_generation, gen, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Ok(());
+        }
+
         self.dirty.store(false, Ordering::SeqCst);
-        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Close the TOCTOU window: an insert between the CAS and the clear
+        // must leave the store dirty for the worker to pick up.
+        if self.generation.load(Ordering::SeqCst) != gen {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+
         let path = self.target_path.clone();
         let committed = self.committed_generation.clone();
         tokio::task::spawn_blocking(move || write_if_current(&path, &entries, gen, &committed))
             .await
             .map_err(|e| CatalogError::Storage(format!("Export flush join error: {}", e)))?
+    }
+
+    /// Signal shutdown and await the worker, surfacing a stored panic as an
+    /// error (#848). Takes `&self` so it can be called through the store's
+    /// `Arc<DebouncedExporter>`; the handle is removed under a short lock and
+    /// awaited after the guard is dropped.
+    pub async fn shutdown_and_check(&self) -> Result<(), CatalogError> {
+        self.shutdown.store(true, Ordering::Relaxed);
+        self.notify.notify_one();
+        let handle = {
+            let mut guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        match handle {
+            Some(handle) => handle
+                .await
+                .map_err(|e| CatalogError::Storage(format!("Catalog export worker failed: {}", e))),
+            None => Ok(()),
+        }
     }
 }
 
