@@ -1956,8 +1956,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (issue #419). The per-connection lc_session_close work is NOT
     // replicated — completed turns are already durable via the snapshot writer.
     cleanup_meta(&socket_path);
-    startup::graceful_stop(&shared).await;
+    // Drop the listener before the lock so a successor's socket is not unlinked.
     drop(server);
+    startup::graceful_stop(&shared).await;
     kervan_core::log_lifecycle!(info, "kervan-core shutdown complete");
     Ok(())
 }

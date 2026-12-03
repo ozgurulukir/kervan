@@ -606,7 +606,8 @@ node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
     ├── registry.json             # session index
     ├── <session-id>.json         # individual session state
     └── archive/                  # sessions inactive > session_retention_days (default 7)
-                                  #   moved here whole; never pruned or restored
+                                  #   moved here whole; not resumable; pruned after
+                                  #   session_archive_max_days (default 30)
 ```
 
 ---

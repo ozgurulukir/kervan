@@ -76,13 +76,17 @@ pub fn default_home_workspace_dir() -> PathBuf {
 /// Lock file under the state root; its contents are the owning daemon's pid.
 pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
-/// Ownership of the state-root lock. Dropping removes the file only while it
-/// still names this process, so a newer owner can never be evicted by an old
-/// guard.
+/// Ownership of the state-root lock. On Unix the guard holds an advisory
+/// `flock` for the process lifetime, so two daemons cannot both win even while
+/// a stale pid is being reclaimed. Dropping removes the file only while it
+/// still names this process; the `_lock` field is dropped last, releasing the
+/// advisory lock.
 #[derive(Debug)]
 pub struct SingletonGuard {
     path: PathBuf,
     pid: u32,
+    #[cfg(unix)]
+    _lock: fs::File,
 }
 
 impl Drop for SingletonGuard {
@@ -94,9 +98,10 @@ impl Drop for SingletonGuard {
 }
 
 /// Acquire the daemon singleton for `root` (the state root, not the sessions
-/// directory). `O_EXCL` makes the decision atomic across processes; a stale
-/// lock is reclaimed only when its pid is dead or unparseable. A live owner is
-/// always refused — fail closed (#812).
+/// directory). On Unix an exclusive, non-blocking `flock` is the decision
+/// point: it is atomic across processes and released by the kernel on crash,
+/// so the reclaim path has no check-then-delete window. A live owner is always
+/// refused — fail closed (#812).
 pub fn acquire_daemon_singleton(root: &Path) -> io::Result<SingletonGuard> {
     if root.as_os_str().is_empty() {
         return Err(io::Error::new(
@@ -109,6 +114,73 @@ pub fn acquire_daemon_singleton(root: &Path) -> io::Result<SingletonGuard> {
     let path = root.join(DAEMON_LOCK_FILE);
     let pid = std::process::id();
 
+    #[cfg(unix)]
+    {
+        acquire_daemon_singleton_unix(path, pid)
+    }
+
+    #[cfg(not(unix))]
+    {
+        acquire_daemon_singleton_marker(path, pid)
+    }
+}
+
+/// Unix path: hold `LOCK_EX | LOCK_NB` on the lock file for the guard's
+/// lifetime. The pid file is a human-readable hint; the kernel lock is the
+/// authority, so an empty or stale file cannot let a second daemon in.
+#[cfg(unix)]
+fn acquire_daemon_singleton_unix(path: PathBuf, pid: u32) -> io::Result<SingletonGuard> {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        // Do not truncate before the flock: a failed acquire must leave the
+        // owner's pid hint intact.
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    // Restrict the file before it contains the pid.
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        let owner = lock_owner_pid(&path)
+            .map(|owner| format!(" (pid {owner})"))
+            .unwrap_or_default();
+        return Err(io::Error::new(
+            match error.kind() {
+                io::ErrorKind::WouldBlock => io::ErrorKind::AlreadyExists,
+                kind => kind,
+            },
+            format!(
+                "another kervan daemon{owner} owns state root {}; stop it before starting a second daemon",
+                path.parent().unwrap_or(&path).display()
+            ),
+        ));
+    }
+
+    // We own the lock: refresh the pid hint and flush it.
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    writeln!(file, "{pid}")?;
+    file.sync_all()?;
+    Ok(SingletonGuard {
+        path,
+        pid,
+        _lock: file,
+    })
+}
+
+/// Non-Unix fallback: a create-new marker plus a fail-closed liveness probe.
+/// Windows has no dependency-free advisory lock, so an existing marker is
+/// treated as live until the operator removes it after a crash.
+#[cfg(not(unix))]
+fn acquire_daemon_singleton_marker(path: PathBuf, pid: u32) -> io::Result<SingletonGuard> {
+    let root = path.parent().unwrap_or(&path);
     for _ in 0..2 {
         match fs::OpenOptions::new()
             .write(true)
@@ -203,59 +275,5 @@ fn process_is_alive(_pid: u32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::brand_home::test_env::HomeEnv;
-
-    #[test]
-    fn singleton_uses_only_the_injected_state_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let _env = HomeEnv::new(Some(temp.path()), None);
-        let root = default_kervan_home_dir().expect("injected home resolves a state root");
-        assert_eq!(root, temp.path().join(".kervan"));
-
-        let guard = acquire_daemon_singleton(&root).unwrap();
-        assert_eq!(
-            lock_owner_pid(&root.join(DAEMON_LOCK_FILE)),
-            Some(std::process::id())
-        );
-        assert!(acquire_daemon_singleton(&root).is_err());
-        drop(guard);
-        assert!(!root.join(DAEMON_LOCK_FILE).exists());
-    }
-
-    #[test]
-    fn empty_state_root_is_refused_without_touching_any_directory() {
-        assert!(acquire_daemon_singleton(Path::new("")).is_err());
-        assert!(!other_daemon_owns(Path::new("")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn live_foreign_owner_blocks_and_a_crash_leftover_is_reclaimed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("state");
-        fs::create_dir_all(&root).unwrap();
-        let lock = root.join(DAEMON_LOCK_FILE);
-
-        // The test binary's parent is alive for the duration of the test.
-        let parent = unsafe { libc::getppid() } as u32;
-        fs::write(&lock, format!("{parent}\n")).unwrap();
-        assert!(other_daemon_owns(&root));
-        assert_eq!(
-            acquire_daemon_singleton(&root).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(
-            lock_owner_pid(&lock),
-            Some(parent),
-            "a refused start leaves the owner's lock intact"
-        );
-
-        fs::write(&lock, "garbage").unwrap();
-        assert!(!other_daemon_owns(&root));
-        let guard = acquire_daemon_singleton(&root).unwrap();
-        drop(guard);
-        assert!(!lock.exists());
-    }
-}
+#[path = "session_dirs_tests.rs"]
+mod tests;

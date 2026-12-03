@@ -132,6 +132,38 @@ fn archive_prune_deletes_only_expired_generations() {
     assert!(load_session_state(&sessions_dir, "live-old").is_some());
 }
 
+#[test]
+fn archive_prune_refuses_an_empty_state_root() {
+    // `sessions_dir == ""` would make `archive_dir` a cwd-relative `./archive`;
+    // the guard must return before reading or deleting anything (#669).
+    assert_eq!(prune_archive(Path::new(""), 30).unwrap(), 0);
+}
+
+#[test]
+fn baseline_and_memory_artifacts_group_with_their_generation() {
+    let dir = crate::test_support::CanonTestDir::new();
+    let sessions_dir = dir.path().join("sessions");
+    let archive = session_persistence::archive_dir(&sessions_dir);
+    std::fs::create_dir_all(&archive).unwrap();
+    let snapshot = archive.join("g-1.json");
+    let baseline = archive.join("g-1.baseline.json");
+    let memory = archive.join("g-1.memory.md");
+    let ancient = std::time::SystemTime::now() - Duration::from_secs(60 * 86_400);
+    for path in [&snapshot, &baseline, &memory] {
+        std::fs::write(path, "x").unwrap();
+        set_mtime(path, ancient);
+    }
+
+    // Longest-suffix matching must fold all three into one generation, not
+    // count `g-1.baseline` as a separate archived session.
+    assert_eq!(
+        session_persistence::archived_session_count(&sessions_dir),
+        1
+    );
+    assert_eq!(prune_archive(&sessions_dir, 30).unwrap(), 3);
+    assert!(!snapshot.exists() && !baseline.exists() && !memory.exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn another_daemon_owns_the_root_blocks_the_whole_pass() {

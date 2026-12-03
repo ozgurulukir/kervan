@@ -288,16 +288,16 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_maintenance.rs": {
-    "max": 351,
-    "reason": "report surviving archive count alongside the prune result (#810)"
+    "max": 363,
+    "reason": "archive prune empty-root guard and longest-suffix grouping (#810, #669)"
   },
   "kervan-core/src/engine/session_memory.rs": {
     "max": 476,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 2344,
-    "reason": "typed archived-load notice, archived count helper, tests; net shrinkage from removing dead team archiver (#810, #811)"
+    "max": 2346,
+    "reason": "longest-suffix archive generation grouping (#810)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
     "max": 385,
@@ -612,8 +612,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3355,
-    "reason": "daemon singleton acquisition at the earliest daemon entry point and release on graceful shutdown (#812)"
+    "max": 3358,
+    "reason": "foreground servers also own the state-root singleton (#812)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 650,

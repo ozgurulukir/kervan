@@ -349,7 +349,9 @@ pub fn archived_session_count(sessions_dir: &Path) -> usize {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        for suffix in [".json", ".jsonl"] {
+        // Longest suffix first so a `.baseline.json` counts as part of its
+        // generation rather than as a separate `*.baseline` id (#810).
+        for suffix in [".baseline.json", ".memory.md", ".jsonl", ".json"] {
             if let Some(stem) = name.strip_suffix(suffix) {
                 ids.insert(stem.to_string());
                 break;

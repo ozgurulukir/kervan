@@ -119,7 +119,9 @@ fn archive_stem(name: &std::ffi::OsStr, is_dir: bool) -> Option<&str> {
     if is_dir {
         return Some(name);
     }
-    for suffix in [".json", ".jsonl", ".memory.md", ".baseline.json"] {
+    // Longest suffix first: `.baseline.json` and `.memory.md` must group with
+    // their generation, not fall through to the shorter `.json`/`.jsonl`.
+    for suffix in [".baseline.json", ".memory.md", ".jsonl", ".json"] {
         if let Some(stem) = name.strip_suffix(suffix) {
             return Some(stem);
         }
@@ -134,6 +136,11 @@ fn archive_stem(name: &std::ffi::OsStr, is_dir: bool) -> Option<&str> {
 ///
 /// Returns the number of files/directories deleted.
 pub fn prune_archive(sessions_dir: &Path, max_days: u64) -> io::Result<usize> {
+    // No state root: never derive a cwd-relative `./archive` (#669). Mirrors
+    // the guard in `archive_stale_sessions_keeping`.
+    if sessions_dir.as_os_str().is_empty() {
+        return Ok(0);
+    }
     // Same footgun guard as the archiver: callers clamp, but a direct `0`
     // would otherwise empty the whole archive.
     let max_days = if max_days == 0 {
@@ -239,9 +246,14 @@ pub fn prune_archive(sessions_dir: &Path, max_days: u64) -> io::Result<usize> {
 /// ran" (`kervan sessions` only prints the counters once something was
 /// archived).
 pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec<String> {
+    let sessions_dir = registry.persistence_dir().clone();
+    // No state root: nothing to prune, and `parent()` would be `None`, so the
+    // sweep could otherwise reach a cwd-relative `./archive` (#669).
+    if sessions_dir.as_os_str().is_empty() {
+        return Vec::new();
+    }
     // Held across the walk: see `SessionRegistry::lifecycle_guard`.
     let _lifecycle = registry.lifecycle_guard().await;
-    let sessions_dir = registry.persistence_dir().clone();
     let state_root = sessions_dir.parent().unwrap_or(&sessions_dir);
     if session_dirs::other_daemon_owns(state_root) {
         // The keep set is process-scoped: another daemon's live sessions are

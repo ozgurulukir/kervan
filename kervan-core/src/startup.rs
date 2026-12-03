@@ -385,11 +385,14 @@ pub(super) async fn bind_and_announce(
     cwd_str: &str,
     is_daemon: bool,
 ) -> Result<(PathBuf, IpcServer), Box<dyn std::error::Error>> {
-    // One daemon per state root (#812). Before the socket bind: a second daemon
+    // One server per state root (#812). Before the socket bind: a second server
     // would otherwise remove the first one's "stale" socket and take over.
-    // CLI clients (is_daemon = false) must still be able to attach.
-    if is_daemon {
-        acquire_singleton_for_state_root()?;
+    // Foreground servers run the same retention pass as `--daemon`, so both
+    // must own the lock; with no state root there is nothing to serialize.
+    match acquire_singleton_for_state_root() {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
 
     // Create socket: prefer fixed machine-level path (P3-1c), fall back to cwd-hash
