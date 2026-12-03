@@ -1,5 +1,6 @@
 use std::path::Path;
-use std::process::Command;
+
+use crate::platform::process as platform_process;
 
 /// Git repository information.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,18 +17,16 @@ pub struct GitInfo {
 /// Runs all 3 git commands in parallel via `tokio::join!`, reducing latency
 /// from ~90ms serial to ~30ms parallel.
 pub async fn get_git_info_async(cwd: &Path) -> Option<GitInfo> {
-    use tokio::process::Command as AsyncCommand;
-
     // Run all three git commands in parallel
-    let inside_fut = AsyncCommand::new("git")
+    let inside_fut = platform_process::tokio_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(cwd)
         .output();
-    let branch_fut = AsyncCommand::new("git")
+    let branch_fut = platform_process::tokio_command("git")
         .args(["branch", "--show-current"])
         .current_dir(cwd)
         .output();
-    let status_fut = AsyncCommand::new("git")
+    let status_fut = platform_process::tokio_command("git")
         .args(["status", "--porcelain"])
         .current_dir(cwd)
         .output();
@@ -67,7 +66,7 @@ pub async fn get_git_info_async(cwd: &Path) -> Option<GitInfo> {
 /// or if the `git` binary is unavailable.
 pub fn get_git_info(cwd: &Path) -> Option<GitInfo> {
     // Check if inside a git work tree
-    let inside = Command::new("git")
+    let inside = platform_process::std_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(cwd)
         .output()
@@ -77,7 +76,7 @@ pub fn get_git_info(cwd: &Path) -> Option<GitInfo> {
     }
 
     // Get current branch name
-    let branch = Command::new("git")
+    let branch = platform_process::std_command("git")
         .args(["branch", "--show-current"])
         .current_dir(cwd)
         .output()
@@ -87,7 +86,7 @@ pub fn get_git_info(cwd: &Path) -> Option<GitInfo> {
         .filter(|s| !s.is_empty());
 
     // Get porcelain status
-    let status_output = Command::new("git")
+    let status_output = platform_process::std_command("git")
         .args(["status", "--porcelain"])
         .current_dir(cwd)
         .output()
@@ -145,6 +144,7 @@ pub fn parse_porcelain_status(output: &str) -> (Vec<String>, Vec<String>, Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     // --- parse_porcelain_status tests ---
 

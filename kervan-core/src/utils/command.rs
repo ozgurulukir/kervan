@@ -72,7 +72,7 @@ pub async fn run_command_async_with_options(
 ) -> std::io::Result<CommandOutput> {
     use tokio::io::AsyncReadExt;
 
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd = crate::platform::process::tokio_command(program);
     cmd.args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

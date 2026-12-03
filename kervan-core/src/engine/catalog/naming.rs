@@ -185,7 +185,7 @@ impl NamingTemplateEngine {
 
     /// Extract Git context (branch, commit, dirty) for a working directory.
     pub async fn detect_git_context(cwd: &Path) -> (Option<String>, Option<String>, bool) {
-        let head_res = tokio::process::Command::new("git")
+        let head_res = crate::platform::process::tokio_command("git")
             .arg("rev-parse")
             .arg("HEAD")
             .current_dir(cwd)
@@ -204,7 +204,7 @@ impl NamingTemplateEngine {
             _ => None,
         };
 
-        let branch_res = tokio::process::Command::new("git")
+        let branch_res = crate::platform::process::tokio_command("git")
             .arg("rev-parse")
             .arg("--abbrev-ref")
             .arg("HEAD")
@@ -224,7 +224,7 @@ impl NamingTemplateEngine {
             _ => None,
         };
 
-        let status_res = tokio::process::Command::new("git")
+        let status_res = crate::platform::process::tokio_command("git")
             .arg("status")
             .arg("--porcelain")
             .current_dir(cwd)
@@ -241,7 +241,7 @@ impl NamingTemplateEngine {
 
     /// Extract a canonical project slug from git or workspace folder name.
     pub async fn detect_project_slug(cwd: &Path) -> String {
-        let toplevel_res = tokio::process::Command::new("git")
+        let toplevel_res = crate::platform::process::tokio_command("git")
             .arg("rev-parse")
             .arg("--show-toplevel")
             .current_dir(cwd)

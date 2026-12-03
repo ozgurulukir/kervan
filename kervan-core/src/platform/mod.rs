@@ -12,7 +12,10 @@
 //! - [`ipc`] — dual-transport IPC plumbing over `interprocess` local
 //!   sockets: unix domain sockets on unix, named pipes on Windows. Identical
 //!   newline-delimited framing on both.
+//! - [`process`] — subprocess constructors that suppress console window
+//!   allocation (`CREATE_NO_WINDOW`) on Windows.
 
 pub mod ipc;
 pub mod paths;
 pub mod perms;
+pub mod process;

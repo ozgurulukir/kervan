@@ -199,7 +199,7 @@ impl FreshnessEngine {
 
     /// Read git HEAD commit hash.
     pub async fn detect_git_head(&self, cwd: &Path) -> Option<String> {
-        let res = tokio::process::Command::new("git")
+        let res = crate::platform::process::tokio_command("git")
             .arg("rev-parse")
             .arg("HEAD")
             .current_dir(cwd)
@@ -218,7 +218,7 @@ impl FreshnessEngine {
 
     /// Read active git branch name.
     pub async fn detect_git_branch(&self, cwd: &Path) -> Option<String> {
-        let res = tokio::process::Command::new("git")
+        let res = crate::platform::process::tokio_command("git")
             .arg("rev-parse")
             .arg("--abbrev-ref")
             .arg("HEAD")
@@ -238,7 +238,7 @@ impl FreshnessEngine {
 
     /// Detect uncommitted files in working tree via `git status --porcelain`.
     pub async fn detect_dirty_working_tree(&self, cwd: &Path) -> Vec<String> {
-        let res = tokio::process::Command::new("git")
+        let res = crate::platform::process::tokio_command("git")
             .arg("status")
             .arg("--porcelain")
             .current_dir(cwd)
@@ -291,7 +291,7 @@ impl FreshnessEngine {
         }
 
         let diff_range = format!("{}..{}", base_sha, head_sha);
-        let res = tokio::process::Command::new("git")
+        let res = crate::platform::process::tokio_command("git")
             .arg("diff")
             .arg("--name-only")
             .arg(&diff_range)

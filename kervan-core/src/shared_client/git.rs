@@ -19,7 +19,7 @@ pub(super) async fn scm_git_status(work_cwd: &PathBuf, writer: WriterRef<'_>, id
 }
 
 pub(super) async fn scm_git_diff(work_cwd: &PathBuf, writer: WriterRef<'_>, id: RequestId) {
-    let output = tokio::process::Command::new("git")
+    let output = kervan_core::platform::process::tokio_command("git")
         .args(["diff", "--stat"])
         .current_dir(work_cwd)
         .output()
@@ -61,7 +61,7 @@ pub(super) async fn scm_git_commit(
     id: RequestId,
     message: String,
 ) {
-    let add_result = tokio::process::Command::new("git")
+    let add_result = kervan_core::platform::process::tokio_command("git")
         .args(["add", "-A"])
         .current_dir(work_cwd)
         .output()
@@ -69,14 +69,14 @@ pub(super) async fn scm_git_commit(
     let mut conn_guard = writer.lock().await;
     match add_result {
         Ok(o) if o.status.success() => {
-            let commit_result = tokio::process::Command::new("git")
+            let commit_result = kervan_core::platform::process::tokio_command("git")
                 .args(["commit", "-m", &message])
                 .current_dir(work_cwd)
                 .output()
                 .await;
             match commit_result {
                 Ok(co) if co.status.success() => {
-                    let hash = tokio::process::Command::new("git")
+                    let hash = kervan_core::platform::process::tokio_command("git")
                         .args(["rev-parse", "--short", "HEAD"])
                         .current_dir(work_cwd)
                         .output()

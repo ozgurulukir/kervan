@@ -185,7 +185,7 @@ fn strip_remote_credentials(url: &str) -> String {
 /// function (it lands verbatim in the global config, which `config.reload`
 /// surfaces unmasked).
 pub fn detect_git_remote(root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = crate::platform::process::std_command("git")
         .arg("-C")
         .arg(root)
         .args(["remote", "get-url", "origin"])

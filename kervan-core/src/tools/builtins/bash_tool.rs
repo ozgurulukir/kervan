@@ -397,7 +397,7 @@ impl Tool for BashTool {
         // Build command — sandboxed or direct
         let (program, args) = self.build_command(command, &context.cwd);
 
-        let mut cmd = tokio::process::Command::new(&program);
+        let mut cmd = crate::platform::process::tokio_command(&program);
         for arg in &args {
             cmd.arg(arg);
         }

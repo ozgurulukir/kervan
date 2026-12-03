@@ -292,7 +292,7 @@ impl SandboxConfig {
 /// NOTE: Legacy internal helper — only called with hard-coded program names.
 /// Not exposed to LLM output; no whitelist validation needed.
 fn which_exists(cmd: &str) -> bool {
-    std::process::Command::new("which")
+    crate::platform::process::std_command("which")
         .arg(cmd)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -304,7 +304,7 @@ fn which_exists(cmd: &str) -> bool {
 /// Check if a Docker image exists locally (async version).
 /// Check if a Docker image exists locally (synchronous, for non-async contexts).
 pub(crate) fn docker_image_exists(image: &str) -> bool {
-    std::process::Command::new("docker")
+    crate::platform::process::std_command("docker")
         .args(["image", "inspect", image])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

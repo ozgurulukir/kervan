@@ -131,7 +131,7 @@ pub(crate) async fn spawn_stdio(
     env: &HashMap<String, String>,
     project_scope: bool,
 ) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<Inbound>), McpError> {
-    let mut cmd = tokio::process::Command::new(command);
+    let mut cmd = crate::platform::process::tokio_command(command);
     cmd.args(args);
     for key in crate::tools::builtins::bash_tool::SENSITIVE_ENV_KEYS {
         cmd.env_remove(key);
