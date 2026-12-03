@@ -145,20 +145,21 @@ pub(crate) fn allowed_child_env(
     let mut selected: Vec<(OsString, OsString)> = Vec::new();
     for (key, value) in ambient {
         let name = key.to_string_lossy();
-        let mut allowlisted = SAFE_ENV_KEYS.iter().any(|k| env_key_eq(name.as_ref(), k))
+        let allowlisted = SAFE_ENV_KEYS.iter().any(|k| env_key_eq(name.as_ref(), k))
             || SAFE_ENV_PREFIXES
                 .iter()
                 .any(|prefix| env_key_starts_with(name.as_ref(), prefix))
             || extra
                 .iter()
                 .any(|configured| env_key_eq(configured, name.as_ref()));
+        // Windows-only additions are folded in as a binding, not as a mutation:
+        // `allowlisted = allowlisted || ...` needs `mut` on Windows and is an
+        // `unused_mut` error under `clippy -D warnings` everywhere else.
         #[cfg(windows)]
-        {
-            allowlisted = allowlisted
-                || WINDOWS_SAFE_ENV_KEYS
-                    .iter()
-                    .any(|k| env_key_eq(name.as_ref(), k));
-        }
+        let allowlisted = allowlisted
+            || WINDOWS_SAFE_ENV_KEYS
+                .iter()
+                .any(|k| env_key_eq(name.as_ref(), k));
         if !allowlisted {
             continue;
         }

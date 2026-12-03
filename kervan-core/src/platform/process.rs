@@ -12,25 +12,41 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Creates a `std::process::Command` that suppresses creating a new console
 /// window on Windows.
+///
+/// The binding is `mut` only where `creation_flags` needs it: the Windows arm
+/// is a block so the non-Windows arm is the plain constructor, which keeps
+/// `clippy -D warnings` clean on both targets instead of hiding an
+/// `unused_mut` behind `#[allow]`.
 pub fn std_command(program: impl AsRef<OsStr>) -> std::process::Command {
-    let mut cmd = std::process::Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new(program);
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new(program)
+    }
 }
 
 /// Creates a `tokio::process::Command` that suppresses creating a new console
 /// window on Windows.
+///
+/// No `CommandExt` import here: `tokio::process::Command::creation_flags` is an
+/// inherent method on Windows, so the trait import is only `std`'s business.
 pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(program);
     #[cfg(windows)]
     {
+        let mut cmd = tokio::process::Command::new(program);
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(windows))]
+    {
+        tokio::process::Command::new(program)
+    }
 }
 
 #[cfg(test)]
