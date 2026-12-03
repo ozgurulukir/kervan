@@ -10,13 +10,56 @@ encoding the break).
 
 ## [Unreleased]
 
-### Fixed
+## [2026.12.0] — 2026-12-03
 
-- installer: `install.sh` installs the Rust binaries at **0755** through `scripts/install-binary.sh` instead of `cp` + `chmod +x`. Under the desktop-default `umask 002` that pair left `~/.kervan/bin/kervan-core` group-writable, and `verifyCoreBinary` refuses a group-writable binary — so a fresh or upgraded install answered every `kervan skills` / `kervan trust` call with the misleading `Core binary not found at 'kervan-core'` even though the file was right there (#712). The CLI now reports the kept refusal instead of substituting that bare name, and the deploy recipe in `AGENTS.md` uses the same script (#712)
+A release about **seeing what the daemon is doing** and **not claiming what it
+did not do**: live session and health surfaces, telemetry, a crash report that
+outlives the crash, and a wave of fixes where code, config or a green gate said
+something the runtime did not honour.
+
+### Added
+
+- observability: live `sessionsList` and pre-handshake daemon health, so `kervan sessions`, `kervan diag` and `kervan status` answer while the daemon is busy and before a handshake (#776, #777); stuck-turn detection, the in-flight tool name in the payloads it was collected for, a web Live panel and a watchdog (#840, #844); runtime starvation measured instead of guessed — `lag p99`, `starved`, and a split between a slow tool and a stalled runtime (#845, #850, #854)
+- observability: the previous process's crash is reported on the next boot, from a rotated artifact rather than the terminal that died with it (#807); crash-report writes, sanitization, scanning and rotation hardened (#834)
+- telemetry: P2/P3 persistence with retention, an events RPC and the `kervan telemetry` CLI (#836)
+- projects: `projectsRemove` unregisters a workspace without touching its directory, and the sidebar stops offering tabs it cannot open (#788)
+- web: keyboard access and screen-reader support — one live region per tab, a real tab trap, `aria-busy` released before a card lands (#717); mobile-first breakpoint and measured auto-theme contrast (#719); one stable `renderTabBar` and a bounded transcript window (#721)
+- engine: `model_routing.json` rules are read and realized spend is recorded into the budget RPC (#658)
 
 ### Changed
 
+- logging: leveled, filterable output through `tracing` (#626), timestamped and correlated lifecycle lines (#775), detached daemon logs routed to a rotated state file (#841), and the remaining `eprintln!` calls swept over so a log line is never a bare write (#842)
+- web: the graph visualizer and the mailbox panel moved into sibling bundles (#770), the retry control split out of the reconnect policy (#781), and the installer gained prune flags and retires stale gateways (#778)
 - docs/agents: wire-or-remove becomes five ordered arms in [`docs/WIRE-OR-REMOVE.md`](docs/WIRE-OR-REMOVE.md), applied first-match-first: **delete** when nothing claims the capability, **leave it** when a reservation older than the PR, compiler-reachability and persisted config all hold, **port and delete** when the code is a second implementation of a job a live path already owns (the shape `622a1ffb` resolved for `engine/permission_gate/`), **retract and delete** when the claim is false (`50f62997` + `docs/FEATURES.md`, and the `mode: "Auto"` no-op now tracked as #681), otherwise **wire**. Reachable is no longer wired — `modelRoute` served constants for months — and a `#[cfg(test)]` caller, a call from another dead function or `#[allow(dead_code)]` do not count as one (#680)
+
+### Fixed
+
+- catalog: **the debounced exporter blocked a runtime thread**. Its `tokio::spawn`ed worker called `RwLock::blocking_read`, which panics inside a runtime, and `panic = "abort"` turned that panic into a process abort the first time a team agent saved a deliverable (#843). The snapshot getter is async now, a slow worker write can no longer clobber a newer snapshot (#851, #853), the worker's `JoinHandle` is owned so its death is visible instead of silent (#848, #853), and the data-version poller polls instead of spinning a core (#657)
+- sessions: the retention pass the archive path never had (#805); the archive is pruned, state owners are serialized, and the dead team archiver is gone (#855)
+- web gateway: post-handshake refusals are classified so a stale workspace stops retrying forever (#779) and a gone workspace is told apart from an outside-root one (#783, #784); a tab's history is replayed into the tab that asked for it (#736); a missing client module is named instead of killing rendering (#739); the daemon is asked whether the turn is running and a refused prompt is kept (#741); the cookie credential is one credential across entry, `/api/auth` and the WS upgrade (#733); sockets drain on SIGTERM (#793); the client bundle is gated against ReferenceErrors (#734); the auth probe hits a route that exists (#675)
+- ts-ipc: `IpcClient` leaks and races, the `DaemonConnector` timeout, the TUI timer leak, and a prototype-key check (#752)
+- gateways: WhatsApp, Telegram and Feishu media, tailing and subprocess handling hardened (#745, #753, #754)
+- engine/team/core: abort, budget, sandbox, memory, compaction, telemetry, command-doc, MCP and net_guard defects (#749, #750, #751)
+- installer: `install.sh` installs the Rust binaries at **0755** through `scripts/install-binary.sh` instead of `cp` + `chmod +x`. Under the desktop-default `umask 002` that pair left `~/.kervan/bin/kervan-core` group-writable, and `verifyCoreBinary` refuses a group-writable binary — so a fresh or upgraded install answered every `kervan skills` / `kervan trust` call with the misleading `Core binary not found at 'kervan-core'` even though the file was right there (#712). The CLI now reports the kept refusal instead of substituting that bare name, and the deploy recipe in `AGENTS.md` uses the same script (#712)
+- installer: workspace files the repo no longer ships are pruned (#773), per-workspace `node_modules` are mirrored and the install is gated on import resolution (#743), and WhatsApp credentials, pid/log and the `/voice` model follow the state root (#705)
+- cli: unknown bare subcommands are rejected before contacting the daemon (#835)
+- tests: test panics and stdio no longer leak into operator state. The panic hook takes an injected root and a process role, log rotation no longer redirects stdio from a read path, and the test guard restores descriptors — so `cargo test --lib` reports **all** of its tests instead of going silent after ~595 of them, and `~/.kervan/crash` only holds real crashes (#847, #849, #852)
+
+### Security & permissions
+
+- mesh: Noise AEAD nonce desync prevented, revoked peers severed, and WireScrubber DLP enforced (#746)
+- tools/permissions: skill-script policy, `EvolveTool`, `path_utils`, `glob_matches` and the consent gate hardened (#747, #748); the cross-node consent gate is wired and timed-out prompts are retired (#659); every unsupported permission mode is refused instead of silently substituted (#692); the unimplemented Auto mode is retracted instead of claimed (#691); CLI/TUI permission prompts are sanitized and the turn timeout applies (#685); authenticated web sessions are treated as private for command gating
+- platform: POSIX-only checks are gated on Windows and mesh/IPC compatibility fixed, so Windows is **compiled** in CI (#829, #856) rather than only documented as native (#828)
+
+### Tooling & CI
+
+- `npm run verify-all` reports the `*.sh` gates as **skipped, not failed** without a POSIX shell (#832), and the CI gate is a signal again after four pre-existing failures (#822); actions are pinned, `shellcheck` runs, and the install is atomic (#688); release gates, the sandbox Dockerfile and the service units are hardened (#755, #756); the file-length caps are reconciled after the merged PR stack
+
+### Upgrade notes
+
+- Restart the daemon **and** the gateways: the catalog-exporter fix only takes effect in the new process. Gateways exit (or reconnect) when the daemon socket drops.
+- After the restart, `kervan status` may report `Last crash: none on record` for the first time — earlier artifacts written by `cargo test` runs are gone, and the new hook labels a real crash with the process role (#847).
+- No config migration is required; the workspace and global config schemas are unchanged.
 
 ## [2026.11.7] — 2026-11-21
 

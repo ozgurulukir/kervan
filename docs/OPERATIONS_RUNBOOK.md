@@ -16,7 +16,7 @@ rustup installs it on the first `cargo` call), Node.js 22 or newer, npm, and
 kervan --version
 ```
 
-Expected output is `kervan 2026.11.7`. Start a smoke session with `kervan`, then
+Expected output is `kervan 2026.12.0`. Start a smoke session with `kervan`, then
 exit with `/exit`. No provider credential is required for the version check, but
 an API key is required to send a model request.
 
