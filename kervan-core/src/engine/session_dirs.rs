@@ -147,20 +147,7 @@ fn acquire_daemon_singleton_unix(path: PathBuf, pid: u32) -> io::Result<Singleto
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
 
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
-        let owner = lock_owner_pid(&path)
-            .map(|owner| format!(" (pid {owner})"))
-            .unwrap_or_default();
-        return Err(io::Error::new(
-            match error.kind() {
-                io::ErrorKind::WouldBlock => io::ErrorKind::AlreadyExists,
-                kind => kind,
-            },
-            format!(
-                "another kervan daemon{owner} owns state root {}; stop it before starting a second daemon",
-                path.parent().unwrap_or(&path).display()
-            ),
-        ));
+        return Err(lock_refused(&path, io::Error::last_os_error(), pid));
     }
 
     // We own the lock: refresh the pid hint and flush it.
@@ -173,6 +160,32 @@ fn acquire_daemon_singleton_unix(path: PathBuf, pid: u32) -> io::Result<Singleto
         pid,
         _lock: file,
     })
+}
+
+/// Error for a refused state-root lock. The kernel lock is the authority, so
+/// the pid hint may only *name* a holder it can prove: this process, a live
+/// daemon, or nobody. A hint that names nobody is what a stale `daemon.lock`
+/// (or a lock taken by a process that wrote no hint) looks like, and the
+/// message says exactly that instead of inventing a daemon identity.
+#[cfg(unix)]
+fn lock_refused(lock_path: &Path, error: io::Error, pid: u32) -> io::Error {
+    let root = lock_path.parent().unwrap_or(lock_path);
+    let kind = match error.kind() {
+        io::ErrorKind::WouldBlock => io::ErrorKind::AlreadyExists,
+        kind => kind,
+    };
+    let holder = match lock_owner_pid(lock_path) {
+        Some(owner) if owner == pid => "this process".to_string(),
+        Some(owner) if process_is_alive(owner) => format!("another kervan daemon (pid {owner})"),
+        _ => "a process daemon.lock does not name".to_string(),
+    };
+    io::Error::new(
+        kind,
+        format!(
+            "{holder} holds the state-root lock for {}; stop it before starting a second daemon",
+            root.display()
+        ),
+    )
 }
 
 /// Non-Unix fallback: a create-new marker plus a fail-closed liveness probe.

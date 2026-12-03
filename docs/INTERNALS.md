@@ -1616,6 +1616,9 @@ transcript either. The set is process-scoped, so a daemon takes an exclusive
 `daemon.lock` in the state root at startup: a second daemon against the same
 root fails closed instead of archiving sessions it cannot see. The retention
 pass also skips entirely while another daemon holds that lock.
+A refused start names only what the lock file can prove: `this process`, another
+daemon`'s pid, or a process `daemon.lock` does not name — a held lock whose hint
+names no live pid is reported as exactly that, never as a daemon nobody can find.
 
 Two further rules keep the pass from stalling on its own garbage. A row whose
 id is re-created after archiving (ids are stable: `<cwd-hash>-<client>`) is
