@@ -452,8 +452,8 @@
     "reason": "injected panic-hook root and role metadata for hermetic crash artifacts (#847)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1999,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807)"
+    "max": 2000,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807); process-stats probe spawn (#845)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -612,8 +612,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3358,
-    "reason": "foreground servers also own the state-root singleton (#812)"
+    "max": 3370,
+    "reason": "foreground servers also own the state-root singleton (#812); catalog exporter shutdown at daemon exit (#848)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 650,
