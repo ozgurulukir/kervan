@@ -1650,13 +1650,16 @@ on Unix; runtime rotation runs lazily during `health`/`sessionsList` probes). Bo
 
 `logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact
 at `<brand state root>/crash/<timestamp>-<pid>.json` on panic, placing
-`version`, `pid`, `timestamp`, and `message` **before** `backtrace` so a
+`version`, `pid`, `timestamp`, `message`, and `role` **before** `backtrace` so a
 256 KiB bounded body read still recovers the summary even when a debug-build
-async backtrace exceeds the cap (#823). The path comes from
-`brand_home::state_path`, so a process with no state root writes nowhere; the
-hook never unwraps, runs the message and backtrace through the wire credential
-scrubber, writes the artifact with operator-only permissions, and still calls
-the previous hook. Persisted rows are bounded.
+async backtrace exceeds the cap (#823). The state root is resolved once at
+install time via `brand_home::home_opt()` (`install_panic_hook_in` injects it
+for tests), so a process with no state root writes nowhere and a later root
+change cannot redirect the hook. Production writes `role: "bin"`; the injected
+test hook writes `role: "test"`, which the reader below ignores. The hook never
+unwraps, runs the message and backtrace through the wire credential scrubber,
+writes the artifact with operator-only permissions, and still calls the
+previous hook. Persisted rows are bounded.
 
 Self-monitoring & diagnostics (#802, #803, #804, #806) extend the shared
 snapshot sampler (`engine/session_snapshot.rs`) rather than maintaining parallel
@@ -1683,9 +1686,13 @@ same warning forever — and record **that one** name in `<crash dir>/.reported.
 (temp + rename, logging a warning if the marker write fails; #820). `health`
 re-scans `crash/` on demand (`spawn_blocking`) so crashes from sibling one-shot
 `kervan-core` runs appear immediately without a restart (#819), without touching
-the boot-only journal announcement or marker. Four rules shape the reader:
+the boot-only journal announcement or marker. Artifacts whose body carries
+`role: "test"` (written only through the injected test hook) are skipped, so a
+`#[should_panic]` test in a parallel run cannot be reported as the operator's
+last crash; older artifacts without a `role` field stay visible. Four rules
+shape the reader:
 **its own files only** (`artifact::is_artifact_name` matches exactly
-`YYYYMMDDTHHMMSS.mmmZ-<pid>.json`, the shape `write_crash_artifact` emits; a
+`YYYYMMDDTHHMMSS.mmmZ-<pid>.json`, the shape the panic hook emits; a
 stray `notes.json` sorts after a real artifact and would otherwise become "the
 last crash" and bury the real one permanently — and the name's fixed width is
 what makes lexicographic order chronological), **shallow with bounded memory**

@@ -203,6 +203,9 @@ async fn current_snapshot_lazily_rotates_oversized_active_log() {
     assert!(snap.log_rotated_at.is_some());
     assert!(rotated_generation_path(&log_file, 1).exists());
     assert!(snap.log_bytes.is_some_and(|b| b < DEFAULT_LOG_MAX_BYTES));
+    // `fd_is_devnull` is Unix-only; on Windows the test still exercises
+    // rotation, it just cannot inspect the raw descriptor.
+    #[cfg(unix)]
     assert!(
         !fd_is_devnull(1),
         "lazy rotation on a read path must not redirect stdout (#849)"
@@ -219,7 +222,9 @@ fn fd_is_devnull(fd: libc::c_int) -> bool {
     if unsafe { libc::fstat(fd, &mut stat) } != 0 {
         return false;
     }
-    stat.st_dev == null.dev() && stat.st_ino == null.ino()
+    // `st_dev` is `i32` on macOS but `MetadataExt::dev()` returns `u64`;
+    // `st_ino` is `u64` on both, so only the device id needs the cast.
+    stat.st_dev as u64 == null.dev() && stat.st_ino == null.ino()
 }
 
 #[cfg(unix)]

@@ -515,8 +515,11 @@ For deeper live diagnostics:
 
 When the daemon panics, the panic hook writes
 `<state root>/crash/<timestamp>-<pid>.json` (version, pid, timestamp, message,
-backtrace) — for the daemon and for any other `kervan-core` run, since the hook
-is installed before argv dispatch. The next daemon start scans that directory,
+role, backtrace) — for the daemon and for any other `kervan-core` run, since the
+hook is installed before argv dispatch. The state root is fixed at install time,
+and artifacts written by an injected test hook carry `role: "test"`; the reader
+ignores those, so a test panic never shows up as an operator crash. The next
+daemon start scans that directory,
 logs one line naming the newest fault (only while that artifact is one no boot
 has reported yet, so an old crash is not re-warned on every restart), and
 rotates older _already-announced_ artifacts past the newest 32 files into
