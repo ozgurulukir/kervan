@@ -3064,15 +3064,9 @@ pub(crate) mod tests {
                 out.contains("[REDACTED_SECRET]"),
                 "expected [REDACTED_SECRET] in debug output: {out}"
             );
-            // The failure message names the credential's position, never its
-            // value: interpolating the secret writes it to the test log on the
-            // one occasion the assertion fires, which is the leak the assertion
-            // exists to prevent (CodeQL rust/cleartext-logging).
+            // Position, not value: echoing the secret is the leak itself.
             for (idx, secret) in secrets.iter().enumerate() {
-                assert!(
-                    !out.contains(secret),
-                    "credential #{idx} leaked in debug output: {out}"
-                );
+                assert!(!out.contains(secret), "credential #{idx} leaked: {out}");
             }
         }
 

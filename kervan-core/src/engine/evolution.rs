@@ -2167,23 +2167,9 @@ mod tests {
         let on_disk = std::fs::read(base.join(TRAJECTORY_FILE)).unwrap();
         let text = String::from_utf8_lossy(&on_disk).to_string();
 
-        // Position, not value: echoing the sample credential in the failure
-        // message would write the very string this test pins out of the file
-        // into the test log (CodeQL rust/cleartext-logging).
-        for (idx, secret) in [
-            "SUPERSECRET",
-            "deadbeef",
-            "abc123def456ghi789",
-            "ghp_",
-            "sk-",
-        ]
-        .iter()
-        .enumerate()
-        {
-            assert!(
-                !text.contains(secret),
-                "persisted line still contains sample credential #{idx}: {text}"
-            );
+        // Sample credentials, never echoed (CodeQL rust/cleartext-logging).
+        for secret in "SUPERSECRET deadbeef abc123def456ghi789 ghp_ sk-".split(' ') {
+            assert!(!text.contains(secret), "sample credential survived: {text}");
         }
         assert!(!text.contains("Bearer"), "Bearer token survived: {text}");
         assert!(

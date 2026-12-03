@@ -87,11 +87,7 @@
     return CSV_BOM + toCsv(columns, rows);
   }
 
-  /** Markdown cell: backslashes then pipes escaped, newlines folded to a
-   *  space, so a cell can never break out of the table (or smuggle raw
-   *  markup). The backslash pass must come first: escaping the pipe alone
-   *  leaves `\|` from the input indistinguishable from the escape this
-   *  function just added (CodeQL js/incomplete-sanitization). */
+  /* mdCell: backslashes escaped before pipes (js/incomplete-sanitization). */
   function mdCell(v) {
     return String(v == null ? "" : v)
       .replace(/\\/g, "\\\\")
