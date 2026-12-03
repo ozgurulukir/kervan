@@ -112,7 +112,7 @@ pub fn open_and_rotate_at(
 }
 
 #[cfg(unix)]
-fn dup2_retry(raw: libc::c_int, target: libc::c_int) -> io::Result<()> {
+pub(super) fn dup2_retry(raw: libc::c_int, target: libc::c_int) -> io::Result<()> {
     loop {
         let rc = unsafe { libc::dup2(raw, target) };
         if rc >= 0 {

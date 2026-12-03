@@ -1991,9 +1991,24 @@ mod tests {
             let alpha = alpha.clone();
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    if let Ok(entries) = std::fs::read_dir(alpha.join("scripts")) {
+                    // Identity-check the sample. `read_dir` is lazy: on APFS a
+                    // 300-entry dir needs several getdirentries calls, so an fd
+                    // opened on the displaced `.old-<pid>` tree can observe 299
+                    // while that tree is being deleted. Only trust the count
+                    // when the path still resolves to the same inode before and
+                    // after the walk; an inode change means an atomic swap was
+                    // in flight, not a partially written live skill.
+                    use std::os::unix::fs::MetadataExt;
+                    let scripts = alpha.join("scripts");
+                    let identity = || {
+                        std::fs::symlink_metadata(&scripts)
+                            .ok()
+                            .map(|m| (m.dev(), m.ino()))
+                    };
+                    let before = identity();
+                    if let Ok(entries) = std::fs::read_dir(&scripts) {
                         let count = entries.filter_map(Result::ok).count();
-                        if count != 300 {
+                        if before.is_some() && before == identity() && count != 300 {
                             let msg = format!("live scripts/ held {count} of 300 files");
                             violations.lock().unwrap().push(msg);
                         }

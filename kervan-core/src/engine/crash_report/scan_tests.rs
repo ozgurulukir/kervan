@@ -223,3 +223,36 @@ fn rotation_refuses_symlink_archive_target() {
         MAX_RETAINED_CRASH_FILES + 2
     );
 }
+
+#[test]
+fn a_test_panic_artifact_never_surfaces_as_the_last_crash() {
+    let dir = TempDir::new().unwrap();
+    crate::logging::write_crash_artifact_in(dir.path(), "test", "test-only panic", "frame")
+        .expect("artifact written");
+    let crash = dir.path().join("crash");
+
+    let report = scan_dir(&crash);
+
+    assert!(report.last_crash.is_none(), "no real process crashed");
+    assert_eq!(report.reported_artifacts(), 0);
+    assert!(!report.is_news());
+    // Filtering is a read policy, not deletion: the file stays for forensics.
+    assert_eq!(fs::read_dir(&crash).unwrap().count(), 1);
+}
+
+#[test]
+fn a_real_crash_still_wins_over_a_newer_test_artifact() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact(&crash, "20000101T000000.000Z", 7, "real crash");
+    // Current wall-clock stamp sorts after the fixture above.
+    crate::logging::write_crash_artifact_in(dir.path(), "test", "later test panic", "frame")
+        .expect("artifact written");
+
+    let report = scan_dir(&crash);
+
+    let summary = report.last_crash.as_ref().expect("real crash reported");
+    assert_eq!(summary.message, "real crash");
+    assert_eq!(summary.pid, 7);
+    assert_eq!(report.reported_artifacts(), 1);
+}
