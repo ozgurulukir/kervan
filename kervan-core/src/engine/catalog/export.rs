@@ -83,9 +83,11 @@ pub struct DebouncedExporter {
     generation: Arc<AtomicU64>,
     /// Highest generation whose snapshot has reached disk.
     committed_generation: Arc<std::sync::Mutex<u64>>,
-    /// Retained so a dead worker cannot pass CI silently (#848):
-    /// `shutdown_and_check` awaits it and reports a stored panic.
-    worker: Option<JoinHandle<()>>,
+    /// Retained so shutdown can await the worker and surface a stored panic
+    /// (#848). Behind a mutex so `shutdown_and_check(&self)` can take the
+    /// handle out of an `Arc<DebouncedExporter>` without holding the lock
+    /// across the await.
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl DebouncedExporter {
@@ -147,14 +149,19 @@ impl DebouncedExporter {
             shutdown,
             generation,
             committed_generation,
-            worker: Some(worker),
+            worker: std::sync::Mutex::new(Some(worker)),
         }
     }
 
     /// Mark the catalog as dirty and signal the debounced worker.
     pub fn schedule_export(&self) {
-        self.dirty.store(true, Ordering::SeqCst);
+        // Bump the generation *before* setting `dirty`. `flush_now` clears
+        // `dirty` and then re-checks the generation; with the reversed order a
+        // flush could pass its CAS, clear `dirty`, and miss a not-yet-applied
+        // bump, leaving the store clean while an insert is still unexported
+        // (#851).
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.dirty.store(true, Ordering::SeqCst);
         self.notify.notify_one();
     }
 
@@ -202,12 +209,17 @@ impl DebouncedExporter {
     }
 
     /// Signal shutdown and await the worker, surfacing a stored panic as an
-    /// error (#848). Consumes the exporter so the handle can be taken without
-    /// a lock; `Drop` still signals shutdown for callers that just let it go.
-    pub async fn shutdown_and_check(mut self) -> Result<(), CatalogError> {
+    /// error (#848). Takes `&self` so it can be called through the store's
+    /// `Arc<DebouncedExporter>`; the handle is removed under a short lock and
+    /// awaited after the guard is dropped.
+    pub async fn shutdown_and_check(&self) -> Result<(), CatalogError> {
         self.shutdown.store(true, Ordering::Relaxed);
         self.notify.notify_one();
-        match self.worker.take() {
+        let handle = {
+            let mut guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        match handle {
             Some(handle) => handle
                 .await
                 .map_err(|e| CatalogError::Storage(format!("Catalog export worker failed: {}", e))),

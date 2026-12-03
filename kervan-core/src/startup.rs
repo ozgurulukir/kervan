@@ -2071,6 +2071,18 @@ async fn graceful_stop_once(shared: &SharedState) {
     shared.cron_manager.flush().await;
     shared.wake_manager.flush().await;
     shared.project_registry.flush().await;
+    // Await the debounced catalog exporter before the runtime drops: a
+    // panicking worker would otherwise be swallowed by its detached
+    // `JoinHandle` in dev builds and abort the process in release (#848).
+    if let Some(catalog) = shared.headless_kit.catalog.as_ref() {
+        if let Err(error) = catalog.shutdown_export().await {
+            kervan_core::log_lifecycle!(
+                warn,
+                error = %error,
+                "[daemon] catalog export worker failed during shutdown"
+            );
+        }
+    }
 
     shared.session_registry.persist_all().await;
     // The mesh peer seq high-water marks are debounced in memory; flush the

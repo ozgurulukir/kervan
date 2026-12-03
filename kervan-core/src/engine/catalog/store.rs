@@ -691,6 +691,16 @@ impl CatalogStore {
         Ok(())
     }
 
+    /// Stop the debounced exporter and surface a panicking worker as an error
+    /// (#848). The daemon calls this during shutdown, while the runtime is
+    /// still alive; `Drop` remains the fire-and-forget path.
+    pub async fn shutdown_export(&self) -> Result<(), CatalogError> {
+        if let Some(ref exporter) = self.exporter {
+            exporter.shutdown_and_check().await?;
+        }
+        Ok(())
+    }
+
     /// Insert or update a catalog entry.
     /// Persists to event log first, updates memory fold, schedules export, and broadcasts event.
     pub async fn insert(&self, entry: IndexEntry) -> Result<(), CatalogError> {
