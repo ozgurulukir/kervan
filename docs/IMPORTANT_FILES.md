@@ -41,6 +41,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **package-lock.json** — the only Node lockfile.
 - **tsconfig.base.json** — shared strict TypeScript config.
 - **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root, and prunes installed workspace files the repo no longer ships (`pruned stale …` lines) so a deleted module cannot linger and satisfy an import (#773). Accepts `--force-deps`, `--dry-run` and `--no-prune`; unknown flags are rejected (#778).
+- **install.ps1** — Windows equivalent of `install.sh`: builds `kervan-core` and `kervan-team`, installs workspace deps (`npm ci`) and CLI bundle, copies binaries and bundled skills into `%USERPROFILE%\.kervan`, creates `.cmd` launchers in `%USERPROFILE%\.kervan\bin` on User `PATH`, and optionally delegates `-InstallService` to `deploy/windows/install.ps1`.
 - **Makefile** — common build/dev tasks.
 - **lint-staged.config.js** + **.husky/** — pre-commit gates: prettier, eslint, per-package `tsc`, and `cargo clippy`/`cargo check` for the Rust core.
 

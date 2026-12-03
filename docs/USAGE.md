@@ -34,13 +34,20 @@ Prerequisites (elevated PowerShell for the service step):
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core
-cargo build --release          # PowerShell 5.1 has no `&&` separator
-cd ..
-npm install                    # workspace deps (one npm root)
-npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
+PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
+```
 
-# Register + start the service (admin PowerShell)
+`install.ps1` builds the Rust core, installs workspace deps (`npm ci`), builds
+the CLI bundle (`ts-ipc\dist\kervan.mjs`), installs bundled skills, creates `.cmd`
+launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in
+`%USERPROFILE%\.kervan\bin\` on your User `PATH`, and delegates service
+registration to `deploy\windows\install.ps1` when `-InstallService` is passed
+(with `-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
+`-ForceDeps`, `-NoPath`).
+
+For service-only registration or upgrades from a prebuilt binary:
+
+```powershell
 cd deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 # Non-interactive upgrade with an explicit daemon path:
@@ -67,8 +74,8 @@ Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
 icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 Restart-Service KervanDaemon
 
-# from a NEW terminal, by absolute path (no launcher is installed on Windows)
-node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
+# from a NEW terminal (after PATH updates take effect)
+kervan health
 ```
 
 The service copy is a snapshot: after changing providers or rotating a key in

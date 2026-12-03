@@ -685,18 +685,10 @@ Windows 原生支持：守护进程以 `KervanDaemon` 服务运行，CLI 通过�
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core
-cargo build --release
-cd ..
-npm install                    # workspace deps (one npm root)
-npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
-
-# 管理员 PowerShell，从仓库根目录进入（提权后提示符的 cwd 会重置）
-cd C:\path\to\kervan\deploy\windows
-PowerShell -ExecutionPolicy Bypass -File install.ps1
+PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
-（每行一条命令：Windows 10/11 默认的 PowerShell 5.1 不支持 `&&` 分隔符。）
+`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务（支持 `-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs CurrentUser`、`-NonInteractive`）。
 
 安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
@@ -715,8 +707,8 @@ icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
 Restart-Service KervanDaemon
 
-# 4. 开新终端（钉住的环境变量只对新 shell 生效）。Windows 上不安装启动器，用绝对路径调用打包后的 CLI
-node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
+# 4. 开新终端（钉住的环境变量与 PATH 只对新 shell 生效）
+kervan health
 ```
 
 服务侧配置是一份快照：在 `%USERPROFILE%\.kervan\config.json` 里更换 provider 或轮换密钥后，需要重新执行上面的复制并 `Restart-Service KervanDaemon`，只改用户文件不会更新守护进程。

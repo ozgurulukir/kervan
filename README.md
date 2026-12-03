@@ -78,7 +78,8 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 │   └── web/               # Web chat frontend & server (kervan-web)
 ├── docs/                  # Technical documentation & operational runbooks
 ├── Makefile               # Shortcuts for setup, testing, formatting, and running
-└── install.sh             # Canonical installer script
+├── install.sh             # Canonical installer script (Linux / macOS)
+└── install.ps1            # Canonical installer script (Windows)
 ```
 
 ## Support Matrix
@@ -142,20 +143,21 @@ the service step), Rust (the version pinned in
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core
-cargo build --release
-cd ..
-npm install                    # workspace deps (one npm root)
-npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
-
-# Elevated PowerShell, from the repo root (the prompt resets its cwd when it
-# elevates): register + start the service
-cd C:\path\to\kervan\deploy\windows
-PowerShell -ExecutionPolicy Bypass -File install.ps1
+PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
-(One command per line on purpose: Windows PowerShell 5.1, the default on
-Windows 10/11, has no `&&` separator.)
+`install.ps1` builds the Rust core (`kervan-core.exe`, `kervan-team.exe`),
+installs npm workspace dependencies, builds `ts-ipc\dist\kervan.mjs`, installs
+bundled skills, creates global `.cmd` launchers (`kervan`, `kervan-tui`,
+`kervan-web`, `kervan-telegram`, `kervan-feishu`, `kervan-whatsapp`) in
+`%USERPROFILE%\.kervan\bin\` (and adds it to your User `PATH`), and — with
+`-InstallService` — delegates to `deploy\windows\install.ps1` to register and
+start `KervanDaemon` (elevating if needed). Useful flags: `-SkipBuild`,
+`-ForceDeps`, `-NoPath`, `-RunAs CurrentUser`, `-NonInteractive`.
+
+For manual step-by-step builds or service-only registration, you can still run
+`cargo build --release`, `npm install`, `npm run build:cli`, and
+`deploy\windows\install.ps1` directly.
 
 `-ExecutionPolicy Bypass` waives the execution policy for that one elevated
 invocation only. Run it on the clone you just made; for a downloaded release,
@@ -188,9 +190,8 @@ icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(
 # 3. The daemon reads config at startup and does not watch the file, so reload:
 Restart-Service KervanDaemon
 
-# 4. New terminal (the pinned env vars reach new shells only). No launcher is
-#    installed on Windows: invoke the bundled CLI by absolute path.
-node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
+# 4. New terminal (the pinned env vars and PATH updates reach new shells only).
+kervan health
 ```
 
 The service copy is a snapshot: after changing providers or rotating a key in

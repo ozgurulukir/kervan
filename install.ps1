@@ -1,0 +1,208 @@
+﻿# Kervan Windows Installer — builds binaries, bundles CLI, installs global launchers,
+# and optionally registers the KervanDaemon Windows service.
+#
+# Usage:
+#   .\install.ps1 [-ForceDeps] [-SkipBuild] [-NoPath] [-InstallService]
+#                 [-RunAs LocalSystem|CurrentUser] [-NonInteractive]
+
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [switch]$ForceDeps,
+    [switch]$SkipBuild,
+    [switch]$NoPath,
+    [switch]$InstallService,
+    [ValidateSet('LocalSystem', 'CurrentUser')]
+    [string]$RunAs = 'LocalSystem',
+    [switch]$NonInteractive
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = $PSScriptRoot
+$installDir = if ($env:KERVAN_HOME) { $env:KERVAN_HOME.Trim() } else { Join-Path $env:USERPROFILE '.kervan' }
+$binDir = if ($env:KERVAN_BIN_DIR) { $env:KERVAN_BIN_DIR.Trim() } else { Join-Path $installDir 'bin' }
+
+function Write-Step([string]$m) { Write-Host "[*] $m" -ForegroundColor Cyan }
+function Write-Ok([string]$m)   { Write-Host "[OK] $m" -ForegroundColor Green }
+function Write-Warn([string]$m) { Write-Host "[!] $m" -ForegroundColor Yellow }
+function Fail([string]$m)       { Write-Host "[X] $m" -ForegroundColor Red; exit 1 }
+
+# Guard against dangerous KERVAN_HOME overrides (root drive or user profile itself).
+if (-not $installDir -or -not [System.IO.Path]::IsPathRooted($installDir)) {
+    Fail "KERVAN_HOME must be an absolute path, got: '$installDir'"
+}
+$normInstall = [System.IO.Path]::GetFullPath($installDir).TrimEnd('\')
+$normProfile = [System.IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
+if ($normInstall -eq $normProfile -or $normInstall -match '^[A-Za-z]:$') {
+    Fail "Refusing to install into KERVAN_HOME='$installDir'. Use a dedicated directory such as $env:USERPROFILE\.kervan."
+}
+
+Write-Host '========================================' -ForegroundColor Cyan
+Write-Host '         Kervan Windows Installer       ' -ForegroundColor Cyan
+Write-Host '========================================' -ForegroundColor Cyan
+
+# 0. Check prerequisites
+foreach ($cmd in @('cargo', 'node', 'npm')) {
+    if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+        Fail "Required command '$cmd' not found on PATH."
+    }
+}
+
+# 1. Build Rust core (kervan-core + kervan-team)
+$releaseDir = Join-Path $repoRoot 'kervan-core\target\release'
+if (-not $SkipBuild) {
+    Write-Step 'Building Rust core (release)...'
+    Push-Location (Join-Path $repoRoot 'kervan-core')
+    try {
+        cargo build --release --quiet
+        if ($LASTEXITCODE -ne 0) { Fail "cargo build failed (exit $LASTEXITCODE)" }
+        if (-not (Test-Path (Join-Path $releaseDir 'kervan-team.exe'))) {
+            cargo build --release --bin kervan-team --quiet
+            if ($LASTEXITCODE -ne 0) { Fail "cargo build --bin kervan-team failed (exit $LASTEXITCODE)" }
+        }
+    } finally {
+        Pop-Location
+    }
+    Write-Ok 'Rust core built'
+}
+
+# 2. Install npm workspace dependencies & build CLI bundle
+$nodeModules = Join-Path $repoRoot 'node_modules'
+if (-not (Test-Path $nodeModules) -or $ForceDeps) {
+    Write-Step 'Installing workspace dependencies (npm ci)...'
+    Push-Location $repoRoot
+    try {
+        npm ci --prefer-offline --no-audit --no-fund --silent
+        if ($LASTEXITCODE -ne 0) {
+            Fail "npm ci failed (exit $LASTEXITCODE). Fix the error above or run 'npm install' manually."
+        }
+    } finally {
+        Pop-Location
+    }
+}
+Write-Step 'Building fast CLI bundle (esbuild)...'
+Push-Location $repoRoot
+try {
+    npm run build -w kervan-ipc --silent
+    if ($LASTEXITCODE -ne 0) { Fail "CLI bundle build failed (exit $LASTEXITCODE)" }
+} finally {
+    Pop-Location
+}
+Write-Ok 'CLI bundle ready (ts-ipc\dist\kervan.mjs)'
+
+# 3. Create install directories
+$workspaceDir = Join-Path $installDir 'workspace'
+New-Item -ItemType Directory -Force -Path $binDir, (Join-Path $installDir 'bin'), $workspaceDir | Out-Null
+$wsGitignore = Join-Path $workspaceDir '.gitignore'
+if (-not (Test-Path $wsGitignore)) {
+    Set-Content -Path $wsGitignore -Value "*`n!.gitignore" -Encoding ASCII
+}
+
+# 4. Copy Rust binaries into $installDir\bin (and $binDir if different)
+$installedCore = Join-Path $installDir 'bin\kervan-core.exe'
+$installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
+foreach ($pair in @(
+    @{ Src = (Join-Path $releaseDir 'kervan-core.exe'); Dst = $installedCore },
+    @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam }
+)) {
+    if (Test-Path $pair.Src) {
+        Copy-Item -Path $pair.Src -Destination $pair.Dst -Force
+        Write-Ok "Installed $(Split-Path -Leaf $pair.Dst) -> $($pair.Dst)"
+    } else {
+        Write-Warn "Binary not found: $($pair.Src)"
+    }
+}
+
+# 5. Built-in skills
+$skillsSrc = Join-Path $repoRoot '.kervan\skills'
+if ((Test-Path $skillsSrc) -and (Test-Path $installedCore)) {
+    $prevHome = $env:KERVAN_HOME
+    $env:KERVAN_HOME = $installDir
+    try {
+        & $installedCore skills install --bundled --source $skillsSrc
+        if ($LASTEXITCODE -eq 0) {
+            Write-Ok "Built-in skills -> $installDir\skills"
+        } else {
+            Write-Warn "Bundled-skill installer exited with $LASTEXITCODE (continuing)."
+        }
+    } finally {
+        $env:KERVAN_HOME = $prevHome
+    }
+}
+
+# 6. Create .cmd launchers in $binDir
+function Write-CmdLauncher([string]$Name, [string]$Body) {
+    $path = Join-Path $binDir "$Name.cmd"
+    Set-Content -Path $path -Value $Body -Encoding ASCII
+    Write-Ok "$Name -> $path"
+}
+
+$envHeader = @"
+@echo off
+setlocal
+if not defined KERVAN_HOME set "KERVAN_HOME=$installDir"
+set "KERVAN_CORE_BIN=$installedCore"
+set "KERVAN_TEAM_BIN=$installedTeam"
+"@
+
+Write-CmdLauncher 'kervan' ($envHeader + @"
+
+if exist "$repoRoot\ts-ipc\dist\kervan.mjs" (
+  node "$repoRoot\ts-ipc\dist\kervan.mjs" %*
+) else (
+  call "$repoRoot\node_modules\.bin\tsx.cmd" "$repoRoot\ts-ipc\cli.ts" %*
+)
+"@)
+
+$launchers = @(
+    @{ Name = 'kervan-tui';      Entry = 'ts-ipc\tui\index.tsx' },
+    @{ Name = 'kervan-web';      Entry = 'gateways\web\src\server.ts' },
+    @{ Name = 'kervan-telegram'; Entry = 'gateways\telegram\src\gateway.ts' },
+    @{ Name = 'kervan-feishu';   Entry = 'gateways\feishu\src\gateway.ts' },
+    @{ Name = 'kervan-whatsapp'; Entry = 'gateways\whatsapp\src\gateway.ts' }
+)
+foreach ($l in $launchers) {
+    Write-CmdLauncher $l.Name ($envHeader + "`ncall `"$repoRoot\node_modules\.bin\tsx.cmd`" `"$repoRoot\$($l.Entry)`" %*")
+}
+
+# 7. Add $binDir to User PATH (idempotent)
+if (-not $NoPath) {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = if ($userPath) { $userPath -split ';' | Where-Object { $_ } } else { @() }
+    $normBin = [System.IO.Path]::GetFullPath($binDir).TrimEnd('\')
+    $already = $parts | Where-Object { $_.TrimEnd('\') -ieq $normBin }
+    if (-not $already) {
+        $newPath = ($parts + $normBin) -join ';'
+        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+        Write-Ok "Added $normBin to User PATH (effective in new terminals)"
+    } else {
+        Write-Ok "$normBin is already on User PATH"
+    }
+}
+
+# 8. Optional Windows Service registration
+$serviceScript = Join-Path $repoRoot 'deploy\windows\install.ps1'
+if ($InstallService) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    $svcArgs = @('-ExecutionPolicy', 'Bypass', '-File', $serviceScript, '-DaemonPath', $installedCore, '-RunAs', $RunAs)
+    if ($NonInteractive) { $svcArgs += '-NonInteractive' }
+    if ($isAdmin) {
+        Write-Step 'Registering KervanDaemon Windows service...'
+        & PowerShell @svcArgs
+        if ($LASTEXITCODE -ne 0) { Fail "Service install failed (exit $LASTEXITCODE)" }
+    } else {
+        Write-Step 'Elevating to Administrator for KervanDaemon service registration...'
+        Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgs -Wait
+    }
+}
+
+Write-Host ''
+Write-Ok 'Kervan Windows installation complete!'
+Write-Host 'Next steps (open a NEW terminal so PATH updates take effect):' -ForegroundColor Cyan
+Write-Host '  1. kervan init          # configure your LLM provider'
+if (-not $InstallService) {
+    Write-Host "  2. (Optional) Register background service (Administrator PowerShell):"
+    Write-Host "     PowerShell -ExecutionPolicy Bypass -File `"$serviceScript`" -DaemonPath `"$installedCore`""
+}
+Write-Host '  3. kervan health        # verify daemon connection'
