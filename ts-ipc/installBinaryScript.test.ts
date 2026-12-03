@@ -49,26 +49,28 @@ function groupWritableBinary(dir: string, name: string, body: string): string {
  * Run the installer script under a `umask 002` shell — the desktop default that
  * exposed the bug — since the umask is what `cp` uses to derive the new mode.
  */
+/**
+ * The `umask 002` wrapper, written once as a real file instead of being passed
+ * through a shell's `-c` string.
+ *
+ * `bash -c '<command>'` with arguments is the sink
+ * `js/shell-command-injection-from-environment` reports, and it is right to:
+ * anything spliced into that string is shell source. `bash <file> <args>` needs
+ * no command string at all, and the wrapper below interpolates nothing - its
+ * arguments arrive as positional parameters.
+ */
+let umaskWrapper: string | null = null;
+function umaskRunner(): string {
+  if (umaskWrapper) return umaskWrapper;
+  umaskWrapper = path.join(tempdir(), "umask-run.sh");
+  fs.writeFileSync(umaskWrapper, 'umask 002\nexec bash "$@"\n');
+  return umaskWrapper;
+}
+
 function runScript(src: string, dest: string) {
-  // The shell is only here for the umask, so its source is a constant: the
-  // script and its two arguments arrive as positional parameters ($1..$3 via
-  // "$@") instead of being spliced into the command string, which is what
-  // CodeQL reports as js/shell-command-injection-from-environment when the
-  // argument is a path derived from this checkout.
-  return spawnSync(
-    "bash",
-    [
-      "--noprofile",
-      "--norc",
-      "-c",
-      'umask 002; exec bash "$@"',
-      "kervan-install-binary-test",
-      SCRIPT,
-      src,
-      dest,
-    ],
-    { encoding: "utf8" },
-  );
+  return spawnSync("bash", [umaskRunner(), SCRIPT, src, dest], {
+    encoding: "utf8",
+  });
 }
 
 describe("scripts/install-binary.sh (#712)", () => {

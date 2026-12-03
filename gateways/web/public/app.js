@@ -2564,9 +2564,9 @@ handleTabMessage = function (tab, msg) {
       const ms = data.messages || [];
       let h =
         '<div style="margin-bottom:8px;color:var(--text-dim)">Showing ' +
-        (data.count || ms.length) +
+        esc(data.count || ms.length) +
         " of " +
-        (data.total || "?") +
+        esc(data.total || "?") +
         " messages</div>";
       if (!ms.length)
         h += '<div class="panel-empty">No conversation history</div>';

@@ -131,7 +131,9 @@ as a separator.
 
 **Fixed - XSS sinks (4):** `js/xss` at `public/app.js:989,2370,2520,2606`:
 purely numeric and stringified values (`fmtTok(...)`, counts, `data.count`) are
-now routed through `esc()` before concatenation into `innerHTML`.
+now routed through `esc()` before concatenation into `innerHTML`. The history
+sink needed a second pass: its `Showing N of M` counters were still raw, so the
+sink kept one unescaped path into `innerHTML` after the first edit.
 
 **Fixed - cleartext logging in tests (4):** `rust/cleartext-logging` at
 `src/config.rs:3070`, `src/engine/evolution.rs:2179`, `src/startup.rs:3149,3154`.
@@ -148,7 +150,10 @@ call, which is the better diagnostic anyway.
 `rowPaint{Dom,Selectors}.test-helper.ts`, `bootPage.test-helper.ts` and
 `public/smartui.js:93`. Regex metacharacters are escaped through a shared
 helper, command arguments are quoted per-platform, and shell commands are
-executed as argument arrays.
+executed as argument arrays. The installer test also had its `bash -c`
+removed for good: quoting a `-c` string is not a fix, so the `umask 002`
+wrapper is now a script file (`bash <file> <args>`) with no command string at
+all.
 
 **Dismissed - false positive (2):** `rust/cleartext-logging` at
 `src/trust_cli.rs:128,139` (`kervan trust list`). The sinks print the gate
