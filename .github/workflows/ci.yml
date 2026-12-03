@@ -113,7 +113,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Windows compiles the windows-only modules (windows_service.rs,
+        # platform/ipc.rs, --install-service) that the Unix legs never see.
+        # Cross-compiling from Linux cannot do this: the MSVC lib.exe is
+        # missing, so a real Windows runner is required (#829).
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -140,6 +144,28 @@ jobs:
 
       - name: Platform-safe tests
         run: cargo test --manifest-path kervan-core/Cargo.toml --lib -- --test-threads=2
+
+      # Windows-only coverage (#829): the Rust steps above compile the
+      # Windows-specific modules. Node install + typecheck run here too, but the
+      # full `npm test` stays on Ubuntu: several gateways/web fixtures assert on
+      # LF source text and the vendor manifest's byte size, so a CRLF checkout
+      # fails them for reasons unrelated to Windows behaviour (#857).
+      # Installing the service and running deploy/windows/verify-install.ps1
+      # deliberately stay a manual battery — this leg compiles and tests only.
+      - name: Install Node.js
+        if: matrix.os == 'windows-latest'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install workspace dependencies
+        if: matrix.os == 'windows-latest'
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        if: matrix.os == 'windows-latest'
+        run: npm run typecheck
 
       - name: Upload platform context
         if: always()

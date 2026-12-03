@@ -2856,10 +2856,16 @@ mod tests {
     #[tokio::test]
     async fn test_file_read_in_cwd_auto_proceeds_without_prompt() {
         let tool = MockTool::new("FileRead").with_read_only(true);
-        let ctx = make_context();
+        // The boundary check canonicalizes, so use a real file under a real
+        // tempdir cwd; a non-existent POSIX path would prompt on Windows.
+        let dir = tempfile::tempdir().unwrap();
+        let in_cwd = dir.path().join("in-cwd.txt");
+        std::fs::write(&in_cwd, "hello").unwrap();
+        let mut ctx = make_context();
+        ctx.cwd = dir.path().to_path_buf();
         let progress = MockProgressSender;
         let mut request = make_request("req-read-3", "FileRead");
-        request.input = json!({"file_path": "/tmp/in-cwd.txt"});
+        request.input = json!({"file_path": in_cwd.to_string_lossy()});
 
         let (channels, mut event_rx) =
             make_channels(manager_ctx_with_timeout(5), PermissionGate::new());

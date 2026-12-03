@@ -826,6 +826,22 @@ mod tests {
         assert_eq!(on_disk(), 10, "flush must persist the high-water mark");
     }
 
+    /// Windows and some filesystems can report the same coarse mtime for two
+    /// writes in one tick. Push it forward so the reload check sees a change
+    /// on every platform.
+    fn bump_mtime(path: &std::path::Path) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open for mtime bump");
+        let later = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .unwrap_or_else(|_| std::time::SystemTime::now())
+            + std::time::Duration::from_secs(2);
+        file.set_times(std::fs::FileTimes::new().set_modified(later))
+            .expect("set mtime");
+    }
+
     #[test]
     fn test_peer_registry_reload_if_modified() {
         let dir = TempDir::new().expect("TempDir");
@@ -852,6 +868,7 @@ mod tests {
             last_seen_seq: 0,
         };
         cli_reg.pin_peer(peer).expect("CLI pin peer");
+        bump_mtime(&path);
 
         // Daemon reloads and observes the change
         assert!(daemon_reg.reload_if_modified().expect("reload check"));
@@ -868,6 +885,7 @@ mod tests {
         cli_reg
             .set_tier("alpha-worker", TrustTier::Admin)
             .expect("CLI set tier");
+        bump_mtime(&path);
         assert!(daemon_reg.reload_if_modified().expect("reload check"));
         assert_eq!(
             daemon_reg.get_peer("node_alpha_1234").unwrap().trust_tier,
