@@ -151,7 +151,10 @@ daemon 默认将运行日志输出到 `stderr`；在 Windows Service（或 `--da
 2. `sc query KervanDaemon` — `STOPPED` 且 `WIN32_EXIT_CODE` 非零说明启动失败。
 3. `sc qc KervanDaemon` — 确认 binPath 正确且包含 `--run-as-service`。
 4. 前台直接运行定位问题：`.\kervan-core.exe --daemon`
-5. `CurrentUser` 模式报 1069：账户缺 "Log on as a service" 权限（secpol.msc 授予），或改用默认 LocalSystem。
+5. `CurrentUser` 模式报 **1069** 或 **Event ID 7038 / 7000**（`The user name or password is incorrect`）：
+   - **Windows Hello PIN 不是服务登录密码**：`CurrentUser` 模式需要真实的本地账户或 Microsoft 账户密码，不能输入 PIN。
+   - 若账户启用了「无密码 Microsoft 账户 / 仅 Windows Hello 登录」，Windows 服务无法以该账户登录，请改用默认 `LocalSystem`。
+   - 也可在 `services.msc` → **Kervan AI Coding Assistant** → **登录（Log On）** 选项卡重新输入真实密码并应用（系统会自动授予「作为服务登录」权限），或直接通过 `secpol.msc` 授予权限。
 
 ### 客户端连不上 daemon
 

@@ -58,7 +58,10 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1 -RunAs CurrentUser
 
 Under the default `LocalSystem` account the service keeps its own state root
 (`C:\ProgramData\kervan\home`), so seed it from your profile before the
-first use — `-RunAs CurrentUser` shares your config and needs no copy:
+first use — `-RunAs CurrentUser` shares your config and needs no copy
+(note: `CurrentUser` requires your real account password, not a Windows Hello
+PIN, and does not work with passwordless Microsoft Accounts — use `LocalSystem`
+if you sign in with a PIN or passwordless MSA):
 
 ```powershell
 # as yourself, from the repo root: writes %USERPROFILE%\.kervan\config.json

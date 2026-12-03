@@ -170,7 +170,9 @@ and discovery metadata; it then prints the pipe name, the config location and
 the next steps. Under the default `LocalSystem` account it also pins `HOME` to
 `C:\ProgramData\kervan\home` and `KERVAN_HOME` to its `.kervan` child — the
 service gets its own state root, which the user CLI therefore cannot see, so
-seed it before the first use:
+seed it before the first use (`-RunAs CurrentUser` shares your profile config
+directly, but requires your real account password rather than a Windows Hello
+PIN and does not work with passwordless Microsoft Accounts):
 
 ```powershell
 # 1. As yourself, from the repo root: configure a provider.
