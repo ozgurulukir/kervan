@@ -33,14 +33,21 @@ export const keyOf = (el: HTMLElement) =>
       ? `.${el.classList[0]}`
       : el.tagName.toLowerCase();
 
-/** `index.html`'s body, minus the scripts: only the element chain matters here. */
+/**
+ * `index.html`'s body, minus the scripts: only the element chain matters here.
+ *
+ * Parsed, not regex-stripped. A tag regex is not a sanitizer - it cannot see a
+ * script end tag carrying an attribute, and removing one block can re-form
+ * another - which is what CodeQL reports as js/bad-tag-filter and
+ * js/incomplete-multi-character-sanitization. The parse drops the `<body>`
+ * wrapper for free, and the modal subtree stays out of the paint audit.
+ */
 function markup(): string {
-  const html = readPublic("index.html");
-  const body = html.slice(html.indexOf("<body"), html.indexOf("</body>"));
-  return body
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<body[^>]*>/, "")
-    .replace(/<div class="modal[\s\S]*$/i, "");
+  const doc = new JSDOM(readPublic("index.html")).window.document;
+  for (const script of doc.querySelectorAll("script")) script.remove();
+  const body = doc.body.innerHTML;
+  const modal = body.indexOf('<div class="modal');
+  return modal === -1 ? body : body.slice(0, modal);
 }
 
 /** The real page, with one row appended where the module appends its rows. */

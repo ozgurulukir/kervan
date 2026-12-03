@@ -40,6 +40,25 @@ export type FakeWindow = DOMWindow & {
 };
 
 /**
+ * Evaluate `expr` against the page's globals with `ctx` bound to a window slot.
+ *
+ * Values the test did not author (a cwd, a frame field) reach the snippet as
+ * data through `window.__kervanEvalCtx`, never spliced into the source string:
+ * `JSON.stringify` is not a sanitizer for code - a value carrying a quote or a
+ * newline still ends the expression - so string->string escaping before an
+ * `eval` is exactly what CodeQL reports as js/bad-code-sanitization.
+ */
+export function evalWith(
+  page: { window: FakeWindow },
+  ctx: Record<string, unknown>,
+  expr: string,
+): unknown {
+  (page.window as unknown as { __kervanEvalCtx?: unknown }).__kervanEvalCtx =
+    ctx;
+  return page.window.eval(`((ctx) => (${expr}))(window.__kervanEvalCtx)`);
+}
+
+/**
  * The page, booted with sockets that never touch the network. `autoTail: false`
  * withholds every `talkTail` reply until the test asks for one, so a scenario can
  * put two requests in flight before either is answered. `without` drops a script
@@ -141,8 +160,11 @@ export function bootPage(opts: {
   // scope — `window.eval` per file cannot reproduce that (its `const` bindings die
   // with the eval, which put the whole app in a TDZ).
   const without = new Set(opts.without ?? []);
+  // The end tag is matched with `\s*>` on purpose: `</script >` is a legal
+  // end tag, and a filter that cannot see it is the shape CodeQL reports as
+  // js/bad-tag-filter.
   const html = read("index.html").replace(
-    /<script src="([^"]+)"><\/script>/g,
+    /<script\b[^>]*\bsrc="([^"]+)"[^>]*>\s*<\/script\s*>/gi,
     (_m, src: string) =>
       without.has(src)
         ? "<!-- " + src + " withheld: half-deploy (#739) -->"

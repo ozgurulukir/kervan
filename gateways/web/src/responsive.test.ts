@@ -14,6 +14,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { escapeRegExp } from "./regexp.test-helper.js";
 
 const read = (name: string) =>
   fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
@@ -188,9 +189,7 @@ describe("auto-theme contrast (#719)", () => {
       ".sidebar-btn",
       "#search-input",
     ]) {
-      const rule = new RegExp(
-        `${selector.replace(/[#.]/g, "\\$&")}\\s*\\{([^}]*)\\}`,
-      );
+      const rule = new RegExp(`${escapeRegExp(selector)}\\s*\\{([^}]*)\\}`);
       const body = rule.exec(style)?.[1] ?? "";
       assert.match(body, /border: 1px solid var\(--border-control\)/, selector);
     }

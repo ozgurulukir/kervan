@@ -37,7 +37,9 @@ describe("sanitizeTerminalText (#464)", () => {
     const input = `see ${ESC}]8;;https://evil.example/${ESC}\\link text${ESC}]8;;${ESC}\\ now`;
     const out = sanitizeTerminalText(input);
     assert.equal(hasEscapeBytes(out), false, out);
-    assert.equal(out.includes("https://evil.example"), false);
+    // The whole URL must be gone, not merely absent from a substring probe:
+    // `includes` on a URL reads as a host check and hides a partial strip.
+    assert.doesNotMatch(out, /evil\.example/);
     assert.match(out, /link text/);
   });
 

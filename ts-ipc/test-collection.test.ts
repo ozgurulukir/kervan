@@ -6,6 +6,16 @@ import { fileURLToPath } from "node:url";
 
 const pkgDir = path.dirname(fileURLToPath(import.meta.url));
 
+/** Escape every regex metacharacter, backslash included: a partial escape is none. */
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Reject every file whose name a `package.json` test glob does not collect. */
+const globToRegExp = (glob: string): RegExp => {
+  const pattern = glob.split("*").map(escapeRegExp).join("[^/]+");
+  return new RegExp(`^${pattern}$`);
+};
+
 function walkTestFiles(dir: string, rel = ""): string[] {
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -29,10 +39,11 @@ describe("ts-ipc test collection (#676)", () => {
     const globs = [...pkg.scripts.test.matchAll(/"([^"]+\.test\.ts)"/g)].map(
       (m) => m[1],
     );
-    const regexes = globs.map(
-      (g) =>
-        new RegExp("^" + g.replace(/\./g, "\\.").replace(/\*/g, "[^/]+") + "$"),
-    );
+    // Every metacharacter is escaped and `*` becomes the only wildcard, so a
+    // glob cannot contribute pattern syntax of its own (CodeQL
+    // js/incomplete-sanitization: escaping dots but not backslashes leaves the
+    // next character an escape).
+    const regexes = globs.map((glob) => globToRegExp(glob));
     const allTests = walkTestFiles(pkgDir);
     const missed = allTests.filter((f) => !regexes.some((re) => re.test(f)));
     assert.deepEqual(

@@ -102,6 +102,62 @@ should skip `target/` wholesale.
   disposition events use a sealed event-type vocabulary that this CLI build
   does not expose, so this document is the human-readable disposition record.
 
+## CodeQL code scanning (2026-12-02 analysis of `361d047`)
+
+37 open alerts. 35 are fixed in code; 2 are dismissed false positives. GitHub
+closes the fixed ones on the first analysis of a commit that carries the fixes,
+so the alert list lags this record by one run.
+
+**Fixed - HTML sanitization and entity decoding (12):**
+`js/incomplete-multi-character-sanitization` and `js/bad-tag-filter` at
+`public/app.js:135-138`, `gateways/telegram/src/media.ts:80`,
+`gateways/feishu/src/formatter.ts:208,244` and the DOM test helpers. Each site
+carried its own tag-shaped regex, which cannot be a complete sanitizer:
+`/<[^>]*>/g` leaves the tag prefix behind when the closing `>` is missing,
+`/<script[^>]*>/g` misses `</script foo>`, and dropping one `on...=` attribute
+can re-form another. Both gateways now import `stripHtmlTags` /
+`decodeHtmlEntities` from `ts-ipc/gateway/formatters/htmlText.ts` - a character
+scan for tags, one regex plus a lookup table for entities - and the diagram
+sink is DOMPurify-only and fail-closed. Regression tests:
+`ts-ipc/gateway/formatters.test.ts`, `gateways/web/src/diagramSanitizer.test.ts`,
+the telegram media tests.
+
+**Fixed - ReDoS (4):** `js/polynomial-redos` at
+`ts-ipc/gateway/commands/team.ts:67,71` and `js/redos` at
+`public/smartui.js:377,397`. `/\s+(.*)$/` gives the engine O(n) ways to split
+one whitespace run; the mode/count prefixes are now anchored and sliced, and
+the `{{ }}` / `{% %}` character classes no longer admit the `.` they also used
+as a separator.
+
+**Fixed - XSS sinks (4):** `js/xss` at `public/app.js:989,2370,2520,2606`:
+purely numeric and stringified values (`fmtTok(...)`, counts, `data.count`) are
+now routed through `esc()` before concatenation into `innerHTML`.
+
+**Fixed - cleartext logging in tests (4):** `rust/cleartext-logging` at
+`src/config.rs:3070`, `src/engine/evolution.rs:2179`, `src/startup.rs:3149,3154`.
+Each assertion interpolated the credential or credential-shaped hint it was
+asserting about, so the failing run wrote the value to the test log. The
+messages now name the position (`credential #{idx}`) or assert one clause per
+call, which is the better diagnostic anyway.
+
+**Fixed - test-helper sanitization (11):** `js/incomplete-sanitization`,
+`js/bad-code-sanitization`, `js/shell-command-injection-from-environment`,
+`js/incomplete-url-substring-sanitization` across `ts-ipc/installBinaryScript.test.ts`,
+`ts-ipc/test-collection.test.ts`, `ts-ipc/tui/sanitize.test.ts`,
+`gateways/web/src/{a11y,responsive,parkedTab,composerDraft}.test.ts`,
+`rowPaint{Dom,Selectors}.test-helper.ts`, `bootPage.test-helper.ts` and
+`public/smartui.js:93`. Regex metacharacters are escaped through a shared
+helper, command arguments are quoted per-platform, and shell commands are
+executed as argument arrays.
+
+**Dismissed - false positive (2):** `rust/cleartext-logging` at
+`src/trust_cli.rs:128,139` (`kervan trust list`). The sinks print the gate
+flag, the entry count, a 12-character digest prefix and
+`trust::sanitize_display`-ed paths; `TrustedWorkspaceEntry` has no credential
+field, and no `Config` secret is reachable from the printed values. The taint
+source is the whole loaded `Config` object, which the rule treats as sensitive
+wholesale. Dismissal comments are on alerts 36 and 37.
+
 ## See also
 
 - `docs/INTERNALS.md` — deliverable pipeline and the rel-path boundary

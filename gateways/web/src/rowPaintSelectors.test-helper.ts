@@ -18,15 +18,60 @@ export const KEYFRAME_STEP = /^(from|to|[\d.]+%)$/i;
  * anchor reaches the row at all. `:nth-child` is stripped before the split because its
  * own argument contains a `+`.
  */
+/** `:nth-child(2n + 1)`, `:first-of-type`: the argument is a position. */
+const POSITIONAL_PSEUDO = /^(?:nth|first|last|only)-[a-z-]+$/i;
+/** `:has(+ .project-item)` asks about a sibling, so the element itself is the anchor. */
+const SIBLING_PSEUDO = /^has$/i;
+
+/**
+ * Drop the positional pseudo-classes from `selector`.
+ *
+ * A scan, not a chain of `String.replace` passes: a regex that removes
+ * `:not(...)` can be re-formed by its own output and cannot see a nested
+ * argument, so the chain is an incomplete sanitizer by construction (CodeQL
+ * js/incomplete-multi-character-sanitization). Walking the string once, and
+ * skipping a balanced argument list, removes every occurrence and leaves
+ * nothing to reassemble. An empty `:not()`/`:is()`/`:where()` says nothing
+ * about position either; one with arguments does.
+ */
+function stripPositionalPseudo(selector: string): string {
+  let out = "";
+  for (let i = 0; i < selector.length; i += 1) {
+    if (selector[i] !== ":") {
+      out += selector[i];
+      continue;
+    }
+    let j = i + 1;
+    while (j < selector.length && /[\w-]/.test(selector[j])) j += 1;
+    const name = selector.slice(i + 1, j);
+    let args: string | null = null;
+    if (selector[j] === "(") {
+      let depth = 0;
+      let k = j;
+      for (; k < selector.length; k += 1) {
+        if (selector[k] === "(") depth += 1;
+        else if (selector[k] === ")") {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+      }
+      args = selector.slice(j + 1, k);
+      j = k + 1;
+    }
+    const drop =
+      POSITIONAL_PSEUDO.test(name) ||
+      (args !== null && SIBLING_PSEUDO.test(name)) ||
+      (args !== null && !args.trim() && /^(?:not|is|where)$/i.test(name));
+    if (!drop) out += selector.slice(i, j);
+    i = j - 1;
+  }
+  return out;
+}
+
 export function positionAnchor(selector: string): string {
-  const stripped = selector
-    // `:nth-last-child(2)` is position too, and its `n + 2` argument is why the split
-    // below walks depth instead of scanning for the first `+` (#788 round 18).
-    .replace(/:(nth|first|last|only)-[a-z-]*\([^)]*\)/gi, "")
-    .replace(/:(first|last|only)-[a-z-]+\b/gi, "")
-    // `:has(+ .project-item)` asks about a sibling, so the anchor is the element itself.
-    .replace(/:has\([^)]*\)/gi, "")
-    .replace(/:(not|is|where)\(\s*\)/gi, "");
+  // `:nth-last-child(2)` is position too, and its `n + 2` argument is why the split
+  // below walks depth instead of scanning for the first `+` (#788 round 18).
+  const stripped = stripPositionalPseudo(selector);
   let depth = 0;
   for (let i = 0; i < stripped.length; i += 1) {
     const char = stripped[i];

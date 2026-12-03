@@ -118,33 +118,22 @@ const KV = window.KervanVendor;
 
 // ── Diagram SVG sanitizer (#468) ──
 // Model- or agent-produced diagram source reaches the DOM as rendered SVG.
-// Strict mermaid neutralizes HTML labels itself; this wrapper is the second
-// layer before every innerHTML sink: run DOMPurify's SVG profile when the
-// markdown sanitizer is present, then unconditionally strip script blocks,
-// event-handler attributes and dangerous URL schemes from the string, so a
-// sanitizer outage cannot turn a diagram into markup in the gateway origin.
+// Strict mermaid neutralizes HTML labels itself; this wrapper is the guard
+// immediately before every diagram innerHTML sink.
+//
+// It is DOMPurify-only, and it fails closed. A string regex scrub cannot be
+// complete: a script end tag carrying an attribute slips an end-tag pattern, an
+// event handler split across a chunk boundary is not tag-shaped, and dropping
+// one `on...=` attribute can re-form another (CodeQL js/bad-tag-filter,
+// js/incomplete-multi-character-sanitization). When the sanitizer bundle is
+// missing the caller keeps the diagram source text rather than render SVG
+// nothing verified.
 function sanitizeDiagramSvg(svg) {
-  let out = String(svg ?? "");
-  if (typeof DOMPurify !== "undefined" && DOMPurify.sanitize) {
-    out = DOMPurify.sanitize(out, {
-      USE_PROFILES: { svg: true, svgFilters: true },
-      ADD_ATTR: ["xmlns", "xmlns:xlink"],
-    });
-  }
-  // Script elements never survive; drop the element and any stray open tag.
-  out = out.replace(/<script[\s\S]*?<\/script\s*>/gi, "");
-  out = out.replace(/<script[^>]*\/?>/gi, "");
-  // Event-handler attributes: drop the whole attribute.
-  out = out.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-  // Dangerous URL schemes on link attributes: drop the whole attribute
-  // (data: images stay — CSP img-src allows them; only script-bearing
-  // schemes are removed).
-  out = out.replace(
-    /\s(href|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-    (attr) =>
-      /(?:javascript|vbscript|data:text\/html)\s*:/i.test(attr) ? "" : attr,
-  );
-  return out;
+  if (typeof DOMPurify === "undefined" || !DOMPurify.sanitize) return "";
+  return DOMPurify.sanitize(String(svg ?? ""), {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_ATTR: ["xmlns", "xmlns:xlink"],
+  });
 }
 
 // ── Mermaid diagrams ──
@@ -165,9 +154,13 @@ async function renderMermaidBlocks(container) {
         "mermaid-" + Math.random().toString(36).slice(2),
         text,
       );
+      // No sanitizer, no diagram: the code block stays visible rather than
+      // injecting SVG nothing verified.
+      const safe = sanitizeDiagramSvg(svg);
+      if (!safe) throw new Error("diagram sanitizer unavailable");
       const wrapper = document.createElement("div");
       wrapper.className = "mermaid-block";
-      wrapper.innerHTML = sanitizeDiagramSvg(svg);
+      wrapper.innerHTML = safe;
       pre.replaceWith(wrapper);
     } catch (e) {
       pre.classList.add("mermaid-error");
@@ -987,9 +980,9 @@ function addStatsBarFor(tab, result) {
   )
     bar.innerHTML +=
       '<span class="stat stat-tokens">\u2191' +
-      fmtTok(result.usage.input_tokens) +
+      esc(fmtTok(result.usage.input_tokens)) +
       " \u2193" +
-      fmtTok(result.usage.output_tokens) +
+      esc(fmtTok(result.usage.output_tokens)) +
       "</span>";
   if (result.total_cost_usd > 0)
     bar.innerHTML +=
@@ -2349,7 +2342,7 @@ window.panelRenderModelConfig = function (data) {
     if (data.primary_context_window)
       rows.push(
         '<div style="color:var(--text-dim);font-size:12px">Context: ' +
-          fmtTok(data.primary_context_window) +
+          esc(fmtTok(data.primary_context_window)) +
           " · compact @ " +
           Math.round((data.primary_threshold_ratio || 0.7) * 100) +
           "%</div>",
@@ -2447,11 +2440,11 @@ function renderHealthPanel(data) {
   } else if (!sum.degraded && !sum.disabled) {
     html.push(
       "<div>✅ All <b>" +
-        sum.tracked +
+        esc(sum.tracked) +
         "</b> tracked tool" +
         (sum.tracked === 1 ? "" : "s") +
         " healthy (" +
-        sum.total_calls +
+        esc(sum.total_calls) +
         " call" +
         (sum.total_calls === 1 ? "" : "s") +
         ")</div>",
@@ -2471,9 +2464,9 @@ function renderHealthPanel(data) {
           "</b> — " +
           esc(t.status) +
           " · " +
-          t.consecutive_failures +
+          esc(t.consecutive_failures) +
           " consecutive failures · " +
-          rate +
+          esc(rate) +
           " failure rate</div>",
       );
       const last = (t.recent_failures || []).slice(-1)[0];
@@ -2486,22 +2479,22 @@ function renderHealthPanel(data) {
     }
     html.push(
       '<div style="margin-top:8px">✅ ' +
-        (sum.healthy || 0) +
+        esc(sum.healthy || 0) +
         "/" +
-        sum.tracked +
+        esc(sum.tracked) +
         " healthy · " +
-        sum.total_calls +
+        esc(sum.total_calls) +
         " calls total</div>",
     );
   }
   if (verbose) {
     html.push(
       '<div style="margin-top:8px;color:var(--text-dim);font-size:11px">thresholds: degrade ' +
-        th.degrade +
+        esc(th.degrade) +
         " / disable " +
-        th.disable +
+        esc(th.disable) +
         " / recover " +
-        th.recovery_minutes +
+        esc(th.recovery_minutes) +
         "m</div>",
     );
     for (const t of tools) {
@@ -2510,9 +2503,9 @@ function renderHealthPanel(data) {
         '<div style="font-size:12px">• ' +
           esc(t.tool_name) +
           " — " +
-          t.total_calls +
+          esc(t.total_calls) +
           " calls · " +
-          t.failure_count +
+          esc(t.failure_count) +
           " failures</div>",
       );
     }
@@ -2601,7 +2594,7 @@ handleTabMessage = function (tab, msg) {
       }
       h +=
         '<div style="margin-top:12px"><label>Count:</label> <input id="panel-hist-count" type="number" value="' +
-        (data.count || 50) +
+        esc(data.count || 50) +
         '" style="width:60px;display:inline-block"> <button id="panel-hist-load">Load</button></div>';
       panelBody.innerHTML = h;
       const loadBtn = $("panel-hist-load");

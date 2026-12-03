@@ -87,10 +87,14 @@
     return CSV_BOM + toCsv(columns, rows);
   }
 
-  /** Markdown cell: pipes escaped, newlines folded to a space, so a cell
-   *  can never break out of the table (or smuggle raw markup). */
+  /** Markdown cell: backslashes then pipes escaped, newlines folded to a
+   *  space, so a cell can never break out of the table (or smuggle raw
+   *  markup). The backslash pass must come first: escaping the pipe alone
+   *  leaves `\|` from the input indistinguishable from the escape this
+   *  function just added (CodeQL js/incomplete-sanitization). */
   function mdCell(v) {
     return String(v == null ? "" : v)
+      .replace(/\\/g, "\\\\")
       .replace(/\|/g, "\\|")
       .replace(/\r?\n/g, " ");
   }
@@ -374,7 +378,7 @@
 
   function substString(s, ctx) {
     return String(s).replace(
-      /\{\{\s*([\w.-]+(?:\.[\w.-]+)*)\s*\}\}/g,
+      /\{\{\s*([\w-]+(?:\.[\w-]+)*)\s*\}\}/g,
       (_, expr) => {
         const v = lookup(ctx, expr);
         if (v === undefined || v === null) return "—";
@@ -394,7 +398,7 @@
   // escaping, not just this one. Unresolved → em-dash, matching {{ }}.
   function substInline(str, data) {
     return String(str).replace(
-      /\{%\s*([\w.-]+(?:\.[\w.-]+)*)\s*%\}/g,
+      /\{%\s*([\w-]+(?:\.[\w-]+)*)\s*%\}/g,
       (_, expr) => {
         const v = lookup(data, expr);
         if (v === undefined || v === null) return "—";

@@ -10,6 +10,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { stripHtmlTags } from "kervan-ipc/gateway";
+import { escapeRegExp } from "./regexp.test-helper.js";
 
 const publicFile = (name: string) =>
   fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
@@ -209,7 +211,7 @@ describe("control names (#717)", () => {
     ];
     const unnamed = buttons
       .filter(([, attrs, text]) => {
-        const stripped = text.replace(/<[^>]+>/g, "").trim();
+        const stripped = stripHtmlTags(text).trim();
         const symbolic = /^[\p{Emoji}\p{S}\s]+$/u.test(stripped);
         if (!symbolic) return false;
         return !hasAccessibleName(attrs, "");
@@ -293,7 +295,7 @@ describe("keyboard access (#717)", () => {
     // assigned to a local and bound through that alias — the graph panel does
     // the latter (`btnCloseGraph = $("btn-close-graph")`).
     const boundBy = (owner: string): boolean => {
-      const target = owner.replace(/[$()]/g, "\\$&");
+      const target = escapeRegExp(owner);
       return [
         new RegExp(`${target}\\s*\\??\\.\\s*onclick\\s*=`),
         new RegExp(`${target}\\s*\\??\\.addEventListener\\("click"`),

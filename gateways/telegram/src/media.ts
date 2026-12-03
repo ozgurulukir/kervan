@@ -2,7 +2,11 @@
  * Media helpers for the Telegram gateway: Markdown → Telegram HTML
  * conversion and base64 image extraction from model/tool output.
  */
-import { escapeHtml } from "kervan-ipc/gateway";
+import {
+  decodeHtmlEntities,
+  escapeHtml,
+  stripHtmlTags,
+} from "kervan-ipc/gateway";
 
 // ═══════════════════════════════════════════════════════════════
 // Markdown → Telegram HTML converter
@@ -73,16 +77,16 @@ export function markdownToTelegramHtml(text: string): string {
 
 /**
  * Last-resort plain-text rendering for an HTML message Telegram refused to
- * parse (e.g. a split landed inside a tag). Strips only the tags the formatter
- * emits and reverses its entities so the operator still sees the content.
+ * parse (e.g. a split landed inside a tag). Every tag goes, then the entities
+ * the formatter emitted are reversed, so the operator still sees the content.
+ *
+ * Stripping *all* tags — not just the ones the formatter emits — is the point:
+ * a split can leave a tag fragment (`<code class="language-di`) or a tag the
+ * formatter never produced, and both would survive a whitelist regex. Tags are
+ * removed before entities are decoded so a decoded `<` cannot open a new one.
  */
 export function telegramHtmlToPlain(html: string): string {
-  return html
-    .replace(/<\/?(?:b|i|code|pre|a)\b[^>]*>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&");
+  return decodeHtmlEntities(stripHtmlTags(html));
 }
 
 // ═══════════════════════════════════════════════════════════════

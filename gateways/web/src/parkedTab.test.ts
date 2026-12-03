@@ -5,8 +5,10 @@ import {
   BETA,
   HOME,
   bootPage,
+  evalWith,
   waitFor,
 } from "./bootPage.test-helper.js";
+import { escapeRegExp } from "./regexp.test-helper.js";
 import {
   CLOSE_DAEMON_INCOMPATIBLE,
   CLOSE_QUIT,
@@ -42,8 +44,17 @@ const retryBtn = (page: Page) =>
 /** Fail on a miss, never read `undefined` as a value: an assertion that passes
  * when the tab is gone is not an assertion. */
 const tabField = (page: Page, cwd: string, field: string) => {
-  const value = page.window.eval(
-    `tabs.has(${JSON.stringify(cwd)}) ? tabs.get(${JSON.stringify(cwd)}).${field} : "__MISSING__"`,
+  const value = evalWith(
+    page,
+    { cwd, field },
+    // A dotted path (`state.queryStartTime`) is walked, not spliced: the field
+    // name stays data, so no expression is built from it.
+    `(() => {
+       if (!tabs.has(ctx.cwd)) return "__MISSING__";
+       let out = tabs.get(ctx.cwd);
+       for (const key of ctx.field.split(".")) out = out == null ? undefined : out[key];
+       return out;
+     })()`,
   );
   assert.notEqual(value, "__MISSING__", `no tab for ${cwd}`);
   return value;
@@ -55,13 +66,13 @@ const persistedCwds = (page: Page) => {
   return (parsed.tabs ?? []).map((t) => t.cwd);
 };
 const rowText = (page: Page, cwd: string) =>
-  page.window.eval(
-    `tabs.get(${JSON.stringify(cwd)}).msgEl.textContent`,
-  ) as string;
+  evalWith(page, { cwd }, "tabs.get(ctx.cwd).msgEl.textContent") as string;
 /** The phone-reachable Retry in the park row itself (#782). */
 const rowRetryBtn = (page: Page, cwd: string) =>
-  page.window.eval(
-    `tabs.get(${JSON.stringify(cwd)}).msgEl.querySelector("button.msg-retry")`,
+  evalWith(
+    page,
+    { cwd },
+    'tabs.get(ctx.cwd).msgEl.querySelector("button.msg-retry")',
   ) as HTMLButtonElement | null;
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 /** Longer than the first backoff window (base 1000 ms × 1.5, ±20% ⇒ 1200-1800). */
@@ -101,10 +112,7 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       // (#789 review).
       assert.match(rowText(page, ALPHA), /\u26D4 /);
       assert.doesNotMatch(rowText(page, ALPHA), /reconnectControl\.js/);
-      assert.match(
-        rowText(page, ALPHA),
-        new RegExp(ALPHA.replace(/\//g, "\\/")),
-      );
+      assert.match(rowText(page, ALPHA), new RegExp(escapeRegExp(ALPHA)));
       assert.equal(
         persistedCwds(page).includes(ALPHA),
         false,
@@ -187,7 +195,7 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       );
       assert.equal(rowRetryBtn(page, BETA), null, "no row control either");
 
-      page.window.eval(`activateTab(${JSON.stringify(BETA)})`);
+      evalWith(page, { cwd: BETA }, "activateTab(ctx.cwd)");
       await tick();
       assert.ok(retryBtn(page), "the status control arms on activation");
       const armedRow = rowRetryBtn(page, BETA);
@@ -259,13 +267,13 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       await ready(page, BETA);
 
       // Park in the background: the row is written, the bar is left alone.
-      page.window.eval(`activateTab(${JSON.stringify(BETA)})`);
+      evalWith(page, { cwd: BETA }, "activateTab(ctx.cwd)");
       page.drop(ALPHA, CLOSE_QUIT, QUIT_REASON);
       await tick(120);
 
       // Bringing it forward arms the control, and the label must still say what
       // happened: a code-only lookup relabels a quit tab "Connection refused".
-      page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      evalWith(page, { cwd: ALPHA }, "activateTab(ctx.cwd)");
       await tick();
       assert.ok(retryBtn(page), "the parked tab arms its Retry control");
       assert.match(statusText(page), /Tab quit/);
@@ -330,14 +338,14 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       await tick(120);
 
       // Bring the parked tab forward: it arms.
-      page.window.eval(`activateTab(${JSON.stringify(BETA)})`);
+      evalWith(page, { cwd: BETA }, "activateTab(ctx.cwd)");
       await tick();
       assert.ok(retryBtn(page));
 
       // Back to a healthy tab: the control goes with it. Leaving it would put a
       // live button under the text "Connected" that spends a refused upgrade per
       // press (#779 review).
-      page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      evalWith(page, { cwd: ALPHA }, "activateTab(ctx.cwd)");
       await tick();
       assert.equal(retryBtn(page), null);
       assert.match(statusText(page), /Connected/);
@@ -363,7 +371,7 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       await ready(page, HOME);
       assert.equal(page.socketCount(HOME), 1);
 
-      page.window.eval(`activateTab(${JSON.stringify(ALPHA)})`);
+      evalWith(page, { cwd: ALPHA }, "activateTab(ctx.cwd)");
       // Settle FIRST: `openHome()` activates its own tab when its socket opens, and
       // a late activation legitimately releases the control and repaints — that
       // race made this test fail one run in four (#779 review).
@@ -450,11 +458,15 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
     const page = bootPage({ autoTail: false });
     try {
       await ready(page, ALPHA);
-      page.window.eval(
-        `(() => { const t = tabs.get(${JSON.stringify(ALPHA)}); t.state.queryStartTime = Date.now(); setBusy(true); })()`,
+      evalWith(
+        page,
+        { cwd: ALPHA },
+        "(() => { const t = tabs.get(ctx.cwd); t.state.queryStartTime = Date.now(); setBusy(true); })()",
       );
-      const transcript = page.window.eval(
-        `tabs.get(${JSON.stringify(ALPHA)}).msgEl.getAttribute("aria-busy")`,
+      const transcript = evalWith(
+        page,
+        { cwd: ALPHA },
+        'tabs.get(ctx.cwd).msgEl.getAttribute("aria-busy")',
       );
       assert.equal(transcript, "true", "the turn muted the live region");
 
@@ -462,8 +474,10 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       await tick(120);
 
       assert.notEqual(
-        page.window.eval(
-          `tabs.get(${JSON.stringify(ALPHA)}).msgEl.getAttribute("aria-busy")`,
+        evalWith(
+          page,
+          { cwd: ALPHA },
+          'tabs.get(ctx.cwd).msgEl.getAttribute("aria-busy")',
         ),
         "true",
       );
@@ -526,8 +540,10 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
         page,
         "the retry to connect",
         () =>
-          page.window.eval(
-            `tabs.get(${JSON.stringify(ALPHA)}).ws?.readyState === 1`,
+          evalWith(
+            page,
+            { cwd: ALPHA },
+            "tabs.get(ctx.cwd).ws?.readyState === 1",
           ) === true,
       );
       assert.match(statusText(page), /Connected/);

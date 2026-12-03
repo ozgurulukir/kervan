@@ -3141,17 +3141,32 @@ mod startup_warning_tests {
 
     #[test]
     fn missing_key_warning_names_init_config_and_env() {
+        // Each clause is asserted separately, and no clause prints the hint:
+        // the value carries a credential-shaped name (`...api_key`), so echoing
+        // it into an assertion message is cleartext logging as far as CodeQL's
+        // rust/cleartext-logging is concerned - and the failing clause is the
+        // better diagnostic anyway.
         let anthropic = missing_api_key_warning("glm52", "anthropic");
         assert!(
-            anthropic.contains("kervan init")
-                && anthropic.contains("model_profiles.glm52.api_key")
-                && anthropic.contains("ANTHROPIC_API_KEY"),
-            "anthropic hint covers all three fixes: {anthropic}"
+            anthropic.contains("kervan init"),
+            "the hint points at `kervan init`"
+        );
+        assert!(
+            anthropic.contains("model_profiles.glm52.api_key"),
+            "the hint names the config path to fill in"
+        );
+        assert!(
+            anthropic.contains("ANTHROPIC_API_KEY"),
+            "the hint names the anthropic env var"
         );
         let openai = missing_api_key_warning("primary", "openai");
         assert!(
-            openai.contains("OPENAI_API_KEY") && !openai.contains("ANTHROPIC_API_KEY"),
-            "openai api_type pins the openai env var: {openai}"
+            openai.contains("OPENAI_API_KEY"),
+            "the openai api_type pins the openai env var"
+        );
+        assert!(
+            !openai.contains("ANTHROPIC_API_KEY"),
+            "an openai profile must not be told to set the anthropic env var"
         );
     }
 }

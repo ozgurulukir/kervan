@@ -14,7 +14,13 @@
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ALPHA, BETA, bootPage, waitFor } from "./bootPage.test-helper.js";
+import {
+  ALPHA,
+  BETA,
+  bootPage,
+  evalWith,
+  waitFor,
+} from "./bootPage.test-helper.js";
 
 /** What the gateway sends when the daemon answers `-32001`: busy, not broken. */
 const busyRefusal = (message = "Another turn is already running") => ({
@@ -33,12 +39,14 @@ const notice = (page: ReturnType<typeof bootPage>) =>
   ) as string;
 
 const state = (page: ReturnType<typeof bootPage>, cwd: string, expr: string) =>
-  page.window.eval(
-    `(() => { const s = tabs.get(${JSON.stringify(cwd)}).state; return ${expr}; })()`,
+  evalWith(
+    page,
+    { cwd },
+    `(() => { const s = tabs.get(ctx.cwd).state; return ${expr}; })()`,
   );
 
 const open = (page: ReturnType<typeof bootPage>, cwd: string) =>
-  page.window.eval(`openProject({ cwd: ${JSON.stringify(cwd)} })`);
+  evalWith(page, { cwd }, "(() => openProject({ cwd: ctx.cwd }))()");
 
 describe("a refused prompt comes back to the composer (#741)", () => {
   const page = bootPage({ autoTail: true });
@@ -60,8 +68,10 @@ describe("a refused prompt comes back to the composer (#741)", () => {
       page,
       "the first tab's socket",
       () =>
-        page.window.eval(
-          `tabs.get(${JSON.stringify(ALPHA)})?.ws?.readyState === 1`,
+        evalWith(
+          page,
+          { cwd: ALPHA },
+          "tabs.get(ctx.cwd)?.ws?.readyState === 1",
         ) === true,
     );
     refuse("deploy the fix");
@@ -181,7 +191,7 @@ describe("a refused prompt comes back to the composer (#741)", () => {
 
   test("closing the tab on screen merges its text into the next one's draft", async () => {
     page.type("unsent alpha");
-    page.window.eval(`closeTab(${JSON.stringify(ALPHA)})`);
+    evalWith(page, { cwd: ALPHA }, "closeTab(ctx.cwd)");
     assert.equal(
       page.composer(),
       "beta work\n\nunsent alpha",
@@ -195,7 +205,7 @@ describe("a refused prompt comes back to the composer (#741)", () => {
     page.type("same words");
     open(page, ALPHA);
     page.type("same words");
-    page.window.eval(`closeTab(${JSON.stringify(ALPHA)})`);
+    evalWith(page, { cwd: ALPHA }, "closeTab(ctx.cwd)");
     assert.equal(page.composer(), "same words");
   });
 });

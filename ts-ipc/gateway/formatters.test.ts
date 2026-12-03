@@ -7,6 +7,8 @@ import {
   telegramHtmlFormatter,
   escapeHtml,
   sanitizeTelegramHtml,
+  decodeHtmlEntities,
+  stripHtmlTags,
 } from "./formatters/index.js";
 
 describe("Gateway Formatters", () => {
@@ -182,5 +184,43 @@ describe("Gateway Formatters", () => {
     const truncated = plainFormatter.truncate(longText, 50);
     assert.ok(truncated.length <= 50);
     assert.match(truncated, /\[truncated\]/);
+  });
+});
+describe("stripHtmlTags / decodeHtmlEntities", () => {
+  it("removes tag pairs and keeps the text between them", () => {
+    assert.equal(stripHtmlTags("<b>bold</b> and <code>x</code>"), "bold and x");
+    assert.equal(stripHtmlTags("no tags here"), "no tags here");
+  });
+
+  it("removes a tag whose end is not a bare '>'", () => {
+    // The shapes a formatter-only regex misses: an attribute before the end
+    // tag, a whitespace-padded end tag, and a tag split by chunking.
+    assert.equal(stripHtmlTags("a<script foo=1>x</script >b"), "axb");
+    assert.equal(stripHtmlTags("a</scr" + "ipt>b"), "ab");
+  });
+
+  it("cannot be reassembled: one pass, no rewrite of what it kept", () => {
+    assert.equal(stripHtmlTags("<ifr<iframe>ame>"), "ame>");
+    assert.equal(stripHtmlTags("<<b>>"), ">");
+  });
+
+  it("drops a dangling '<' but keeps the text after it", () => {
+    assert.equal(stripHtmlTags("a < b"), "a  b");
+  });
+
+  it("decodes each entity exactly once", () => {
+    assert.equal(decodeHtmlEntities("a &lt; b &amp; c"), "a < b & c");
+    // A decoded '&' must not start a second entity.
+    assert.equal(decodeHtmlEntities("&amp;lt;"), "&lt;");
+    assert.equal(decodeHtmlEntities("&amp;amp;"), "&amp;");
+    // Written as a list so the apostrophes cannot be miscounted.
+    assert.equal(
+      decodeHtmlEntities("&nbsp;&#39;&#x27;&quot;"),
+      [" ", String.fromCharCode(39), String.fromCharCode(39), `"`].join(""),
+    );
+  });
+
+  it("leaves an unknown entity alone", () => {
+    assert.equal(decodeHtmlEntities("&copy; &amp;"), "&copy; &");
   });
 });

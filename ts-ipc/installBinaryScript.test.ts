@@ -50,9 +50,23 @@ function groupWritableBinary(dir: string, name: string, body: string): string {
  * exposed the bug — since the umask is what `cp` uses to derive the new mode.
  */
 function runScript(src: string, dest: string) {
+  // The shell is only here for the umask, so its source is a constant: the
+  // script and its two arguments arrive as positional parameters ($1..$3 via
+  // "$@") instead of being spliced into the command string, which is what
+  // CodeQL reports as js/shell-command-injection-from-environment when the
+  // argument is a path derived from this checkout.
   return spawnSync(
     "bash",
-    ["-c", 'umask 002; bash "$0" "$1" "$2"', SCRIPT, src, dest],
+    [
+      "--noprofile",
+      "--norc",
+      "-c",
+      'umask 002; exec bash "$@"',
+      "kervan-install-binary-test",
+      SCRIPT,
+      src,
+      dest,
+    ],
     { encoding: "utf8" },
   );
 }

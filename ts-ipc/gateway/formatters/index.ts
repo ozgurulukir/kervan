@@ -19,3 +19,4 @@ export {
   telegramHtmlFormatter,
 } from "./telegramHtml.js";
 export { whatsappFormatter } from "./whatsappText.js";
+export { decodeHtmlEntities, stripHtmlTags } from "./htmlText.js";

@@ -64,14 +64,19 @@ export async function handleGatewayTeam(
           mode = "dag";
         }
 
-        const modeMatch = workingStr.match(/^(parallel|sequence|dag)\s+(.*)$/i);
+        // The mode/count prefixes are split by anchored prefix matches, never by
+        // `\s+(.*)$`: with two groups competing for the same whitespace run the
+        // engine has O(n) ways to split it, so a long pasted prompt full of tabs
+        // is quadratic work (CodeQL js/polynomial-redos). A prefix match with
+        // nothing after the greedy `\s+` cannot backtrack.
+        const modeMatch = workingStr.match(/^(parallel|sequence|dag)\s+/i);
         if (modeMatch) {
           mode = modeMatch[1].toLowerCase();
-          const afterMode = modeMatch[2].trim();
-          const countMatch = afterMode.match(/^(\d+)\s+(.*)$/);
+          const afterMode = workingStr.slice(modeMatch[0].length).trim();
+          const countMatch = afterMode.match(/^(\d+)\s+/);
           if (countMatch) {
             count = parseInt(countMatch[1], 10);
-            task = countMatch[2].trim();
+            task = afterMode.slice(countMatch[0].length).trim();
           } else {
             task = afterMode;
           }

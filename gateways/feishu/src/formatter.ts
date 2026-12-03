@@ -16,6 +16,8 @@
  *   ❌ HTML tags (strip or convert)
  */
 
+import { decodeHtmlEntities, stripHtmlTags } from "kervan-ipc/gateway";
+
 const MAX_MSG_LEN = 15000;
 
 /**
@@ -31,8 +33,8 @@ export function formatForFeishu(text: string): string {
   // 2. Handle HTML tables → ASCII table
   out = handleHtmlTables(out);
 
-  // 3. Strip dangerous/unsupported HTML tags but keep content
-  out = stripHtmlTags(out);
+  // 3. Convert known HTML elements to markdown, strip whatever is left
+  out = htmlToMarkdown(out);
 
   // 4. Convert remaining HTML entities
   out = decodeHtmlEntities(out);
@@ -53,7 +55,7 @@ function handleDetailsBlocks(text: string): string {
   const re =
     /<details[^>]*>\s*\n?\s*<summary[^>]*>([\s\S]*?)<\/summary>\s*\n?\s*([\s\S]*?)<\/details>/gi;
   return text.replace(re, (_full, summary, content) => {
-    const title = stripTags(summary).trim();
+    const title = stripHtmlTags(summary).trim();
     const body = content.trim();
     if (!body) return `📋 **${title}**`;
     return `📋 **${title}**\n\n${body}\n\n---\n`;
@@ -123,7 +125,7 @@ function parseTableRows(html: string): string[][] {
     const cells: string[] = [];
     let cm: RegExpExecArray | null;
     while ((cm = cellRe.exec(rm[1])) !== null) {
-      cells.push(stripTags(cm[1]).replace(/\s+/g, " ").trim());
+      cells.push(stripHtmlTags(cm[1]).replace(/\s+/g, " ").trim());
     }
     if (cells.length > 0) rows.push(cells);
   }
@@ -133,10 +135,10 @@ function parseTableRows(html: string): string[][] {
 // ── HTML stripping ──
 
 /**
- * Strip unsafe HTML tags, converting known elements to markdown.
+ * Convert unsupported HTML elements to markdown, strip the rest.
  * Preserves code blocks (```) untouched.
  */
-function stripHtmlTags(text: string): string {
+function htmlToMarkdown(text: string): string {
   // Protect code blocks first
   const blocks: string[] = [];
   const protected_ = text.replace(/```[\s\S]*?```/g, (m) => {
@@ -196,7 +198,7 @@ function stripHtmlTags(text: string): string {
 
   // Convert <pre> blocks
   out = out.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, content) => {
-    const stripped = stripTags(content).trim();
+    const stripped = stripHtmlTags(content).trim();
     return "```\n" + stripped + "\n```";
   });
 
@@ -205,7 +207,7 @@ function stripHtmlTags(text: string): string {
   out = out.replace(/<\/?span[^>]*>/gi, "");
 
   // Strip remaining HTML tags (keep content)
-  out = out.replace(/<\/?[a-zA-Z][a-zA-Z0-9]*[^>]*>/g, "");
+  out = stripHtmlTags(out);
 
   // Restore code blocks
   out = out.replace(/\x00CODEBLOCK\x00(\d+)\x00/g, (_m, idx) => {
@@ -213,19 +215,6 @@ function stripHtmlTags(text: string): string {
   });
 
   return out;
-}
-
-// ── HTML entity decoding ──
-
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#x27;/g, "'");
 }
 
 // ── Whitespace cleanup ──
@@ -236,12 +225,6 @@ function cleanWhitespace(text: string): string {
   // Remove trailing whitespace per line
   out = out.replace(/[ \t]+$/gm, "");
   return out.trim();
-}
-
-// ── Utility ──
-
-function stripTags(html: string): string {
-  return html.replace(/<[^>]*>/g, "");
 }
 
 // ── Split for Feishu length limit ──

@@ -2,28 +2,47 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { JSDOM } from "jsdom";
 
 // Same cwd-tolerant resolution as server.test.ts (tests run from the
 // repo root or from gateways/web).
-const appPath = fs.existsSync(path.resolve("gateways/web/public/app.js"))
-  ? path.resolve("gateways/web/public/app.js")
-  : path.resolve("public/app.js");
-const themesPath = fs.existsSync(path.resolve("gateways/web/public/themes.js"))
-  ? path.resolve("gateways/web/public/themes.js")
-  : path.resolve("public/themes.js");
+const publicDir = fs.existsSync(path.resolve("gateways/web/public/app.js"))
+  ? path.resolve("gateways/web/public")
+  : path.resolve("public");
+const appPath = path.join(publicDir, "app.js");
+const themesPath = path.join(publicDir, "themes.js");
 
-function loadSanitizer(): (svg: unknown) => string {
+type Purify = { sanitize: (input: string, config?: unknown) => string };
+
+/** The shipped DOMPurify bundle, evaluated in a jsdom window. */
+function loadPurify(): Purify {
+  const dom = new JSDOM("<!doctype html><body></body>", {
+    runScripts: "outside-only",
+  });
+  dom.window.eval(
+    fs.readFileSync(path.join(publicDir, "vendor/purify.min.js"), "utf-8"),
+  );
+  const purify = (dom.window as unknown as { DOMPurify?: Purify }).DOMPurify;
+  assert.ok(purify, "vendor/purify.min.js must define window.DOMPurify");
+  return purify;
+}
+
+/**
+ * Extract `sanitizeDiagramSvg` from app.js and bind the DOMPurify global it
+ * closes over, so the sanitizer can run outside a browser.
+ */
+function loadSanitizer(purify?: unknown): (svg: unknown) => string {
   const code = fs.readFileSync(appPath, "utf-8");
   const match = code.match(/function sanitizeDiagramSvg\(svg\) \{[\s\S]*?\n\}/);
   assert.ok(match, "sanitizeDiagramSvg must exist in app.js");
-  return new Function(`${match[0]}\nreturn sanitizeDiagramSvg;`)() as (
-    svg: unknown,
-  ) => string;
+  return new Function("DOMPurify", `${match[0]}\nreturn sanitizeDiagramSvg;`)(
+    purify,
+  ) as (svg: unknown) => string;
 }
 
 describe("sanitizeDiagramSvg (#468 finding 4)", () => {
   test("strips script elements from rendered diagram output", () => {
-    const sanitize = loadSanitizer();
+    const sanitize = loadSanitizer(loadPurify());
     const out = sanitize(
       '<svg><script>alert("xss")</script><rect width="1" height="1"/></svg>',
     );
@@ -32,7 +51,7 @@ describe("sanitizeDiagramSvg (#468 finding 4)", () => {
   });
 
   test("strips event-handler attributes", () => {
-    const sanitize = loadSanitizer();
+    const sanitize = loadSanitizer(loadPurify());
     const out = sanitize(
       '<svg onload="alert(1)"><rect onmouseover="alert(2)" width="1"/></svg>',
     );
@@ -41,61 +60,54 @@ describe("sanitizeDiagramSvg (#468 finding 4)", () => {
   });
 
   test("strips script-bearing URL schemes from link attributes", () => {
-    const sanitize = loadSanitizer();
+    const sanitize = loadSanitizer(loadPurify());
     const out = sanitize(
       '<svg><a href="javascript:alert(1)"><text>x</text></a>' +
         '<image xlink:href="vbscript:run()" /></svg>',
     );
     assert.doesNotMatch(out, /javascript:/i);
     assert.doesNotMatch(out, /vbscript:/i);
-    // data: image hrefs are legitimate (CSP img-src allows data:) — kept.
+    // data: image hrefs are legitimate (CSP img-src allows data:) - kept.
     const kept = sanitize(
       '<svg><image href="data:image/png;base64,AAA"/></svg>',
     );
     assert.match(kept, /data:image\/png/);
   });
 
-  test("passes benign diagram SVG through unchanged", () => {
-    const sanitize = loadSanitizer();
-    const svg =
+  test("keeps benign diagram SVG intact", () => {
+    const sanitize = loadSanitizer(loadPurify());
+    const out = sanitize(
       '<svg xmlns="http://www.w3.org/2000/svg" id="m1" width="100">' +
-      '<g class="node"><rect rx="5"/><text x="10">Build</text></g></svg>';
-    assert.equal(sanitize(svg), svg);
+        '<g class="node"><rect rx="5"/><text x="10">Build</text></g></svg>',
+    );
+    assert.match(out, /<svg[^>]*id="m1"/);
+    assert.match(out, /<rect rx="5"/);
+    assert.match(out, /Build/);
   });
 
   test("runs the DOMPurify SVG profile when the sanitizer is present", () => {
-    const code = fs.readFileSync(appPath, "utf-8");
-    const match = code.match(
-      /function sanitizeDiagramSvg\(svg\) \{[\s\S]*?\n\}/,
-    );
-    assert.ok(match);
     const calls: Array<{ input: string; config: unknown }> = [];
-    const fake = {
+    const fake: Purify = {
       sanitize: (input: string, config: unknown) => {
         calls.push({ input, config });
         return input;
       },
     };
-    // Bind the fake sanitizer via the factory parameter — the extracted
-    // function closes over the factory's DOMPurify binding.
-    const fn = new Function(
-      "DOMPurify",
-      `${match[0]}\nreturn sanitizeDiagramSvg;`,
-    )(fake) as (svg: unknown) => string;
-    fn("<svg><rect/></svg>");
+    loadSanitizer(fake)("<svg><rect/></svg>");
     assert.equal(calls.length, 1);
     const profile = calls[0].config as { USE_PROFILES?: { svg?: boolean } };
     assert.equal(profile.USE_PROFILES?.svg, true);
   });
 
-  test("degrades to the string pass when DOMPurify is unavailable", () => {
-    const sanitize = loadSanitizer();
-    // No DOMPurify global in Node — the string passes alone must still
-    // neutralize every dangerous construct.
-    const out = sanitize(
-      '<svg><script>alert(1)</script><rect onload="alert(2)" width="1"/></svg>',
+  test("fails closed when DOMPurify is unavailable", () => {
+    // No sanitizer bundle: nothing is rendered, and the caller keeps the
+    // diagram source text. A regex fallback cannot be complete, so refusing
+    // beats a partial scrub (see the comment on the function in app.js).
+    assert.equal(loadSanitizer(undefined)("<svg><rect/></svg>"), "");
+    assert.equal(
+      loadSanitizer({ notASanitizer: true })("<svg><rect/></svg>"),
+      "",
     );
-    assert.doesNotMatch(out, /<script|onload/i);
   });
 });
 
@@ -113,7 +125,7 @@ describe("mermaid security level is strict at both init sites (#468)", () => {
     const app = fs.readFileSync(appPath, "utf-8");
     assert.doesNotMatch(app, /mermaid\.initialize\(/);
     const loader = fs.readFileSync(
-      path.join(path.dirname(appPath), "vendor-loader.js"),
+      path.join(publicDir, "vendor-loader.js"),
       "utf-8",
     );
     assert.doesNotMatch(loader, /securityLevel:\s*"loose"/);
@@ -122,13 +134,16 @@ describe("mermaid security level is strict at both init sites (#468)", () => {
 
   test("every mermaid SVG innerHTML sink is sanitized", () => {
     // #770 moved the graph panel sink into its own bundle.
-    const graphPath = appPath.replace(/app\.js$/, "graphVisualizer.js");
     const code =
       fs.readFileSync(appPath, "utf-8") +
       "\n" +
-      fs.readFileSync(graphPath, "utf-8");
-    // The two diagram sinks (markdown code blocks + graph panel).
-    assert.match(code, /wrapper\.innerHTML\s*=\s*sanitizeDiagramSvg\(svg\)/);
+      fs.readFileSync(path.join(publicDir, "graphVisualizer.js"), "utf-8");
+    // The markdown diagram sink assigns a value that came from the sanitizer,
+    // and refuses to render at all when the sanitizer is unavailable.
+    assert.match(code, /const safe = sanitizeDiagramSvg\(svg\);/);
+    assert.match(code, /if \(!safe\) throw new Error\(/);
+    assert.match(code, /wrapper\.innerHTML = safe;/);
+    // The graph panel sink sanitizes inline.
     assert.match(
       code,
       /mermaidOutput\.innerHTML\s*=\s*sanitizeDiagramSvg\(svg\)/,
