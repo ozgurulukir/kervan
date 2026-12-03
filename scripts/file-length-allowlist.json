@@ -516,8 +516,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/peers.rs": {
-    "max": 877,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 895,
+    "reason": "portable reload mtime in the peer-registry test (#829)"
   },
   "kervan-core/src/mesh/router.rs": {
     "max": 3549,
@@ -708,8 +708,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3455,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 3461,
+    "reason": "tempdir cwd in the auto-proceed test (#829)"
   },
   "kervan-core/src/tools/executor_ask_rule_tests.rs": {
     "max": 344,
