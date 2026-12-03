@@ -10,6 +10,10 @@ encoding the break).
 
 ## [Unreleased]
 
+### Fixed
+
+- gates: the **pre-push hook failed on a Windows checkout**, and not for a Windows reason. Its `kervan-ipc` step ran the `probeDaemonSocket` case from `daemon.test.ts`, which asserts that *no* daemon answers the fixed rendezvous socket while dialing the ambient one — so it passed on an idle machine and failed on every machine actually running Kervan (macOS included, where `$XDG_RUNTIME_DIR` moves nothing). The case now pins `KERVAN_SOCKET_DIR` and `XDG_RUNTIME_DIR` at a temp dir through `withSocketRoots()` in `ts-ipc/socketTestSupport.ts`, making it hermetic on Linux and macOS, and reports a skip with its reason on win32, whose connect path is the machine-global `\\.\pipe\kervan-kervan.sock` that no environment seam relocates. `daemonStatus.test.ts` shares the same helpers instead of keeping a private copy of each.
+
 ## [2026.12.0] — 2026-12-03
 
 A release about **seeing what the daemon is doing** and **not claiming what it

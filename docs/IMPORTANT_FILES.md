@@ -25,6 +25,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **ts-ipc/client.ts** — `IpcClient`: NDJSON JSON-RPC over the Unix domain socket.
 - **ts-ipc/controlChannel.ts** — second connection used for abort and permission decisions.
 - **ts-ipc/daemon.ts** — socket discovery conventions across Linux/macOS/Windows.
+- **ts-ipc/socketTestSupport.ts** — the platform seams the socket suites share: `unixSocketTest()`, which reports a case as skipped with a reason where the host cannot `listen()` on AF_UNIX paths, and `withSocketRoots()`, which pins `KERVAN_SOCKET_DIR` (and `XDG_RUNTIME_DIR` on Linux) at a temp dir so a probe never dials the real rendezvous of the host; `fixedSocketRelocationUnavailable()` names the one platform with no such seam — win32 dials the machine-global `\\.\pipe\kervan-kervan.sock`.
 - **ts-ipc/logger.ts** — logging with redaction and rotation.
 - **ts-ipc/tui/** — Ink-based terminal UI app.
 
@@ -43,7 +44,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root, and prunes installed workspace files the repo no longer ships (`pruned stale …` lines) so a deleted module cannot linger and satisfy an import (#773). Accepts `--force-deps`, `--dry-run` and `--no-prune`; unknown flags are rejected (#778).
 - **install.ps1** — Windows equivalent of `install.sh`: builds `kervan-core` and `kervan-team`, installs workspace deps (`npm ci`) and CLI bundle, copies binaries and bundled skills into `%USERPROFILE%\.kervan`, creates `.cmd` launchers in `%USERPROFILE%\.kervan\bin` on User `PATH`, and optionally delegates `-InstallService` to `deploy/windows/install.ps1`.
 - **Makefile** — common build/dev tasks.
-- **lint-staged.config.js** + **.husky/** — pre-commit gates: prettier, eslint, per-package `tsc`, and `cargo clippy`/`cargo check` for the Rust core.
+- **lint-staged.config.js** + **.husky/** — pre-commit gates: prettier, eslint, per-package `tsc`, and `cargo clippy`/`cargo check` for the Rust core. **.husky/pre-push** runs once per push, and only for what the push touches: the file-length ratchet plus its self-tests, the `kervan-ipc` suite when TS/JS changed, and `cargo test` when Rust changed — one fixed command string per step, with the pushed refs and paths only ever compared, never interpolated (#473).
 
 ### Deployment & scripts
 

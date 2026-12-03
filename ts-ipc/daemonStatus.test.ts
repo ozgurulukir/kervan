@@ -19,6 +19,7 @@ import {
   isWindows,
   resolveDaemonConnectPath,
 } from "./platform.js";
+import { withEnv, withSocketRoots } from "./socketTestSupport.js";
 
 const LEVELS: DaemonSocketLevel[] = ["active", "degraded", "idle"];
 
@@ -63,44 +64,6 @@ async function listenOn(socketPath: string): Promise<net.Server> {
 
 async function closeServer(server: net.Server): Promise<void> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-/** Run `fn` with each env var set to its value (or unset), restoring after. */
-async function withEnvVars<T>(
-  vars: Record<string, string | undefined>,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const originals = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(vars)) {
-    originals.set(key, process.env[key]);
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  try {
-    return await fn();
-  } finally {
-    for (const [key, value] of originals) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
-/**
- * Run `fn` with both socket roots pinned at `dir`: `KERVAN_SOCKET_DIR` (the
- * discovery/meta dir) and — on Linux — `XDG_RUNTIME_DIR`, where the fixed
- * rendezvous socket is rooted *regardless* of the override (mirroring Rust
- * `paths.rs::fixed_socket_path`). Pinning both keeps a test off the host's
- * real runtime dir, which may well hold a live daemon.
- */
-async function withSocketDir<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  return withEnvVars(
-    {
-      KERVAN_SOCKET_DIR: dir,
-      ...(process.platform === "linux" ? { XDG_RUNTIME_DIR: dir } : {}),
-    },
-    fn,
-  );
 }
 
 function writeMeta(
@@ -232,7 +195,7 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
     const socketPath = path.join(dir, "kervan.sock");
     const server = await listenOn(socketPath);
     try {
-      await withSocketDir(dir, async () => {
+      await withSocketRoots(dir, async () => {
         const observed = await probeDaemonSocket(dir, {
           discoveryDir: dir,
         });
@@ -261,7 +224,7 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
     fs.rmSync(socketPath, { force: true });
     fs.writeFileSync(socketPath, "");
 
-    await withSocketDir(dir, async () => {
+    await withSocketRoots(dir, async () => {
       const observed = await probeDaemonSocket(dir, { discoveryDir: dir });
       assert.equal(observed.socketAnswers, false, "a file is not a daemon");
       assert.equal(observed.socketFilePresent, true);
@@ -284,7 +247,7 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
     const socketPath = path.join(dir, "kervan.sock");
     const server = await listenOn(socketPath);
     try {
-      await withSocketDir(dir, async () => {
+      await withSocketRoots(dir, async () => {
         const observed = await probeDaemonSocket(dir, {
           discoveryDir: emptyRegistry,
         });
@@ -316,7 +279,7 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
         socket: socketPath,
       });
 
-      await withEnvVars(
+      await withEnv(
         { KERVAN_SOCKET_DIR: overrideDir, XDG_RUNTIME_DIR: xdgDir },
         async () => {
           assert.equal(
@@ -352,7 +315,7 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
         socket: socketPath,
       });
 
-      await withEnvVars(
+      await withEnv(
         { KERVAN_SOCKET_DIR: emptyOverride, XDG_RUNTIME_DIR: xdgDir },
         async () => {
           assert.equal(
@@ -389,7 +352,7 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
   test("no socket file and no discovery → idle", async () => {
     if (isWindows()) return;
     const dir = makeTempDir();
-    await withSocketDir(dir, async () => {
+    await withSocketRoots(dir, async () => {
       const observed = await probeDaemonSocket(dir, { discoveryDir: dir });
       assert.equal(observed.socketAnswers, false);
       assert.equal(observed.socketFilePresent, false);

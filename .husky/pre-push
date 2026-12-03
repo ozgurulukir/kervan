@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Pre-push gate: `cargo test`, and nothing else.
+# Pre-push gate: the file-length ratchet plus its self-tests, `kervan-ipc`'s
+# suite when the push touches TS/JS, and `cargo test` when it touches Rust.
 #
 # What the gate has, and why each piece is where it is:
 #   pre-commit (lint-staged) — rustfmt, clippy -D warnings, cargo check on the
@@ -24,6 +25,9 @@
 #
 # SECURITY (#473): every command is a fixed string. Pushed refs and paths are
 # only ever compared, never interpolated into a shell command.
+#
+# A case that cannot run on the host reports a skip with its reason, so this
+# gate stays runnable on a Windows checkout. CI remains the authority.
 #
 # Escape hatch: SKIP_HOOKS=1 git push ...
 
