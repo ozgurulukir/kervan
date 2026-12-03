@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -9,6 +10,7 @@ import {
   unixSocketTest,
   withSocketRoots,
 } from "./socketTestSupport.js";
+import { probeSocketAnswer } from "./platform.js";
 import {
   DaemonConnector,
   discoverDaemons,
@@ -260,6 +262,14 @@ test("probeDaemonSocket: returns observation with socketAnswers=false when no da
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+// The win32 case above cannot pin the pipe, so cover the mechanism itself: an
+// endpoint nobody listens on must never be reported as answering. The name is
+// random, so neither transport can have something bound to it.
+test("probeSocketAnswer: an endpoint nobody listens on is never claimed live", async () => {
+  const endpoint = `kervan-none-${randomUUID()}.sock`;
+  assert.equal(await probeSocketAnswer(endpoint, 50), false);
 });
 
 // ── #463: rendezvous metadata is validated, never cast-and-trusted ──
