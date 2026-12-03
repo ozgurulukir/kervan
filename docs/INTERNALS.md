@@ -700,7 +700,7 @@ when `persist_grants`), never its parent directory; a whole directory is
 granted only when the target itself is a directory (Glob/Grep `path`). The
 prompt's `target_path` therefore always names the granted scope. `dir_granted`
 and the tools' boundary validators treat an exact file entry as covering that
-file only — siblings re-prompt. The `Bash` tool bounds captured output with a
+file only — siblings re-prompt. The `Bash` tool is OS-gated (`pwsh -NoProfile -NonInteractive -Command` on Windows, `/bin/bash -c` on Unix, with a matching tool contract/prompt and case-insensitive Windows environment allowlist/denylist matching), bounds captured output with a
 running per-stream cap aligned with `tool_output_threshold` (default 200 KB),
 killing the child once a stream reaches the cap instead of buffering until
 exit, and spawns the command as its own process-group leader on unix so

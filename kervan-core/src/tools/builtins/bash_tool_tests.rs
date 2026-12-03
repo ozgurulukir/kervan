@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -16,7 +15,7 @@ fn make_context() -> ToolContext {
     // Keep tx alive — dropping it would cause the abort future to resolve immediately
     std::mem::forget(tx);
     ToolContext {
-        cwd: PathBuf::from("/tmp"),
+        cwd: std::env::temp_dir(),
         model: "test".to_string(),
         abort_signal: Arc::new(rx),
         file_cache: None,
@@ -92,7 +91,7 @@ fn test_allowed_child_env_extra_list_and_denylist_precedence() {
         .find(|(key, _)| key == "PATH")
         .map(|(_, value)| value.to_string_lossy().into_owned())
         .unwrap();
-    assert_eq!(path, "/usr/local/bin:/usr/bin:/bin");
+    assert_eq!(path, default_path_fallback());
 }
 
 #[test]
@@ -242,6 +241,32 @@ fn test_bash_properties() {
     assert_eq!(tool.name(), "Bash");
     assert!(!tool.is_read_only(&json!({})));
     assert!(!tool.is_concurrency_safe(&json!({})));
+}
+
+#[test]
+fn test_bash_contract_and_prompt_are_platform_gated() {
+    let tool = BashTool::new();
+    let schema = tool.input_schema();
+    let schema_desc = schema.description.as_deref().unwrap_or("");
+    let cmd_desc = schema
+        .properties
+        .as_ref()
+        .and_then(|p| p.get("command"))
+        .and_then(|c| c.get("description"))
+        .and_then(|d| d.as_str())
+        .unwrap_or("");
+    let prompt = tool.prompt();
+
+    if cfg!(windows) {
+        assert!(schema_desc.contains("PowerShell (pwsh)"));
+        assert!(cmd_desc.contains("PowerShell (pwsh)"));
+        assert!(prompt.contains("pwsh -NoProfile -NonInteractive -Command"));
+        assert!(prompt.contains("SYSTEMROOT"));
+    } else {
+        assert!(schema_desc.contains("bash"));
+        assert!(cmd_desc.contains("bash"));
+        assert!(prompt.contains("Execute bash commands"));
+    }
 }
 
 #[test]

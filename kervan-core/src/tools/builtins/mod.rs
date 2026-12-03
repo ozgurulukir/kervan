@@ -1,6 +1,7 @@
 // Built-in tool implementations
 
 pub mod backup;
+pub mod bash_env;
 pub mod bash_tool;
 pub mod catalog_tool;
 pub mod file_edit_tool;

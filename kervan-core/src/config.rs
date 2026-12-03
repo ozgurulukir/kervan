@@ -1355,17 +1355,16 @@ fn is_env_assignment_shaped(name: &str) -> bool {
 /// Split out so the "configured but never applied" case is testable, and so a
 /// silent no-op cannot hide behind a successful `config set`.
 pub(crate) fn ignored_bash_env_allowlist_names(extra: &[String]) -> Vec<String> {
-    let never = crate::tools::builtins::bash_tool::NEVER_INHERIT_ENV_KEYS;
-    // `allowed_child_env` drops both lists, so both are reported: a configured
-    // credential name (`KUBECONFIG`) is exactly as inert as `LD_PRELOAD`.
-    let sensitive = crate::tools::builtins::bash_tool::SENSITIVE_ENV_KEYS;
+    use crate::tools::builtins::bash_tool::{
+        env_key_eq, NEVER_INHERIT_ENV_KEYS, SENSITIVE_ENV_KEYS,
+    };
     extra
         .iter()
         .map(|name| name.trim())
         .filter(|name| {
             is_env_assignment_shaped(name)
-                || never.iter().any(|blocked| blocked == name)
-                || sensitive.iter().any(|blocked| blocked == name)
+                || NEVER_INHERIT_ENV_KEYS.iter().any(|b| env_key_eq(b, name))
+                || SENSITIVE_ENV_KEYS.iter().any(|b| env_key_eq(b, name))
         })
         .map(str::to_string)
         .collect()

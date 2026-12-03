@@ -183,8 +183,19 @@ async fn test_bash_abort_kills_whole_process_group() {
 fn test_build_command_no_sandbox() {
     let tool = BashTool::new();
     let (program, args) = tool.build_command("echo hello", Path::new("/tmp"));
-    assert_eq!(program, "/bin/bash");
-    assert_eq!(args, vec!["-c", "echo hello"]);
+    #[cfg(windows)]
+    {
+        assert_eq!(program, "pwsh");
+        assert_eq!(
+            args,
+            vec!["-NoProfile", "-NonInteractive", "-Command", "echo hello"]
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(program, "/bin/bash");
+        assert_eq!(args, vec!["-c", "echo hello"]);
+    }
 }
 
 #[test]
@@ -192,8 +203,19 @@ fn test_build_command_sandbox_none_backend() {
     let tool = BashTool::with_sandbox(Arc::new(SandboxConfig::default()));
     let (program, args) = tool.build_command("echo hello", Path::new("/tmp"));
     // Default backend is None → direct execution
-    assert_eq!(program, "/bin/bash");
-    assert_eq!(args, vec!["-c", "echo hello"]);
+    #[cfg(windows)]
+    {
+        assert_eq!(program, "pwsh");
+        assert_eq!(
+            args,
+            vec!["-NoProfile", "-NonInteractive", "-Command", "echo hello"]
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(program, "/bin/bash");
+        assert_eq!(args, vec!["-c", "echo hello"]);
+    }
 }
 
 #[test]

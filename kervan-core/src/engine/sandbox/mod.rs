@@ -3,6 +3,7 @@
 //! The `SandboxBackend`/`SandboxConfig` types live in `infra::sandbox_config`;
 //! the behavioral impls below form a split inherent impl on the same types.
 
+use crate::tools::builtins::bash_tool::direct_shell_command_args;
 use std::path::Path;
 
 pub use crate::infra::sandbox_config::{SandboxBackend, SandboxConfig};
@@ -34,7 +35,7 @@ impl SandboxConfig {
     /// This avoids shell-quoting issues that occur with string joining.
     pub fn build_command_args(&self, command: &str, cwd: &Path) -> Vec<String> {
         match &self.backend {
-            SandboxBackend::None => vec!["/bin/bash".into(), "-c".into(), command.to_string()],
+            SandboxBackend::None => direct_shell_command_args(command),
             SandboxBackend::Bubblewrap => self.build_bwrap_args(command, cwd),
             SandboxBackend::Docker { image } => self.build_docker_args(command, cwd, image),
         }
@@ -320,9 +321,8 @@ mod tests {
     #[test]
     fn test_no_sandbox_passthrough() {
         let config = SandboxConfig::default();
-        // Default backend is None → build_command_args returns ["/bin/bash", "-c", "ls -la"]
         let args = config.build_command_args("ls -la", Path::new("/tmp"));
-        assert_eq!(args, vec!["/bin/bash", "-c", "ls -la"]);
+        assert_eq!(args, direct_shell_command_args("ls -la"));
     }
 
     #[test]

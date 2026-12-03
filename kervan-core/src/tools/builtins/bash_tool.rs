@@ -9,231 +9,16 @@ use tokio::io::AsyncReadExt;
 use crate::infra::sandbox_config::SandboxConfig;
 use crate::tools::trait_def::*;
 
-/// Environment variables stripped from every spawned child (Bash calls and
-/// MCP server processes alike) so daemon credentials cannot leak into
-/// subprocess environments. Explicit per-server `env` entries in mcp.json are
-/// applied AFTER this removal and win — the list targets accidental leakage.
-pub(crate) const SENSITIVE_ENV_KEYS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "BRAVE_API_KEY",
-    "BRAVE_SEARCH_API_KEY",
-    "TELEGRAM_BOT_TOKEN",
-    "FEISHU_APP_SECRET",
-    "FEISHU_APP_ID",
-    "WHATSAPP_TOKEN",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "KERVAN_API_KEY",
-    // Uncovered credential surface named in issue #443: the fixed list
-    // below is still a partial mitigation (an allowlist inversion is a
-    // broader policy change), but the named variables no longer leak.
-    "SSH_AUTH_SOCK",
-    "KUBECONFIG",
-    "DOCKER_HOST",
-    "DOCKER_CONFIG",
-    "NPM_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "AZURE_CLIENT_SECRET",
-    "SLACK_BOT_TOKEN",
-    "DISCORD_TOKEN",
-    "HF_TOKEN",
-    "VERCEL_TOKEN",
-];
+#[cfg(test)]
+pub(crate) use super::bash_env::default_path_fallback;
+pub(crate) use super::bash_env::{
+    allowed_child_env, direct_shell_command, direct_shell_command_args, env_key_eq,
+    NEVER_INHERIT_ENV_KEYS, SENSITIVE_ENV_KEYS,
+};
+pub use super::bash_env::{env_allowlist_gaps, EnvAllowlistGaps, BUILD_ENV_OF_INTEREST};
 
-/// Environment variables passed through to a Bash child (issue #443-B).
-///
-/// The child environment is rebuilt from this allowlist rather than filtered
-/// by a denylist. A denylist can never be complete — any credential variable
-/// minted after this build would leak silently — so the default is "not
-/// inherited" and users opt specific names back in with
-/// `bash_env_allowlist` in the config.
-///
-/// Not inheritable at all: `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`,
-/// `SHELLOPTS`, `PS4`, `IFS` (see `NEVER_INHERIT_ENV_KEYS`) and
-/// `SSH_AUTH_SOCK`, `KUBECONFIG`, `DOCKER_HOST` (see `SENSITIVE_ENV_KEYS`).
-/// Naming any of them in `bash_env_allowlist` does not re-admit them.
-pub(crate) const SAFE_ENV_KEYS: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "TERM",
-    "COLORTERM",
-    "PWD",
-    "TMPDIR",
-    "TZ",
-    "LANG",
-    "LANGUAGE",
-    "DISPLAY",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
-    "RUSTUP_TOOLCHAIN",
-    "SSH_TTY",
-    "XDG_RUNTIME_DIR",
-];
-
-/// Variable-name prefixes passed through wholesale. `LC_*` carries locale
-/// selection (needed for correct `sort`, `grep` ranges and terminal width);
-/// nothing under `XDG_` is a credential.
-pub(crate) const SAFE_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
-
-/// Variables never inherited, even when named in `bash_env_allowlist`.
-///
-/// These change how the child's dynamic loader or shell behaves, which is code
-/// execution inside the tool rather than configuration. `SENSITIVE_ENV_KEYS`
-/// covers credentials; this covers the injection surface, so the promise in the
-/// `SAFE_ENV_KEYS` doc comment is enforced rather than merely implied by
-/// absence from the allowlist.
-pub(crate) const NEVER_INHERIT_ENV_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "LD_AUDIT",
-    "LD_DEBUG",
-    "BASH_ENV",
-    "ENV",
-    "SHELLOPTS",
-    "BASHOPTS",
-    "PS4",
-    "IFS",
-    "PROMPT_COMMAND",
-];
-
-/// Select the variables a Bash child inherits.
-///
-/// Pure so the policy is unit-testable without mutating the process
-/// environment. Rules, in order: allowed by name, by prefix, or by explicit
-/// configuration; then the sensitive denylist wins, so a name on both lists is
-/// dropped. `PATH` is always present with a sane fallback, because `env_clear`
-/// without it makes even `ls` unresolvable.
-pub(crate) fn allowed_child_env(
-    ambient: &[(OsString, OsString)],
-    extra: &[String],
-) -> Vec<(OsString, OsString)> {
-    let mut selected: Vec<(OsString, OsString)> = Vec::new();
-    for (key, value) in ambient {
-        let name = key.to_string_lossy();
-        let allowlisted = SAFE_ENV_KEYS.contains(&name.as_ref())
-            || SAFE_ENV_PREFIXES
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-            || extra.iter().any(|configured| configured == name.as_ref());
-        if !allowlisted {
-            continue;
-        }
-        if SENSITIVE_ENV_KEYS
-            .iter()
-            .any(|sensitive| *sensitive == name.as_ref())
-        {
-            continue;
-        }
-        if NEVER_INHERIT_ENV_KEYS
-            .iter()
-            .any(|blocked| *blocked == name.as_ref())
-        {
-            continue;
-        }
-        selected.push((key.clone(), value.clone()));
-    }
-    if !selected.iter().any(|(key, _)| key == "PATH") {
-        selected.push((
-            OsString::from("PATH"),
-            OsString::from("/usr/local/bin:/usr/bin:/bin"),
-        ));
-    }
-    selected
-}
-
-/// Environment variables that commonly steer builds and toolchains. If one is
-/// set for the daemon but is not allowlisted, a Bash child cannot see it, which
-/// surfaces later as an unexplained build failure ("it worked before"). Named
-/// here so the daemon can warn once at startup instead.
-pub const BUILD_ENV_OF_INTEREST: &[&str] = &[
-    "CC",
-    "CXX",
-    "CFLAGS",
-    "CXXFLAGS",
-    "CPPFLAGS",
-    "LDFLAGS",
-    "RUSTFLAGS",
-    "PKG_CONFIG_PATH",
-    "GOPATH",
-    "GOFLAGS",
-    "JAVA_HOME",
-    "MAVEN_OPTS",
-    "GRADLE_OPTS",
-    "VIRTUAL_ENV",
-    "CONDA_PREFIX",
-    "NIX_PATH",
-    "NIX_PROFILES",
-    "KUBECONFIG",
-    "SSH_AUTH_SOCK",
-    "DOCKER_HOST",
-    "AWS_PROFILE",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-];
-
-/// The gap between the daemon's environment and what a Bash child inherits.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct EnvAllowlistGaps {
-    /// Set for the daemon, absent from children, and addable via
-    /// `bash_env_allowlist`.
-    pub addable: Vec<String>,
-    /// Set for the daemon, absent from children, and never addable because the
-    /// name is on the sensitive denylist.
-    pub blocked: Vec<String>,
-}
-
-impl EnvAllowlistGaps {
-    pub fn is_empty(&self) -> bool {
-        self.addable.is_empty() && self.blocked.is_empty()
-    }
-}
-
-/// Compare `ambient` against the allowlist policy for the build variables
-/// operators actually rely on, so startup can name them instead of letting the
-/// change stay silent.
-pub fn env_allowlist_gaps(ambient: &[(OsString, OsString)]) -> EnvAllowlistGaps {
-    let extra = crate::config::bash_env_allowlist_extra();
-    let mut gaps = EnvAllowlistGaps::default();
-
-    for name in BUILD_ENV_OF_INTEREST {
-        if !ambient.iter().any(|(key, _)| key.to_str() == Some(*name)) {
-            continue;
-        }
-        let candidate = [(OsString::from(*name), OsString::from(""))];
-        let inherited = allowed_child_env(&candidate, &extra)
-            .iter()
-            .any(|(key, _)| key.to_str() == Some(*name));
-        if inherited {
-            continue;
-        }
-        // Classified with the same predicate the setter warns with, so a name
-        // the configuration can never apply is never advertised as "add it to
-        // bash_env_allowlist" — advice that could not possibly work.
-        if crate::config::ignored_bash_env_allowlist_names(&[(*name).to_string()]).is_empty() {
-            gaps.addable.push((*name).to_string());
-        } else {
-            gaps.blocked.push((*name).to_string());
-        }
-    }
-    gaps
-}
-
-/// BashTool - executes shell commands via /bin/bash -c
+/// BashTool - executes shell commands via the platform-native shell
+/// (`pwsh` on Windows, `/bin/bash` on Unix).
 ///
 /// Optionally wraps commands through a sandbox (Bubblewrap / Docker) when
 /// a `SandboxConfig` with a non-None backend is provided.
@@ -278,20 +63,14 @@ impl BashTool {
             match &sandbox_cfg.backend {
                 crate::infra::sandbox_config::SandboxBackend::None => {
                     // SandboxConfig exists but backend is None → direct execution
-                    (
-                        "/bin/bash".to_string(),
-                        vec!["-c".to_string(), raw_command.to_string()],
-                    )
+                    direct_shell_command(raw_command)
                 }
                 _ => {
                     // Build sandbox command as proper argument vector (no shell wrapping)
                     let args = sandbox_cfg.build_command_args(raw_command, cwd);
                     // First element is the program, rest are args
                     if args.is_empty() {
-                        (
-                            "/bin/bash".to_string(),
-                            vec!["-c".to_string(), raw_command.to_string()],
-                        )
+                        direct_shell_command(raw_command)
                     } else {
                         let program = args[0].clone();
                         let cmd_args = args[1..].to_vec();
@@ -301,10 +80,7 @@ impl BashTool {
             }
         } else {
             // No sandbox config at all → direct execution
-            (
-                "/bin/bash".to_string(),
-                vec!["-c".to_string(), raw_command.to_string()],
-            )
+            direct_shell_command(raw_command)
         }
     }
 }
@@ -316,12 +92,20 @@ impl Tool for BashTool {
     }
 
     fn input_schema(&self) -> JsonSchema {
+        let (command_desc, tool_desc) = if cfg!(windows) {
+            (
+                "The PowerShell (pwsh) command to execute",
+                "Execute a PowerShell (pwsh) command",
+            )
+        } else {
+            ("The bash command to execute", "Execute a bash command")
+        };
         JsonSchema {
             schema_type: "object".to_string(),
             properties: Some(json!({
                 "command": {
                     "type": "string",
-                    "description": "The bash command to execute"
+                    "description": command_desc
                 },
                 "timeout": {
                     "type": "integer",
@@ -329,7 +113,7 @@ impl Tool for BashTool {
                 }
             })),
             required: Some(vec!["command".to_string()]),
-            description: Some("Execute a bash command".to_string()),
+            description: Some(tool_desc.to_string()),
         }
     }
 
@@ -346,14 +130,28 @@ impl Tool for BashTool {
             Some(cfg) => format!(" (sandbox: {})", cfg.description()),
             None => String::new(),
         };
-        format!(
-            "Execute bash commands. Use this to run shell commands on the system.{}\n\
-             The child environment is rebuilt from an allowlist (PATH, HOME, USER, SHELL, TERM, \
-             LANG, LC_*, XDG_*, toolchain homes); any other variable is NOT inherited. If a build \
-             needs something like CC, CFLAGS or RUSTFLAGS that is missing, ask the operator to add \
-             it to \"bash_env_allowlist\" rather than working around it.",
-            sandbox_desc
-        )
+        if cfg!(windows) {
+            format!(
+                "Execute PowerShell commands via `pwsh -NoProfile -NonInteractive -Command`. \
+                 Use this to run shell commands on Windows (use PowerShell syntax, `$env:VAR`, \
+                 and `;` or `&&`; do not emit `/bin/bash` or POSIX-only shell syntax).{}\n\
+                 The child environment is rebuilt from an allowlist (PATH, SYSTEMROOT, USERPROFILE, \
+                 TEMP, TMP, PATHEXT, COMSPEC, APPDATA, LOCALAPPDATA, PSMODULEPATH, LANG, LC_*, \
+                 XDG_*, toolchain homes); any other variable is NOT inherited. If a build needs \
+                 something like CC, CFLAGS or RUSTFLAGS that is missing, ask the operator to add \
+                 it to \"bash_env_allowlist\" rather than working around it.",
+                sandbox_desc
+            )
+        } else {
+            format!(
+                "Execute bash commands. Use this to run shell commands on the system.{}\n\
+                 The child environment is rebuilt from an allowlist (PATH, HOME, USER, SHELL, TERM, \
+                 LANG, LC_*, XDG_*, toolchain homes); any other variable is NOT inherited. If a build \
+                 needs something like CC, CFLAGS or RUSTFLAGS that is missing, ask the operator to add \
+                 it to \"bash_env_allowlist\" rather than working around it.",
+                sandbox_desc
+            )
+        }
     }
 
     async fn validate_input(&self, input: &Value, _context: &ToolContext) -> ValidationResult {
@@ -648,3 +446,7 @@ mod tests;
 #[cfg(test)]
 #[path = "bash_tool_exec_tests.rs"]
 mod exec_tests;
+
+#[cfg(all(test, windows))]
+#[path = "bash_tool_windows_tests.rs"]
+mod windows_tests;
