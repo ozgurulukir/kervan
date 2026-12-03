@@ -827,17 +827,14 @@ mod tests {
     }
 
     /// Windows and some filesystems can report the same coarse mtime for two
-    /// writes in one tick. Push it forward so the reload check sees a change
-    /// on every platform.
-    fn bump_mtime(path: &std::path::Path) {
+    /// writes in one tick. Set an explicit, strictly increasing offset from
+    /// now so each bump is newer than the daemon's last observed mtime.
+    fn bump_mtime(path: &std::path::Path, offset_secs: u64) {
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(path)
             .expect("open for mtime bump");
-        let later = std::fs::metadata(path)
-            .and_then(|m| m.modified())
-            .unwrap_or_else(|_| std::time::SystemTime::now())
-            + std::time::Duration::from_secs(2);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(offset_secs);
         file.set_times(std::fs::FileTimes::new().set_modified(later))
             .expect("set mtime");
     }
@@ -868,7 +865,7 @@ mod tests {
             last_seen_seq: 0,
         };
         cli_reg.pin_peer(peer).expect("CLI pin peer");
-        bump_mtime(&path);
+        bump_mtime(&path, 2);
 
         // Daemon reloads and observes the change
         assert!(daemon_reg.reload_if_modified().expect("reload check"));
@@ -885,7 +882,7 @@ mod tests {
         cli_reg
             .set_tier("alpha-worker", TrustTier::Admin)
             .expect("CLI set tier");
-        bump_mtime(&path);
+        bump_mtime(&path, 4);
         assert!(daemon_reg.reload_if_modified().expect("reload check"));
         assert_eq!(
             daemon_reg.get_peer("node_alpha_1234").unwrap().trust_tier,
