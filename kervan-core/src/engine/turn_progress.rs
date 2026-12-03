@@ -125,6 +125,9 @@ impl TurnProgressTracker {
         self.last_progress_at = Some(ts);
         self.warned_this_episode = false;
         self.saw_turn_end = false;
+        // Defensive: a missed `end_turn` must not leak a stale tool into the
+        // next turn and suppress its stall detection.
+        self.current_tool = None;
     }
 
     pub fn observe_event(

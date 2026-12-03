@@ -26,13 +26,18 @@ function formatUsageCol(row: SessionsListEntry): string {
   return `${tokStr}/$${(cost ?? 0).toFixed(2)}`;
 }
 
+/** Tool names are model-supplied; strip control characters before printing. */
+function sanitizeToolName(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
 function formatToolCol(row: SessionsListEntry): string {
   if (!row.current_tool) return "-";
   const elapsed =
     row.current_tool_elapsed_ms != null
       ? ` ${Math.floor(row.current_tool_elapsed_ms / 1000)}s`
       : "";
-  return `${row.current_tool}${elapsed}${row.tool_overdue ? "!" : ""}`;
+  return `${sanitizeToolName(row.current_tool)}${elapsed}${row.tool_overdue ? "!" : ""}`;
 }
 
 /** Render the snapshot as a compact, fixed-width table. Pure for testing. */
