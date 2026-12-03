@@ -7,7 +7,7 @@ use tokio::sync::{broadcast, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use chrono::Utc;
 
 use super::query_engine::{EngineEvent, QueryEngine};
-use super::session_persistence::{self, PersistedSession};
+use super::session_persistence::{self, PersistedSession, SessionLoadError};
 
 /// Unique identifier for a client connection within a shared session.
 pub type ClientId = u64;
@@ -413,13 +413,34 @@ impl SessionRegistry {
                 .iter()
                 .find(|e| e.session_id == session_id)
                 .map(|e| e.created_at.clone());
-            let resumed =
-                match session_persistence::load_session_state(&self.persistence_dir, session_id) {
-                    Some(persisted) => {
-                        restore_persisted_state(&mut engine, session_id, persisted).await
-                    }
-                    None => false,
-                };
+            // An archived id is not a missing id: report it instead of silently
+            // handing the caller a fresh, empty session (#810).
+            let resumed = match session_persistence::load_session_state_checked(
+                &self.persistence_dir,
+                session_id,
+            ) {
+                Ok(Some(persisted)) => {
+                    restore_persisted_state(&mut engine, session_id, persisted).await
+                }
+                Ok(None) => false,
+                Err(SessionLoadError::Archived { .. }) => {
+                    crate::log_lifecycle!(
+                        warn,
+                        session_id = %session_id,
+                        "Session id is archived, not missing; starting an empty session because the archived snapshot is not resumable"
+                    );
+                    false
+                }
+                Err(SessionLoadError::Unavailable { detail }) => {
+                    crate::log_lifecycle!(
+                        warn,
+                        session_id = %session_id,
+                        error = %detail,
+                        "Could not read persisted session state; starting an empty session"
+                    );
+                    false
+                }
+            };
             let session = match created_at {
                 Some(created) => Arc::new(SharedSession::with_created_at(engine, 256, created)),
                 None => Arc::new(SharedSession::new(engine, 256)),
@@ -659,9 +680,30 @@ impl SessionRegistry {
         session_persistence::load_session_state(&self.persistence_dir, session_id)
     }
 
+    /// Typed load: distinguishes an archived session from one that never existed,
+    /// so a caller cannot silently recreate an empty session over archived history (#810).
+    pub fn load_persisted_session_checked(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<PersistedSession>, SessionLoadError> {
+        session_persistence::load_session_state_checked(&self.persistence_dir, session_id)
+    }
+
     /// Asynchronously load persisted session data for a given session ID from disk.
     pub async fn load_persisted_session_async(&self, session_id: &str) -> Option<PersistedSession> {
         session_persistence::load_session_state_async(
+            self.persistence_dir.clone(),
+            session_id.to_string(),
+        )
+        .await
+    }
+
+    /// Async typed counterpart to [`Self::load_persisted_session_checked`] (#810).
+    pub async fn load_persisted_session_checked_async(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<PersistedSession>, SessionLoadError> {
+        session_persistence::load_session_state_checked_async(
             self.persistence_dir.clone(),
             session_id.to_string(),
         )
@@ -674,9 +716,18 @@ impl SessionRegistry {
     /// `get_or_create` restores new sessions before exposing them by default.
     /// Returns `true` if any persisted state was restored, `false` otherwise.
     pub async fn restore_session_messages(&self, session_id: &str) -> bool {
-        let persisted = match self.load_persisted_session_async(session_id).await {
-            Some(p) => p,
-            None => return false,
+        let persisted = match self.load_persisted_session_checked_async(session_id).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return false,
+            Err(error) => {
+                crate::log_lifecycle!(
+                    warn,
+                    session_id = %session_id,
+                    reason = %error,
+                    "Cannot restore session messages"
+                );
+                return false;
+            }
         };
 
         let session = {
@@ -1370,5 +1421,27 @@ pub(crate) mod tests {
         assert!(sessions_dir.join("live-1.json").exists());
         assert_eq!(registry.prune_stats().await.pruned_total, 1);
         let _ = dir;
+    }
+
+    #[test]
+    fn an_archived_session_is_reported_instead_of_loaded_as_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_dir = dir.path().join("sessions");
+        let registry = SessionRegistry::with_persistence_dir(sessions_dir.clone());
+        let archive = sessions_dir.join("archive");
+        std::fs::create_dir_all(&archive).expect("archive dir");
+        std::fs::write(archive.join("old-1.json"), "{}").expect("archived snapshot");
+
+        match registry.load_persisted_session_checked("old-1") {
+            Err(SessionLoadError::Archived { id }) => assert_eq!(id, "old-1"),
+            other => panic!("archived session must be distinguished, got {other:?}"),
+        }
+        assert!(
+            registry
+                .load_persisted_session_checked("never-seen")
+                .unwrap()
+                .is_none(),
+            "a genuinely missing session is still Ok(None)"
+        );
     }
 }

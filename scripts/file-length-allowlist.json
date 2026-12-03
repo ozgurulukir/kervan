@@ -68,8 +68,8 @@
     "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3348,
-    "reason": "add turn_stall_threshold_secs global knob (#803)"
+    "max": 3385,
+    "reason": "global-only session_archive_max_days config field, default, key test and archive-tier mutation test (#810)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
     "max": 558,
@@ -287,21 +287,25 @@
     "max": 1551,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
+  "kervan-core/src/engine/session_maintenance.rs": {
+    "max": 363,
+    "reason": "archive prune empty-root guard and longest-suffix grouping (#810, #669)"
+  },
   "kervan-core/src/engine/session_memory.rs": {
     "max": 476,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 2293,
-    "reason": "whole-footprint dating and detection so a row with only memory/baseline/tool-results is archived instead of dropped, plus the rollback pin (#805)"
+    "max": 2346,
+    "reason": "longest-suffix archive generation grouping (#810)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
     "max": 385,
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1374,
-    "reason": "wire TurnProgressTracker (#803) + structured log_lifecycle! (#801)"
+    "max": 1447,
+    "reason": "surface archived-load errors from explicit message restore (#810)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
@@ -608,8 +612,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3345,
-    "reason": "session-registry retention pruner spawned in start_background_tasks (#805); boot-path crash report announce and mark-reported block (#807)"
+    "max": 3358,
+    "reason": "foreground servers also own the state-root singleton (#812)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 650,

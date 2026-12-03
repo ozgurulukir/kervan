@@ -32,6 +32,9 @@ use crate::models::message::Message;
 /// Age (in days) after which a session row leaves the registry index — the
 /// documented default for `session_retention_days` (#805).
 pub const DEFAULT_ARCHIVE_AGE_DAYS: u64 = 7;
+/// Age (in days) after which an archived generation is deleted — the documented
+/// default for `session_archive_max_days` (#810).
+pub const DEFAULT_ARCHIVE_MAX_DAYS: u64 = 30;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 static PERSISTENCE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -291,9 +294,71 @@ fn registry_file_path(sessions_dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Path for the archive subdirectory.
-fn archive_dir(sessions_dir: &Path) -> PathBuf {
+/// Path for the archive subdirectory. Public so the retention pass can prune
+/// archived generations without re-deriving the layout (#810).
+pub fn archive_dir(sessions_dir: &Path) -> PathBuf {
     sessions_dir.join("archive")
+}
+
+/// True when an archived generation of `session_id` still holds a snapshot.
+/// Generations use `<id>.<n>` stems (see `free_archive_stem`); symlinks are
+/// ignored so an archive entry cannot steer a caller onto another path.
+fn archived_session_exists(sessions_dir: &Path, session_id: &str) -> bool {
+    let Ok(read_dir) = fs::read_dir(archive_dir(sessions_dir)) else {
+        return false;
+    };
+    read_dir.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| !kind.is_symlink())
+            && archived_stem_matches(&entry.file_name(), session_id)
+    })
+}
+
+fn archived_stem_matches(file_name: &std::ffi::OsStr, session_id: &str) -> bool {
+    let Some(name) = file_name.to_str() else {
+        return false;
+    };
+    let prefix = format!("{session_id}.");
+    for suffix in [".json", ".jsonl"] {
+        let Some(stem) = name.strip_suffix(suffix) else {
+            continue;
+        };
+        if stem == session_id {
+            return true;
+        }
+        if let Some(generation) = stem.strip_prefix(&prefix) {
+            if !generation.is_empty() && generation.bytes().all(|byte| byte.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Count distinct archived session generations (base ids and `<id>.<n>`) for
+/// future operator reporting. Read-only: never creates a directory or follows
+/// a symlink.
+pub fn archived_session_count(sessions_dir: &Path) -> usize {
+    let Ok(read_dir) = fs::read_dir(archive_dir(sessions_dir)) else {
+        return 0;
+    };
+    let mut ids = HashSet::new();
+    for entry in read_dir.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        // Longest suffix first so a `.baseline.json` counts as part of its
+        // generation rather than as a separate `*.baseline` id (#810).
+        for suffix in [".baseline.json", ".memory.md", ".jsonl", ".json"] {
+            if let Some(stem) = name.strip_suffix(suffix) {
+                ids.insert(stem.to_string());
+                break;
+            }
+        }
+    }
+    ids.len()
 }
 
 // ── Registry Index Operations ──
@@ -555,11 +620,66 @@ pub fn persist_session_state(sessions_dir: &Path, state: &PersistedSession) -> i
     Ok(())
 }
 
+/// Why a session snapshot could not be loaded, when the reason is actionable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionLoadError {
+    /// The live snapshot is gone but an archived generation still holds it.
+    /// Callers must surface this instead of silently creating an empty session.
+    Archived { id: String },
+    /// The blocking load task failed; nothing can be concluded about the row.
+    Unavailable { detail: String },
+}
+
+impl std::fmt::Display for SessionLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Archived { id } => write!(
+                f,
+                "session {id} is archived, not missing: its snapshot is under the archive directory"
+            ),
+            Self::Unavailable { detail } => write!(f, "session load failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for SessionLoadError {}
+
 /// Load a session's persisted state from disk.
 ///
 /// Returns `None` if the file doesn't exist.
-/// Logs a warning and returns `None` if the file is corrupted.
+/// Logs a warning and returns `None` if the file is corrupted. An archived row
+/// is never silently treated as a fresh session: the warning names the archive,
+/// and [`load_session_state_checked`] gives callers a typed result to surface.
 pub fn load_session_state(sessions_dir: &Path, session_id: &str) -> Option<PersistedSession> {
+    let state = load_session_state_inner(sessions_dir, session_id);
+    if state.is_none() && archived_session_exists(sessions_dir, session_id) {
+        warn!(
+            "[session-persist] WARNING: session {session_id} is archived, not missing: snapshot is under {}; use load_session_state_checked to surface this to the caller",
+            archive_dir(sessions_dir).display()
+        );
+    }
+    state
+}
+
+/// Typed counterpart to [`load_session_state`]: `Ok(None)` means genuinely no
+/// snapshot, `Err(SessionLoadError::Archived { .. })` means the row was moved to
+/// `archive/` and a caller that creates a fresh session would lose history.
+pub fn load_session_state_checked(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> Result<Option<PersistedSession>, SessionLoadError> {
+    if let Some(state) = load_session_state_inner(sessions_dir, session_id) {
+        return Ok(Some(state));
+    }
+    if archived_session_exists(sessions_dir, session_id) {
+        return Err(SessionLoadError::Archived {
+            id: session_id.to_string(),
+        });
+    }
+    Ok(None)
+}
+
+fn load_session_state_inner(sessions_dir: &Path, session_id: &str) -> Option<PersistedSession> {
     if !is_valid_session_id(session_id) {
         warn!("[session-persist] WARNING: rejected invalid session ID during load");
         return None;
@@ -1076,62 +1196,6 @@ fn rollback_moved_artifacts(moved: &mut Vec<(PathBuf, PathBuf)>) {
     }
 }
 
-/// Archive all sub-agent sessions belonging to a specific team.
-pub fn archive_team_sessions(sessions_dir: &Path, team_id: &str) -> io::Result<Vec<String>> {
-    let _guard = persistence_lock().lock().unwrap_or_else(|e| e.into_inner());
-    archive_team_sessions_unlocked(sessions_dir, team_id)
-}
-
-fn archive_team_sessions_unlocked(sessions_dir: &Path, team_id: &str) -> io::Result<Vec<String>> {
-    let mut index = load_registry_unlocked(sessions_dir);
-    let archive = archive_dir(sessions_dir);
-    let mut archived = Vec::new();
-
-    let team_agent_ids: Vec<String> = index
-        .sessions
-        .iter()
-        .filter(|e| {
-            e.session_type == SessionType::TeamAgent
-                && (e.parent_id.as_deref() == Some(team_id)
-                    || e.session_id.starts_with(&format!("team-{}-", team_id)))
-        })
-        .map(|e| e.session_id.clone())
-        .collect();
-
-    for sid in &team_agent_ids {
-        if archive_session_artifacts(sessions_dir, &archive, sid).is_ok() {
-            archived.push(sid.clone());
-        }
-    }
-
-    // Sweep stale transcripts that never got a registry row (#562).
-    let registry_ids: HashSet<String> = index
-        .sessions
-        .iter()
-        .map(|e| e.session_id.clone())
-        .collect();
-    let (orphans, _orphan_moved) = archive_orphan_transcripts(
-        sessions_dir,
-        &archive,
-        &registry_ids,
-        // Team teardown names its own agents explicitly; the periodic
-        // retention pass is where the caller-supplied live set comes from.
-        &HashSet::new(),
-        DEFAULT_ARCHIVE_AGE_DAYS as i64,
-        Utc::now(),
-    );
-    archived.extend(orphans);
-
-    if !archived.is_empty() {
-        index.sessions.retain(|e| !archived.contains(&e.session_id));
-        save_registry_unlocked(sessions_dir, &index)?;
-    }
-
-    prune_cross_session_index(sessions_dir, &archived);
-
-    Ok(archived)
-}
-
 // ── Remove a session from disk ──
 
 /// Delete a session's state file and remove it from the registry index.
@@ -1234,6 +1298,21 @@ pub async fn load_session_state_async(
         .flatten()
 }
 
+/// Async counterpart to [`load_session_state_checked`]: an archived row is a
+/// typed error rather than a missing session.
+pub async fn load_session_state_checked_async(
+    sessions_dir: PathBuf,
+    session_id: String,
+) -> Result<Option<PersistedSession>, SessionLoadError> {
+    tokio::task::spawn_blocking(move || load_session_state_checked(&sessions_dir, &session_id))
+        .await
+        .unwrap_or_else(|error| {
+            Err(SessionLoadError::Unavailable {
+                detail: error.to_string(),
+            })
+        })
+}
+
 /// Asynchronously load the registry index from disk.
 pub async fn load_registry_async(sessions_dir: PathBuf) -> SessionRegistryIndex {
     tokio::task::spawn_blocking(move || load_registry(&sessions_dir))
@@ -1263,16 +1342,6 @@ pub async fn archive_stale_sessions_async(
     })
     .await
     .map_err(|e| io::Error::other(format!("archive task panicked: {}", e)))?
-}
-
-/// Asynchronously archive all sub-agent sessions belonging to a specific team.
-pub async fn archive_team_sessions_async(
-    sessions_dir: PathBuf,
-    team_id: String,
-) -> io::Result<Vec<String>> {
-    tokio::task::spawn_blocking(move || archive_team_sessions(&sessions_dir, &team_id))
-        .await
-        .map_err(|e| io::Error::other(format!("archive team sessions task panicked: {}", e)))?
 }
 
 /// Asynchronously delete a session's state file and artifacts.
@@ -2001,66 +2070,6 @@ mod tests {
     }
 
     #[test]
-    fn test_archive_team_sessions() {
-        let dir = make_test_dir();
-        let sessions_dir = dir.path().join("sessions");
-
-        // Seed user session and 2 team agent sessions
-        upsert_registry_entry_with_type(
-            &sessions_dir,
-            "user-1",
-            "/tmp",
-            "2026-09-12T00:00:00Z",
-            "2026-09-12T01:00:00Z",
-            SessionType::User,
-            None,
-        )
-        .unwrap();
-
-        upsert_registry_entry_with_type(
-            &sessions_dir,
-            "team-alpha-a0",
-            "/tmp",
-            "2026-09-12T00:00:00Z",
-            "2026-09-12T01:00:00Z",
-            SessionType::TeamAgent,
-            Some("alpha".to_string()),
-        )
-        .unwrap();
-        fs::write(sessions_dir.join("team-alpha-a0.json"), "{}").unwrap();
-        fs::write(sessions_dir.join("team-alpha-a0.jsonl"), "line\n").unwrap();
-
-        upsert_registry_entry_with_type(
-            &sessions_dir,
-            "team-alpha-a1",
-            "/tmp",
-            "2026-09-12T00:00:00Z",
-            "2026-09-12T01:00:00Z",
-            SessionType::TeamAgent,
-            Some("alpha".to_string()),
-        )
-        .unwrap();
-        fs::write(sessions_dir.join("team-alpha-a1.json"), "{}").unwrap();
-
-        // Archive team alpha sessions
-        let archived = archive_team_sessions(&sessions_dir, "alpha").unwrap();
-        assert_eq!(archived.len(), 2);
-        assert!(archived.contains(&"team-alpha-a0".to_string()));
-        assert!(archived.contains(&"team-alpha-a1".to_string()));
-
-        // Check registry only has user-1 remaining
-        let index = load_registry(&sessions_dir);
-        assert_eq!(index.list_all_sessions().len(), 1);
-        assert_eq!(index.sessions[0].session_id, "user-1");
-
-        // Check archive folder contains the team files
-        let archive = sessions_dir.join("archive");
-        assert!(archive.join("team-alpha-a0.json").exists());
-        assert!(archive.join("team-alpha-a0.jsonl").exists());
-        assert!(archive.join("team-alpha-a1.json").exists());
-    }
-
-    #[test]
     fn test_archive_stale_with_transcript_only_and_ghost_entries() {
         let dir = make_test_dir();
         let sessions_dir = dir.path().join("sessions");
@@ -2289,5 +2298,49 @@ mod tests {
         assert!(archive_stale_sessions_keeping(empty, 0, &HashSet::new())
             .unwrap_or_default()
             .is_empty());
+    }
+
+    #[test]
+    fn archived_session_load_is_a_typed_error_not_an_empty_session() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+        let state = PersistedSession {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            session_id: "archived-1".to_string(),
+            cwd: "/tmp".to_string(),
+            model: "m".to_string(),
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            last_active: "2025-01-01T00:00:00Z".to_string(),
+            messages: Vec::new(),
+            memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
+        };
+        persist_session_state(&sessions_dir, &state).unwrap();
+        assert_eq!(
+            archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap(),
+            vec!["archived-1".to_string()]
+        );
+
+        // The legacy API still returns None, but the typed API names the archive.
+        assert!(load_session_state(&sessions_dir, "archived-1").is_none());
+        assert!(matches!(
+            load_session_state_checked(&sessions_dir, "archived-1"),
+            Err(SessionLoadError::Archived { ref id }) if id == "archived-1"
+        ));
+        assert!(matches!(
+            load_session_state_checked(&sessions_dir, "never-existed"),
+            Ok(None)
+        ));
+        assert_eq!(archived_session_count(&sessions_dir), 1);
+
+        // A re-created id archives into a numbered generation; both count.
+        persist_session_state(&sessions_dir, &state).unwrap();
+        archive_stale_sessions_keeping(&sessions_dir, 7, &HashSet::new()).unwrap();
+        assert_eq!(archived_session_count(&sessions_dir), 2);
+        assert!(matches!(
+            load_session_state_checked(&sessions_dir, "archived-1"),
+            Err(SessionLoadError::Archived { ref id }) if id == "archived-1"
+        ));
     }
 }

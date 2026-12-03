@@ -8,9 +8,10 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// How often the accept loop re-checks the shutdown flag while no client is
 /// connecting.
@@ -29,6 +30,46 @@ const CLIENT_DRAIN_TIMEOUT_SECS: u64 = 10;
 const ACCEPT_INITIAL_BACKOFF_MS: u64 = 10;
 const ACCEPT_MAX_BACKOFF_MS: u64 = 5_000;
 const ACCEPT_MAX_CONSECUTIVE_ERRORS: u32 = 100;
+
+/// The daemon's state-root singleton, held from the first daemon entry point
+/// (`bind_and_announce`) until graceful shutdown (#812). `Mutex<Option<_>>`
+/// lets shutdown take and drop the guard explicitly — statics are not dropped
+/// at process exit, and `process::exit` paths skip destructors.
+static DAEMON_SINGLETON: Mutex<Option<engine::session_dirs::SingletonGuard>> = Mutex::new(None);
+
+/// Acquire `<state root>/daemon.lock` for this process. Thin bin-side wrapper
+/// over the library implementation so startup and the retention pass share one
+/// lock format and liveness rule.
+pub fn acquire_daemon_singleton(root: &Path) -> io::Result<engine::session_dirs::SingletonGuard> {
+    engine::session_dirs::acquire_daemon_singleton(root)
+}
+
+fn acquire_singleton_for_state_root() -> io::Result<()> {
+    let mut held = DAEMON_SINGLETON
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if held.is_some() {
+        return Ok(());
+    }
+    let root = crate::brand::home_opt().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no state root (KERVAN_HOME / HOME): daemon singleton cannot be acquired",
+        )
+    })?;
+    *held = Some(acquire_daemon_singleton(&root)?);
+    Ok(())
+}
+
+/// Explicitly release the lock on a clean shutdown. A crash leaves the file
+/// behind; the next start reclaims it only after its pid is confirmed dead.
+fn release_daemon_singleton() {
+    let guard = DAEMON_SINGLETON
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    drop(guard);
+}
 
 use kervan_core::{api, config, engine, ipc, permissions, state, tools};
 
@@ -344,6 +385,16 @@ pub(super) async fn bind_and_announce(
     cwd_str: &str,
     is_daemon: bool,
 ) -> Result<(PathBuf, IpcServer), Box<dyn std::error::Error>> {
+    // One server per state root (#812). Before the socket bind: a second server
+    // would otherwise remove the first one's "stale" socket and take over.
+    // Foreground servers run the same retention pass as `--daemon`, so both
+    // must own the lock; with no state root there is nothing to serialize.
+    match acquire_singleton_for_state_root() {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
     // Create socket: prefer fixed machine-level path (P3-1c), fall back to cwd-hash
     let socket_path = resolve_daemon_socket(cwd_str);
 
@@ -2091,6 +2142,8 @@ async fn graceful_stop_once(shared: &SharedState) {
         bridge.flush_peer_seqs().await;
     }
     shared.mcp_manager.shutdown_all().await;
+    // Last: no further work may claim the state root after we release it.
+    release_daemon_singleton();
     kervan_core::log_lifecycle!(info, "[daemon] graceful shutdown: complete");
 }
 
