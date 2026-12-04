@@ -276,22 +276,41 @@ test("prepareStateRoot refuses a rootless host before it logs anything", () => {
   );
 });
 
-test("writePidFileAt is 0600 even over a pid file an older release wrote", () => {
+// POSIX permission bits do not exist on Windows: `statSync().mode` reports 0o666
+// for every file and directory there, so asserting on them would check the
+// platform rather than the code. The mode cases below report a skip WITH that
+// reason instead of vanishing, and still run on Linux and macOS.
+const posixModesMeasureable = process.platform !== "win32";
+
+test("writePidFileAt overwrites a pid file an older release wrote", () => {
   withDirs(({ root }) => {
     const file = path.join(root, "whatsapp-gateway.pid");
-    // Fresh write, then the upgrade case: the previous writer left it 0644 while
-    // the content names the phone number and the daemon session id.
     writePidFileAt(file, { pid: 1 });
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-
-    fs.chmodSync(file, 0o644);
     writePidFileAt(file, { pid: 2 });
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, 2);
 
     removePidFileAt(file);
     assert.equal(fs.existsSync(file), false);
     removePidFileAt(file); // already gone: not an error
+  });
+});
+test("writePidFileAt tightens the pid file to 0600", (t) => {
+  if (!posixModesMeasureable) {
+    t.skip(
+      "Windows synthesizes POSIX mode bits - every file reports 0o666 - so 0600 is not measurable there",
+    );
+    return;
+  }
+  withDirs(({ root }) => {
+    const file = path.join(root, "whatsapp-gateway.pid");
+    writePidFileAt(file, { pid: 1 });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+
+    // `mode` applies only at creation, so the writer has to tighten a file an
+    // older release left 0644 - it names the phone number and session id.
+    fs.chmodSync(file, 0o644);
+    writePidFileAt(file, { pid: 2 });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   });
 });
 test("enableFileLogging installs the pointer through the seam", () => {
@@ -328,6 +347,20 @@ test("prepareStateRoot adopts, then logs into the file /gateway reports", () => 
       fs.readFileSync(file as string, "utf8"),
       /Adopted the WhatsApp credentials/,
     );
+    // The 0700 assertion below lives in its own case: Windows cannot express
+    // it, and skipping it here would have skipped the adoption checks too.
+  });
+});
+
+test("prepareStateRoot creates the log directory 0700", (t) => {
+  if (!posixModesMeasureable) {
+    t.skip(
+      "Windows synthesizes POSIX mode bits - every directory reports 0o666 - so 0700 is not measurable there",
+    );
+    return;
+  }
+  withDirs(({ root, home }) => {
+    prepareStateRoot({ resolve: () => root, userHome: () => home });
     assert.equal(fs.statSync(path.join(root, "logs")).mode & 0o777, 0o700);
   });
 });

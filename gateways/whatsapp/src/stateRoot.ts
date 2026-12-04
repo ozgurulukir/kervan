@@ -148,6 +148,18 @@ export function adoptLegacyAuthDir(seams: StateRootSeams = {}): void {
   assertNoSymlinkedPrefix(path.dirname(target));
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    // `rename` cannot replace an EXISTING directory on Windows (EPERM), and the
+    // empty `whatsapp-auth` directory a previous start created is exactly that
+    // case - `hasCredentials(target)` above already proved it holds no session.
+    // Removing it first keeps one adoption path instead of a platform-shaped
+    // one: on POSIX the rename replaced it anyway. `rmdir` refuses a non-empty
+    // directory, so anything with content in it is still left alone and the
+    // rename fails into the report below.
+    try {
+      fs.rmdirSync(target);
+    } catch {
+      /* absent, or not empty: the rename below is the one that decides */
+    }
     (seams.rename ?? fs.renameSync)(legacy, target);
     warn(
       seams,
