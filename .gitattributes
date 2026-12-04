@@ -1,0 +1,15 @@
+# Canonical line endings: LF, in the repository and in every working tree (#873).
+#
+# Without this, `core.autocrlf` (the Git for Windows default) hands a Windows
+# checkout CRLF copies of every text file while the repository and CI hold LF.
+# That is not cosmetic here: the web suite reads its `public/` sources back and
+# asserts on them — `indexOf(".sidebar-btn,\n  .jump-latest,")`, an
+# `/keep: \(row\) =>\n/` regex, a sha256 over a vendored bundle — so the same
+# commit passed on Linux and failed on Windows, and the documented local gate
+# (`npm run verify-all`) could not be green on a Windows machine at all.
+#
+# `eol=lf` is stricter than `text=auto` alone: it normalises on commit AND on
+# checkout, so both platforms hold identical bytes and a hash of a checked-in
+# file is a hash of the same file everywhere. It also makes `*.sh` executable-
+# ready, since a CRLF shell script is a `bad interpreter` failure.
+* text=auto eol=lf

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 // The hand-written browser bundle is a classic script, and nothing else in this
 // repo can see inside it: `tsc` skips plain JS, and `scripts/check-static-js.mjs`
@@ -21,6 +21,14 @@ const clientFiles = readdirSync(join(webRoot, "public"))
   .filter((f) => f.endsWith(".js"))
   .map((f) => "public/" + f)
   .sort();
+
+/**
+ * ESLint reports absolute paths carrying the platform separator, and
+ * `clientFiles` is written POSIX-style (`public/a11y.js`). A Windows run
+ * compared `public\a11y.js` against that set, matched nothing, and failed a
+ * bundle that lints clean — a false red that said nothing about the rule.
+ */
+const posixRelative = (p: string) => relative(webRoot, p).split(sep).join("/");
 
 describe("static client scope gate (#734)", () => {
   test("every hand-written client file is in the linted set", () => {
@@ -88,7 +96,7 @@ describe("static client scope gate (#734)", () => {
       messages: { ruleId: string | null; message: string; line: number }[];
     }[];
     const seen = new Map(
-      results.map((r) => [r.filePath.replace(webRoot + "/", ""), r.messages]),
+      results.map((r) => [posixRelative(r.filePath), r.messages]),
     );
     for (const file of clientFiles) {
       const messages = seen.get(file);

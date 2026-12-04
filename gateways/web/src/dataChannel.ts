@@ -17,25 +17,19 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import * as homePaths from "kervan-ipc/config";
 import { ConnectionWatches } from "./dataWatch.js";
+import { isDataPathAllowed, safeDataPath } from "./dataPath.js";
+
+// The artifact allowlist and the containment policy live in `dataPath.ts` and
+// are re-exported here so the channel keeps one import site: `server.ts` and
+// `dataChannel.test.ts` both reach them through this module.
+export {
+  DATA_ALLOWED_FILES,
+  isDataPathAllowed,
+  safeDataPath,
+} from "./dataPath.js";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
 export const MAX_DATA_FILE_BYTES = 2 * 1024 * 1024;
-
-/**
- * The readable artifacts, as root-relative POSIX paths under the data root
- * (KERVAN_HOME). Exactly what the web UI binds today:
- *  - events/live.jsonl   — the fleet event feed (activity feed + telemetry
- *                          panels, both tail-poll it)
- *  - events/live.1.jsonl — its one-deep rotated sibling (rotation merge)
- * Deliberately NOT servable: config.json (web bearer token + provider
- * credentials), memory.jsonl, sessions/ trajectory logs, service logs,
- * mailbox stores, mesh identity/peer state, skills, workspace — every other
- * file under the root is refused.
- */
-export const DATA_ALLOWED_FILES: ReadonlySet<string> = new Set([
-  "events/live.jsonl",
-  "events/live.1.jsonl",
-]);
 
 /**
  * Bound files one connection may watch — explicit backstop for the day the
@@ -84,82 +78,30 @@ export function resolveDataRoot(): string | null {
   return home ? path.resolve(home) : null;
 }
 
-/**
- * Whether a resolved path is one of the enumerated readable artifacts.
- * Compares the root-relative path in POSIX form so the allowlist is
- * separator-independent; `false` for the root itself and for anything
- * outside it.
- */
-export function isDataPathAllowed(
-  root: string,
-  resolved: string,
-  allowed: ReadonlySet<string> = DATA_ALLOWED_FILES,
-): boolean {
-  const rel = path.relative(path.resolve(root), path.resolve(resolved));
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
-  return allowed.has(rel.split(path.sep).join("/"));
-}
-
-/**
- * Resolve a spec-declared path to the absolute path to read, or null when it
- * leaves the root. The lexical check runs first; for files already on disk
- * the physical path must stay inside the root too, so a symlink planted
- * under the root cannot point the read elsewhere. Returns the lexical path
- * (not the realpath) so the watch tracks the name the daemon rewrites.
- * Root containment only — the artifact allowlist is applied on top.
- */
-export function safeDataPath(
-  root: string,
-  p: unknown,
-  userHome: () => string | null = homePaths.kervanUserHomeOpt,
-): string | null {
-  if (typeof p !== "string" || p.length === 0) return null;
-  const expanded = homePaths.expandTilde(p, userHome());
-  if (expanded === null) return null; // `~` and no resolvable home (#669)
-  const resolved = path.resolve(expanded);
-  const base = path.resolve(root);
-  if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;
-
-  // Refuse symlinks under base (#535)
-  let cur = base;
-  const parts = path.relative(base, resolved).split(path.sep);
-  for (const part of parts) {
-    if (!part || part === ".") continue;
-    cur = path.join(cur, part);
-    try {
-      if (fs.lstatSync(cur).isSymbolicLink()) return null;
-    } catch {
-      break;
-    }
-  }
-
-  let real: string;
-  try {
-    real = fs.realpathSync(resolved);
-  } catch {
-    // A dangling symlink (target missing) also makes realpath throw — fail
-    // closed there instead of trusting the lexical check. Only a genuinely
-    // absent path may fall back to the lexical result ("not on disk yet").
-    try {
-      if (fs.lstatSync(resolved).isSymbolicLink()) return null;
-    } catch {
-      /* absent — the lexical check is all we have */
-    }
-    return resolved;
-  }
-  let realBase = base;
-  try {
-    realBase = fs.realpathSync(base);
-  } catch {}
-  return real === realBase || real.startsWith(realBase + path.sep)
-    ? resolved
-    : null;
-}
-
 /** Clamp the optional tail param to a sane N (1..1000); null when absent. */
 export function parseTail(v: unknown): number | null {
   if (typeof v !== "number" || !Number.isFinite(v)) return null;
   return Math.max(1, Math.min(1000, Math.floor(v)));
+}
+
+/**
+ * Open a file for reading, refusing to follow a symlink in its final component
+ * (#535).
+ *
+ * `O_NOFOLLOW` is the atomic POSIX way to say that, and Node leaves the constant
+ * **undefined on Windows**. The `?? 0` that has to guard it therefore turned
+ * the refusal into "follow the link": the one platform whose open() cannot
+ * express the flag was also the platform where the guard silently did nothing,
+ * and the suite noticed only because a symlink there is readable. The explicit
+ * `lstat` is the portable half — it holds everywhere, narrows the window
+ * `O_NOFOLLOW` closes atomically elsewhere, and stops `safeDataPath` being the
+ * only thing between a planted link and a read.
+ */
+async function openNoFollow(p: string): Promise<fsp.FileHandle> {
+  if (fs.lstatSync(p).isSymbolicLink()) {
+    throw new Error(`refusing to follow a symlink: ${path.basename(p)}`);
+  }
+  return fsp.open(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
 }
 
 /** Parse an allowlisted file into the JSON/JSONL/raw value pushed to clients. */
@@ -167,8 +109,7 @@ export async function parseDataFile(
   p: string,
   tail?: number | null,
 ): Promise<unknown> {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
-  const handle = await fsp.open(p, flags);
+  const handle = await openNoFollow(p);
   let raw: string;
   try {
     const stat = await handle.stat();
