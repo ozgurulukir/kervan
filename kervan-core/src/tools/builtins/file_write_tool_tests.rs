@@ -105,9 +105,19 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err
-            .to_string()
-            .contains("outside the allowed working directories"));
+        let message = err.to_string();
+        assert!(message.contains("outside the allowed working directories"));
+        // The tool-level refusal must carry the same remedy the executor's
+        // pre-check would have named, so a direct caller is not left with a
+        // bare "no" (#871).
+        assert!(
+            message.contains("permissions.additional_write_dirs"),
+            "write boundary error must name the write knob: {message}"
+        );
+        assert!(
+            !message.contains("permissions.additional_search_dirs"),
+            "a write must not suggest the read knob: {message}"
+        );
     }
 
     #[tokio::test]

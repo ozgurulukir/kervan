@@ -5,7 +5,9 @@
 //! root cannot be canonicalized. Symlink regression tests are Unix-only,
 //! following the repo's existing `#[cfg(unix)]` convention.
 
-use kervan_core::tools::builtins::path_utils::{normalize_path, resolve_and_validate_path};
+use kervan_core::tools::builtins::path_utils::{
+    normalize_path, resolve_and_validate_path, BoundaryAccess,
+};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
@@ -14,7 +16,7 @@ use tempfile::TempDir;
 #[test]
 fn test_resolve_simple_relative_path() {
     let dir = TempDir::new().unwrap();
-    let result = resolve_and_validate_path("src/main.rs", dir.path(), &[]);
+    let result = resolve_and_validate_path("src/main.rs", dir.path(), &[], BoundaryAccess::Read);
     assert_eq!(result.unwrap(), dir.path().join("src/main.rs"));
 }
 
@@ -22,14 +24,19 @@ fn test_resolve_simple_relative_path() {
 fn test_resolve_absolute_path_within_cwd() {
     let dir = TempDir::new().unwrap();
     let target = dir.path().join("src/main.rs");
-    let result = resolve_and_validate_path(target.to_str().unwrap(), dir.path(), &[]);
+    let result = resolve_and_validate_path(
+        target.to_str().unwrap(),
+        dir.path(),
+        &[],
+        BoundaryAccess::Read,
+    );
     assert_eq!(result.unwrap(), target);
 }
 
 #[test]
 fn test_reject_path_traversal_with_dotdot() {
     let cwd = Path::new("/home/user/project");
-    let result = resolve_and_validate_path("../../etc/passwd", cwd, &[]);
+    let result = resolve_and_validate_path("../../etc/passwd", cwd, &[], BoundaryAccess::Read);
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("outside the allowed"));
 }
@@ -37,7 +44,7 @@ fn test_reject_path_traversal_with_dotdot() {
 #[test]
 fn test_reject_absolute_path_outside_cwd() {
     let cwd = Path::new("/home/user/project");
-    let result = resolve_and_validate_path("/etc/passwd", cwd, &[]);
+    let result = resolve_and_validate_path("/etc/passwd", cwd, &[], BoundaryAccess::Read);
     assert!(result.is_err());
     assert!(result
         .unwrap_err()
@@ -47,7 +54,7 @@ fn test_reject_absolute_path_outside_cwd() {
 #[test]
 fn test_reject_empty_path() {
     let cwd = Path::new("/home/user/project");
-    let result = resolve_and_validate_path("", cwd, &[]);
+    let result = resolve_and_validate_path("", cwd, &[], BoundaryAccess::Read);
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("cannot be empty"));
 }
@@ -56,7 +63,7 @@ fn test_reject_empty_path() {
 fn test_traversal_disguised_in_middle() {
     let cwd = Path::new("/home/user/project");
     // Goes up to /home/user then into /home/user/other — outside project
-    let result = resolve_and_validate_path("../other/file.txt", cwd, &[]);
+    let result = resolve_and_validate_path("../other/file.txt", cwd, &[], BoundaryAccess::Read);
     assert!(result.is_err());
 }
 
@@ -80,6 +87,7 @@ fn test_allow_path_in_additional_dir() {
         granted.path().join("data.txt").to_str().unwrap(),
         cwd.path(),
         &additional,
+        BoundaryAccess::Read,
     );
     assert_eq!(result.unwrap(), granted.path().join("data.txt"));
 }
@@ -88,7 +96,12 @@ fn test_allow_path_in_additional_dir() {
 fn test_reject_absolute_path_outside_additional_dirs() {
     let cwd = Path::new("/home/user/project");
     let additional = vec![PathBuf::from("/opt/shared")];
-    let result = resolve_and_validate_path("/opt/other/data.txt", cwd, &additional);
+    let result = resolve_and_validate_path(
+        "/opt/other/data.txt",
+        cwd,
+        &additional,
+        BoundaryAccess::Read,
+    );
     assert!(result.is_err());
     assert!(result
         .unwrap_err()
@@ -102,7 +115,7 @@ fn test_reject_absolute_path_outside_additional_dirs() {
 #[test]
 fn test_new_nested_path_inside_workspace_succeeds() {
     let dir = TempDir::new().unwrap();
-    let result = resolve_and_validate_path("a/b/c/new.txt", dir.path(), &[]);
+    let result = resolve_and_validate_path("a/b/c/new.txt", dir.path(), &[], BoundaryAccess::Read);
     assert_eq!(result.unwrap(), dir.path().join("a/b/c/new.txt"));
 }
 
@@ -110,7 +123,7 @@ fn test_new_nested_path_inside_workspace_succeeds() {
 #[test]
 fn test_nonexistent_boundary_root_fails_closed() {
     let cwd = Path::new("/nonexistent-kervan-fail-closed-probe");
-    let result = resolve_and_validate_path("x.txt", cwd, &[]);
+    let result = resolve_and_validate_path("x.txt", cwd, &[], BoundaryAccess::Read);
     assert!(result.is_err());
 }
 
@@ -123,7 +136,8 @@ fn test_symlinked_ancestor_escapes_workspace_rejected() {
     let outside = TempDir::new().unwrap();
     std::os::unix::fs::symlink(outside.path(), dir.path().join("assets")).unwrap();
 
-    let result = resolve_and_validate_path("assets/sub/file.txt", dir.path(), &[]);
+    let result =
+        resolve_and_validate_path("assets/sub/file.txt", dir.path(), &[], BoundaryAccess::Read);
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("resolves through a symlink"));
     assert!(
@@ -142,7 +156,7 @@ fn test_existing_symlinked_ancestor_rejected() {
     std::fs::create_dir_all(&inside).unwrap();
     std::os::unix::fs::symlink(&inside, dir.path().join("link")).unwrap();
 
-    let result = resolve_and_validate_path("link/file.txt", dir.path(), &[]);
+    let result = resolve_and_validate_path("link/file.txt", dir.path(), &[], BoundaryAccess::Read);
     assert!(result.is_err());
 }
 
@@ -156,7 +170,7 @@ fn test_symlinked_final_component_rejected() {
     std::fs::write(&outside_file, "keep").unwrap();
     std::os::unix::fs::symlink(&outside_file, dir.path().join("link.txt")).unwrap();
 
-    let result = resolve_and_validate_path("link.txt", dir.path(), &[]);
+    let result = resolve_and_validate_path("link.txt", dir.path(), &[], BoundaryAccess::Read);
     assert!(result.is_err());
     assert_eq!(
         std::fs::read_to_string(&outside_file).unwrap(),
@@ -179,6 +193,7 @@ fn test_symlinked_ancestor_in_additional_dir_rejected() {
         granted.path().join("assets/file.txt").to_str().unwrap(),
         cwd.path(),
         &[granted.path().to_path_buf()],
+        BoundaryAccess::Read,
     );
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("resolves through a symlink"));

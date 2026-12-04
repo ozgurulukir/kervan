@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 use super::backup::backup_file_before_write;
-use super::path_utils::resolve_and_validate_path;
+use super::path_utils::{resolve_and_validate_path, BoundaryAccess};
 use crate::tools::trait_def::*;
 
 const MAX_NOTEBOOK_BYTES: u64 = 10 * 1024 * 1024;
@@ -96,8 +96,13 @@ impl Tool for NotebookEditTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
-        let resolved = resolve_and_validate_path(notebook_path_str, &context.cwd, &extra_dirs)
-            .map_err(ToolError::ExecutionFailed)?;
+        let resolved = resolve_and_validate_path(
+            notebook_path_str,
+            &context.cwd,
+            &extra_dirs,
+            BoundaryAccess::Write,
+        )
+        .map_err(ToolError::ExecutionFailed)?;
         let size = tokio::fs::metadata(&resolved)
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to inspect notebook: {}", e)))?
@@ -480,9 +485,12 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err
-            .to_string()
-            .contains("outside the allowed working directories"));
+        let message = err.to_string();
+        assert!(message.contains("outside the allowed working directories"));
+        assert!(
+            message.contains("permissions.additional_write_dirs"),
+            "write boundary error must name the write knob: {message}"
+        );
     }
 
     #[tokio::test]

@@ -1,5 +1,28 @@
 use std::path::{Path, PathBuf};
 
+/// Which permission knob widens the boundary for this operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryAccess {
+    Read,
+    Write,
+}
+
+impl BoundaryAccess {
+    fn config_key(self) -> &'static str {
+        match self {
+            Self::Read => "permissions.additional_search_dirs",
+            Self::Write => "permissions.additional_write_dirs",
+        }
+    }
+
+    fn remedy(self) -> String {
+        format!(
+            "To allow it, add a directory to {} or approve it in an interactive              permission prompt; a whole-tool allow rule does not widen the boundary.",
+            self.config_key()
+        )
+    }
+}
+
 /// Resolve and validate a file path, preventing path traversal attacks.
 /// Returns the normalized path.
 ///
@@ -10,6 +33,7 @@ pub fn resolve_and_validate_path(
     path: &str,
     cwd: &Path,
     additional_dirs: &[PathBuf],
+    access: BoundaryAccess,
 ) -> Result<PathBuf, String> {
     if path.is_empty() {
         return Err("Path cannot be empty".to_string());
@@ -25,15 +49,17 @@ pub fn resolve_and_validate_path(
 
     if !is_within_boundaries(&normalized, cwd, additional_dirs) {
         return Err(format!(
-            "Path '{}' is outside the allowed working directories",
-            path
+            "Path '{}' is outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
     if symlink_escape(&normalized, cwd, additional_dirs, Follow::Never) {
         return Err(format!(
-            "Path '{}' resolves through a symlink outside the allowed working directories",
-            path
+            "Path '{}' resolves through a symlink outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
@@ -60,6 +86,15 @@ pub fn resolve_and_validate_pointer(
     cwd: &Path,
     additional_dirs: &[PathBuf],
 ) -> Result<PathBuf, String> {
+    resolve_and_validate_pointer_with(path, cwd, additional_dirs, BoundaryAccess::Write)
+}
+
+fn resolve_and_validate_pointer_with(
+    path: &str,
+    cwd: &Path,
+    additional_dirs: &[PathBuf],
+    access: BoundaryAccess,
+) -> Result<PathBuf, String> {
     if path.is_empty() {
         return Err("Path cannot be empty".to_string());
     }
@@ -74,15 +109,17 @@ pub fn resolve_and_validate_pointer(
 
     if !is_within_boundaries(&normalized, cwd, additional_dirs) {
         return Err(format!(
-            "Path '{}' is outside the allowed working directories",
-            path
+            "Path '{}' is outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
     if symlink_escape(&normalized, cwd, additional_dirs, Follow::FinalOnly) {
         return Err(format!(
-            "Path '{}' resolves through a symlink outside the allowed working directories",
-            path
+            "Path '{}' resolves through a symlink outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
@@ -276,7 +313,8 @@ mod tests {
     fn plain_path_is_accepted_by_both_entry_points() {
         let (_tmp, root) = fixture();
         for resolved in [
-            resolve_and_validate_path("docs/report.v1.md", &root, &[]).unwrap(),
+            resolve_and_validate_path("docs/report.v1.md", &root, &[], BoundaryAccess::Write)
+                .unwrap(),
             resolve_and_validate_pointer("docs/report.v1.md", &root, &[]).unwrap(),
         ] {
             assert_eq!(resolved, root.join("docs/report.v1.md"));
@@ -287,7 +325,8 @@ mod tests {
     fn tool_writes_still_refuse_a_symlinked_final_component() {
         let (_tmp, root) = fixture();
         symlink("report.v1.md", root.join("docs/report.md")).unwrap();
-        let error = resolve_and_validate_path("docs/report.md", &root, &[]).unwrap_err();
+        let error = resolve_and_validate_path("docs/report.md", &root, &[], BoundaryAccess::Write)
+            .unwrap_err();
         assert!(error.contains("symlink"), "unexpected error: {error}");
     }
 
@@ -445,7 +484,7 @@ mod pointer_containment_probes {
     fn strict_entry_point_still_refuses_a_final_symlink() {
         let (_t, root, _o) = setup();
         symlink("a.v1.md", root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_path("docs/a.md", &root, &[]).is_err());
+        assert!(resolve_and_validate_path("docs/a.md", &root, &[], BoundaryAccess::Read).is_err());
     }
 
     #[test]
