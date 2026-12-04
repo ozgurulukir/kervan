@@ -324,8 +324,8 @@
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
-    "max": 1263,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1264,
+    "reason": "threads the read/write boundary mode through the deliverables pointer writer (#871)"
   },
   "kervan-core/src/engine/team/executor.rs": {
     "max": 4863,
@@ -446,6 +446,10 @@
   "kervan-core/src/ipc/server.rs": {
     "max": 500,
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
+  },
+  "kervan-core/src/logging.rs": {
+    "max": 463,
+    "reason": "injected panic-hook root and role metadata for hermetic crash artifacts (#847)"
   },
   "kervan-core/src/main.rs": {
     "max": 2000,
@@ -632,12 +636,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
-    "max": 591,
-    "reason": "regression tests for the caller-supplied offset/limit overflow aborted by usize arithmetic (#633)"
+    "max": 599,
+    "reason": "reads name the search-dir remedy on a boundary refusal (#871)"
   },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
-    "max": 647,
-    "reason": "regression tests for the caller-supplied context_lines overflow aborted by usize arithmetic (#633)"
+    "max": 649,
+    "reason": "grep names the search-dir remedy on a boundary refusal (#871)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 978,
@@ -648,12 +652,8 @@
     "reason": "searches resolve the calling session's memory store (#588)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
-    "max": 582,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
-  "kervan-core/src/tools/builtins/path_utils.rs": {
-    "max": 481,
-    "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
+    "max": 590,
+    "reason": "notebook edits name the write-dir remedy on a boundary refusal (#871)"
   },
   "kervan-core/src/tools/builtins/project_tool_tests.rs": {
     "max": 426,
@@ -708,7 +708,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3448,
+    "max": 3458,
     "reason": "tempdir cwd in the auto-proceed test (#829)"
   },
   "kervan-core/src/tools/executor_ask_rule_tests.rs": {
