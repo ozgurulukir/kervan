@@ -15,7 +15,8 @@
   },
   "overrides": {
     "libsignal": "6.0.0",
-    "minimatch": "^11.0.1"
+    "minimatch": "^11.0.1",
+    "ws": "^8.23.1"
   },
   "scripts": {
     "prepare": "husky || exit 0",
