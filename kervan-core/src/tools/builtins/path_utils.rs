@@ -1,5 +1,28 @@
 use std::path::{Path, PathBuf};
 
+/// Which permission knob widens the boundary for this operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryAccess {
+    Read,
+    Write,
+}
+
+impl BoundaryAccess {
+    fn config_key(self) -> &'static str {
+        match self {
+            Self::Read => "permissions.additional_search_dirs",
+            Self::Write => "permissions.additional_write_dirs",
+        }
+    }
+
+    fn remedy(self) -> String {
+        format!(
+            "To allow it, add a directory to {} or approve it in an interactive permission prompt; a whole-tool allow rule does not widen the boundary.",
+            self.config_key()
+        )
+    }
+}
+
 /// Resolve and validate a file path, preventing path traversal attacks.
 /// Returns the normalized path.
 ///
@@ -10,6 +33,7 @@ pub fn resolve_and_validate_path(
     path: &str,
     cwd: &Path,
     additional_dirs: &[PathBuf],
+    access: BoundaryAccess,
 ) -> Result<PathBuf, String> {
     if path.is_empty() {
         return Err("Path cannot be empty".to_string());
@@ -25,15 +49,17 @@ pub fn resolve_and_validate_path(
 
     if !is_within_boundaries(&normalized, cwd, additional_dirs) {
         return Err(format!(
-            "Path '{}' is outside the allowed working directories",
-            path
+            "Path '{}' is outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
     if symlink_escape(&normalized, cwd, additional_dirs, Follow::Never) {
         return Err(format!(
-            "Path '{}' resolves through a symlink outside the allowed working directories",
-            path
+            "Path '{}' resolves through a symlink outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
@@ -60,6 +86,15 @@ pub fn resolve_and_validate_pointer(
     cwd: &Path,
     additional_dirs: &[PathBuf],
 ) -> Result<PathBuf, String> {
+    resolve_and_validate_pointer_with(path, cwd, additional_dirs, BoundaryAccess::Write)
+}
+
+fn resolve_and_validate_pointer_with(
+    path: &str,
+    cwd: &Path,
+    additional_dirs: &[PathBuf],
+    access: BoundaryAccess,
+) -> Result<PathBuf, String> {
     if path.is_empty() {
         return Err("Path cannot be empty".to_string());
     }
@@ -74,15 +109,17 @@ pub fn resolve_and_validate_pointer(
 
     if !is_within_boundaries(&normalized, cwd, additional_dirs) {
         return Err(format!(
-            "Path '{}' is outside the allowed working directories",
-            path
+            "Path '{}' is outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
     if symlink_escape(&normalized, cwd, additional_dirs, Follow::FinalOnly) {
         return Err(format!(
-            "Path '{}' resolves through a symlink outside the allowed working directories",
-            path
+            "Path '{}' resolves through a symlink outside the allowed working directories. {}",
+            path,
+            access.remedy()
         ));
     }
 
@@ -253,229 +290,10 @@ fn is_within_boundaries(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) ->
     }
     false
 }
+#[cfg(all(test, unix))]
+#[path = "path_utils_tests.rs"]
+mod tests;
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-    use tempfile::tempdir;
-
-    /// A regular in-boundary file, plus an out-of-boundary sibling tree to point
-    /// at when testing escapes.
-    fn fixture() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempdir().unwrap();
-        let root = tmp.path().join("root");
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::write(root.join("docs/report.v1.md"), "v1").unwrap();
-        std::fs::create_dir_all(tmp.path().join("outside")).unwrap();
-        std::fs::write(tmp.path().join("outside/secret.md"), "secret").unwrap();
-        (tmp, root)
-    }
-
-    #[test]
-    fn plain_path_is_accepted_by_both_entry_points() {
-        let (_tmp, root) = fixture();
-        for resolved in [
-            resolve_and_validate_path("docs/report.v1.md", &root, &[]).unwrap(),
-            resolve_and_validate_pointer("docs/report.v1.md", &root, &[]).unwrap(),
-        ] {
-            assert_eq!(resolved, root.join("docs/report.v1.md"));
-        }
-    }
-
-    #[test]
-    fn tool_writes_still_refuse_a_symlinked_final_component() {
-        let (_tmp, root) = fixture();
-        symlink("report.v1.md", root.join("docs/report.md")).unwrap();
-        let error = resolve_and_validate_path("docs/report.md", &root, &[]).unwrap_err();
-        assert!(error.contains("symlink"), "unexpected error: {error}");
-    }
-
-    #[test]
-    fn pointer_resolves_through_a_link_the_workspace_owns() {
-        let (_tmp, root) = fixture();
-        // Exactly the shape record_deliverable_async leaves behind.
-        symlink("report.v1.md", root.join("docs/report.md")).unwrap();
-        let resolved = resolve_and_validate_pointer("docs/report.md", &root, &[]).unwrap();
-        assert_eq!(resolved, root.join("docs/report.md"));
-    }
-
-    #[test]
-    fn pointer_to_a_not_yet_written_file_is_accepted() {
-        let (_tmp, root) = fixture();
-        let resolved = resolve_and_validate_pointer("docs/report.md", &root, &[]).unwrap();
-        assert_eq!(resolved, root.join("docs/report.md"));
-    }
-
-    #[test]
-    fn pointer_escaping_the_boundary_is_refused() {
-        let (tmp, root) = fixture();
-        let outside = tmp.path().join("outside/secret.md");
-        symlink(&outside, root.join("docs/report.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/report.md", &root, &[]).is_err());
-
-        let relative = root.join("docs/report2.md");
-        symlink("../../outside/secret.md", &relative).unwrap();
-        assert!(resolve_and_validate_pointer("docs/report2.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn pointer_that_points_at_another_link_is_refused() {
-        let (_tmp, root) = fixture();
-        symlink("report.v1.md", root.join("docs/hop.md")).unwrap();
-        symlink("hop.md", root.join("docs/report.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/report.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn pointer_that_resolves_to_a_directory_is_refused() {
-        let (_tmp, root) = fixture();
-        std::fs::create_dir_all(root.join("docs/archive")).unwrap();
-        symlink("archive", root.join("docs/latest")).unwrap();
-        let error = resolve_and_validate_pointer("docs/latest", &root, &[]).unwrap_err();
-        assert!(error.contains("regular file"), "unexpected error: {error}");
-    }
-
-    #[test]
-    fn pointer_under_a_symlinked_directory_is_refused() {
-        let (tmp, root) = fixture();
-        symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
-        assert!(resolve_and_validate_pointer("linked/secret.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn normalize_path_preserves_root_dir_on_excess_parent_dirs() {
-        assert_eq!(normalize_path(Path::new("/a/../../b")), PathBuf::from("/b"));
-        assert_eq!(
-            normalize_path(Path::new("/../../../etc/passwd")),
-            PathBuf::from("/etc/passwd")
-        );
-        assert_eq!(normalize_path(Path::new("/..")), PathBuf::from("/"));
-    }
-
-    #[test]
-    fn boundary_root_selects_deepest_matching_root() {
-        let cwd = Path::new("/workspace");
-        let nested = PathBuf::from("/workspace/sub/deep");
-        let path = Path::new("/workspace/sub/deep/file.rs");
-        assert_eq!(
-            boundary_root(path, cwd, std::slice::from_ref(&nested)),
-            Some(nested)
-        );
-    }
-}
-
-#[cfg(all(test, unix))]
-mod pointer_containment_probes {
-    use super::*;
-    use std::os::unix::fs::symlink;
-    use tempfile::tempdir;
-
-    fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let tmp = tempdir().unwrap();
-        let root = tmp.path().join("root");
-        let other = tmp.path().join("other");
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(root.join("docs/a.v1.md"), "v1").unwrap();
-        std::fs::write(other.join("real.md"), "other").unwrap();
-        std::fs::write(tmp.path().join("outside.md"), "outside").unwrap();
-        (tmp, root, other)
-    }
-
-    #[test]
-    fn absolute_in_boundary_target_is_accepted() {
-        let (_t, root, _o) = setup();
-        symlink(root.join("docs/a.v1.md"), root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &root, &[]).is_ok());
-    }
-
-    #[test]
-    fn absolute_out_of_boundary_target_is_refused() {
-        let (_t, root, _o) = setup();
-        symlink("/etc/passwd", root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn proc_self_root_target_is_refused() {
-        let (_t, root, _o) = setup();
-        symlink("/proc/self/root/etc/passwd", root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn sibling_escape_target_is_refused() {
-        let (tmp, root, _o) = setup();
-        let rel = tmp.path().join("outside.md");
-        symlink(&rel, root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn target_inside_additional_dirs_is_accepted() {
-        let (_t, root, other) = setup();
-        symlink(other.join("real.md"), root.join("docs/a.md")).unwrap();
-        assert!(
-            resolve_and_validate_pointer("docs/a.md", &root, std::slice::from_ref(&other)).is_ok()
-        );
-    }
-
-    #[test]
-    fn target_in_a_dir_not_declared_as_boundary_is_refused() {
-        let (_t, root, other) = setup();
-        symlink(other.join("real.md"), root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn a_boundary_root_that_is_itself_a_symlink_works() {
-        let (tmp, real_root, _o) = setup();
-        let link_root = tmp.path().join("linked-root");
-        symlink(&real_root, &link_root).unwrap();
-        // Pointer created inside the real tree, addressed through the linked root.
-        symlink("a.v1.md", real_root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &link_root, &[]).is_ok());
-        // ...and an escape through that same linked root is still refused.
-        symlink(tmp.path().join("outside.md"), real_root.join("docs/b.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/b.md", &link_root, &[]).is_err());
-    }
-
-    #[test]
-    fn strict_entry_point_still_refuses_a_final_symlink() {
-        let (_t, root, _o) = setup();
-        symlink("a.v1.md", root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_path("docs/a.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn directory_link_is_refused() {
-        let (_t, root, _o) = setup();
-        std::fs::create_dir_all(root.join("docs/sub")).unwrap();
-        symlink("sub", root.join("docs/a.md")).unwrap();
-        assert!(resolve_and_validate_pointer("docs/a.md", &root, &[]).is_err());
-    }
-
-    #[test]
-    fn the_pointer_path_is_returned_not_its_target() {
-        // The check reads the link; a later swap cannot redirect the write,
-        // because deliverables writes the *versioned* path and only replaces
-        // the pointer link. Prove the validator itself returns the path (not
-        // the resolved target), so callers never act on the link target.
-        let (_t, root, _o) = setup();
-        symlink("a.v1.md", root.join("docs/a.md")).unwrap();
-        let resolved = resolve_and_validate_pointer("docs/a.md", &root, &[]).unwrap();
-        assert_eq!(resolved, root.join("docs/a.md"));
-    }
-
-    #[test]
-    fn normalize_path_preserves_leading_parent_dir() {
-        assert_eq!(normalize_path(Path::new("../foo")), PathBuf::from("../foo"));
-        assert_eq!(
-            normalize_path(Path::new("../../foo/bar")),
-            PathBuf::from("../../foo/bar")
-        );
-        assert_eq!(normalize_path(Path::new("a/../b")), PathBuf::from("b"));
-        assert_eq!(normalize_path(Path::new("/../foo")), PathBuf::from("/foo"));
-    }
-}
+#[path = "path_utils_pointer_tests.rs"]
+mod pointer_containment_probes;

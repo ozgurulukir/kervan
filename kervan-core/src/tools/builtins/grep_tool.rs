@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
-use super::path_utils::resolve_and_validate_path;
+use super::path_utils::{resolve_and_validate_path, BoundaryAccess};
 use crate::tools::trait_def::*;
 
 /// Maximum number of grep results before truncation
@@ -157,8 +157,10 @@ impl Tool for GrepTool {
             .map(|dirs| dirs.clone())
             .unwrap_or_default();
         let search_path = match input.get("path").and_then(|v| v.as_str()) {
-            Some(p) => resolve_and_validate_path(p, &context.cwd, &extra_dirs)
-                .map_err(ToolError::ExecutionFailed)?,
+            Some(p) => {
+                resolve_and_validate_path(p, &context.cwd, &extra_dirs, BoundaryAccess::Read)
+                    .map_err(ToolError::ExecutionFailed)?
+            }
             None => context.cwd.clone(),
         };
 

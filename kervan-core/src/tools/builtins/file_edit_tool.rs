@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::tools::trait_def::*;
 
 use super::backup::backup_file_before_write;
-use super::path_utils::resolve_and_validate_path;
+use super::path_utils::{resolve_and_validate_path, BoundaryAccess};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -141,8 +141,13 @@ impl Tool for FileEditTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
-        let resolved = resolve_and_validate_path(file_path_str, &context.cwd, &extra_dirs)
-            .map_err(ToolError::ExecutionFailed)?;
+        let resolved = resolve_and_validate_path(
+            file_path_str,
+            &context.cwd,
+            &extra_dirs,
+            BoundaryAccess::Write,
+        )
+        .map_err(ToolError::ExecutionFailed)?;
         let size = tokio::fs::metadata(&resolved)
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to inspect file: {}", e)))?

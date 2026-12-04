@@ -633,7 +633,12 @@ fn out_of_cwd_search_target(
     // The tools' validator rejects anything outside cwd + granted dirs, so
     // "the validator would fail" is exactly the prompt condition. (An `Ok`
     // here means the path is already inside the boundary.)
-    match super::builtins::path_utils::resolve_and_validate_path(path, cwd, &[]) {
+    match super::builtins::path_utils::resolve_and_validate_path(
+        path,
+        cwd,
+        &[],
+        super::builtins::path_utils::BoundaryAccess::Read,
+    ) {
         Ok(_) => None,
         Err(_) => {
             // Lexical resolve for the grant record; the tool re-runs the full
@@ -668,7 +673,12 @@ fn out_of_cwd_write_target(
     }
     // The tools' validator rejects anything outside cwd + granted write
     // dirs, so "the validator would fail" is exactly the prompt condition.
-    match super::builtins::path_utils::resolve_and_validate_path(path, cwd, &[]) {
+    match super::builtins::path_utils::resolve_and_validate_path(
+        path,
+        cwd,
+        &[],
+        super::builtins::path_utils::BoundaryAccess::Write,
+    ) {
         Ok(_) => None,
         Err(_) => {
             // Lexical resolve for the grant record; the tool re-runs the full

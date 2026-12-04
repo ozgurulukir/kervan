@@ -287,6 +287,7 @@ async fn resolve_artifact_targets(
         &versioned_rel.to_string_lossy(),
         cwd,
         &[],
+        crate::tools::builtins::path_utils::BoundaryAccess::Write,
     ) {
         Ok(p) => p,
         Err(e) => {

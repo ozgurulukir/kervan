@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::tools::trait_def::*;
 
-use super::path_utils::resolve_and_validate_path;
+use super::path_utils::{resolve_and_validate_path, BoundaryAccess};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Hard ceiling on the caller-supplied line window (`offset` and `limit`).
@@ -118,8 +118,13 @@ impl Tool for FileReadTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
-        let resolved = resolve_and_validate_path(file_path_str, &context.cwd, &extra_dirs)
-            .map_err(ToolError::ExecutionFailed)?;
+        let resolved = resolve_and_validate_path(
+            file_path_str,
+            &context.cwd,
+            &extra_dirs,
+            BoundaryAccess::Read,
+        )
+        .map_err(ToolError::ExecutionFailed)?;
         reject_oversized_file(&resolved).await?;
 
         let offset = input
@@ -337,9 +342,12 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err
-            .to_string()
-            .contains("outside the allowed working directories"));
+        let message = err.to_string();
+        assert!(message.contains("outside the allowed working directories"));
+        assert!(
+            message.contains("permissions.additional_search_dirs"),
+            "read boundary error must name the search knob: {message}"
+        );
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::tools::trait_def::*;
 
 use super::backup::backup_file_before_write;
-use super::path_utils::resolve_and_validate_path;
+use super::path_utils::{resolve_and_validate_path, BoundaryAccess};
 
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -124,8 +124,13 @@ impl Tool for FileWriteTool {
                 extra_dirs.extend(dirs.iter().cloned());
             }
         }
-        let resolved = resolve_and_validate_path(file_path_str, &context.cwd, &extra_dirs)
-            .map_err(ToolError::ExecutionFailed)?;
+        let resolved = resolve_and_validate_path(
+            file_path_str,
+            &context.cwd,
+            &extra_dirs,
+            BoundaryAccess::Write,
+        )
+        .map_err(ToolError::ExecutionFailed)?;
 
         // Backup existing file before overwriting
         if let Err(e) = backup_file_before_write(&resolved, &context.cwd).await {
