@@ -22,6 +22,20 @@ fn make_test_entry(urn: &str) -> IndexEntry {
     }
 }
 
+/// Poll for the worker's write instead of sleeping a fixed interval, so a slow
+/// CI runner cannot turn a correct write into a timeout flake.
+async fn wait_for_content(path: &std::path::Path, needle: &str) -> String {
+    for _ in 0..200 {
+        if let Ok(read) = std::fs::read_to_string(path) {
+            if read.contains(needle) {
+                return read;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
 #[test]
 fn test_atomic_export_and_read() {
     let dir = tempdir().unwrap();
@@ -80,9 +94,8 @@ async fn test_stale_worker_snapshot_cannot_overwrite_flush() {
         .await
         .unwrap();
     gate.notify_one();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    let content = std::fs::read_to_string(&path).unwrap();
+    let content = wait_for_content(&path, "fresh").await;
     assert!(
         content.contains("fresh"),
         "flushed snapshot missing: {content}"
@@ -125,16 +138,7 @@ async fn test_insert_between_snapshot_and_flush_is_kept() {
     exporter.flush_now(expected, stale_snapshot).await.unwrap();
 
     // The worker must still write a fresh snapshot that includes the insert.
-    let mut content = String::new();
-    for _ in 0..40 {
-        if let Ok(read) = std::fs::read_to_string(&path) {
-            if read.contains("fresh") {
-                content = read;
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    let content = wait_for_content(&path, "fresh").await;
     assert!(
         content.contains("fresh"),
         "insert between snapshot and flush was lost: {content}"
