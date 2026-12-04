@@ -780,8 +780,8 @@
     "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1049,
-    "reason": "retention counters on the health and sessionsList payload types (#805); CrashSummary and three health-payload fields for the boot crash report (#807)"
+    "max": 1058,
+    "reason": "archived flag on the initialize result payload (#860)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 393,
