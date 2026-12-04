@@ -188,9 +188,11 @@ fn lock_refused(lock_path: &Path, error: io::Error, pid: u32) -> io::Error {
     )
 }
 
-/// Non-Unix fallback: a create-new marker plus a fail-closed liveness probe.
-/// Windows has no dependency-free advisory lock, so an existing marker is
-/// treated as live until the operator removes it after a crash.
+/// Non-Unix fallback: a create-new marker plus a Windows process-handle
+/// liveness probe. Windows has no dependency-free advisory lock, so the marker
+/// is the authority; a dead pid (or a marker that names no process) is a crash
+/// leftover and is reclaimed once. If the probe cannot inspect the process it
+/// fails closed and leaves the marker in place (#866).
 #[cfg(not(unix))]
 fn acquire_daemon_singleton_marker(path: PathBuf, pid: u32) -> io::Result<SingletonGuard> {
     let root = path.parent().unwrap_or(&path);
@@ -268,24 +270,8 @@ pub fn other_daemon_owns(root: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
-fn process_is_alive(pid: u32) -> bool {
-    // pid 0 would probe our process group and `> i32::MAX` casts negative,
-    // which `kill` also interprets as a group — neither is a daemon pid.
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
-    // SAFETY: signal 0 probes existence only; no signal is delivered.
-    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    result == 0 || std::io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied
-}
-
-#[cfg(not(unix))]
-fn process_is_alive(_pid: u32) -> bool {
-    // No portable dependency-free liveness probe: fail closed. A stale lock
-    // on Windows is reclaimed by the operator after the daemon exits.
-    true
-}
+mod process_liveness;
+use process_liveness::process_is_alive;
 
 #[cfg(test)]
 #[path = "session_dirs_tests.rs"]
