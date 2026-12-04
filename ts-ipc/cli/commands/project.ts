@@ -12,6 +12,7 @@ import {
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
 import { printProjectRow, printUnopenableWorkspaces } from "./projectList.js";
+import { pruneProjects } from "./projectPrune.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 interface ActiveTeamInfo {
@@ -117,40 +118,7 @@ export const projectCommand: CliCommand = {
       return;
     }
 
-    // ── 1b. Bulk prune (derived from the daemon's `exists` answer) ──
-    if (sub === "prune") {
-      ctx.startSpinner("Pruning unopenable projects...");
-      try {
-        const result = (await ctx.client.call("projectsList")) as {
-          projects: ProjectListItem[];
-        };
-        const dead = result.projects.filter((p) => p.exists === false);
-        let removed = 0;
-        for (const project of dead) {
-          try {
-            await ctx.client.call("projectsRemove", {
-              id_prefix: project.id,
-            });
-            removed += 1;
-          } catch {
-            // Report the count that did succeed; one refusal (an active team)
-            // must not abort the rest of the prune.
-          }
-        }
-        ctx.stopSpinner();
-        console.log(
-          `\n${FG_GREEN}✓ Pruned ${removed} of ${dead.length} unopenable project(s)${RESET}`,
-        );
-        console.log(
-          `${DIM}  Registry entries only — no directory was touched.${RESET}\n`,
-        );
-      } catch (err) {
-        ctx.stopSpinner();
-        console.error(`${FG_RED}Failed to prune projects: ${err}${RESET}`);
-      }
-      ctx.rl.prompt();
-      return;
-    }
+    if (sub === "prune") return pruneProjects(ctx);
 
     // ── 2. Detailed Inspection Card ──
     if (sub === "status") {

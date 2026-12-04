@@ -36,8 +36,11 @@ describe("/projects gateway bridge (#868, #869)", () => {
       "new /tmp/new-ws demo --trust --scope full",
       client(
         {
-          "trust.add": { success: true, entry: {} },
-          projectsNew: { project_id: "p1", session_id: "s1" },
+          "trust.add": {
+            success: true,
+            entry: { canonical_path: "/tmp/new-ws" },
+          },
+          projectsNew: { project: { id: "p1" }, session_id: "s1" },
         },
         calls,
       ),
@@ -46,6 +49,7 @@ describe("/projects gateway bridge (#868, #869)", () => {
       state,
     );
     assert.match(output, /Project Created/);
+    assert.match(output, /p1/);
     assert.deepEqual(
       calls.map((c) => c.method),
       ["trust.add", "projectsNew"],
@@ -59,6 +63,74 @@ describe("/projects gateway bridge (#868, #869)", () => {
       cwd: "/tmp/new-ws",
       description: "demo",
     });
+  });
+
+  test("a trust warning is reported without claiming nothing was recorded", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const output = await handleGatewayProjects(
+      "new /tmp/missing --trust",
+      client(
+        {
+          "trust.add": {
+            success: true,
+            warning: "canonical path does not exist",
+          },
+        },
+        calls,
+      ),
+      fmt,
+      formatError,
+      state,
+    );
+    assert.match(output, /Trust recorded with a warning/);
+    assert.doesNotMatch(output, /was not trusted/);
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["trust.add"],
+    );
+  });
+
+  test("a quoted path survives the slash parser and reaches trust and create", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const output = await handleGatewayProjects(
+      'new "/tmp/with space/demo" "two words" --trust',
+      client(
+        {
+          "trust.add": {
+            success: true,
+            entry: { canonical_path: "/tmp/with space/demo" },
+          },
+          projectsNew: { project: { id: "p2" }, session_id: "s2" },
+        },
+        calls,
+      ),
+      fmt,
+      formatError,
+      state,
+    );
+    assert.match(output, /p2/);
+    assert.deepEqual(calls[0].params, {
+      path: "/tmp/with space/demo",
+      scope: "read-only",
+      via: "gateway",
+    });
+    assert.deepEqual(calls[1].params, {
+      cwd: "/tmp/with space/demo",
+      description: "two words",
+    });
+  });
+
+  test("--trust refuses a relative path before granting anything", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const output = await handleGatewayProjects(
+      "new relative/path --trust",
+      client({}, calls),
+      fmt,
+      formatError,
+      state,
+    );
+    assert.match(output, /Absolute path required/);
+    assert.deepEqual(calls, []);
   });
 
   test("a failed trust grant does not attempt the create", async () => {

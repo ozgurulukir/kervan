@@ -677,8 +677,10 @@ scaffolding is left behind. Trust the directory first, or let the chat bridge do
 ```
 
 `--scope full` is required for a workspace that will be edited; the default `--trust` grant is
-`read-only`. In the web UI, the **Add workspace** form in the projects sidebar submits exactly this
-command sequence, and each row shows its current trust scope.
+`read-only`. A `--trust` target must be an absolute path, so the grant and the create resolve the
+same workspace; quote a path or description that contains spaces. In the web UI, the **Add
+workspace** form in the projects sidebar submits exactly this command sequence, and each row shows
+its current trust scope.
 
 ### Pruning Unopenable Projects
 

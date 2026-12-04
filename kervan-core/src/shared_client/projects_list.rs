@@ -8,16 +8,37 @@ use super::super::WriterRef;
 use crate::{cwd_hash, SharedState};
 
 /// The wire label for a workspace's trust state (#868).
+///
+/// This is a display hint, not the admission decision: it matches the stored
+/// canonical path/hash without the remote/moved probes and `git remote` spawn
+/// that `trust::lookup` performs. A sidebar refresh must not shell out once per
+/// project; `check_client_workspace` still applies the full gate before a
+/// create or switch.
 fn trust_scope_label(
     gate: &kervan_core::engine::trust::TrustGateConfig,
     cwd: &str,
 ) -> &'static str {
-    match kervan_core::engine::trust::lookup(&gate.trusted_workspaces, std::path::Path::new(cwd)) {
-        kervan_core::engine::trust::TrustDecision::Trusted { scope } => match scope {
-            kervan_core::engine::trust::TrustScope::Full => "full",
-            kervan_core::engine::trust::TrustScope::ReadOnly => "read-only",
-        },
-        kervan_core::engine::trust::TrustDecision::Untrusted { .. } => "none",
+    use kervan_core::engine::trust::{path_sha256, TrustScope, TRUST_MODEL_VERSION};
+    let path = std::path::Path::new(cwd);
+    let entry = gate
+        .trusted_workspaces
+        .iter()
+        .find(|e| {
+            e.trust_model_version == TRUST_MODEL_VERSION
+                && (e.path_sha256 == path_sha256(path)
+                    || std::path::Path::new(&e.canonical_path) == path)
+        })
+        .or_else(|| {
+            let canonical = std::fs::canonicalize(path).ok()?;
+            let sha = path_sha256(&canonical);
+            gate.trusted_workspaces
+                .iter()
+                .find(|e| e.trust_model_version == TRUST_MODEL_VERSION && e.path_sha256 == sha)
+        });
+    match entry.map(|e| e.scope) {
+        Some(TrustScope::Full) => "full",
+        Some(TrustScope::ReadOnly) => "read-only",
+        None => "none",
     }
 }
 

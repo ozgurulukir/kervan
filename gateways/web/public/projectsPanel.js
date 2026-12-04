@@ -1,30 +1,13 @@
 /**
  * Registered-projects sidebar — extracted from app.js (#788).
  *
- * See graphVisualizer.js for the classic-script module contract: an IIFE that
- * publishes `create(deps)`, wired through `moduleGuard.js` so a half-deploy
- * leaves the rest of the page alive instead of throwing at boot.
- *
- * The rule that earns the extraction: **a row is a promise that a tab can be
- * opened.** A registered project outlives the directory it names — a `/tmp`
- * checkout after a reboot, a renamed repo, a deleted experiment — and the gateway
- * refuses such a workspace *after* the handshake, so the old row created a tab
- * that could only park. `projectsList` now reports `exists` per entry (#788), and
- * a row whose directory is gone is rendered unavailable: labelled in text, given
- * `aria-disabled` and the path as its tooltip, and given no click handler at all,
- * rather than a button that produces a refusal. It is deliberately *not* faded —
- * no fade clears AA in every theme, and the measured reasons are in `style.css`.
- *
- * Scope, stated so nobody has to guess: this closes the *sidebar* path. Tabs
- * restored from `localStorage` (#723) are connected before any `projectsList`
- * reply exists, so those still reach the gateway and are parked there.
- *
- * `exists === undefined` keeps the row openable — see the field's contract in
- * `ts-ipc/protocol/projects.ts` rather than a copy of it here.
+ * A row is a promise that a tab can open: a missing workspace is labelled,
+ * marked `aria-disabled`, and given no click handler (#788). See
+ * graphVisualizer.js for the classic-script module contract. `exists` follows
+ * `ts-ipc/protocol/projects.ts`; `undefined` stays openable.
  */
 (function () {
   "use strict";
-
   function create(deps) {
     const {
       listEl,
@@ -43,6 +26,13 @@
         typeof window !== "undefined" && typeof window.confirm === "function"
           ? window.confirm(message)
           : true);
+
+    /** Quote an argument the slash bridge would otherwise split on whitespace. */
+    function quoteArg(value) {
+      if (!/\s/.test(value) && !value.startsWith("-")) return value;
+      const quote = value.includes('"') ? "'" : '"';
+      return quote + value + quote;
+    }
 
     /** Is the pinned Home HQ entry the tab on screen? */
     function homeIsActive() {
@@ -156,8 +146,8 @@
         const chosen = scope.value === "full" ? "full" : "read-only";
         const command =
           "/projects new " +
-          target +
-          (desc ? " " + desc : "") +
+          quoteArg(target) +
+          (desc ? " " + quoteArg(desc) : "") +
           " --trust --scope " +
           chosen;
         if (!submitPrompt(command)) {
