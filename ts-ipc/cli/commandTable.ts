@@ -64,7 +64,7 @@ export function buildCommandTable(
     {
       names: ["/projects", "/project"],
       section: "Projects & Git",
-      help: "List, switch, inspect projects & fleet: /project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
+      help: "List, switch, inspect projects & fleet: /project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>|remove <id|idx>|prune]",
     },
     {
       names: ["/home"],

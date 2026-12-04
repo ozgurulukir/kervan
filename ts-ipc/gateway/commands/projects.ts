@@ -178,14 +178,69 @@ export async function handleGatewayProjects(
   }
 
   if (sub === "new") {
-    const cwd = parts[1];
+    // `--trust` lets the web "New workspace" affordance run the trust grant
+    // and the create in one submit, since the daemon refuses an untrusted
+    // target and a browser has no shell to run `kervan trust add` (#868).
+    let trust = false;
+    let scope: "full" | "read-only" | undefined;
+    const positional: string[] = [];
+    const tokens = parts.slice(1);
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token === "--trust") {
+        trust = true;
+        continue;
+      }
+      if (token === "--scope") {
+        const value = tokens[i + 1];
+        if (value !== "full" && value !== "read-only") {
+          return formatError(
+            "Invalid scope",
+            `Usage: ${fmt.code("/projects new <path> [description] [--trust] [--scope full|read-only]")}`,
+          );
+        }
+        scope = value;
+        i++;
+        continue;
+      }
+      if (token.startsWith("--scope=")) {
+        const value = token.slice("--scope=".length);
+        if (value !== "full" && value !== "read-only") {
+          return formatError(
+            "Invalid scope",
+            `Usage: ${fmt.code("/projects new <path> [description] [--trust] [--scope full|read-only]")}`,
+          );
+        }
+        scope = value;
+        continue;
+      }
+      positional.push(token);
+    }
+    const cwd = positional[0];
     if (!cwd) {
       return formatError(
         "Missing path",
-        `Usage: ${fmt.code("/projects new <path> [description]")}`,
+        `Usage: ${fmt.code("/projects new <path> [description] [--trust] [--scope full|read-only]")}`,
       );
     }
-    const desc = parts.slice(2).join(" ") || undefined;
+    const desc = positional.slice(1).join(" ") || undefined;
+    if (trust) {
+      try {
+        const res = await client.request<{ warning?: string }>("trust.add", {
+          path: cwd,
+          scope: scope ?? "read-only",
+          via: "gateway",
+        });
+        if (res?.warning) {
+          return formatError("Workspace was not trusted", res.warning);
+        }
+      } catch (err: any) {
+        return formatError(
+          "Could not trust workspace",
+          err?.message || String(err),
+        );
+      }
+    }
     const prevSession =
       sessionState.currentSessionId !== "home"
         ? sessionState.currentSessionId
@@ -214,6 +269,35 @@ export async function handleGatewayProjects(
       description: desc,
     });
     return `📁 ${fmt.bold("Description Updated")}\n\nProject ${fmt.code(idPrefix)} updated.`;
+  }
+
+  if (sub === "prune") {
+    const res = await client.request<
+      { projects: ProjectInfo[] } | ProjectInfo[]
+    >("projectsList");
+    const projects = Array.isArray(res) ? res : (res?.projects ?? []);
+    // `exists === false` is the daemon's tested answer, not a client guess;
+    // `undefined` is deliberately kept (never invent a dead row).
+    const dead = projects.filter((p) => p.exists === false);
+    let removed = 0;
+    const failed: string[] = [];
+    for (const project of dead) {
+      try {
+        await client.request("projectsRemove", { id_prefix: project.id });
+        removed += 1;
+      } catch (err: any) {
+        failed.push(`${project.id}: ${err?.message || String(err)}`);
+      }
+    }
+    const lines = [
+      `🗑 ${fmt.bold("Pruned workspaces")}`,
+      "",
+      `Removed: ${removed}`,
+    ];
+    if (failed.length > 0) {
+      lines.push("", ...failed.map((line) => `⚠ ${line}`));
+    }
+    return lines.join("\n");
   }
 
   if (sub === "remove" || sub === "rm") {

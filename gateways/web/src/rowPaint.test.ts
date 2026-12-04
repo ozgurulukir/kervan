@@ -235,7 +235,9 @@ test("an unopenable row paints its label and badge without fading either", () =>
   const rendered = rowFor(rows, "/tmp/gone2")!;
   const html = rendered.innerHTML;
   const row = {
-    className: rendered.className,
+    // A dead row starts collapsed behind the summary; this audit owns the row's
+    // paint, so it measures it un-collapsed (#869).
+    className: rendered.className.replace(/\bis-collapsed\b/g, "").trim(),
     html,
     attrs: { ...rendered.attrs, title: rendered.title },
   };

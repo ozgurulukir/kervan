@@ -27,6 +27,31 @@ async fn test_concurrent_registers_persist_every_mutation() {
 }
 
 #[tokio::test]
+async fn list_order_is_recency_and_index_resolution_uses_the_same_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("projects.json");
+    let seed = serde_json::json!([
+        { "id": "old", "cwd": "/workspace/old", "description": "old",
+          "created_at": "2026-01-01T00:00:00Z", "last_accessed": "2026-01-02T00:00:00Z" },
+        { "id": "newest", "cwd": "/workspace/newest", "description": "newest",
+          "created_at": "2026-01-01T00:00:00Z", "last_accessed": "2026-02-01T00:00:00Z" },
+        { "id": "never", "cwd": "/workspace/never", "description": "never",
+          "created_at": "2026-03-01T00:00:00Z", "last_accessed": null },
+    ]);
+    std::fs::write(&file, seed.to_string()).unwrap();
+    let reg = ProjectRegistry::new_with_path(file);
+
+    let listed = reg.list().await;
+    let ids: Vec<&str> = listed.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, vec!["newest", "old", "never"]);
+
+    // This is the exact expression `scm_projects_remove` uses for an index:
+    // list()[n - 1]. The display order above and this lookup cannot disagree.
+    assert_eq!(listed[0].id, "newest");
+    assert_eq!(listed[1].id, "old");
+}
+
+#[tokio::test]
 async fn test_remove_persists_and_never_touches_the_directory() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("projects.json");

@@ -13,7 +13,7 @@
 //! only executable specification of its five outcomes.
 
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use config::KervanConfig;
 use kervan_core::{config, engine};
@@ -272,6 +272,49 @@ pub fn gate_client_workspace(
             }
         }
     }
+}
+
+/// A workspace that passed [`gate_client_workspace`], with the canonical path
+/// the gate actually resolved.
+pub struct CheckedWorkspace {
+    pub scope: engine::trust::TrustScopeStatus,
+    pub path: PathBuf,
+}
+
+/// Fail-closed client-workspace gate for one operation.
+///
+/// The daemon-owned home workspace is exempt. Everything else goes through
+/// [`gate_client_workspace`]; a refusal returns the same message (plus the
+/// stable `[trust-deny]` sentinel) the IPC layer has always sent, and **no
+/// caller may write durable state before this returns `Ok`** (#867).
+pub fn check_client_workspace(
+    trust_gate: &engine::trust::TrustGateConfig,
+    cwd: &Path,
+    is_home: bool,
+) -> Result<CheckedWorkspace, String> {
+    if is_home {
+        return Ok(CheckedWorkspace {
+            scope: engine::trust::TrustScopeStatus::Unchecked,
+            path: cwd.to_path_buf(),
+        });
+    }
+    let verdict = gate_client_workspace(trust_gate, cwd);
+    if let Some(ref message) = verdict.blocked {
+        let data = verdict
+            .error_data()
+            .unwrap_or_else(|| serde_json::json!({}));
+        return Err(format!(
+            "{message}\n[trust-deny] {data}",
+            data = serde_json::to_string(&data).unwrap_or_default()
+        ));
+    }
+    Ok(CheckedWorkspace {
+        scope: verdict.scope,
+        path: verdict
+            .canonical_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cwd.to_path_buf()),
+    })
 }
 
 /// Tag an [`engine::trust::UntrustReason`] with the stable machine-readable
