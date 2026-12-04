@@ -12,6 +12,7 @@ import {
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
 import { printProjectRow, printUnopenableWorkspaces } from "./projectList.js";
+import { pruneProjects } from "./projectPrune.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 interface ActiveTeamInfo {
@@ -77,7 +78,7 @@ export const projectCommand: CliCommand = {
   section: "Projects & Git",
   description: "List, switch, inspect projects and background fleet",
   usage:
-    "/project [list | focus <id|index> | status <id|index> | new <path> [desc] | desc <id> <desc> | remove <id|index>]",
+    "/project [list | focus <id|index> | status <id|index> | new <path> [desc] | desc <id> <desc> | remove <id|index> | prune]",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const projArgs = args.trim();
     const parts = projArgs.split(/\s+/).filter(Boolean);
@@ -116,6 +117,8 @@ export const projectCommand: CliCommand = {
       ctx.rl.prompt();
       return;
     }
+
+    if (sub === "prune") return pruneProjects(ctx);
 
     // ── 2. Detailed Inspection Card ──
     if (sub === "status") {

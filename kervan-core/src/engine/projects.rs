@@ -70,9 +70,22 @@ impl ProjectRegistry {
         *self.team_manager.write().unwrap_or_else(|e| e.into_inner()) = Some(teams);
     }
 
-    /// List all projects.
+    /// List projects in the display order every surface must share.
+    ///
+    /// Most-recently-accessed first, then newest-created, then id as a stable
+    /// tie-break. The panel, `/projects list` and the 1-based index resolved by
+    /// `projects_remove` all read this one ordering, so a row number never means
+    /// two different workspaces (#869). A never-opened entry has no
+    /// `last_accessed` and sorts after every visited one.
     pub async fn list(&self) -> Vec<ProjectEntry> {
-        self.entries.lock().await.clone()
+        let mut entries = self.entries.lock().await.clone();
+        entries.sort_by(|a, b| {
+            b.last_accessed
+                .cmp(&a.last_accessed)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        entries
     }
 
     /// Find a project by cwd.

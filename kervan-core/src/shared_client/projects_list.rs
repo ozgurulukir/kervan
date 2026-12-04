@@ -7,6 +7,41 @@ use kervan_core::utils::fs::STAT_BUDGET;
 use super::super::WriterRef;
 use crate::{cwd_hash, SharedState};
 
+/// The wire label for a workspace's trust state (#868).
+///
+/// This is a display hint, not the admission decision: it matches the stored
+/// canonical path/hash without the remote/moved probes and `git remote` spawn
+/// that `trust::lookup` performs. A sidebar refresh must not shell out once per
+/// project; `check_client_workspace` still applies the full gate before a
+/// create or switch.
+fn trust_scope_label(
+    gate: &kervan_core::engine::trust::TrustGateConfig,
+    cwd: &str,
+) -> &'static str {
+    use kervan_core::engine::trust::{path_sha256, TrustScope, TRUST_MODEL_VERSION};
+    let path = std::path::Path::new(cwd);
+    let entry = gate
+        .trusted_workspaces
+        .iter()
+        .find(|e| {
+            e.trust_model_version == TRUST_MODEL_VERSION
+                && (e.path_sha256 == path_sha256(path)
+                    || std::path::Path::new(&e.canonical_path) == path)
+        })
+        .or_else(|| {
+            let canonical = std::fs::canonicalize(path).ok()?;
+            let sha = path_sha256(&canonical);
+            gate.trusted_workspaces
+                .iter()
+                .find(|e| e.trust_model_version == TRUST_MODEL_VERSION && e.path_sha256 == sha)
+        });
+    match entry.map(|e| e.scope) {
+        Some(TrustScope::Full) => "full",
+        Some(TrustScope::ReadOnly) => "read-only",
+        None => "none",
+    }
+}
+
 /// One registry entry, as the wire wants it.
 ///
 /// The stored fields plus three derived ones: the session key the client tab model
@@ -31,6 +66,7 @@ pub(in crate::shared_client) async fn scm_projects_list(
 ) {
     let projects = shared.project_registry.list().await;
     let all_teams = shared.team_executor.list_teams().await;
+    let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
     let exists = shared
         .cwd_exists
         .cwd_exists_many(
@@ -64,6 +100,10 @@ pub(in crate::shared_client) async fn scm_projects_list(
             let mut v = serde_json::to_value(p).unwrap_or_default();
             v["session_id"] = serde_json::json!(cwd_hash(&p.cwd));
             v["active_teams"] = serde_json::json!(active_teams);
+            // Surface the step that gates creation before it refuses (#868).
+            // "none" is not "enabled: false": it means no registry entry, which
+            // matters because the gate is what `/projects new` checks.
+            v["trust_scope"] = serde_json::json!(trust_scope_label(&trust_gate, &p.cwd));
             if let Some(exists) = exists {
                 v["exists"] = serde_json::json!(exists);
             }
@@ -79,4 +119,29 @@ pub(in crate::shared_client) async fn scm_projects_list(
             serde_json::json!({"projects": enriched, "count": count}),
         )
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kervan_core::engine::trust::{build_entry, TrustGrantVia, TrustScope};
+
+    #[test]
+    fn trust_scope_label_names_the_step_that_gates_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = kervan_core::engine::trust::TrustGateConfig::default();
+        let cwd = dir.path().to_string_lossy().to_string();
+        assert_eq!(trust_scope_label(&gate, &cwd), "none");
+
+        let mut gate = gate;
+        gate.trusted_workspaces.push(build_entry(
+            dir.path(),
+            TrustScope::Full,
+            TrustGrantVia::Config,
+        ));
+        assert_eq!(trust_scope_label(&gate, &cwd), "full");
+
+        gate.trusted_workspaces[0].scope = TrustScope::ReadOnly;
+        assert_eq!(trust_scope_label(&gate, &cwd), "read-only");
+    }
 }

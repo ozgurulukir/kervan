@@ -68,7 +68,8 @@ const messagesEl = $("messages"),
   btnCompact = $("btn-compact");
 const sessionInfoEl = $("session-info"),
   statusTextEl = $("status-text"),
-  projectListEl = $("project-list");
+  projectListEl = $("project-list"),
+  projectNewEl = $("project-new");
 const searchInput = $("search-input"),
   searchOverlay = $("search-overlay"),
   searchResults = $("search-results");
@@ -1205,6 +1206,9 @@ const projectsPanel = moduleGuard.loadModule(
   window.KervanProjectsPanel,
   {
     listEl: projectListEl,
+    newWorkspaceEl: projectNewEl,
+    submitPrompt,
+    confirmAction: (message) => window.confirm(message),
     esc,
     getActiveTab: () => activeTab,
     getTab: (cwd) => tabs.get(cwd),

@@ -443,33 +443,14 @@ async fn switch_shared_client(
     // Bind the switch to the canonical workspace when the gate resolved one,
     // so the executed cwd is the object the operator approved, not the raw
     // client-supplied value (issue #417: TOCTOU between gate and execution).
-    let mut target_cwd = target_cwd;
     // Workspace trust gate on the switch target (Phase 1): shadow mode
     // records and proceeds; enforced mode refuses untrusted cwds
     // fail-closed. The daemon-owned home workspace is exempt.
     let is_target_home = target_cwd == startup::home_directory();
-    let target_trust_scope = if is_target_home {
-        engine::trust::TrustScopeStatus::Unchecked
-    } else {
-        let tg = shared.kervan_config.read().unwrap().trust_gate.clone();
-        let verdict = trust_gate::gate_client_workspace(&tg, &target_cwd);
-        if let Some(ref message) = verdict.blocked {
-            // Structured fields ride the message tail so plain-text callers
-            // (CLI switch) still see remediation while TS callers can match
-            // the stable sentinel.
-            let data = verdict
-                .error_data()
-                .unwrap_or_else(|| serde_json::json!({}));
-            return Err(format!(
-                "{message}\n[trust-deny] {data}",
-                data = serde_json::to_string(&data).unwrap_or_default()
-            ));
-        }
-        if let Some(ref canonical) = verdict.canonical_path {
-            target_cwd = PathBuf::from(canonical);
-        }
-        verdict.scope
-    };
+    let tg = shared.kervan_config.read().unwrap().trust_gate.clone();
+    let checked = trust_gate::check_client_workspace(&tg, &target_cwd, is_target_home)?;
+    let target_cwd = checked.path;
+    let target_trust_scope = checked.scope;
     let target_id = if is_target_home {
         "home".to_string()
     } else {

@@ -663,6 +663,35 @@ Output:
 
 Renders a deep inspection card including repository paths, session ID, last active timestamp, running teams, token consumption, and completed teams.
 
+### Creating a Project (and the trust step)
+
+```text
+/project new /home/user/code/new-service "New service"
+```
+
+The daemon refuses an untrusted workspace with zero writes: no registry entry and no `.kervan/`
+scaffolding is left behind. Trust the directory first, or let the chat bridge do both in order:
+
+```text
+/projects new /home/user/code/new-service "New service" --trust --scope full
+```
+
+`--scope full` is required for a workspace that will be edited; the default `--trust` grant is
+`read-only`. A `--trust` target must be an absolute path, so the grant and the create resolve the
+same workspace; quote a path or description that contains spaces. In the web UI, the **Add
+workspace** form in the projects sidebar submits exactly this command sequence, and each row shows
+its current trust scope.
+
+### Pruning Unopenable Projects
+
+```text
+/project prune
+```
+
+Removes every registry entry whose directory the daemon reports as `exists: false`, by id. The
+directories are not touched, rows with a running team are reported rather than removed, and the web
+sidebar offers the same action behind its "N not openable" summary row.
+
 ### Removing a Project (state only)
 
 ```text

@@ -69,6 +69,14 @@ export interface ProjectSummary {
    * negative.
    */
   exists?: boolean;
+  /**
+   * The workspace trust scope the daemon resolved for `cwd` (#868).
+   *
+   * `"full"` and `"read-only"` come from the trust registry; `"none"` means no
+   * entry, so a create/switch will hit the gate. The panel shows this before an
+   * operator clicks "Add workspace" instead of letting the refusal explain it.
+   */
+  trust_scope?: "full" | "read-only" | "none";
 }
 
 export interface ProjectsListResult {

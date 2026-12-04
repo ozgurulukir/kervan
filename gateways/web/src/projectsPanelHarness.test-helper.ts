@@ -21,9 +21,12 @@ export interface Row {
   className: string;
   innerHTML: string;
   title: string;
-  onclick: (() => void) | null;
+  onclick: ((event?: unknown) => void) | null;
+  onkeydown: ((event: Record<string, unknown>) => void) | null;
   dataset: Record<string, string>;
   attrs: Record<string, string>;
+  children: Child[];
+  appendChild(el: Child): Child;
   setAttribute(k: string, v: string): void;
 }
 
@@ -32,12 +35,41 @@ export type Project = {
   cwd: string;
   description?: string;
   exists?: boolean;
+  trust_scope?: "full" | "read-only" | "none";
+  active_teams?: Array<{ id: string; task?: string; mode?: string }>;
+};
+
+export type Child = {
+  className: string;
+  value: string;
+  type: string;
+  disabled: boolean;
+  textContent: string;
+  title: string;
+  onclick: ((event?: unknown) => void) | null;
+  attrs: Record<string, string>;
+  setAttribute(k: string, v: string): void;
 };
 
 export function loadPanel(
-  opts: { activeTab?: string; homeTab?: boolean } = {},
+  opts: {
+    activeTab?: string;
+    homeTab?: boolean;
+    confirm?: boolean;
+    withNewWorkspace?: boolean;
+  } = {},
 ) {
   const rows: Row[] = [];
+  const submitted: string[] = [];
+  const newWorkspaceEl = opts.withNewWorkspace
+    ? {
+        children: [] as Child[],
+        appendChild(el: Child) {
+          this.children.push(el);
+          return el;
+        },
+      }
+    : undefined;
   const listEl = {
     children: rows,
     set innerHTML(_v: string) {
@@ -61,8 +93,14 @@ export function loadPanel(
       innerHTML: "",
       title: "",
       onclick: null,
+      onkeydown: null,
       dataset: {},
       attrs,
+      children: [],
+      appendChild(el: Child) {
+        this.children.push(el);
+        return el;
+      },
       setAttribute(k: string, v: string) {
         attrs[k] = v;
       },
@@ -87,6 +125,12 @@ export function loadPanel(
     }
   ).create({
     listEl,
+    newWorkspaceEl,
+    submitPrompt: (command: string) => {
+      submitted.push(command);
+      return true;
+    },
+    confirmAction: () => opts.confirm ?? true,
     esc: (s: unknown) =>
       String(s ?? "")
         .replace(/&/g, "&amp;")
@@ -101,7 +145,14 @@ export function loadPanel(
     },
   });
 
-  return { panel, rows, opened, homesLeft: () => homes };
+  return {
+    panel,
+    rows,
+    opened,
+    submitted,
+    newWorkspaceEl,
+    homesLeft: () => homes,
+  };
 }
 
 export const rowFor = (rows: Row[], cwd: string) =>

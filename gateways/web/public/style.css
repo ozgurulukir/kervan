@@ -579,6 +579,39 @@ body {
 }
 
 /* ── Project list ── */
+.project-new {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.project-new input,
+.project-new select {
+  background: var(--bg);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 4px 6px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.project-new-add {
+  background: var(--accent-overlay);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 4px 6px;
+}
+.project-new-error {
+  color: var(--red);
+  font-size: 10px;
+  min-height: 1em;
+}
 .project-item {
   padding: 6px 8px;
   border-radius: 4px;
@@ -660,6 +693,59 @@ body {
 }
 .project-item.is-unopenable:not(.active):hover {
   background: transparent;
+}
+.project-item .proj-trust {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--text-dim);
+  margin-left: 4px;
+}
+.project-item .proj-trust.is-untrusted {
+  color: var(--red);
+}
+.project-item .project-remove {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  margin-left: 4px;
+  padding: 0 2px;
+}
+.project-item .project-remove:hover:not(:disabled) {
+  color: var(--red);
+}
+.project-item .project-remove:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.project-item.is-collapsed {
+  display: none;
+}
+.project-dead-summary {
+  align-items: center;
+  border-radius: 4px;
+  color: var(--text-dim);
+  cursor: pointer;
+  display: flex;
+  font-size: 11px;
+  gap: 6px;
+  justify-content: space-between;
+  padding: 6px 8px;
+}
+.project-dead-summary:hover {
+  background: var(--hover-overlay);
+}
+.project-dead-summary .project-prune {
+  background: transparent;
+  border: 1px solid var(--border-control);
+  border-radius: 3px;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 10px;
+  padding: 1px 5px;
 }
 .project-item .proj-unopenable {
   display: inline-block;

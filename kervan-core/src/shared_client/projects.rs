@@ -17,6 +17,11 @@ pub(super) use projects_list::scm_projects_list;
 #[path = "projects_remove.rs"]
 mod projects_remove;
 pub(super) use projects_remove::scm_projects_remove;
+// The create handler is its own module too: the gate-before-write sequence and
+// its regression test must not push this file past its length cap (#867).
+#[path = "projects_new.rs"]
+mod projects_new;
+pub(crate) use projects_new::scm_projects_new;
 
 pub(super) async fn scm_projects_status(
     shared: &SharedState,
@@ -326,127 +331,6 @@ pub(super) async fn scm_projects_switch(
         }
         Err(e) => {
             let _ = conn_guard.send_error(Some(id), -32000, e).await;
-        }
-    }
-}
-
-pub(super) async fn scm_projects_new(
-    shared: &SharedState,
-    writer: WriterRef<'_>,
-    session: &mut Arc<SharedSession>,
-    client_id: &mut ClientId,
-    broadcast_handle: &mut tokio::task::JoinHandle<()>,
-    session_id: &mut String,
-    work_cwd: &mut PathBuf,
-    id: RequestId,
-    cwd: String,
-    description: Option<String>,
-) {
-    let expanded = if cwd.starts_with('~') {
-        let home = crate::brand::user_home_opt().unwrap_or_default();
-        cwd.replacen('~', &home.to_string_lossy(), 1)
-    } else if std::path::Path::new(&cwd).is_relative() {
-        work_cwd.join(&cwd).to_string_lossy().to_string()
-    } else {
-        cwd.clone()
-    };
-    let abs_path = std::path::PathBuf::from(&expanded);
-    if !abs_path.is_dir() {
-        let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                -32000,
-                format!("Directory does not exist: {}", expanded),
-            )
-            .await;
-    } else {
-        let desc = description.unwrap_or_else(|| {
-            abs_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| expanded.clone())
-        });
-        let mut conn_guard = writer.lock().await;
-        match shared
-            .project_registry
-            .register(expanded.clone(), desc)
-            .await
-        {
-            Ok(project) => {
-                // Auto-scaffold
-                let kervan_dir = abs_path.join(".kervan");
-                if !kervan_dir.exists() {
-                    if let Err(e) = std::fs::create_dir_all(&kervan_dir) {
-                        kervan_core::log_lifecycle!(
-                            warn,
-                            "[projects] WARNING: could not create {}: {}",
-                            kervan_dir.display(),
-                            e
-                        );
-                    }
-                    if let Err(e) =
-                        std::fs::write(kervan_dir.join("KERVAN.md"), "# Project Instructions\n\n")
-                    {
-                        kervan_core::log_lifecycle!(
-                            warn,
-                            "[projects] WARNING: could not write KERVAN.md: {}",
-                            e
-                        );
-                    }
-                    if let Err(e) =
-                        std::fs::write(kervan_dir.join("mcp.json"), "{\"mcpServers\":{}}\n")
-                    {
-                        kervan_core::log_lifecycle!(
-                            warn,
-                            "[projects] WARNING: could not write mcp.json: {}",
-                            e
-                        );
-                    }
-                    if let Err(e) = std::fs::create_dir_all(kervan_dir.join("skills")) {
-                        kervan_core::log_lifecycle!(
-                            warn,
-                            "[projects] WARNING: could not create skills dir: {}",
-                            e
-                        );
-                    }
-                }
-                drop(conn_guard);
-                match switch_shared_client(
-                    shared,
-                    writer,
-                    session,
-                    client_id,
-                    broadcast_handle,
-                    session_id,
-                    work_cwd,
-                    abs_path,
-                )
-                .await
-                {
-                    Ok(message_count) => {
-                        let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard
-                            .send_response(
-                                id,
-                                serde_json::json!({
-                                    "project": project,
-                                    "switched": true,
-                                    "message_count": message_count,
-                                    "session_id": session_id,
-                                }),
-                            )
-                            .await;
-                    }
-                    Err(error) => {
-                        let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard.send_error(Some(id), -32003, error).await;
-                    }
-                }
-            }
-            Err(e) => {
-                let _ = conn_guard.send_error(Some(id), -32000, e).await;
-            }
         }
     }
 }

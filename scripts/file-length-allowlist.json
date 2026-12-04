@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2692,
-    "reason": "wire read-only Live sessions panel (#804)"
+    "max": 2696,
+    "reason": "wire the projects sidebar create surface into the web shell (#868)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
@@ -264,8 +264,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 454,
-    "reason": "project-registry persist propagates errors, owner-only tmp, no orphan tmp on failed save (#596)"
+    "max": 467,
+    "reason": "recency ordering for the shared project list and index-remove contract (#869)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,
@@ -448,7 +448,7 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 2000,
+    "max": 1981,
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807); process-stats probe spawn (#845)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -584,7 +584,7 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/projects.rs": {
-    "max": 476,
+    "max": 360,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/session.rs": {
@@ -712,8 +712,8 @@
     "reason": "end-to-end executor ask-rule regression suite (#635)"
   },
   "kervan-core/src/trust_gate.rs": {
-    "max": 522,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 565,
+    "reason": "shared check_client_workspace for gate-first project creation (#867)"
   },
   "scripts/check-file-length.mjs": {
     "max": 887,
@@ -740,8 +740,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 458,
-    "reason": "grandfathered at the entry-shape migration (#433), re-tightened to the file's real size when the `list` renderer moved out to projectList.ts (#788); remove subcommand + usage line (#788 B)"
+    "max": 461,
+    "reason": "projects prune surface and shared list ordering (#869)"
   },
   "ts-ipc/cli/commands/team.ts": {
     "max": 342,
