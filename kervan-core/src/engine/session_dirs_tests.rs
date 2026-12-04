@@ -98,6 +98,30 @@ fn a_crash_leftover_lock_is_reclaimed() {
     }
 }
 
+#[test]
+fn liveness_probe_distinguishes_this_process_from_an_impossible_pid() {
+    assert!(process_is_alive(std::process::id()));
+    assert!(!process_is_alive(u32::MAX));
+}
+
+/// On Windows the marker is the authority, so a hint naming a dead pid must be
+/// reclaimed automatically. The old probe returned `true` unconditionally and
+/// left the operator to delete `daemon.lock` by hand (#866).
+#[test]
+fn a_dead_pid_hint_is_reclaimed_on_every_platform() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("state");
+    fs::create_dir_all(&root).unwrap();
+    let lock = root.join(DAEMON_LOCK_FILE);
+    fs::write(&lock, format!("{}\n", u32::MAX)).unwrap();
+
+    assert!(!other_daemon_owns(&root));
+    let guard = acquire_daemon_singleton(&root).expect("a dead pid is a crash leftover");
+    assert_eq!(lock_owner_pid(&lock), Some(std::process::id()));
+    drop(guard);
+    assert!(!lock.exists());
+}
+
 /// The refusal is built from what the lock file can *prove*: a hint naming
 /// this process, a hint naming a live daemon, or a hint naming nobody. The
 /// last is what a stale `daemon.lock` - or a lock taken by a process that

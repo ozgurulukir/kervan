@@ -1635,6 +1635,10 @@ root fails closed instead of archiving sessions it cannot see. The retention
 pass also skips entirely while another daemon holds that lock. The lifecycle
 lock is released before archive deletion begins, so a large prune cannot block
 live session creation (#861).
+pass also skips entirely while another daemon holds that lock. The authority is
+a kernel lock held for the guard's lifetime — `flock` on Unix and `LockFileEx`
+on Windows — so a crashed daemon's stale pid hint cannot block a restart or
+open a reclaim race; the pid inside is only a human-readable hint.
 A refused start names only what the lock file can prove: `this process`, another
 daemon`'s pid, or a process `daemon.lock` does not name — a held lock whose hint
 names no live pid is reported as exactly that, never as a daemon nobody can find.
