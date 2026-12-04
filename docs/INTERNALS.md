@@ -1610,12 +1610,16 @@ documented window describes. A load that resolves to an archived id is now
 reported as such (`SessionLoadError::Archived`) instead of silently creating an
 empty session, and the daemon logs that distinction when it re-creates the id.
 `archive/` is pruned on the same cadence as the live index: generations whose
-newest artifact is older than `session_archive_max_days` are deleted, at most a
-bounded batch per pass, so the archive no longer grows without limit.
+newest artifact is older than `session_archive_max_days` _since it entered the
+archive_ are deleted, at most a bounded batch per pass, so the archive no longer
+grows without limit. The move stamps a fresh mtime, so a just-archived
+generation always gets its full window even when
+`session_archive_max_days < session_retention_days` (#861).
 
 Age is a heuristic about absence, so a pass holds the registry lifecycle lock
 (the one `get_or_create_with_restore` takes before it loads a snapshot), then
-snapshots `SessionRegistry::live_session_ids()`. Holding it across the walk is
+snapshots `SessionRegistry::live_session_ids()`. Holding it across the archiver
+walk is
 deliberate: a restore cannot interleave. The price is that session creation
 queues behind the walk — one `stat`/`rename` per row, once per cadence and once
 at startup. A row whose id matches a
@@ -1628,7 +1632,9 @@ transcripts: an open session whose index row is already gone must not lose its
 transcript either. The set is process-scoped, so a daemon takes an exclusive
 `daemon.lock` in the state root at startup: a second daemon against the same
 root fails closed instead of archiving sessions it cannot see. The retention
-pass also skips entirely while another daemon holds that lock.
+pass also skips entirely while another daemon holds that lock. The lifecycle
+lock is released before archive deletion begins, so a large prune cannot block
+live session creation (#861).
 A refused start names only what the lock file can prove: `this process`, another
 daemon`'s pid, or a process `daemon.lock` does not name — a held lock whose hint
 names no live pid is reported as exactly that, never as a daemon nobody can find.

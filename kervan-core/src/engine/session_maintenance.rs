@@ -282,8 +282,8 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
         }
     };
 
-    // Archive pruning is part of the same pass: a retention window without it
-    // leaves `archive/` growing forever (#810). Never deletes live sessions.
+    drop(_lifecycle); // a large prune must not block new sessions (#861)
+                      // Archive pruning shares this pass, or `archive/` grows forever (#810).
     let archive_dir = sessions_dir.clone();
     let archive_max_days = policy.archive_max_days;
     match tokio::task::spawn_blocking(move || {

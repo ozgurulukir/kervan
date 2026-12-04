@@ -17,9 +17,14 @@ pub async fn lc_restore_session_history(
     session: &Arc<SharedSession>,
     is_new: bool,
     mut resumed: bool,
+    archived: bool,
     work_cwd: &Path,
     session_id: &str,
 ) -> bool {
+    // An archived id must not adopt another same-surface transcript.
+    if archived {
+        return false;
+    }
     let current_msg_count = session.engine_read().await.get_messages().len();
     if (is_new || current_msg_count == 0) && !resumed {
         let cwd_str_for_resume = work_cwd.to_string_lossy().to_string();

@@ -91,7 +91,7 @@ async fn make_state(
     let budget = Arc::new(Mutex::new(
         BudgetManager::new(10.0, 100.0).with_persist_path(dir.join("budget.json")),
     ));
-    let (session, _, _) = registry
+    let (session, _, _, _) = registry
         .get_or_create_with_restore(session_id, || {
             QueryEngine::new(test_engine_config(dir, session_id))
         })
