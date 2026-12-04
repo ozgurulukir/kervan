@@ -92,6 +92,23 @@ export function findMeshCommand(name: string): MeshCommandSpec | undefined {
   );
 }
 
+const VALUE_FLAGS = new Set(["--tier"]);
+
+/** Positional arguments, skipping boolean flags and the values of value flags. */
+export function meshPositionals(rest: string[]): string[] {
+  const out: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (VALUE_FLAGS.has(arg)) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--")) continue;
+    out.push(arg);
+  }
+  return out;
+}
+
 /** Parse `--tier <value>` (and the legacy positional form) with a default. */
 export function parseMeshTier(
   rest: string[],

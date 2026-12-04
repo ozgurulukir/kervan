@@ -50,6 +50,34 @@ describe("/mesh gateway parity (#865)", () => {
     ]);
   });
 
+  test("a flag before the id never becomes the target id", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    await handleGatewayMesh(
+      "approve --tier admin laptop",
+      client(calls),
+      fmt,
+      errors,
+    );
+    assert.deepEqual(calls, [
+      {
+        method: "meshApproveConsent",
+        params: { node_id: "laptop", tier: "admin" },
+      },
+    ]);
+  });
+
+  test("peers delegates approved/blocked and tier filtering to the daemon", async () => {
+    for (const [args, expected] of [
+      ["peers --approved", { filter: "approved" }],
+      ["peers --blocked", { filter: "blocked" }],
+      ["peers --tier admin", { tier: "admin" }],
+    ] as const) {
+      const calls: Array<{ method: string; params?: unknown }> = [];
+      await handleGatewayMesh(args, client(calls), fmt, errors);
+      assert.deepEqual(calls, [{ method: "meshPeers", params: expected }]);
+    }
+  });
+
   test("unblock accepts --tier as well as the positional form", async () => {
     for (const [args, tier] of [
       ["unblock laptop --tier admin", "admin"],

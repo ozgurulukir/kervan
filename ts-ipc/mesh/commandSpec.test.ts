@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MESH_COMMANDS } from "./commandSpec.js";
+import {
+  findMeshCommand,
+  MESH_COMMANDS,
+  meshPositionals,
+  parseMeshTier,
+} from "./commandSpec.js";
 
 test("every daemon mesh RPC has a TS subcommand (#865)", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -35,4 +40,20 @@ test("every daemon mesh RPC has a TS subcommand (#865)", () => {
       `${command.name} claims ${command.rpc}, which router.rs does not define`,
     );
   }
+});
+
+test("aliases resolve through the same spec the dispatchers use", () => {
+  assert.equal(findMeshCommand("unpair")?.name, "remove");
+  assert.equal(findMeshCommand("STATUS")?.name, "status");
+  assert.equal(findMeshCommand("not-a-command"), undefined);
+});
+
+test("positionals skip value flags instead of treating the flag as the id", () => {
+  assert.deepEqual(meshPositionals(["--tier", "admin", "laptop"]), ["laptop"]);
+  assert.deepEqual(meshPositionals(["laptop", "--tier", "admin"]), ["laptop"]);
+  assert.deepEqual(meshPositionals(["--approved", "--tier", "worker"]), []);
+  assert.equal(
+    parseMeshTier(["--tier", "admin", "laptop"], "worker", 1),
+    "admin",
+  );
 });
