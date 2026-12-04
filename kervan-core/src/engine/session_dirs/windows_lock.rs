@@ -28,16 +28,21 @@ pub(super) fn acquire_daemon_singleton_windows(
         .create(true)
         .truncate(false)
         .open(&path)?;
-    // SAFETY: LockFileEx reads the zeroed OVERLAPPED for the duration of the
-    // call; the handle stays open in the guard.
+    // SAFETY: LockFileEx reads the OVERLAPPED for the duration of the call;
+    // the handle stays open in the guard.
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    // Windows byte-range locks are mandatory, so locking the pid bytes would
+    // make `lock_owner_pid` (and every status read) fail. Lock one byte far
+    // past the pid instead: it still names the holder uniquely.
+    // The struct is zeroed; this fills the offset pair LockFileEx reads.
+    overlapped.Anonymous.Anonymous.Offset = 4096;
     let locked = unsafe {
         LockFileEx(
             file.as_raw_handle(),
             LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
             0,
-            u32::MAX,
-            u32::MAX,
+            1,
+            0,
             &mut overlapped,
         )
     };
