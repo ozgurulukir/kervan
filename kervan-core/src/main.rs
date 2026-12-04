@@ -825,7 +825,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         let model_clone = model.clone();
         let work_cwd_clone = work_cwd.clone();
 
-        let (session, is_new, resumed) = shared
+        let (session, is_new, resumed, archived) = shared
             .session_registry
             .get_or_create_with_restore(&session_id_clone, || {
                 build_shared_engine(
@@ -877,14 +877,20 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         }
 
         // ── Resume session history: snapshot-first, legacy transcript fallback ──
-        let resumed = ipc::lifecycle::lc_restore_session_history(
-            &session,
-            is_new,
-            resumed,
-            &work_cwd,
-            &session_id_clone,
-        )
-        .await;
+        // An archived id must not adopt another same-surface transcript, so
+        // the fallback is skipped and the caller is told why (#860).
+        let resumed = if archived {
+            false
+        } else {
+            ipc::lifecycle::lc_restore_session_history(
+                &session,
+                is_new,
+                resumed,
+                &work_cwd,
+                &session_id_clone,
+            )
+            .await
+        };
 
         let (client_id, broadcast_rx) = session.add_client().await;
         let msg_count = session.engine_read().await.get_messages().len();
@@ -902,6 +908,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                     "shared": true,
                     "reconnected": msg_count > 0,
                     "resumed": resumed,
+                    "archived": archived,
                     "message_count": msg_count,
                     "model": session.engine_read().await.get_model(),
                 }),
@@ -1916,7 +1923,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let shared_for_home = shared.clone();
         let home_cwd = startup::home_directory();
         let home_model = shared.kervan_config.read().unwrap().model.clone();
-        let (home_session, is_new, resumed) = shared
+        let (home_session, is_new, resumed, _archived) = shared
             .session_registry
             .get_or_create_with_restore("home", || {
                 build_shared_engine(

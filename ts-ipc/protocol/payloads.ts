@@ -175,6 +175,15 @@ export interface InitializeParams {
 export interface InitializeResult {
   session_id: string;
   model: string;
+  client_id?: number;
+  shared?: boolean;
+  reconnected?: boolean;
+  /** The daemon restored persisted history for this id. */
+  resumed?: boolean;
+  /** The id matched an archived generation; a fresh session was created (#860). */
+  archived?: boolean;
+  message_count?: number;
+  capabilities?: Record<string, boolean>;
   [key: string]: unknown;
 }
 

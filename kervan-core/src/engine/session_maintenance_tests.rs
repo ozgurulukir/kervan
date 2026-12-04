@@ -132,6 +132,31 @@ fn archive_prune_deletes_only_expired_generations() {
     assert!(load_session_state(&sessions_dir, "live-old").is_some());
 }
 
+#[tokio::test]
+async fn an_archived_generation_gets_a_fresh_grace_window() {
+    // The archiver preserves the source mtime, so judging archive age by that
+    // mtime deleted an old session in the same pass that archived it when the
+    // archive window was shorter than the retention window (#861).
+    let dir = crate::test_support::CanonTestDir::new();
+    let registry = registry_in(dir.path());
+    let sessions_dir = registry.persistence_dir().clone();
+    write_session(&sessions_dir, "old-grace", 90);
+    let source = sessions_dir.join("old-grace.json");
+    set_mtime(
+        &source,
+        std::time::SystemTime::now() - Duration::from_secs(90 * 86_400),
+    );
+
+    let pruned = prune_once(&registry, &PrunePolicy::new(7, 1, 1)).await;
+    assert_eq!(pruned, vec!["old-grace".to_string()]);
+    assert!(!source.exists(), "the row left the live sessions directory");
+    assert_eq!(
+        session_persistence::archived_session_count(&sessions_dir),
+        1,
+        "a just-archived generation must get the archive window from now"
+    );
+}
+
 #[test]
 fn archive_prune_refuses_an_empty_state_root() {
     // `sessions_dir == ""` would make `archive_dir` a cwd-relative `./archive`;

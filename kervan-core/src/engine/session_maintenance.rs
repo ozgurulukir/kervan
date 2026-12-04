@@ -282,6 +282,10 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
         }
     };
 
+    // The archiver is done; release the lifecycle lock before deleting expired
+    // generations so a large prune cannot block live session creation (#861).
+    drop(_lifecycle);
+
     // Archive pruning is part of the same pass: a retention window without it
     // leaves `archive/` growing forever (#810). Never deletes live sessions.
     let archive_dir = sessions_dir.clone();

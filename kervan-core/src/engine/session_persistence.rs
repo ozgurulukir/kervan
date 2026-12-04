@@ -1177,10 +1177,32 @@ fn archive_session_artifacts(
             rollback_moved_artifacts(&mut moved);
             return Err(error);
         }
+        stamp_archive_mtime(&destination);
         moved.push((source, destination));
     }
 
     Ok(moved)
+}
+
+/// Record when the artifact entered the archive.
+///
+/// `rename` preserves the source mtime, so `prune_archive` (which judges age
+/// by mtime) would delete a generation in the same pass that archived it when
+/// `session_archive_max_days < session_retention_days` (#861). Files are
+/// stamped; directories are skipped because setting a directory mtime is not
+/// portable (the prune groups by the newest file anyway).
+fn stamp_archive_mtime(path: &Path) {
+    if !path.is_file() {
+        return;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let times = std::fs::FileTimes::new()
+        .set_accessed(now)
+        .set_modified(now);
+    let _ = file.set_times(times);
 }
 
 fn rollback_moved_artifacts(moved: &mut Vec<(PathBuf, PathBuf)>) {
