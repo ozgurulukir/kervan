@@ -776,8 +776,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/onboard.ts": {
-    "max": 802,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 812,
+    "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
   },
   "ts-ipc/protocol/methods.ts": {
     "max": 401,

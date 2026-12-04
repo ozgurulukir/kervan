@@ -11,13 +11,13 @@ import * as readline from "node:readline";
 import {
   configPath,
   createDefaultConfig,
-  ensureWebToken,
   loadConfig,
   resolveApiKey,
   saveConfig,
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
+import { ensureWebToken } from "./webToken.js";
 import { maskSecret } from "./mask.js";
 import {
   isLoopbackBaseUrl,
