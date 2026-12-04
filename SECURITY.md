@@ -101,6 +101,31 @@ inferred per prompt.
   persistence) so a moved or re-pointed repo no longer silently passes;
   equality of the recorded remote is compared, the URL is never surfaced.
 
+### Where the gate applies
+
+There is no headless mode of the gate. One gate answers for every way a
+workspace is used; headlessness changes only the shape of a refusal, because
+a process with no TTY has nobody to ask.
+
+| Gate point                                          | Workspace it decides                                                       | When it refuses (gate enabled)                                                                             |
+| --------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Daemon startup, before the socket binds             | the daemon's own workspace (`--cwd`)                                       | interactive: the trust card, whose default and Enter both exit; non-interactive: `exit 1` with remediation |
+| Every IPC `initialize`                              | the workspace a session is bound to — CLI, TUI, web and every chat gateway | structured `workspace_untrusted` deny; a daemon has no TTY, so it never prompts                            |
+| Project switch, `/projects new`, team spawn and run | the target workspace of that one operation                                 | structured deny, and nothing durable is written before it passes (#867)                                    |
+
+A team is re-gated at run time, so a pass recorded at spawn cannot be reused
+to execute it later.
+
+The daemon-internal `home` session is exempt at the per-connection point: its
+cwd is substituted by the daemon, so no client path reaches the gate
+unevaluated through it.
+
+Known gap, stated rather than implied: a **remote** mesh sub-agent task is
+governed by the tenant boundary (`RemoteNodeCapability::allows_project` plus
+worktree containment), not by this gate, so a `read-only` scope is not yet
+enforced on work dispatched to a peer node. Mechanics are in
+[INTERNALS.md](docs/INTERNALS.md) §14.
+
 ### Scopes
 
 | Scope       | Session tools                                                                                                   | Team toolbelt                               | Per-connection gate |
