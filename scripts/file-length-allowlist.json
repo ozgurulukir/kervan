@@ -447,10 +447,6 @@
     "max": 500,
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
-  "kervan-core/src/logging.rs": {
-    "max": 463,
-    "reason": "injected panic-hook root and role metadata for hermetic crash artifacts (#847)"
-  },
   "kervan-core/src/main.rs": {
     "max": 2000,
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807); process-stats probe spawn (#845)"
@@ -616,8 +612,8 @@
     "reason": "foreground servers also own the state-root singleton (#812); catalog exporter shutdown at daemon exit (#848)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 452,
-    "reason": "split unit tests into sibling test modules under 300 lines (#509)"
+    "max": 456,
+    "reason": "Shell alias advertised on every platform and matched in policy (#870)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
     "max": 1505,
