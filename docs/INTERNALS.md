@@ -707,6 +707,19 @@ exit, and spawns the command as its own process-group leader on unix so
 abort/timeout signal the whole tree (`kill(-pid, SIGKILL)`) rather than
 orphaning descendants like `make` or `a && b` (issue #416).
 
+**Tool-scoped grants (issue #872):** an "Always allow" whose target is not a path -
+`MemoryTool` saves, `TaskTool` starts, `WakeTool`, `CronTool` adds, writes inside
+the cwd - is derived by `tools/allow_always.rs` into one of three grants instead of
+an `Option<String>`. A surface echoing the prompted tool name (the "always allow
+this tool" every surface offers) gets a **whole-tool** grant; the echo is verified
+against the tool the prompt was about, so a wire rule can never name a different
+tool (#442). Without the echo the grant covers the approved input's exact JSON.
+When even that cannot be scoped - the input carries `*` or `?`, or is null -
+**nothing is persisted** and the approval covers the single call. That third arm is
+the point: `rule_content: None` is what the matcher reads as "every invocation of
+this tool", so recording it for an unscopable input turned "approve this one
+`ls *`" into "approve all of `Bash`", while every `MemoryTool` save re-prompted and
+left one dead rule per approval in `config.json`.
 **Bounded integer windows (issue #633):** integer tool inputs that drive
 slice indices are clamped at parse time and computed with saturating
 arithmetic, because the release profile keeps `overflow-checks = true` with

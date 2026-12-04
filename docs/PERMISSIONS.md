@@ -204,11 +204,24 @@ fn matches_rule(rule: &PermissionRule, tool_name: &str, input_description: Optio
 }
 ```
 
-Two details the snippet simplifies:
+Three details the snippet simplifies:
 
-- If `rule_content` equals the tool name (case-insensitive), the rule matches
-  **every invocation of that tool** — this is how interactive "Always allow"
-  grants are stored (`rule_content` = tool name, no glob).
+- An absent `rule_content`, or one that equals the tool name (case-insensitive),
+  matches **every invocation of that tool**. Interactive "Always allow"
+  decisions produce one of three grants, derived server-side in
+  `kervan-core/src/tools/allow_always.rs` - never taken from the wire as-is:
+  - **whole-tool** when the surface echoes the prompted tool name, which is the
+    "always allow this tool" every surface offers (CLI `[a]`, TUI, gateways).
+    The echo is verified against the tool the prompt was about, so a rule naming
+    another tool, or `"*"`, is ignored (#442) and the grant falls back to the
+    input scope below. Stored as a rule with no `rule_content`.
+  - **exact-input** otherwise: the approved input's serialized JSON, which
+    re-approves byte-identical invocations only.
+  - **nothing** when even that is unsafe - the input carries `*` or `?`, or is
+    the null literal - so the approval covers the single call (#872). This arm
+    exists because `rule_content: None` is the whole-tool grant above, not a
+    "persist no rule" value: recording it for an unscopable input granted every
+    future invocation of the tool.
 - The glob is matched against the tool's full serialized input JSON
   (`serde_json::to_string(&request.input)`), not a human-readable description.
 

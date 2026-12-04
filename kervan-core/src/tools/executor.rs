@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+use super::allow_always::{derive as derive_allow_always_grant, AllowAlwaysGrant};
 use super::trait_def::*;
 use crate::engine::query_engine::EngineEvent;
 use crate::permissions::gate::PermissionDecision;
@@ -344,21 +345,11 @@ async fn record_dir_grant(
 /// the prompt showed — a single-file approval grants that file, never its
 /// parent directory (issue #417: approving `FileWrite ~/.ssh/authorized_keys`
 /// used to widen to `~/.ssh` and persist it into config.json forever). A
-/// directory is granted wholesale only when the target itself is a
 /// directory (Glob/Grep `path`), which is what the prompt displayed.
-/// Server-side allow-always rule derivation (#442): exact JSON input only,
-/// never glob metacharacters or null/empty (which fall back to one-shot).
-fn derive_allow_always_rule(input: &serde_json::Value) -> Option<String> {
-    match serde_json::to_string(input) {
-        Ok(s) if !s.is_empty() && s != "null" && !s.contains('*') && !s.contains('?') => Some(s),
-        _ => None,
-    }
-}
-
 async fn record_allow_always_grant(
     permission: &PermissionChannels,
     tool_name: &str,
-    rule: Option<String>,
+    grant: AllowAlwaysGrant,
     search_grant: Option<std::path::PathBuf>,
     write_grant: Option<std::path::PathBuf>,
     persist_grants: bool,
@@ -382,6 +373,13 @@ async fn record_allow_always_grant(
         )
         .await;
     } else {
+        let rule = match grant {
+            AllowAlwaysGrant::WholeTool => None,
+            AllowAlwaysGrant::Exact(rule) => Some(rule),
+            // Nothing to persist: an approval the deriver could not scope
+            // covers this call only.
+            AllowAlwaysGrant::OneShot => return,
+        };
         let manager = permission.bridge.manager.write().await;
         manager.add_allow_always_rule("user", tool_name, rule);
         if persist_grants {
@@ -500,13 +498,15 @@ async fn prompt_and_resolve_ask(
             emit_skill_script_allowed(skill_script_audit.take());
             call_tool_and_wrap(tool, request, context, progress).await
         }
-        PermissionDecision::AllowAlways { .. } => {
-            // #442: derive the persisted rule from the approved request, never from the wire.
-            let derived_rule = derive_allow_always_rule(&request.input);
+        PermissionDecision::AllowAlways { rule } => {
+            // #442: the rule is derived server-side, never taken from the wire
+            // verbatim. A surface asking for "always allow this tool" echoes the
+            // prompted tool name, which the daemon verifies rather than trusts (#872).
+            let grant = derive_allow_always_grant(rule.as_deref(), &tool_name, &request.input);
             record_allow_always_grant(
                 permission,
                 &tool_name,
-                derived_rule,
+                grant,
                 search_grant,
                 write_grant,
                 persist_grants,
@@ -2270,23 +2270,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn derive_allow_always_rule_never_yields_a_blanket() {
-        assert_eq!(
-            derive_allow_always_rule(&serde_json::json!({"cmd":"git status"})),
-            Some(r#"{"cmd":"git status"}"#.to_string())
-        );
-        assert_eq!(
-            derive_allow_always_rule(&serde_json::json!({"cmd":"ls *"})),
-            None
-        );
-        assert_eq!(
-            derive_allow_always_rule(&serde_json::json!({"cmd":"ls ?"})),
-            None
-        );
-        assert_eq!(derive_allow_always_rule(&serde_json::Value::Null), None);
-    }
-
     #[tokio::test]
     async fn test_gated_manager_deny_never_prompts() {
         let mut deny_rules = std::collections::HashMap::new();
@@ -3459,3 +3442,7 @@ mod tests {
 #[cfg(test)]
 #[path = "executor_ask_rule_tests.rs"]
 mod ask_rule_tests;
+
+#[cfg(test)]
+#[path = "executor_allow_always_tests.rs"]
+mod allow_always_tests;

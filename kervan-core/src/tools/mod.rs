@@ -1,5 +1,6 @@
 // Tool system - trait definition and built-in tools
 
+pub mod allow_always;
 pub mod builtins;
 pub mod executor;
 pub mod executor_telemetry;
