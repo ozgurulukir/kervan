@@ -8,6 +8,12 @@ import type {
   MeshStatusResult,
 } from "../../protocol/payloads.js";
 import {
+  findMeshCommand,
+  MESH_USAGE,
+  meshPositionals,
+  parseMeshTier,
+} from "../../mesh/commandSpec.js";
+import {
   findDiscoveredPeer,
   formatMeshPeersMarkdown,
   formatMeshPendingMarkdown,
@@ -34,9 +40,11 @@ export async function handleGatewayMesh(
   const trimmed = args.trim();
   const [subcommand, ...rest] = trimmed ? trimmed.split(/\s+/) : ["status"];
   const sub = (subcommand || "status").toLowerCase();
+  const canonical = findMeshCommand(sub)?.name ?? sub;
+  const positional = meshPositionals(rest);
 
   try {
-    switch (sub) {
+    switch (canonical) {
       case "status": {
         const res = await client.request<MeshStatusResult>("meshStatus", {});
         const lines = [
@@ -79,7 +87,23 @@ export async function handleGatewayMesh(
       }
 
       case "peers": {
-        const res = await client.request<MeshPeersResult>("meshPeers", {});
+        const tierFlag = rest.indexOf("--tier");
+        const tier =
+          tierFlag >= 0 &&
+          rest[tierFlag + 1] &&
+          !rest[tierFlag + 1].startsWith("--")
+            ? rest[tierFlag + 1]
+            : undefined;
+        const filter = rest.includes("--blocked")
+          ? "blocked"
+          : rest.includes("--approved")
+            ? "approved"
+            : undefined;
+        // The daemon owns the approved/blocked aliases and the tier parse.
+        const params: { filter?: string; tier?: string } = {};
+        if (filter) params.filter = filter;
+        if (tier) params.tier = tier;
+        const res = await client.request<MeshPeersResult>("meshPeers", params);
         return formatMeshPeersMarkdown(normalizeMeshPeers(res), (s) =>
           formatter.code(s),
         );
@@ -150,10 +174,10 @@ export async function handleGatewayMesh(
       }
 
       case "approve": {
-        const targetId = rest[0];
-        const tier = rest[1] || "worker";
+        const targetId = positional[0];
+        const tier = parseMeshTier(rest, "worker", 1);
         if (!targetId) {
-          return `Usage: /mesh approve <node_id|alias> [tier]`;
+          return `Usage: /mesh approve <node_id|alias> [--tier <tier>]`;
         }
         const res = (await client.request("meshApproveConsent", {
           node_id: targetId,
@@ -189,10 +213,10 @@ export async function handleGatewayMesh(
       }
 
       case "unblock": {
-        const targetId = rest[0];
-        const tier = rest[1] || "worker";
+        const targetId = positional[0];
+        const tier = parseMeshTier(rest, "worker", 1);
         if (!targetId) {
-          return `Usage: /mesh unblock <node_id|alias> [tier]`;
+          return `Usage: /mesh unblock <node_id|alias> [--tier <tier>]`;
         }
         await client.request("meshUnblock", {
           identifier: targetId,
@@ -201,8 +225,34 @@ export async function handleGatewayMesh(
         return `Unblocked peer '${targetId}' with tier '${tier}'.`;
       }
 
+      case "remove": {
+        const targetId = positional[0];
+        if (!targetId) {
+          return `Usage: /mesh remove <node_id|alias>`;
+        }
+        const res = (await client.request("meshRemovePeer", {
+          identifier: targetId,
+        })) as { peer?: { alias?: string } } | null | undefined;
+        const alias = res?.peer?.alias ?? targetId;
+        return (
+          `🗑 ${formatter.bold("Peer removed")}\n\n` +
+          `${formatter.code(alias)} — unpinned and removed from the registry.\n` +
+          `The next encounter re-enters the Consent Gate.`
+        );
+      }
+
+      case "set-tier": {
+        const targetId = positional[0];
+        const tier = positional[1];
+        if (!targetId || !tier) {
+          return `Usage: /mesh set-tier <node_id|alias> <worker|director|admin>`;
+        }
+        await client.request("meshSetTier", { identifier: targetId, tier });
+        return `Peer '${targetId}' is now '${tier}'.`;
+      }
+
       default:
-        return `Usage: /mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]`;
+        return `Usage: ${MESH_USAGE}`;
     }
   } catch (err: unknown) {
     return formatError(

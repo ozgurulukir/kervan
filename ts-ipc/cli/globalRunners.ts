@@ -30,6 +30,7 @@ import {
   meshCommand,
   parseEvolutionArgs,
 } from "./commands/index.js";
+import { MESH_COMMANDS, MESH_USAGE } from "../mesh/commandSpec.js";
 import type { CliContext } from "./types.js";
 import { startSpinner, stopSpinner } from "./spinner.js";
 import { reloadDaemonConfig } from "./configRecovery.js";
@@ -87,18 +88,12 @@ export async function runMeshCommand(args: string[]): Promise<number> {
   if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
     console.log(
       `\n${FG_ORANGE}${BOLD}Kervan Fleet Mesh CLI${RESET}\n\n` +
-        `${BOLD}USAGE:${RESET}\n` +
-        `  kervan mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id> [tier]|reject <id>|block <id>|unblock <id>]\n\n` +
+        `${BOLD}USAGE:${RESET}\n  ${MESH_USAGE}\n\n` +
         `${BOLD}SUBCOMMANDS:${RESET}\n` +
-        `  status                 Show fleet mesh topology and local node status\n` +
-        `  peers                  List connected and pinned mesh peers\n` +
-        `  scan                   Scan local network for active mesh peers\n` +
-        `  pending                List candidate nodes quarantined at Consent Gate\n` +
-        `  pair <endpoint|alias>  Initiate outbound handshake with peer\n` +
-        `  approve <id> [tier]    Approve quarantined node (worker, director, admin)\n` +
-        `  reject <id>            Reject quarantined node\n` +
-        `  block <id>             Block peer from mesh communication\n` +
-        `  unblock <id> [tier]    Unblock and restore peer to specified tier\n`,
+        MESH_COMMANDS.map(
+          (command) =>
+            `  ${(command.name + (command.args ? ` ${command.args}` : "")).padEnd(31)} ${command.help}\n`,
+        ).join(""),
     );
     return 0;
   }

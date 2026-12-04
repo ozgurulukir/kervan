@@ -77,9 +77,27 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
   console.log();
 }
 
-export async function handleMeshPeers(ctx: CliContext): Promise<void> {
+export async function handleMeshPeers(
+  ctx: CliContext,
+  args: string[] = [],
+): Promise<void> {
   ctx.startSpinner("Fetching trusted mesh peers...");
-  const res = await ctx.client.call("meshPeers", {});
+  const tierFlag = args.indexOf("--tier");
+  const tier =
+    tierFlag >= 0 && args[tierFlag + 1] && !args[tierFlag + 1].startsWith("--")
+      ? args[tierFlag + 1]
+      : undefined;
+  const filter = args.includes("--blocked")
+    ? "blocked"
+    : args.includes("--approved")
+      ? "approved"
+      : undefined;
+  // Let the daemon filter: it owns the approved/blocked aliases and the tier
+  // parse, so the CLI and gateway cannot drift from it.
+  const params: { filter?: string; tier?: string } = {};
+  if (filter) params.filter = filter;
+  if (tier) params.tier = tier;
+  const res = await ctx.client.call("meshPeers", params);
   ctx.stopSpinner();
 
   const peers = normalizeMeshPeers(res);
@@ -265,93 +283,4 @@ export async function handleMeshPair(
       `\n${FG_GREEN}Pairing outcome: ${JSON.stringify(res)}${RESET}\n`,
     );
   }
-}
-
-export async function handleMeshApprove(
-  targetId: string | undefined,
-  tier: string = "worker",
-  ctx: CliContext,
-): Promise<void> {
-  if (!targetId) {
-    console.log(
-      `\n${FG_YELLOW}Usage: /mesh approve <node_id|alias> [tier]${RESET}\n`,
-    );
-    return;
-  }
-  ctx.startSpinner(`Approving node '${targetId}' with tier '${tier}'...`);
-  const res = await ctx.client.call("meshApproveConsent", {
-    node_id: targetId,
-    tier,
-  });
-  ctx.stopSpinner();
-  if (
-    res &&
-    typeof res === "object" &&
-    "tool_consent" in res &&
-    res.tool_consent
-  ) {
-    const req = res.tool_consent as { tool_name?: string };
-    console.log(
-      `\n${FG_GREEN}Consent granted${RESET} for tool '${req.tool_name ?? "unknown"}' from '${targetId}'.\n`,
-    );
-    return;
-  }
-  console.log(`\n${FG_GREEN}Approved and pinned peer '${targetId}'.${RESET}\n`);
-}
-
-export async function handleMeshReject(
-  targetId: string | undefined,
-  ctx: CliContext,
-): Promise<void> {
-  if (!targetId) {
-    console.log(`\n${FG_YELLOW}Usage: /mesh reject <node_id|alias>${RESET}\n`);
-    return;
-  }
-  ctx.startSpinner(`Rejecting node '${targetId}'...`);
-  const res = await ctx.client.call("meshRejectConsent", { node_id: targetId });
-  ctx.stopSpinner();
-  if (
-    res &&
-    typeof res === "object" &&
-    "tool_consent" in res &&
-    res.tool_consent
-  ) {
-    const req = res.tool_consent as { tool_name?: string };
-    console.log(
-      `\n${FG_YELLOW}Consent denied${RESET} for tool '${req.tool_name ?? "unknown"}' from '${targetId}'.\n`,
-    );
-    return;
-  }
-  console.log(`\n${FG_YELLOW}Rejected peer '${targetId}'.${RESET}\n`);
-}
-
-export async function handleMeshBlock(
-  targetId: string | undefined,
-  ctx: CliContext,
-): Promise<void> {
-  if (!targetId) {
-    console.log(`\n${FG_YELLOW}Usage: /mesh block <node_id|alias>${RESET}\n`);
-    return;
-  }
-  ctx.startSpinner(`Blocking peer '${targetId}'...`);
-  await ctx.client.call("meshBlock", { identifier: targetId });
-  ctx.stopSpinner();
-  console.log(`\n${FG_RED}Blocked peer '${targetId}'.${RESET}\n`);
-}
-
-export async function handleMeshUnblock(
-  targetId: string | undefined,
-  tier: string = "worker",
-  ctx: CliContext,
-): Promise<void> {
-  if (!targetId) {
-    console.log(
-      `\n${FG_YELLOW}Usage: /mesh unblock <node_id|alias> [tier]${RESET}\n`,
-    );
-    return;
-  }
-  ctx.startSpinner(`Unblocking peer '${targetId}'...`);
-  await ctx.client.call("meshUnblock", { identifier: targetId, tier });
-  ctx.stopSpinner();
-  console.log(`\n${FG_GREEN}Unblocked peer '${targetId}'.${RESET}\n`);
 }

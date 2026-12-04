@@ -4,6 +4,7 @@
  * the public SDK surface stays unchanged.
  */
 
+import { MESH_USAGE } from "../../mesh/commandSpec.js";
 import type { CommandDefinition } from "../types.js";
 
 export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
@@ -111,8 +112,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/mesh": {
     description:
       "Inspect fleet mesh status, discover peers, and manage trust tiers",
-    usage:
-      "/mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]",
+    usage: MESH_USAGE,
     privileged: true,
   },
   "/spec": {
