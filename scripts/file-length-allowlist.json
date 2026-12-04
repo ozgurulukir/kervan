@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2692,
-    "reason": "wire read-only Live sessions panel (#804)"
+    "max": 2696,
+    "reason": "wire the projects sidebar create surface into the web shell (#868)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
