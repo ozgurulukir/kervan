@@ -88,7 +88,11 @@ impl BashTool {
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str {
-        "Bash"
+        "Shell"
+    }
+
+    fn aliases(&self) -> Vec<&str> {
+        vec!["Bash", "sh", "pwsh"]
     }
 
     fn input_schema(&self) -> JsonSchema {

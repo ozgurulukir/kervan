@@ -429,8 +429,8 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
       "id": "linter",
       "role": "Linter & Style Inspector",
       "prompt": "Run cargo clippy and report style violations.",
-      "tools": ["Bash", "Read"],
-      "allowed_tools": ["Bash", "Read"],
+      "tools": ["Shell", "Read"],
+      "allowed_tools": ["Shell", "Read"],
       "max_turns": 10,
       "dependencies": []
     },
@@ -438,8 +438,8 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
       "id": "test-runner",
       "role": "Hermetic Test Verifier",
       "prompt": "Run the test suite and check for flaky tests.",
-      "tools": ["Bash"],
-      "allowed_tools": ["Bash"],
+      "tools": ["Shell"],
+      "allowed_tools": ["Shell"],
       "max_turns": 15,
       "dependencies": []
     },
@@ -565,7 +565,7 @@ It is read at daemon startup — changing it requires a restart.
 
 | Value       | Behavior                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read_only` | Default. Mutating tools (Bash, FileWrite, FileEdit, TodoWriteTool, …) are denied even when `permissions.always_allow_rules` covers them, because sub-agent tool contexts resolve no rules. Read-only tools work.                                                                                                                                                                   |
+| `read_only` | Default. Mutating tools (Shell, FileWrite, FileEdit, TodoWriteTool, …) are denied even when `permissions.always_allow_rules` covers them, because sub-agent tool contexts resolve no rules. Read-only tools work.                                                                                                                                                                  |
 | `inherit`   | Sub-agent tool calls resolve against the daemon's **live** permission state: `permissions.always_allow_rules` / `always_deny_rules`, plus the granted search/write directories including mid-session "Always allow" grants. A call not covered by any rule is denied immediately (never a prompt, never a timeout stall).                                                          |
 | `bypass`    | Everything not matched by an `always_deny_rules` rule is allowed. `always_ask` rules are skipped. The snapshot is taken at startup, and the daemon's own session mode is untouched; being a copy, it does not see runtime rule changes (use `inherit` for live state). The out-of-cwd write boundary (`permissions.additional_write_dirs`) still applies at the tools' validators. |
 
@@ -579,7 +579,7 @@ It is read at daemon startup — changing it requires a restart.
 ```
 
 With `inherit`, the user's existing allow rules (for example
-`Bash → *`, `FileWrite`, `FileEdit`, `TodoWriteTool`) apply to team workers
+`Shell → *`, `FileWrite`, `FileEdit`, `TodoWriteTool`) apply to team workers
 exactly as they do to the interactive main session — dispatching an
 autonomous fix-it team into a registered project no longer dies at its
 first mutating tool call. Combined with `teams.isolate_worktrees`, the

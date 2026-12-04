@@ -59,6 +59,37 @@ pub struct JsonSchema {
     pub description: Option<String>,
 }
 
+/// Canonical name for a tool whose surface name changed but whose old names
+/// must keep working in permission rules and telemetry.
+///
+/// The shell tool is advertised as `Shell` on every platform because the name
+/// is the first token a model conditions on when picking syntax; `Bash` led a
+/// Windows agent to emit bash-isms for a `pwsh` child. `Bash`, `sh` and `pwsh`
+/// remain accepted aliases, and existing `Bash(...)` permission rules are
+/// normalized to `Shell` rather than silently ignored (#870).
+pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
+    const SHELL_ALIASES: &[&str] = &["shell", "bash", "sh", "pwsh"];
+    if SHELL_ALIASES
+        .iter()
+        .any(|alias| name.trim().eq_ignore_ascii_case(alias))
+    {
+        Some("Shell")
+    } else {
+        None
+    }
+}
+
+/// Whether two tool names name the same tool, following alias normalization.
+pub fn tool_names_equivalent(left: &str, right: &str) -> bool {
+    if left.trim().eq_ignore_ascii_case(right.trim()) {
+        return true;
+    }
+    match (canonical_tool_name(left), canonical_tool_name(right)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+
 /// The core Tool trait that all tools must implement
 #[async_trait]
 pub trait Tool: Send + Sync {

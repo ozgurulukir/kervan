@@ -22,7 +22,7 @@ export function formatToolUse(toolName: string, input: unknown): string {
       ? (input as Record<string, unknown>)
       : {};
 
-  if (safeToolName === "Bash") {
+  if (safeToolName === "Shell" || safeToolName === "Bash") {
     const cmd =
       "command" in inp ? sanitizeTerminalText(String(inp.command)) : "";
     const preview = cmd.length > 120 ? cmd.slice(0, 120) + "…" : cmd;

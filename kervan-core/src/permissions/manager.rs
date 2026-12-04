@@ -210,8 +210,9 @@ fn matches_rule(
     input_description: Option<&str>,
     scope: InputMatchScope<'_>,
 ) -> bool {
-    // Tool name must match (case-insensitive)
-    if !rule.tool_name.eq_ignore_ascii_case(tool_name) {
+    // Tool name must match (case-insensitive, alias-aware: an operator's
+    // existing `Bash(...)` rule still covers `Shell` after the rename #870).
+    if !crate::tools::trait_def::tool_names_equivalent(&rule.tool_name, tool_name) {
         return false;
     }
 
@@ -607,7 +608,8 @@ impl PermissionManager {
                 let initial_len = rules.len();
                 rules.retain(|r| {
                     let tool_match =
-                        r.tool_name.eq_ignore_ascii_case(tool_name) || tool_name == "*";
+                        crate::tools::trait_def::tool_names_equivalent(&r.tool_name, tool_name)
+                            || tool_name == "*";
                     let content_match = match (rule_content, &r.rule_content) {
                         (Some(target), Some(content)) => target == content || target == "*",
                         (Some(_), None) => false,

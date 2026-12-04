@@ -48,7 +48,7 @@ export function formatToolResult(
 
   const o = output as Record<string, unknown>;
 
-  if (toolName === "Bash") {
+  if (toolName === "Shell" || toolName === "Bash") {
     const text =
       typeof o.output === "string"
         ? o.output

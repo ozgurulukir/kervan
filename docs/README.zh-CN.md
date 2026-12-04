@@ -95,7 +95,7 @@ Kervan 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久
 
 ### 🛠️ 内置工具
 
-Bash、文件读写编辑、Grep、Glob、Web 搜索、Web 抓取、记忆管理、统一检索（UnifiedSearchTool）、定时任务（CronTool）、后台任务（TaskTool）、工作区发现（ProjectTool）、资产目录诊断（CatalogTool）、子 Agent、自我进化、Todo、Notebook 编辑、项目笔记、工具搜索等。
+Shell（别名 Bash/sh/pwsh）、文件读写编辑、Grep、Glob、Web 搜索、Web 抓取、记忆管理、统一检索（UnifiedSearchTool）、定时任务（CronTool）、后台任务（TaskTool）、工作区发现（ProjectTool）、资产目录诊断（CatalogTool）、子 Agent、自我进化、Todo、Notebook 编辑、项目笔记、工具搜索等。
 
 ### 🔌 可扩展
 
@@ -189,7 +189,7 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 #### 🔐 子代理深度策略（#15）
 
 - 最大嵌套深度：3 层
-- **逐层工具收紧**：Depth 0=全部工具，Depth 1=安全工具，Depth 2=只读，Depth 3=最小权限（仅 FileRead+Bash）
+- **逐层工具收紧**：Depth 0=全部工具，Depth 1=安全工具，Depth 2=只读，Depth 3=最小权限（仅 FileRead+Shell）
 - 每层预算：轮次上限（100→30→15→5）、费用上限（$10→$2→$0.50→$0.10）
 - 预算耗尽 → 自动终止子代理
 

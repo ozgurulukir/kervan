@@ -238,7 +238,16 @@ async fn test_bash_validate_missing_command() {
 #[test]
 fn test_bash_properties() {
     let tool = BashTool::new();
-    assert_eq!(tool.name(), "Bash");
+    // The surface name is OS-neutral; the old names stay dispatchable
+    // aliases so a model that reaches for `Bash` on Windows does not get a
+    // different failure than on Unix (#870).
+    assert_eq!(tool.name(), "Shell");
+    for alias in ["Bash", "sh", "pwsh"] {
+        assert!(
+            tool.aliases().iter().any(|a| a.eq_ignore_ascii_case(alias)),
+            "missing alias {alias}"
+        );
+    }
     assert!(!tool.is_read_only(&json!({})));
     assert!(!tool.is_concurrency_safe(&json!({})));
 }

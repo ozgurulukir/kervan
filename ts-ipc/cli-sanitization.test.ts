@@ -61,6 +61,13 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     }
   });
 
+  it("renders the Shell surface name as a shell command", () => {
+    const use = formatToolUse("Shell", { command: "git status" });
+    assert.match(use, /\$ git status/);
+    const result = formatToolResult({ output: "clean" }, false, "Shell");
+    assert.match(result, /clean/);
+  });
+
   it("formatToolResult strips escape sequences from object outputs", () => {
     for (const seq of HOSTILE_SEQUENCES) {
       const formatted = formatToolResult(
