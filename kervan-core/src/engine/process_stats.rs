@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// Measurements with no data yet are `None`; the boolean and counter have
-/// meaningful `false`/`0` defaults (#845).
+/// Measurements with no data yet are `None`; the boolean has a meaningful
+/// `false` default (#845).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ProcessStats {
     /// Process id of the daemon that answered the probe (#863).

@@ -262,3 +262,34 @@ fn a_real_crash_still_wins_over_a_newer_test_artifact() {
     assert_eq!(summary.pid, 7);
     assert_eq!(report.reported_artifacts(), 1);
 }
+
+/// Before test artifacts moved to `crash/test/`, an older build could leave a
+/// `role: "test"` file in the root. It must still lose to a real crash (#847).
+#[test]
+fn a_legacy_root_test_artifact_never_becomes_the_last_crash() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    artifact(&crash, "20261130T200000.000Z", 7, "real crash");
+    let newer_test = artifact_body(
+        &crash,
+        "20261130T210650.123Z",
+        1,
+        serde_json::json!({
+            "role": "test",
+            "message": "test-only panic",
+            "version": "2026.11.7",
+            "pid": 1,
+        }),
+    );
+
+    let report = scan_dir(&crash);
+
+    let summary = report.last_crash.as_ref().expect("real crash reported");
+    assert_eq!(summary.message, "real crash");
+    assert_eq!(summary.pid, 7);
+    assert_eq!(report.other_artifacts, 0);
+    assert!(
+        newer_test.exists(),
+        "legacy test artifact stays for forensics"
+    );
+}

@@ -165,8 +165,7 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
     };
     let reported = marker::read(&dir.join(marker::MARKER_FILE));
     let mut report = CrashReport::default();
-    let mut newest: Option<String> = None;
-    let mut visited = 0usize;
+    let mut names: Vec<String> = Vec::new();
     let mut scan_truncated = false;
     for (idx, entry) in read_dir.flatten().enumerate() {
         if idx >= MAX_SCANNED_ENTRIES {
@@ -186,16 +185,14 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
             Ok(meta) if meta.is_file() => {}
             _ => continue,
         }
-        // Test panics are written under `crash/test/`, which this shallow
-        // scan never descends into. The name check above already excludes that
-        // directory, so no artifact body is read just to learn its role (#862).
-        visited += 1;
-        // Read order is filesystem order, so keep a running maximum instead of
-        // sorting: the name is fixed width, so string order is chronological.
-        if newest.as_ref().is_none_or(|current| name > *current) {
-            newest = Some(name);
-        }
+        names.push(name);
     }
+    // Read order is filesystem order, so sort instead: the name is fixed
+    // width, so string order is chronological. New test panics live under
+    // `crash/test/`, which this shallow scan never descends into; only a
+    // legacy root artifact carries `role: "test"`, so the common path reads
+    // just the artifact it reports (#847, #862).
+    let (newest, visited) = artifact::newest_real(dir, &mut names);
     report.last_crash_reported = newest.as_ref().is_some_and(|name| reported.contains(name));
     if let Some(name) = newest.as_deref() {
         let scrubber = crate::mesh::wire_scrubber::WireScrubber::default();
