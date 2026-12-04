@@ -70,13 +70,22 @@ export interface ProjectSummary {
    */
   exists?: boolean;
   /**
-   * The workspace trust scope the daemon resolved for `cwd` (#868).
+   * The trust scope this workspace will actually run with (#868, #887).
    *
    * `"full"` and `"read-only"` come from the trust registry; `"none"` means no
-   * entry, so a create/switch will hit the gate. The panel shows this before an
-   * operator clicks "Add workspace" instead of letting the refusal explain it.
+   * entry while a workspace needs one, so a create/switch will hit the gate and
+   * be refused. The panel shows this before an operator clicks "Add workspace"
+   * instead of letting the refusal explain it.
+   *
+   * `"off"` means the gate enforces nothing at all — `trust_gate.enabled` is
+   * `false`, which is the shipped default — so no entry is needed and **this is
+   * not a refusal**. Surfaces must not word it as one: #887 was the web sidebar
+   * painting a red `no trust` on every row of a default install, for `"none"`
+   * that nothing consulted. The daemon reports the *effective* scope rather than
+   * the raw registry state precisely so a surface never has to combine this with
+   * a second field to decide whether to warn.
    */
-  trust_scope?: "full" | "read-only" | "none";
+  trust_scope?: "full" | "read-only" | "none" | "off";
 }
 
 export interface ProjectsListResult {

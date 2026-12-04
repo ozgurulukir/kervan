@@ -24,6 +24,25 @@ describe("projectsPanel lifecycle actions (#868, #869)", () => {
     assert.match(rowFor(rows, "/b")!.innerHTML, /is-untrusted/);
   });
 
+  test("a shadow-mode gate says so instead of calling the row untrusted (#887)", () => {
+    const { panel, rows } = loadPanel();
+    panel.render([
+      { id: "a", cwd: "/a", exists: true, trust_scope: "off" },
+      { id: "b", cwd: "/b", exists: true, trust_scope: "none" },
+    ]);
+    const off = rowFor(rows, "/a")!.innerHTML;
+    assert.match(off, /gate off/);
+    assert.doesNotMatch(off, /no trust/);
+    assert.doesNotMatch(
+      off,
+      /is-untrusted/,
+      "a shadow-mode gate refuses nothing, so nothing is red",
+    );
+    // The enforcing reading is unchanged: no entry then really is a refusal.
+    assert.match(rowFor(rows, "/b")!.innerHTML, /no trust/);
+    assert.match(rowFor(rows, "/b")!.innerHTML, /is-untrusted/);
+  });
+
   test("remove submits the slash bridge with the id, never the index", () => {
     const { panel, rows, submitted } = loadPanel();
     panel.render([{ id: "abcd1234", cwd: "/a", exists: true }]);

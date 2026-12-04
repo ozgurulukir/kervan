@@ -7,18 +7,31 @@ use kervan_core::utils::fs::STAT_BUDGET;
 use super::super::WriterRef;
 use crate::{cwd_hash, SharedState};
 
-/// The wire label for a workspace's trust state (#868).
+/// The wire label for a workspace's **effective** trust scope (#868, #887).
 ///
-/// This is a display hint, not the admission decision: it matches the stored
-/// canonical path/hash without the remote/moved probes and `git remote` spawn
-/// that `trust::lookup` performs. A sidebar refresh must not shell out once per
-/// project; `check_client_workspace` still applies the full gate before a
-/// create or switch.
+/// One fact per row: the scope this workspace will be given. Not the admission
+/// decision (that is `check_client_workspace`, which runs the full gate), but
+/// total enough that a surface never has to compose it with a second field.
+///
+/// With the gate disabled — `TrustGateConfig::default()`, "phase 1 ships the
+/// engine in shadow mode" — nothing is enforced and `PermissionBridge` is
+/// seeded `Unchecked`, so **no entry is applied** and every row's scope is the
+/// same: `"off"`. Reporting `"none"` there was #887: the sidebar painted a red
+/// `no trust` on every row of a default install while nothing was refused.
+///
+/// The label matches the stored canonical path/hash without the remote/moved
+/// probes and `git remote` spawn that `trust::lookup` performs: a sidebar
+/// refresh must not shell out once per project.
 fn trust_scope_label(
     gate: &kervan_core::engine::trust::TrustGateConfig,
     cwd: &str,
 ) -> &'static str {
     use kervan_core::engine::trust::{path_sha256, TrustScope, TRUST_MODEL_VERSION};
+    if !gate.enabled {
+        // Nothing reads the registry while shadowing, so skip the hashing and
+        // the `canonicalize` syscall this would otherwise cost per row.
+        return "off";
+    }
     let path = std::path::Path::new(cwd);
     let entry = gate
         .trusted_workspaces
@@ -129,11 +142,13 @@ mod tests {
     #[test]
     fn trust_scope_label_names_the_step_that_gates_creation() {
         let dir = tempfile::tempdir().unwrap();
-        let gate = kervan_core::engine::trust::TrustGateConfig::default();
         let cwd = dir.path().to_string_lossy().to_string();
+        let mut gate = kervan_core::engine::trust::TrustGateConfig {
+            enabled: true,
+            ..Default::default()
+        };
         assert_eq!(trust_scope_label(&gate, &cwd), "none");
 
-        let mut gate = gate;
         gate.trusted_workspaces.push(build_entry(
             dir.path(),
             TrustScope::Full,
@@ -143,5 +158,44 @@ mod tests {
 
         gate.trusted_workspaces[0].scope = TrustScope::ReadOnly;
         assert_eq!(trust_scope_label(&gate, &cwd), "read-only");
+    }
+
+    /// #887: the sidebar's false alarm. A default install is shadow mode, where
+    /// nothing is enforced and no entry is applied, so every row is `"off"` —
+    /// not the `"none"` that the panel painted red on a workspace we could use.
+    #[test]
+    fn a_shadow_mode_gate_reports_off_for_every_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let mut shadow = kervan_core::engine::trust::TrustGateConfig::default();
+        assert!(!shadow.enabled, "shadow mode is the shipped default");
+        assert_eq!(trust_scope_label(&shadow, &cwd), "off");
+
+        // Even a registered entry is `"off"`: while shadowing, `gate()` returns
+        // `ShadowPass` before the registry and the bridge is seeded `Unchecked`,
+        // so the entry grants nothing and the badge must not imply it does.
+        shadow.trusted_workspaces.push(build_entry(
+            dir.path(),
+            TrustScope::Full,
+            TrustGrantVia::Config,
+        ));
+        assert_eq!(trust_scope_label(&shadow, &cwd), "off");
+        assert!(matches!(
+            kervan_core::engine::trust::gate(&shadow, dir.path(), false, true),
+            kervan_core::engine::trust::GateOutcome::ShadowPass { .. }
+        ));
+
+        // Same registry, enforcement on: the entry is real, and its absence is a
+        // refusal — the two states the label has to keep apart.
+        let enforcing = kervan_core::engine::trust::TrustGateConfig {
+            enabled: true,
+            ..shadow
+        };
+        assert_eq!(trust_scope_label(&enforcing, &cwd), "full");
+        let untrusted = kervan_core::engine::trust::TrustGateConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(trust_scope_label(&untrusted, &cwd), "none");
     }
 }

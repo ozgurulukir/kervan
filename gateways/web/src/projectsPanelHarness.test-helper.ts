@@ -35,7 +35,7 @@ export type Project = {
   cwd: string;
   description?: string;
   exists?: boolean;
-  trust_scope?: "full" | "read-only" | "none";
+  trust_scope?: "full" | "read-only" | "none" | "off";
   active_teams?: Array<{ id: string; task?: string; mode?: string }>;
 };
 

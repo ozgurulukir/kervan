@@ -79,11 +79,12 @@
       return btn;
     }
 
-    /** Human label for the trust step that gates create/switch (#868). */
+    /** Label for the trust step that gates create/switch (#868; `off` = #887). */
     function trustLabel(p) {
       if (p.trust_scope === "full") return "Full";
       if (p.trust_scope === "read-only") return "read-only";
-      return "no trust";
+      // Shadow mode enforces nothing, so an `off` row is not a refusal.
+      return p.trust_scope === "off" ? "gate off" : "no trust";
     }
 
     function trustBadge(p) {
@@ -190,10 +191,9 @@
         (missing ? " is-unopenable" : "");
       div.dataset.cwd = cwd;
       div.innerHTML =
-        // The badge is a *sibling* of .proj-name, never a child of it. The row is
-        // not dimmed today — no fade survives AA in every theme (see style.css) —
-        // but a dim is `opacity`, which composites the whole subtree, and the one
-        // string that explains the row must not be inside whatever gets faded next.
+        // The badge is a *sibling* of .proj-name, never a child: a dim is
+        // `opacity`, which composites the subtree, and the contrast measurements
+        // that ruled every fade out are in INTERNALS.md (#788).
         '<div class="proj-name">' +
         esc(p.description || p.id) +
         "</div>" +

@@ -45,9 +45,11 @@ pub fn sample_process_stats() -> ProcessStats {
     #[cfg(target_os = "linux")]
     let mut stats = sample_linux();
     #[cfg(not(target_os = "linux"))]
-    let mut stats = ProcessStats::default();
+    let mut stats = ProcessStats {
+        pid: std::process::id(),
+        ..ProcessStats::default()
+    };
 
-    stats.pid = std::process::id();
     if let Some(cpu_secs) = stats.cpu_secs {
         let mut ring = CPU_SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
         stats.cpu_pct = compute_cpu_pct(&mut ring, Instant::now(), cpu_secs);
@@ -180,6 +182,7 @@ fn sample_linux() -> ProcessStats {
         cpu_secs,
         open_fds,
         threads,
+        pid: std::process::id(),
         ..Default::default()
     }
 }
