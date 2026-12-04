@@ -8,8 +8,16 @@
 (function () {
   "use strict";
 
+  function isShellToolName(name) {
+    return ["shell", "bash", "sh", "pwsh"].includes(
+      String(name || "")
+        .trim()
+        .toLowerCase(),
+    );
+  }
+
   function formatToolSummary(toolName, inp) {
-    if (toolName === "Bash" && inp.command) return "$ " + inp.command;
+    if (isShellToolName(toolName) && inp.command) return "$ " + inp.command;
     if (["FileRead", "Read"].includes(toolName) && inp.file_path)
       return "\u{1F4C4} " + inp.file_path;
     if (["FileWrite", "Write"].includes(toolName) && inp.file_path)
@@ -112,7 +120,7 @@
   function formatToolOutputText(name, output) {
     if (typeof output === "string") return output;
     if (!output || typeof output !== "object") return "";
-    if (name === "Bash") return output.output || output.stdout || "";
+    if (isShellToolName(name)) return output.output || output.stdout || "";
     if (["FileRead", "Read"].includes(name))
       return (
         (output.lines_read || output.total_lines || "?") +

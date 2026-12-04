@@ -132,7 +132,7 @@ pub(crate) fn skill_script_canonical(path: &std::path::Path) -> Option<std::path
 /// Rules, all of which must hold:
 /// 1. `allow_skill_scripts` (global config, default false) is true;
 /// 2. the activated-directory cell is wired and non-empty;
-/// 3. the tool is exactly `Bash`;
+/// 3. the tool is the shell tool (`Shell`, or an accepted `Bash`/`sh`/`pwsh` alias);
 /// 4. `input.command` carries none of [`SKILL_SCRIPT_FORBIDDEN`] — no `;`,
 ///    `|`, `&`, `&&`, `||`, `$`, `$(`, backtick, `>`, `<`, `{`, `}`, `(`,
 ///    `)`, `\` or newline — and no inline-eval flag (`-c`, `-e`, `-E`, `-m`,
@@ -153,7 +153,7 @@ pub fn skill_script_dir_allowed(
         return None;
     }
     let dirs = dirs?;
-    if tool_name != "Bash" {
+    if !crate::tools::trait_def::tool_names_equivalent(tool_name, "Shell") {
         return None;
     }
     let command = input.get("command").and_then(|v| v.as_str())?;

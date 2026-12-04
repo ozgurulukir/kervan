@@ -34,8 +34,9 @@ pub enum AllowAlwaysGrant {
 
 /// Whether `rule` is a surface echoing the tool name from the prompt.
 pub fn is_tool_name_echo(rule: Option<&str>, tool_name: &str) -> bool {
-    rule.map(str::trim)
-        .is_some_and(|echo| !echo.is_empty() && echo.eq_ignore_ascii_case(tool_name))
+    rule.map(str::trim).is_some_and(|echo| {
+        !echo.is_empty() && crate::tools::trait_def::tool_names_equivalent(echo, tool_name)
+    })
 }
 
 /// Derive the grant to persist for an approved request.
@@ -69,6 +70,16 @@ mod tests {
                 "the echo {echo:?} names the prompted tool, so it must be honored"
             );
         }
+    }
+
+    #[test]
+    fn a_bash_echo_is_still_the_shell_tools_echo() {
+        // The surface previously answered an "always allow" with the old
+        // name; that echo must keep granting the renamed tool (#870).
+        assert_eq!(
+            derive(Some("Bash"), "Shell", &json!({"command": "ls *"})),
+            AllowAlwaysGrant::WholeTool
+        );
     }
 
     #[test]

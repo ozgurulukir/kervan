@@ -406,7 +406,7 @@ Deliberate consequences:
   not caught here; the tools' own `resolve_and_validate_path` resolution
   remains the guard for symlink escapes. The deny is an additional floor, not
   the whole boundary.
-- Shell writes are out of scope: `Bash` takes a command, not a path, so
+- Shell writes are out of scope: `Shell` (aliases `Bash`/`sh`/`pwsh`) takes a command, not a path, so
   `echo x > .env` is not path-inspected. `check_dangerous_command()` (section
   7.1) is the shell-level gate, and it does not enumerate these files.
 - Unknown tools (MCP bridges, remote proxies) declare no path field, so the
@@ -573,18 +573,20 @@ field on the `permission_request` event; every gateway renders it, e.g.
     "always_allow_rules": {
       "builtin": [
         { "tool_name": "Read", "rule_content": null },
-        { "tool_name": "Bash", "rule_content": "git status" },
-        { "tool_name": "Bash", "rule_content": "git diff *" }
+        // `Shell` is canonical; existing `Bash`/`sh`/`pwsh` rules keep
+        // matching after the rename (#870).
+        { "tool_name": "Shell", "rule_content": "git status" },
+        { "tool_name": "Shell", "rule_content": "git diff *" }
       ]
     },
     "always_deny_rules": {
       "builtin": [
-        { "tool_name": "Bash", "rule_content": "rm -rf *" },
-        { "tool_name": "Bash", "rule_content": "sudo *" }
+        { "tool_name": "Shell", "rule_content": "rm -rf *" },
+        { "tool_name": "Shell", "rule_content": "sudo *" }
       ]
     },
     "always_ask_rules": {
-      "builtin": [{ "tool_name": "Bash", "rule_content": "*" }]
+      "builtin": [{ "tool_name": "Shell", "rule_content": "*" }]
     },
     "auto_allow_channels": { "tui": true },
     "ask_timeout_secs": 300,

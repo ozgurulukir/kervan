@@ -332,8 +332,8 @@
     "reason": "idempotent team rollup emission on RPC abort + regression test (#709)"
   },
   "kervan-core/src/engine/team/policy.rs": {
-    "max": 728,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 743,
+    "reason": "alias-aware tool whitelists keep legacy Bash entries working after the Shell rename (#870)"
   },
   "kervan-core/src/engine/team/remote.rs": {
     "max": 330,
@@ -446,10 +446,6 @@
   "kervan-core/src/ipc/server.rs": {
     "max": 500,
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
-  },
-  "kervan-core/src/logging.rs": {
-    "max": 463,
-    "reason": "injected panic-hook root and role metadata for hermetic crash artifacts (#847)"
   },
   "kervan-core/src/main.rs": {
     "max": 2000,
@@ -616,8 +612,8 @@
     "reason": "foreground servers also own the state-root singleton (#812); catalog exporter shutdown at daemon exit (#848)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 452,
-    "reason": "split unit tests into sibling test modules under 300 lines (#509)"
+    "max": 456,
+    "reason": "Shell alias advertised on every platform and matched in policy (#870)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
     "max": 1505,

@@ -81,7 +81,7 @@ A closed learning loop:
 
 | Tool                            | Description                                                                     |
 | ------------------------------- | ------------------------------------------------------------------------------- |
-| Bash                            | Shell commands (respects project cwd)                                           |
+| Shell                           | Shell commands (respects project cwd; aliases Bash/sh/pwsh)                     |
 | FileRead / FileWrite / FileEdit | File operations with path validation                                            |
 | Grep / Glob                     | Code search and file discovery                                                  |
 | WebSearch                       | Brave Search API with retry on rate limits                                      |

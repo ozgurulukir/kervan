@@ -15,7 +15,7 @@ Use this decision rubric to choose the optimal execution strategy:
 
 | Strategy              | When to Choose                                                                                                                  | Tools / Method                                                                   |
 | :-------------------- | :------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------- |
-| **Direct Tool Calls** | Focused file edits, single greps/globs, executing a single unit test, quick user Q&A.                                           | `FileReadTool`, `FileEditTool`, `BashTool` directly.                             |
+| **Direct Tool Calls** | Focused file edits, single greps/globs, executing a single unit test, quick user Q&A.                                           | `FileReadTool`, `FileEditTool`, `Shell` directly.                                |
 | **Single Sub-Agent**  | Scratchpad investigation, deep web research, or noisy exploratory operations that would pollute the main context window.        | `TeamTool` or `AgentTool` with `{"task": "..."}` or `{"prompt": "..."}`.         |
 | **Parallel Team**     | Independent scans across multiple packages, concurrent lint/security sweeps, or analyzing distinct submodules simultaneously.   | `TeamTool` with `{"mode": "parallel", "agents": [...]}`.                         |
 | **Sequential Team**   | Chained stages where each step strictly depends on the exact output of the prior step (e.g. Analyze → Plan → Code).             | `TeamTool` with `{"mode": "sequence", "agents": [...]}`.                         |

@@ -12,6 +12,14 @@
 (function () {
   "use strict";
 
+  function isShellToolName(name) {
+    return ["shell", "bash", "sh", "pwsh"].includes(
+      String(name || "")
+        .trim()
+        .toLowerCase(),
+    );
+  }
+
   function create(deps) {
     const {
       getActiveMsgEl,
@@ -132,7 +140,7 @@
                 const d = document.createElement("details");
                 d.className = "tool-call";
                 const label =
-                  tn === "Bash" && detail
+                  isShellToolName(tn) && detail
                     ? "$ " + esc(detail)
                     : [
                           "FileRead",

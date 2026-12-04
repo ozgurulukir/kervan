@@ -18,6 +18,7 @@
 //! assert!(!agent_policy.is_tool_allowed("WebSearch"));
 //! ```
 
+use crate::tools::trait_def::tool_names_equivalent;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -159,17 +160,21 @@ impl AgentPolicy {
 
     /// Check if a tool is allowed.
     pub fn is_tool_allowed(&self, tool_name: &str) -> bool {
-        // Check denied first
-        if self.denied_tools.contains(tool_name) {
+        // Alias-aware, so an old `Bash` entry still governs canonical `Shell` (#870).
+        if self
+            .denied_tools
+            .iter()
+            .any(|d| tool_names_equivalent(d, tool_name))
+        {
             return false;
         }
-
-        // If allowed_tools is non-empty, check it
+        // An empty whitelist means every tool except the denied ones.
         if !self.allowed_tools.is_empty() {
-            return self.allowed_tools.contains(tool_name);
+            return self
+                .allowed_tools
+                .iter()
+                .any(|a| tool_names_equivalent(a, tool_name));
         }
-
-        // Empty allowed_tools means all tools are permitted (except denied)
         true
     }
 }
@@ -572,6 +577,16 @@ mod tests {
         assert!(agent_policy.is_tool_allowed("FileRead"));
         assert!(agent_policy.is_tool_allowed("Grep"));
         assert!(!agent_policy.is_tool_allowed("WebSearch"));
+    }
+
+    #[test]
+    fn legacy_shell_alias_in_a_whitelist_still_matches_the_shell_tool() {
+        let policy = TeamPolicy::default().with_tool_whitelist(vec!["Bash".into()]);
+        let agent_policy = AgentPolicy::from_team_policy(&policy);
+
+        assert!(agent_policy.is_tool_allowed("Shell"));
+        assert!(agent_policy.is_tool_allowed("Bash"));
+        assert!(!agent_policy.is_tool_allowed("FileRead"));
     }
 
     #[test]

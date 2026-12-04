@@ -73,6 +73,40 @@ fn test_allow_always_grant_with_tool_name_matches_any_input() {
 }
 
 #[test]
+fn an_existing_bash_rule_covers_the_shell_rename() {
+    // Operators have `permissions.allow: [{"tool_name":"Bash", ...}]` in
+    // config.json. Renaming the surface must not silently stop those rules
+    // from matching, or headless runs fail closed with no error (#870).
+    let mut ctx = empty_context();
+    ctx.always_allow_rules.insert(
+        "config".to_string(),
+        vec![PermissionRule {
+            tool_name: "Bash".to_string(),
+            rule_content: Some("git *".to_string()),
+        }],
+    );
+    let manager = PermissionManager::new(ctx);
+
+    assert_eq!(
+        manager.check_permission("Shell", Some("git status")),
+        PermissionResult::Allow
+    );
+    assert_eq!(
+        manager.check_permission("Bash", Some("git status")),
+        PermissionResult::Allow
+    );
+    assert!(matches!(
+        manager.check_permission("Shell", Some("npm install")),
+        PermissionResult::Ask { .. }
+    ));
+
+    // Removal is alias-aware too: `kervan permissions remove Shell` drops the
+    // old `Bash` entry rather than leaving an unreachable rule behind.
+    assert_eq!(manager.remove_rule(None, "Shell", Some("git *")), 1);
+    assert!(manager.get_context().always_allow_rules["config"].is_empty());
+}
+
+#[test]
 fn test_multiple_sources() {
     let mut ctx = empty_context();
     ctx.always_allow_rules.insert(
@@ -146,6 +180,20 @@ fn add_allow_always_rule_dedupes_identical_rules() {
         .iter()
         .any(|r| r.rule_content == Some("git *".to_string())));
     assert!(rules.iter().any(|r| r.rule_content.is_none()));
+}
+
+#[test]
+fn add_allow_always_rule_dedupes_a_legacy_shell_alias() {
+    let manager = PermissionManager::new(ToolPermissionContext::default());
+    manager.add_allow_always_rule("user", "Bash", None);
+    manager.add_allow_always_rule("user", "Shell", None);
+
+    let ctx = manager.get_context();
+    assert_eq!(
+        ctx.always_allow_rules["user"].len(),
+        1,
+        "the old Bash and canonical Shell whole-tool grants are the same rule"
+    );
 }
 
 #[test]
