@@ -1,0 +1,72 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { handleGatewayMesh } from "./commands/mesh.js";
+
+const fmt = { bold: (s: string) => s, code: (s: string) => `\`${s}\`` };
+const errors = (prefix: string, detail: string) => `${prefix}: ${detail}`;
+
+function client(calls: Array<{ method: string; params?: unknown }>) {
+  return {
+    async request(method: string, params?: unknown) {
+      calls.push({ method, params });
+      if (method === "meshStatus") return { alias: "me", node_urn: "urn:me" };
+      if (method === "meshRemovePeer") return { peer: { alias: "laptop" } };
+      return {};
+    },
+  } as any;
+}
+
+describe("/mesh gateway parity (#865)", () => {
+  test("remove and unpair call meshRemovePeer", async () => {
+    for (const command of ["remove", "unpair"]) {
+      const calls: Array<{ method: string; params?: unknown }> = [];
+      const out = await handleGatewayMesh(
+        `${command} laptop`,
+        client(calls),
+        fmt,
+        errors,
+      );
+      assert.match(out, /Peer removed/);
+      assert.deepEqual(calls, [
+        { method: "meshRemovePeer", params: { identifier: "laptop" } },
+      ]);
+    }
+  });
+
+  test("set-tier changes the tier through meshSetTier", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const out = await handleGatewayMesh(
+      "set-tier laptop admin",
+      client(calls),
+      fmt,
+      errors,
+    );
+    assert.match(out, /admin/);
+    assert.deepEqual(calls, [
+      {
+        method: "meshSetTier",
+        params: { identifier: "laptop", tier: "admin" },
+      },
+    ]);
+  });
+
+  test("unblock accepts --tier as well as the positional form", async () => {
+    for (const [args, tier] of [
+      ["unblock laptop --tier admin", "admin"],
+      ["unblock laptop director", "director"],
+      ["unblock laptop", "worker"],
+    ]) {
+      const calls: Array<{ method: string; params?: unknown }> = [];
+      await handleGatewayMesh(args, client(calls), fmt, errors);
+      assert.deepEqual(calls, [
+        { method: "meshUnblock", params: { identifier: "laptop", tier } },
+      ]);
+    }
+  });
+
+  test("the usage string lists remove and set-tier", async () => {
+    const out = await handleGatewayMesh("nope", client([]), fmt, errors);
+    assert.match(out, /remove/);
+    assert.match(out, /set-tier/);
+  });
+});

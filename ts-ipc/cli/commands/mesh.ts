@@ -7,10 +7,13 @@ import {
   handleMeshPeers,
   handleMeshPending,
   handleMeshReject,
+  handleMeshRemove,
   handleMeshScan,
+  handleMeshSetTier,
   handleMeshStatus,
   handleMeshUnblock,
 } from "./meshActions.js";
+import { MESH_USAGE, parseMeshTier } from "../../mesh/commandSpec.js";
 
 export const meshCommand: CliCommand = {
   name: "/mesh",
@@ -28,7 +31,7 @@ export const meshCommand: CliCommand = {
           await handleMeshStatus(ctx);
           break;
         case "peers":
-          await handleMeshPeers(ctx);
+          await handleMeshPeers(ctx, rest);
           break;
         case "scan":
           await handleMeshScan(ctx, rest);
@@ -40,7 +43,11 @@ export const meshCommand: CliCommand = {
           await handleMeshPair(rest[0], ctx);
           break;
         case "approve":
-          await handleMeshApprove(rest[0], rest[1] || "worker", ctx);
+          await handleMeshApprove(
+            rest[0],
+            parseMeshTier(rest, "worker", 1),
+            ctx,
+          );
           break;
         case "reject":
           await handleMeshReject(rest[0], ctx);
@@ -49,12 +56,21 @@ export const meshCommand: CliCommand = {
           await handleMeshBlock(rest[0], ctx);
           break;
         case "unblock":
-          await handleMeshUnblock(rest[0], rest[1] || "worker", ctx);
+          await handleMeshUnblock(
+            rest[0],
+            parseMeshTier(rest, "worker", 1),
+            ctx,
+          );
+          break;
+        case "remove":
+        case "unpair":
+          await handleMeshRemove(rest[0], ctx);
+          break;
+        case "set-tier":
+          await handleMeshSetTier(rest[0], rest[1], ctx);
           break;
         default:
-          console.log(
-            `\n${FG_YELLOW}Usage: /mesh [status|peers|scan [--no-probe] [--timeout <ms>]|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]${RESET}\n`,
-          );
+          console.log(`\n${FG_YELLOW}Usage: ${MESH_USAGE}${RESET}\n`);
       }
     } catch (err) {
       ctx.stopSpinner();

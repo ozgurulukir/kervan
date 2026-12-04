@@ -77,12 +77,26 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
   console.log();
 }
 
-export async function handleMeshPeers(ctx: CliContext): Promise<void> {
+export async function handleMeshPeers(
+  ctx: CliContext,
+  args: string[] = [],
+): Promise<void> {
   ctx.startSpinner("Fetching trusted mesh peers...");
   const res = await ctx.client.call("meshPeers", {});
   ctx.stopSpinner();
 
-  const peers = normalizeMeshPeers(res);
+  const tierFlag = args.indexOf("--tier");
+  const tierFilter =
+    tierFlag >= 0 ? (args[tierFlag + 1] || "").toLowerCase() : "";
+  const approvedOnly = args.includes("--approved");
+  const blockedOnly = args.includes("--blocked");
+  const peers = normalizeMeshPeers(res).filter((peer) => {
+    const tier = String(peer.trust_tier).toLowerCase();
+    if (tierFilter && tier !== tierFilter) return false;
+    if (approvedOnly && tier === "untrusted") return false;
+    if (blockedOnly && tier !== "untrusted") return false;
+    return true;
+  });
   if (peers.length === 0) {
     console.log(
       `\n${DIM}No mesh peers registered in mesh_peers.json.${RESET}\n`,
@@ -346,12 +360,51 @@ export async function handleMeshUnblock(
 ): Promise<void> {
   if (!targetId) {
     console.log(
-      `\n${FG_YELLOW}Usage: /mesh unblock <node_id|alias> [tier]${RESET}\n`,
+      `\n${FG_YELLOW}Usage: /mesh unblock <node_id|alias> [--tier <tier>]${RESET}\n`,
     );
     return;
   }
   ctx.startSpinner(`Unblocking peer '${targetId}'...`);
   await ctx.client.call("meshUnblock", { identifier: targetId, tier });
   ctx.stopSpinner();
-  console.log(`\n${FG_GREEN}Unblocked peer '${targetId}'.${RESET}\n`);
+  console.log(
+    `\n${FG_GREEN}Unblocked peer '${targetId}' at tier '${tier}'.${RESET}\n`,
+  );
+}
+
+export async function handleMeshRemove(
+  targetId: string | undefined,
+  ctx: CliContext,
+): Promise<void> {
+  if (!targetId) {
+    console.log(`\n${FG_YELLOW}Usage: /mesh remove <node_id|alias>${RESET}\n`);
+    return;
+  }
+  ctx.startSpinner(`Removing peer '${targetId}'...`);
+  const res = (await ctx.client.call("meshRemovePeer", {
+    identifier: targetId,
+  })) as { status?: string; peer?: { alias?: string } };
+  ctx.stopSpinner();
+  const alias = res?.peer?.alias ?? targetId;
+  console.log(
+    `\n${FG_GREEN}Unpinned and removed peer '${alias}' from the registry.${RESET}\n` +
+      `${DIM}The next encounter will re-enter the Consent Gate.${RESET}\n`,
+  );
+}
+
+export async function handleMeshSetTier(
+  targetId: string | undefined,
+  tier: string | undefined,
+  ctx: CliContext,
+): Promise<void> {
+  if (!targetId || !tier) {
+    console.log(
+      `\n${FG_YELLOW}Usage: /mesh set-tier <node_id|alias> <worker|director|admin>${RESET}\n`,
+    );
+    return;
+  }
+  ctx.startSpinner(`Setting '${targetId}' to tier '${tier}'...`);
+  await ctx.client.call("meshSetTier", { identifier: targetId, tier });
+  ctx.stopSpinner();
+  console.log(`\n${FG_GREEN}Peer '${targetId}' is now '${tier}'.${RESET}\n`);
 }

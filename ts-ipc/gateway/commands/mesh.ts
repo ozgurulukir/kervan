@@ -7,6 +7,7 @@ import type {
   MeshScanResult,
   MeshStatusResult,
 } from "../../protocol/payloads.js";
+import { MESH_USAGE, parseMeshTier } from "../../mesh/commandSpec.js";
 import {
   findDiscoveredPeer,
   formatMeshPeersMarkdown,
@@ -80,9 +81,19 @@ export async function handleGatewayMesh(
 
       case "peers": {
         const res = await client.request<MeshPeersResult>("meshPeers", {});
-        return formatMeshPeersMarkdown(normalizeMeshPeers(res), (s) =>
-          formatter.code(s),
-        );
+        const tierFlag = rest.indexOf("--tier");
+        const tierFilter =
+          tierFlag >= 0 ? (rest[tierFlag + 1] || "").toLowerCase() : "";
+        const approvedOnly = rest.includes("--approved");
+        const blockedOnly = rest.includes("--blocked");
+        const peers = normalizeMeshPeers(res).filter((peer) => {
+          const tier = String(peer.trust_tier).toLowerCase();
+          if (tierFilter && tier !== tierFilter) return false;
+          if (approvedOnly && tier === "untrusted") return false;
+          if (blockedOnly && tier !== "untrusted") return false;
+          return true;
+        });
+        return formatMeshPeersMarkdown(peers, (s) => formatter.code(s));
       }
 
       case "scan": {
@@ -151,7 +162,7 @@ export async function handleGatewayMesh(
 
       case "approve": {
         const targetId = rest[0];
-        const tier = rest[1] || "worker";
+        const tier = parseMeshTier(rest, "worker", 1);
         if (!targetId) {
           return `Usage: /mesh approve <node_id|alias> [tier]`;
         }
@@ -190,9 +201,9 @@ export async function handleGatewayMesh(
 
       case "unblock": {
         const targetId = rest[0];
-        const tier = rest[1] || "worker";
+        const tier = parseMeshTier(rest, "worker", 1);
         if (!targetId) {
-          return `Usage: /mesh unblock <node_id|alias> [tier]`;
+          return `Usage: /mesh unblock <node_id|alias> [--tier <tier>]`;
         }
         await client.request("meshUnblock", {
           identifier: targetId,
@@ -201,8 +212,40 @@ export async function handleGatewayMesh(
         return `Unblocked peer '${targetId}' with tier '${tier}'.`;
       }
 
+      case "remove":
+      case "unpair": {
+        const targetId = rest[0];
+        if (!targetId) {
+          return `Usage: /mesh remove <node_id|alias>`;
+        }
+        const res = (await client.request("meshRemovePeer", {
+          identifier: targetId,
+        })) as { peer?: { alias?: string } } | null | undefined;
+        const alias = res?.peer?.alias ?? targetId;
+        return (
+          `🗑 ${formatter.bold("Peer removed")}\n\n` +
+          `${formatter.code(alias)} — unpinned and removed from the registry.\n` +
+          `The next encounter re-enters the Consent Gate.`
+        );
+      }
+
+      case "set-tier": {
+        const targetId = rest[0];
+        const tier = rest[1];
+        if (!targetId || !tier) {
+          return `Usage: /mesh set-tier <node_id|alias> <worker|director|admin>`;
+        }
+        await client.request("meshSetTier", { identifier: targetId, tier });
+        return `Peer '${targetId}' is now '${tier}'.`;
+      }
+
+      case "id": {
+        const res = await client.request<MeshStatusResult>("meshStatus", {});
+        return `Node alias: ${formatter.code(res.alias)}\nNode URN: ${formatter.code(res.node_urn)}`;
+      }
+
       default:
-        return `Usage: /mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]`;
+        return `Usage: ${MESH_USAGE}`;
     }
   } catch (err: unknown) {
     return formatError(
