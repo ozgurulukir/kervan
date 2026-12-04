@@ -145,6 +145,74 @@ async fn test_insert_between_snapshot_and_flush_is_kept() {
     );
 }
 
+/// The declined-flush path must be observed before the worker is released:
+/// otherwise a buggy flush could commit the stale snapshot, the worker could
+/// overwrite it with fresh data, and the sampled file would look correct by the
+/// time any assertion ran (#859).
+#[tokio::test]
+async fn test_declined_flush_writes_nothing_before_the_worker_runs() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("catalog.jsonl");
+    let gate = Arc::new(Notify::new());
+    let entered = Arc::new(Notify::new());
+    let getter_gate = gate.clone();
+    let getter_entered = entered.clone();
+
+    let exporter = DebouncedExporter::new(
+        path.clone(),
+        move || {
+            let gate = getter_gate.clone();
+            let entered = getter_entered.clone();
+            let entries: EntriesFuture = Box::pin(async move {
+                entered.notify_one();
+                gate.notified().await;
+                vec![make_test_entry("urn:kervan:artifact:proj:fresh")]
+            });
+            entries
+        },
+        std::time::Duration::from_millis(10),
+    );
+
+    // Park the worker inside the getter with generation N.
+    exporter.schedule_export();
+    entered.notified().await;
+    let expected = exporter.current_generation();
+    let stale = vec![make_test_entry("urn:kervan:artifact:proj:stale")];
+
+    // An insert lands after the snapshot was taken: the flush must decline.
+    exporter.schedule_export();
+    exporter.flush_now(expected, stale).await.unwrap();
+
+    // Assert *now*, while the worker is still parked: a flush that ignored the
+    // CAS would have written `stale` already.
+    let immediate = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !immediate.contains("stale"),
+        "a stale flush committed its snapshot before the worker ran: {immediate}"
+    );
+
+    // Release the worker and prove the fresh snapshot wins.
+    gate.notify_one();
+    let mut content = String::new();
+    for _ in 0..40 {
+        if let Ok(read) = std::fs::read_to_string(&path) {
+            if read.contains("fresh") {
+                content = read;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        content.contains("fresh"),
+        "fresh snapshot missing: {content}"
+    );
+    assert!(
+        !content.contains("stale"),
+        "stale snapshot landed: {content}"
+    );
+}
+
 /// #848: a worker that panics must not pass CI silently. The `JoinHandle` is
 /// retained, so `shutdown_and_check` observes the stored `JoinError` instead of
 /// letting tokio swallow it (which in release aborts the daemon outright).
