@@ -798,6 +798,7 @@ test("--api-key prints a one-line warning pointing to env/stdin", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-key-warn-"));
   const configFile = path.join(tmpDir, "config.json");
   const savedConfigPath = process.env.KERVAN_CONFIG_PATH;
+  const savedWebToken = process.env.KERVAN_WEB_TOKEN;
   const savedLog = console.log;
   const savedErr = console.error;
   const errLines: string[] = [];
@@ -823,6 +824,9 @@ test("--api-key prints a one-line warning pointing to env/stdin", async () => {
     if (savedConfigPath !== undefined)
       process.env.KERVAN_CONFIG_PATH = savedConfigPath;
     else delete process.env.KERVAN_CONFIG_PATH;
+    if (savedWebToken !== undefined)
+      process.env.KERVAN_WEB_TOKEN = savedWebToken;
+    else delete process.env.KERVAN_WEB_TOKEN;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
   assert.ok(
@@ -873,6 +877,57 @@ test("runOnboard refuses to overwrite invalid config without --force (#528)", as
       "--force",
     ]);
     assert.equal(forceCode, 0);
+  } finally {
+    console.log = savedLog;
+    console.error = savedErr;
+    if (savedConfigPath !== undefined)
+      process.env.KERVAN_CONFIG_PATH = savedConfigPath;
+    else delete process.env.KERVAN_CONFIG_PATH;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("kervan init generates and persists a web token once (#864)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-init-token-"));
+  const configFile = path.join(tmpDir, "config.json");
+  const savedConfigPath = process.env.KERVAN_CONFIG_PATH;
+  const savedLog = console.log;
+  const savedErr = console.error;
+  const quiet = () => {};
+  try {
+    process.env.KERVAN_CONFIG_PATH = configFile;
+    // An ambient token would make the first init a no-op and hide the bug.
+    delete process.env.KERVAN_WEB_TOKEN;
+    console.log = quiet;
+    console.error = quiet;
+    const args = [
+      "--preset",
+      "anthropic",
+      "--model",
+      "claude-x",
+      "--api-key",
+      testKey,
+      "--no-probe",
+    ];
+    assert.equal(await runOnboard(args), 0);
+
+    const first = loadConfig(configFile, { strict: true });
+    assert.match(
+      first.web?.token ?? "",
+      /^[0-9a-f]{32}$/,
+      "init must persist a 32-char hex token",
+    );
+    const token = first.web?.token;
+
+    // A second init must not rotate a working token.
+    assert.equal(await runOnboard(args), 0);
+    const second = loadConfig(configFile, { strict: true });
+    assert.equal(second.web?.token, token);
+
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(configFile).mode & 0o777;
+      assert.equal(mode, 0o600, "the token lives in an owner-only file");
+    }
   } finally {
     console.log = savedLog;
     console.error = savedErr;

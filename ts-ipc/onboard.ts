@@ -17,6 +17,7 @@ import {
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
+import { ensureWebToken } from "./webToken.js";
 import { maskSecret } from "./mask.js";
 import {
   isLoopbackBaseUrl,
@@ -546,10 +547,19 @@ async function saveAndSummarize(
   setPrimary: boolean,
 ): Promise<number> {
   applyProfileToConfig(cfg, draft, setPrimary);
+  const generatedWebToken = ensureWebToken(cfg);
   saveConfig(cfg);
   console.log(
     `\n${FG_GREEN}${BOLD}✓ Profile "${draft.profileName}" saved${RESET} ${DIM}(${configPath()})${RESET}`,
   );
+  if (generatedWebToken) {
+    // Never print the token itself: a terminal scrollback or CI log would
+    // become a credential leak. Point at the file the existing 0600 writer
+    // protects instead.
+    console.log(
+      `  ${DIM}Web UI token generated and stored in ${configPath()} (not shown).${RESET}`,
+    );
+  }
   console.log(`\n${BOLD}Next steps:${RESET}`);
   console.log(`  kervan doctor        # verify the setup`);
   console.log(`  kervan               # start chatting\n`);
