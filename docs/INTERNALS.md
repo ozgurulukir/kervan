@@ -1694,9 +1694,10 @@ output), and single-episode stall warnings (governed by global-only
 `Bash` call is progress on the model axis); a tool past its 300s budget plus 30s
 grace sets the distinct `tool_overdue` flag instead. `process_stats` samples
 `/proc/self` (`#[cfg(target_os = "linux")]` only) for RSS, CPU seconds, open FDs,
-and threads, and derives a bounded-window `cpu_pct`, `loop_lag_ms` /
-`loop_lag_p99_ms` from a 100ms probe, `runtime_starved`, and
-`blocking_in_flight`; `sd_notify` sends dependency-free
+and threads, and derives a bounded-window `cpu_pct` (reported only once the
+window is at least one second, so a tiny delta cannot read as thousands of
+percent), a nearest-rank `loop_lag_p99_ms` from a 100ms probe, and
+`runtime_starved`, alongside the daemon `pid`; `sd_notify` sends dependency-free
 `READY=1`/`RELOADING=1`/`WATCHDOG=1` datagrams over `NOTIFY_SOCKET` and withholds
 `WATCHDOG=1` when every active turn is stalled or has an overdue tool; and
 `task_dump` handles

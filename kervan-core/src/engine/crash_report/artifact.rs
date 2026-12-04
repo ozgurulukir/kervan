@@ -41,16 +41,41 @@ pub(super) fn is_artifact_name(name: &str) -> bool {
         && pid.parse::<u32>().is_ok()
 }
 
-/// True when the body marks this artifact as a test panic. The injected-root
-/// hook writes `role: "test"`; those files must never become the operator's
-/// "Last crash" in `kervan status` (#847). A body without `role` predates the
-/// field and stays visible, so older artifacts keep reporting normally.
-pub(super) fn is_test_artifact(path: &Path) -> bool {
+/// True when the body marks this artifact as a test panic.
+///
+/// Current builds write test artifacts under `crash/test/`, which the shallow
+/// scan never descends into. This predicate exists only for artifacts an older
+/// build wrote in the `crash/` root with `role: "test"`: they must not become
+/// the operator's "Last crash" on an upgraded machine (#847). A body without
+/// `role` predates the field and stays visible.
+pub(super) fn is_legacy_test_artifact(path: &Path) -> bool {
     read_body(path)
         .as_ref()
         .and_then(|value| value.get("role"))
         .and_then(|value| value.as_str())
         == Some("test")
+}
+
+/// Select the newest artifact that is not a legacy root test artifact, and
+/// count the real ones. Names are fixed-width, so sorting is chronological.
+pub(super) fn newest_real(dir: &Path, names: &mut [String]) -> (Option<String>, usize) {
+    names.sort_unstable();
+    let Some(newest) = names.last() else {
+        return (None, 0);
+    };
+    if !is_legacy_test_artifact(&dir.join(newest)) {
+        return (Some(newest.clone()), names.len());
+    }
+    let mut chosen = None;
+    let mut real = 0usize;
+    for candidate in names.iter().rev() {
+        if is_legacy_test_artifact(&dir.join(candidate)) {
+            continue;
+        }
+        real += 1;
+        chosen.get_or_insert_with(|| candidate.clone());
+    }
+    (chosen, real)
 }
 
 /// Build a summary from the artifact body, falling back to the name.

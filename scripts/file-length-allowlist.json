@@ -12,7 +12,7 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2699,
+    "max": 2692,
     "reason": "wire read-only Live sessions panel (#804)"
   },
   "gateways/web/public/graphVisualizer.js": {
@@ -68,7 +68,7 @@
     "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3385,
+    "max": 3382,
     "reason": "global-only session_archive_max_days config field, default, key test and archive-tier mutation test (#810)"
   },
   "kervan-core/src/discovery/frontmatter.rs": {
@@ -84,7 +84,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/discovery/skills.rs": {
-    "max": 1203,
+    "max": 1202,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/discovery/skills_tests.rs": {
@@ -180,7 +180,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2704,
+    "max": 2696,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/failover.rs": {
@@ -300,7 +300,7 @@
     "reason": "longest-suffix archive generation grouping (#810)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 385,
+    "max": 314,
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
@@ -447,10 +447,6 @@
     "max": 500,
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
-  "kervan-core/src/logging.rs": {
-    "max": 463,
-    "reason": "injected panic-hook root and role metadata for hermetic crash artifacts (#847)"
-  },
   "kervan-core/src/main.rs": {
     "max": 2000,
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807); process-stats probe spawn (#845)"
@@ -520,7 +516,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/peers.rs": {
-    "max": 895,
+    "max": 892,
     "reason": "portable reload mtime in the peer-registry test (#829)"
   },
   "kervan-core/src/mesh/router.rs": {
@@ -540,7 +536,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1239,
+    "max": 1238,
     "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
   },
   "kervan-core/src/mesh/worker.rs": {
@@ -592,7 +588,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/session.rs": {
-    "max": 421,
+    "max": 420,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
@@ -616,7 +612,7 @@
     "reason": "foreground servers also own the state-root singleton (#812); catalog exporter shutdown at daemon exit (#848)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 650,
+    "max": 452,
     "reason": "split unit tests into sibling test modules under 300 lines (#509)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
@@ -712,7 +708,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3461,
+    "max": 3448,
     "reason": "tempdir cwd in the auto-proceed test (#829)"
   },
   "kervan-core/src/tools/executor_ask_rule_tests.rs": {
@@ -792,7 +788,7 @@
     "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1117,
+    "max": 1049,
     "reason": "retention counters on the health and sessionsList payload types (#805); CrashSummary and three health-payload fields for the boot crash report (#807)"
   },
   "ts-ipc/providerProbe.ts": {

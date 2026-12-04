@@ -1,16 +1,17 @@
 //! Bounded process-level resource statistics for daemon snapshots (#802, #806, #845).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// Measurements with no data yet are `None`; the boolean and counter have
-/// meaningful `false`/`0` defaults (#845).
+/// Measurements with no data yet are `None`; the boolean has a meaningful
+/// `false` default (#845).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ProcessStats {
+    /// Process id of the daemon that answered the probe (#863).
+    pub pid: u32,
     pub rss_bytes: Option<u64>,
     pub cpu_secs: Option<f64>,
     pub open_fds: Option<u64>,
@@ -23,8 +24,6 @@ pub struct ProcessStats {
     pub loop_lag_p99_ms: Option<u64>,
     /// True when the latest lag exceeds `RUNTIME_STARVED_LAG_MS`.
     pub runtime_starved: bool,
-    /// Instrumented blocking calls currently in flight.
-    pub blocking_in_flight: u32,
 }
 
 const CPU_WINDOW_SECS: u64 = 60;
@@ -38,7 +37,6 @@ static CPU_SAMPLES: LazyLock<Mutex<VecDeque<(Instant, f64)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::with_capacity(CPU_RING_CAP)));
 static LAG_SAMPLES: LazyLock<Mutex<VecDeque<u64>>> =
     LazyLock::new(|| Mutex::new(VecDeque::with_capacity(LAG_RING_CAP)));
-static BLOCKING_IN_FLIGHT: AtomicU32 = AtomicU32::new(0);
 static LAG_PROBE_STARTED: OnceLock<()> = OnceLock::new();
 
 /// Sample current process resource metrics. `/proc/self` reads are strictly
@@ -49,6 +47,7 @@ pub fn sample_process_stats() -> ProcessStats {
     #[cfg(not(target_os = "linux"))]
     let mut stats = ProcessStats::default();
 
+    stats.pid = std::process::id();
     if let Some(cpu_secs) = stats.cpu_secs {
         let mut ring = CPU_SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
         stats.cpu_pct = compute_cpu_pct(&mut ring, Instant::now(), cpu_secs);
@@ -59,7 +58,6 @@ pub fn sample_process_stats() -> ProcessStats {
     stats.runtime_starved = stats
         .loop_lag_ms
         .is_some_and(|ms| ms > RUNTIME_STARVED_LAG_MS);
-    stats.blocking_in_flight = blocking_in_flight();
     stats
 }
 
@@ -80,7 +78,9 @@ fn compute_cpu_pct(
     }
     let (first_at, first_cpu) = *ring.front()?;
     let elapsed = now.saturating_duration_since(first_at).as_secs_f64();
-    if elapsed <= 0.0 || cpu_secs < first_cpu {
+    // A sub-second window turns a tiny CPU delta into a multi-thousand
+    // percent reading. Wait for a meaningful window before reporting (#858).
+    if elapsed < 1.0 || cpu_secs < first_cpu {
         return None;
     }
     Some(((cpu_secs - first_cpu) / elapsed) * 100.0)
@@ -92,7 +92,10 @@ fn lag_p99(samples: &VecDeque<u64>) -> Option<u64> {
     }
     let mut sorted: Vec<u64> = samples.iter().copied().collect();
     sorted.sort_unstable();
-    Some(sorted[((sorted.len() - 1) * 99) / 100])
+    // Nearest-rank percentile: rank = ceil(p * N), 1-based. The old
+    // `((len - 1) * 99) / 100` under-reported small rings (#858).
+    let rank = (99 * sorted.len()).div_ceil(100);
+    Some(sorted[rank.saturating_sub(1)])
 }
 
 fn record_lag(lag_ms: u64) {
@@ -119,28 +122,6 @@ pub fn start_lag_probe(is_daemon: bool) {
             record_lag(overshoot.as_millis() as u64);
         }
     });
-}
-
-/// RAII handle for an instrumented blocking call. The private field prevents
-/// callers from constructing a guard without a matching increment.
-pub struct BlockingGuard {
-    _private: (),
-}
-
-impl Drop for BlockingGuard {
-    fn drop(&mut self) {
-        BLOCKING_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// Mark one blocking call as in flight until the returned guard is dropped.
-pub fn enter_blocking() -> BlockingGuard {
-    BLOCKING_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
-    BlockingGuard { _private: () }
-}
-
-pub fn blocking_in_flight() -> u32 {
-    BLOCKING_IN_FLIGHT.load(Ordering::Relaxed)
 }
 
 /// Parse `VmRSS:` (bytes) and `Threads:` from `/proc/self/status` contents.
@@ -177,10 +158,7 @@ pub fn parse_proc_stat_cpu_secs(stat: &str, ticks_per_sec: f64) -> Option<f64> {
 
 #[cfg(target_os = "linux")]
 fn sample_linux() -> ProcessStats {
-    // The synchronous /proc reads below are the only blocking call site in this
-    // module; longer blocking operations elsewhere are not instrumented yet.
     let (rss_bytes, threads, cpu_secs, open_fds) = {
-        let _blocking = enter_blocking();
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let (rss_bytes, threads) = parse_proc_status(&status);
 
@@ -232,6 +210,15 @@ mod tests {
         let pct = compute_cpu_pct(&mut ring, t0 + Duration::from_secs(10), 1.7).unwrap();
         assert!((pct - 7.0).abs() < 1e-6);
 
+        // A sub-second window is not a rate: it would report thousands of
+        // percent for a tiny delta (#858).
+        let mut fast = VecDeque::new();
+        compute_cpu_pct(&mut fast, t0, 1.0);
+        assert_eq!(
+            compute_cpu_pct(&mut fast, t0 + Duration::from_millis(10), 1.1),
+            None
+        );
+
         // A counter reset yields no rate rather than a negative one.
         let mut reset_ring = VecDeque::new();
         compute_cpu_pct(&mut reset_ring, t0, 1.0);
@@ -246,16 +233,12 @@ mod tests {
         assert_eq!(lag_p99(&VecDeque::new()), None);
         let lags: VecDeque<u64> = (1..=100).collect();
         assert_eq!(lag_p99(&lags), Some(99));
+        // Nearest-rank for small rings takes the ceiling, not the floor.
+        assert_eq!(lag_p99(&VecDeque::from([7])), Some(7));
+        assert_eq!(lag_p99(&VecDeque::from([3, 9])), Some(9));
+        assert_eq!(lag_p99(&VecDeque::from([1, 2, 3])), Some(3));
         assert!(!Some(250_u64).is_some_and(|ms| ms > RUNTIME_STARVED_LAG_MS));
         assert!(Some(251_u64).is_some_and(|ms| ms > RUNTIME_STARVED_LAG_MS));
-    }
-
-    #[test]
-    fn blocking_guard_counts_an_in_flight_call() {
-        let guard = enter_blocking();
-        assert!(blocking_in_flight() >= 1);
-        drop(guard);
-        // No post-drop global assertion: parallel lib tests may sample too.
     }
 
     #[test]
