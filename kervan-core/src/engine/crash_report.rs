@@ -186,12 +186,9 @@ pub fn scan_dir(dir: &Path) -> CrashReport {
             Ok(meta) if meta.is_file() => {}
             _ => continue,
         }
-        // A test's panic artifact lives in a tempdir, but a parallel hook
-        // installation can still land one here. Test panics are not crashes of
-        // a kervan process and must not displace a real one (#847).
-        if artifact::is_test_artifact(&entry.path()) {
-            continue;
-        }
+        // Test panics are written under `crash/test/`, which this shallow
+        // scan never descends into. The name check above already excludes that
+        // directory, so no artifact body is read just to learn its role (#862).
         visited += 1;
         // Read order is filesystem order, so keep a running maximum instead of
         // sorting: the name is fixed width, so string order is chronological.

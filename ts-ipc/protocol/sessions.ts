@@ -1,6 +1,8 @@
 /** Shared session snapshot, daemon health, process stats, and stall types (#776, #777, #802, #803, #804). */
 
 export interface ProcessStats {
+  /** Daemon process id that answered the probe (#863). */
+  pid?: number;
   rss_bytes: number | null;
   cpu_secs: number | null;
   open_fds: number | null;
@@ -10,7 +12,6 @@ export interface ProcessStats {
   loop_lag_ms?: number | null;
   loop_lag_p99_ms?: number | null;
   runtime_starved?: boolean;
-  blocking_in_flight?: number;
 }
 
 export interface StallIncident {

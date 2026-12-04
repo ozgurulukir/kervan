@@ -60,9 +60,6 @@ function formatProcessLine(p?: ProcessStats): string | null {
   if (p.runtime_starved !== undefined || p.loop_lag_p99_ms != null) {
     parts.push(`starved ${p.runtime_starved === true ? "yes" : "no"}`);
   }
-  if ((p.blocking_in_flight ?? 0) > 0) {
-    parts.push(`blocking ${p.blocking_in_flight}`);
-  }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -87,8 +84,12 @@ export function formatDiagReport(report: DiagReport): string {
       `Last crash: ${sanitizeLine(health.last_crash.timestamp)} · pid ${health.last_crash.pid} — ${sanitizeLine(health.last_crash.message)}`,
     );
   }
+  // The daemon pid comes from the health payload; the probe's own pid is
+  // labelled separately so an operator never mistakes the CLI for the daemon
+  // (#863).
+  const daemonPid = health.process?.pid;
   lines.push(
-    `Local: ${local.platform}/${local.arch} · pid ${local.pid} · socket ${local.socket}`,
+    `Local: ${local.platform}/${local.arch} · daemon pid ${daemonPid ?? "unknown"} · cli pid ${local.pid} · socket ${local.socket}`,
   );
   return lines.join("\n");
 }

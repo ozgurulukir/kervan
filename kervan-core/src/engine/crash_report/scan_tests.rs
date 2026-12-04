@@ -236,8 +236,14 @@ fn a_test_panic_artifact_never_surfaces_as_the_last_crash() {
     assert!(report.last_crash.is_none(), "no real process crashed");
     assert_eq!(report.reported_artifacts(), 0);
     assert!(!report.is_news());
-    // Filtering is a read policy, not deletion: the file stays for forensics.
+    // Test panics live in a subdirectory the shallow scan never descends
+    // into, so no artifact body has to be read to learn its role (#862).
     assert_eq!(fs::read_dir(&crash).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(crash.join("test")).unwrap().count(),
+        1,
+        "the test artifact stays for forensics under crash/test"
+    );
 }
 
 #[test]

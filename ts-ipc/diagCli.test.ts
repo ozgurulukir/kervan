@@ -39,6 +39,7 @@ describe("kervan diag CLI helper (#806)", () => {
           },
         ],
         process: {
+          pid: 4242,
           rss_bytes: 100 * 1024 * 1024,
           cpu_secs: 12.5,
           open_fds: 24,
@@ -47,7 +48,6 @@ describe("kervan diag CLI helper (#806)", () => {
           loop_lag_ms: 2,
           loop_lag_p99_ms: 3,
           runtime_starved: false,
-          blocking_in_flight: 0,
         },
       },
       local: {
@@ -66,7 +66,7 @@ describe("kervan diag CLI helper (#806)", () => {
       out,
       /Latest stall: 2026-12-01T12:00:00Z · home \(305s model silence\)/,
     );
-    assert.match(out, /Local: linux\/x64 · pid 999/);
+    assert.match(out, /Local: linux\/x64 · daemon pid 4242 · cli pid 999/);
   });
 
   it("strips ASCII control characters from daemon-supplied strings", () => {
