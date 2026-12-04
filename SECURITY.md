@@ -75,16 +75,28 @@ inferred per prompt.
   a `.git` anchor, so any session in a subdirectory of the same repo resolves
   to the same entry. A dotfiles-as-home setup anchors a strictly nested path
   to itself — one grant must never silently cover the whole home tree.
-- There is **no headless auto-trust**. The gate defaults to shadow mode
-  (`trust_gate.enabled=false`): untrusted workspaces only leave a
-  `workspace.untrusted` audit record on the fleet event feed and nothing
-  blocks. The precedent is a widely-disclosed 2026 CVSS 10.0
-  [trust-boundary incident (CVE-2026-12537 / GHSA-wpqr-6v78-jr5g)](https://github.com/advisories/GHSA-wpqr-6v78-jr5g):
-  a CLI coding agent's headless mode auto-trusted workspace folders on first
-  run, so a malicious dotfile env file in an untrusted CI checkout became
-  code execution — the upstream fix mandated explicit workspace trust.
-  Kervan's answer is that trust is never inferred or auto-granted — it is an
-  explicit, per-workspace operator decision with a fail-closed default.
+- **No auto-trust, nothing inferred.** A workspace is admitted only on an
+  explicit decision — a registry entry a human wrote, or the one-shot
+  `KERVAN_TRUST_WORKSPACE=1` daemon grant — never derived from the cwd, a git
+  anchor, a previous session, or the directory simply being there. Presence
+  is the one signal that must never stand in for consent: a clone, a
+  submodule, a downloaded tarball, a CI checkout and a generated scratch tree
+  all arrive holding instruction files, skills, build scripts and env files
+  the operator did not write, and the first turn follows that content before
+  anyone has read it.
+- **The default install runs in shadow mode.** With `trust_gate.enabled=false`
+  every gate point still runs and an untrusted workspace emits a
+  `workspace.untrusted` audit record on the fleet event feed, but nothing is
+  refused. A non-enforcing default is still never silent: `projectsList`
+  reports the effective `trust_scope` per row, so the sidebar labels such a
+  row `gate off` — distinct from `none`, which means the gate is on, an entry
+  is required and missing, and create/switch will be refused (#887).
+- **Shadow mode governs admission, not reading.** Whether the gate is on or
+  off, the workspace's `AGENTS.md`, `.kervan/KERVAN.md`, `.kervan/skills/`
+  and build scripts are loaded and followed from whichever directory the
+  session starts in. Shadow mode therefore suits a tree whose content you
+  have already reviewed; before running in a checkout you have not read,
+  enable the gate and pin an entry.
 - An entry can record the workspace's git remote (userinfo stripped before
   persistence) so a moved or re-pointed repo no longer silently passes;
   equality of the recorded remote is compared, the URL is never surfaced.
