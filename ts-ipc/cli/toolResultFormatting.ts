@@ -9,6 +9,7 @@ import {
   UNDERLINE,
 } from "../colors.js";
 import { sanitizeTerminalText } from "../sanitize.js";
+import { isShellToolName } from "./shellToolName.js";
 
 /**
  * Strip terminal escapes from every string in a tool result once, at the
@@ -48,7 +49,7 @@ export function formatToolResult(
 
   const o = output as Record<string, unknown>;
 
-  if (toolName === "Shell" || toolName === "Bash") {
+  if (isShellToolName(toolName)) {
     const text =
       typeof o.output === "string"
         ? o.output

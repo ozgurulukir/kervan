@@ -183,6 +183,20 @@ fn add_allow_always_rule_dedupes_identical_rules() {
 }
 
 #[test]
+fn add_allow_always_rule_dedupes_a_legacy_shell_alias() {
+    let manager = PermissionManager::new(ToolPermissionContext::default());
+    manager.add_allow_always_rule("user", "Bash", None);
+    manager.add_allow_always_rule("user", "Shell", None);
+
+    let ctx = manager.get_context();
+    assert_eq!(
+        ctx.always_allow_rules["user"].len(),
+        1,
+        "the old Bash and canonical Shell whole-tool grants are the same rule"
+    );
+}
+
+#[test]
 fn context_deserializes_from_partial_json() {
     // Hand-edited or partial config must not silently drop every rule.
     let ctx: ToolPermissionContext = serde_json::from_value(serde_json::json!({

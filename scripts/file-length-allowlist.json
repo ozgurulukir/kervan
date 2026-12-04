@@ -332,8 +332,8 @@
     "reason": "idempotent team rollup emission on RPC abort + regression test (#709)"
   },
   "kervan-core/src/engine/team/policy.rs": {
-    "max": 728,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 743,
+    "reason": "alias-aware tool whitelists keep legacy Bash entries working after the Shell rename (#870)"
   },
   "kervan-core/src/engine/team/remote.rs": {
     "max": 330,

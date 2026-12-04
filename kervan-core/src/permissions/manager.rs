@@ -1,3 +1,4 @@
+use crate::tools::trait_def::tool_names_equivalent;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -210,9 +211,8 @@ fn matches_rule(
     input_description: Option<&str>,
     scope: InputMatchScope<'_>,
 ) -> bool {
-    // Tool name must match (case-insensitive, alias-aware: an operator's
-    // existing `Bash(...)` rule still covers `Shell` after the rename #870).
-    if !crate::tools::trait_def::tool_names_equivalent(&rule.tool_name, tool_name) {
+    // Alias-aware, so an operator's old `Bash(...)` rule still covers `Shell` (#870).
+    if !tool_names_equivalent(&rule.tool_name, tool_name) {
         return false;
     }
 
@@ -540,10 +540,9 @@ impl PermissionManager {
             .entry(source.to_string())
             .or_default();
         // Repeated grants of the same rule must not accumulate forever.
-        if !rules
-            .iter()
-            .any(|r| r.tool_name == tool_name && r.rule_content == rule_content)
-        {
+        if !rules.iter().any(|r| {
+            tool_names_equivalent(&r.tool_name, tool_name) && r.rule_content == rule_content
+        }) {
             rules.push(PermissionRule {
                 tool_name: tool_name.to_string(),
                 rule_content,
@@ -608,8 +607,7 @@ impl PermissionManager {
                 let initial_len = rules.len();
                 rules.retain(|r| {
                     let tool_match =
-                        crate::tools::trait_def::tool_names_equivalent(&r.tool_name, tool_name)
-                            || tool_name == "*";
+                        tool_names_equivalent(&r.tool_name, tool_name) || tool_name == "*";
                     let content_match = match (rule_content, &r.rule_content) {
                         (Some(target), Some(content)) => target == content || target == "*",
                         (Some(_), None) => false,
