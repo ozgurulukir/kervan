@@ -22,6 +22,20 @@ fn make_test_entry(urn: &str) -> IndexEntry {
     }
 }
 
+/// Poll for the worker's write instead of sleeping a fixed interval, so a slow
+/// CI runner cannot turn a correct write into a timeout flake.
+async fn wait_for_content(path: &std::path::Path, needle: &str) -> String {
+    for _ in 0..200 {
+        if let Ok(read) = std::fs::read_to_string(path) {
+            if read.contains(needle) {
+                return read;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
 #[test]
 fn test_atomic_export_and_read() {
     let dir = tempdir().unwrap();
@@ -80,9 +94,8 @@ async fn test_stale_worker_snapshot_cannot_overwrite_flush() {
         .await
         .unwrap();
     gate.notify_one();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    let content = std::fs::read_to_string(&path).unwrap();
+    let content = wait_for_content(&path, "fresh").await;
     assert!(
         content.contains("fresh"),
         "flushed snapshot missing: {content}"
@@ -125,6 +138,65 @@ async fn test_insert_between_snapshot_and_flush_is_kept() {
     exporter.flush_now(expected, stale_snapshot).await.unwrap();
 
     // The worker must still write a fresh snapshot that includes the insert.
+    let content = wait_for_content(&path, "fresh").await;
+    assert!(
+        content.contains("fresh"),
+        "insert between snapshot and flush was lost: {content}"
+    );
+    assert!(
+        !content.contains("stale"),
+        "stale snapshot was committed: {content}"
+    );
+}
+
+/// The declined-flush path must be observed before the worker is released:
+/// otherwise a buggy flush could commit the stale snapshot, the worker could
+/// overwrite it with fresh data, and the sampled file would look correct by the
+/// time any assertion ran (#859).
+#[tokio::test]
+async fn test_declined_flush_writes_nothing_before_the_worker_runs() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("catalog.jsonl");
+    let gate = Arc::new(Notify::new());
+    let entered = Arc::new(Notify::new());
+    let getter_gate = gate.clone();
+    let getter_entered = entered.clone();
+
+    let exporter = DebouncedExporter::new(
+        path.clone(),
+        move || {
+            let gate = getter_gate.clone();
+            let entered = getter_entered.clone();
+            let entries: EntriesFuture = Box::pin(async move {
+                entered.notify_one();
+                gate.notified().await;
+                vec![make_test_entry("urn:kervan:artifact:proj:fresh")]
+            });
+            entries
+        },
+        std::time::Duration::from_millis(10),
+    );
+
+    // Park the worker inside the getter with generation N.
+    exporter.schedule_export();
+    entered.notified().await;
+    let expected = exporter.current_generation();
+    let stale = vec![make_test_entry("urn:kervan:artifact:proj:stale")];
+
+    // An insert lands after the snapshot was taken: the flush must decline.
+    exporter.schedule_export();
+    exporter.flush_now(expected, stale).await.unwrap();
+
+    // Assert *now*, while the worker is still parked: a flush that ignored the
+    // CAS would have written `stale` already.
+    let immediate = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !immediate.contains("stale"),
+        "a stale flush committed its snapshot before the worker ran: {immediate}"
+    );
+
+    // Release the worker and prove the fresh snapshot wins.
+    gate.notify_one();
     let mut content = String::new();
     for _ in 0..40 {
         if let Ok(read) = std::fs::read_to_string(&path) {
@@ -137,11 +209,11 @@ async fn test_insert_between_snapshot_and_flush_is_kept() {
     }
     assert!(
         content.contains("fresh"),
-        "insert between snapshot and flush was lost: {content}"
+        "fresh snapshot missing: {content}"
     );
     assert!(
         !content.contains("stale"),
-        "stale snapshot was committed: {content}"
+        "stale snapshot landed: {content}"
     );
 }
 

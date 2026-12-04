@@ -185,7 +185,13 @@ impl DebouncedExporter {
         // snapshot already in flight (those read <= expected) and older than
         // any insert landing later, so `write_if_current` keeps the ordering.
         // A failed CAS means an insert landed after the snapshot was taken.
-        let gen = expected_generation.wrapping_add(1);
+        // `checked_add`: at `u64::MAX` the reservation cannot be expressed, so
+        // decline the flush instead of wrapping to 0 and losing the ordering
+        // guarantee. A 2^64-generation catalog is unreachable in practice, but
+        // the failure mode is silent corruption, not a benign no-op.
+        let Some(gen) = expected_generation.checked_add(1) else {
+            return Ok(());
+        };
         if self
             .generation
             .compare_exchange(expected_generation, gen, Ordering::SeqCst, Ordering::SeqCst)
