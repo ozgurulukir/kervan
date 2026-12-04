@@ -85,7 +85,7 @@ pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
 pub struct SingletonGuard {
     path: PathBuf,
     pid: u32,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _lock: fs::File,
 }
 
@@ -119,7 +119,12 @@ pub fn acquire_daemon_singleton(root: &Path) -> io::Result<SingletonGuard> {
         acquire_daemon_singleton_unix(path, pid)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        acquire_daemon_singleton_windows(path, pid)
+    }
+
+    #[cfg(all(not(unix), not(windows)))]
     {
         acquire_daemon_singleton_marker(path, pid)
     }
@@ -167,7 +172,7 @@ fn acquire_daemon_singleton_unix(path: PathBuf, pid: u32) -> io::Result<Singleto
 /// daemon, or nobody. A hint that names nobody is what a stale `daemon.lock`
 /// (or a lock taken by a process that wrote no hint) looks like, and the
 /// message says exactly that instead of inventing a daemon identity.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn lock_refused(lock_path: &Path, error: io::Error, pid: u32) -> io::Error {
     let root = lock_path.parent().unwrap_or(lock_path);
     let kind = match error.kind() {
@@ -188,12 +193,11 @@ fn lock_refused(lock_path: &Path, error: io::Error, pid: u32) -> io::Error {
     )
 }
 
-/// Non-Unix fallback: a create-new marker plus a Windows process-handle
-/// liveness probe. Windows has no dependency-free advisory lock, so the marker
-/// is the authority; a dead pid (or a marker that names no process) is a crash
-/// leftover and is reclaimed once. If the probe cannot inspect the process it
-/// fails closed and leaves the marker in place (#866).
-#[cfg(not(unix))]
+/// Fallback for platforms with neither `flock` nor `LockFileEx`: a create-new
+/// marker plus a liveness probe. A dead pid (or a marker that names no
+/// process) is a crash leftover and is reclaimed once; if the probe cannot
+/// inspect the process it fails closed and leaves the marker in place (#866).
+#[cfg(all(not(unix), not(windows)))]
 fn acquire_daemon_singleton_marker(path: PathBuf, pid: u32) -> io::Result<SingletonGuard> {
     let root = path.parent().unwrap_or(&path);
     for _ in 0..2 {
@@ -272,6 +276,12 @@ pub fn other_daemon_owns(root: &Path) -> bool {
 
 mod process_liveness;
 use process_liveness::process_is_alive;
+
+#[cfg(windows)]
+#[path = "session_dirs/windows_lock.rs"]
+mod windows_lock;
+#[cfg(windows)]
+use windows_lock::acquire_daemon_singleton_windows;
 
 #[cfg(test)]
 #[path = "session_dirs_tests.rs"]

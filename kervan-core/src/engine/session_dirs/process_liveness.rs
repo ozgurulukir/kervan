@@ -39,7 +39,9 @@ pub(super) fn process_is_alive(pid: u32) -> bool {
         let mut code = 0u32;
         let ok = GetExitCodeProcess(handle, &mut code);
         CloseHandle(handle);
-        ok != 0 && code == STILL_ACTIVE as u32
+        // If the probe cannot read the exit code, assume the process is alive:
+        // reclaiming is the destructive choice, so fail closed.
+        ok == 0 || code == STILL_ACTIVE as u32
     }
 }
 
