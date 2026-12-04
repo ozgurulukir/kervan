@@ -1195,14 +1195,29 @@ fn stamp_archive_mtime(path: &Path) {
     if !path.is_file() {
         return;
     }
-    let Ok(file) = std::fs::File::open(path) else {
-        return;
+    // Windows needs FILE_WRITE_ATTRIBUTES to call SetFileTime; a handle from
+    // `File::open` is read-only and fails there, which silently kept the old
+    // mtime and let the same prune pass delete the fresh archive (#861).
+    let file = match fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            warn!(
+                "[session-persist] cannot open archived artifact {} to stamp its mtime: {error}",
+                path.display()
+            );
+            return;
+        }
     };
     let now = std::time::SystemTime::now();
     let times = std::fs::FileTimes::new()
         .set_accessed(now)
         .set_modified(now);
-    let _ = file.set_times(times);
+    if let Err(error) = file.set_times(times) {
+        warn!(
+            "[session-persist] cannot stamp archived artifact {} mtime: {error}; it may be pruned early",
+            path.display()
+        );
+    }
 }
 
 fn rollback_moved_artifacts(moved: &mut Vec<(PathBuf, PathBuf)>) {

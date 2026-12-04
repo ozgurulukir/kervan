@@ -296,15 +296,15 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 2346,
-    "reason": "longest-suffix archive generation grouping (#810)"
+    "max": 2383,
+    "reason": "archive moves stamp a fresh mtime on every platform and report a failed stamp (#861)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
     "max": 314,
     "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1447,
+    "max": 1390,
     "reason": "surface archived-load errors from explicit message restore (#810)"
   },
   "kervan-core/src/engine/spec_engine.rs": {

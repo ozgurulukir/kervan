@@ -3,11 +3,10 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub(crate) use ipc::protocol::IPC_PROTOCOL_VERSION;
 use kervan_core::ipc::protocol::{JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-
-pub(crate) use ipc::protocol::IPC_PROTOCOL_VERSION;
 /// Poll interval while waiting for a turn's submit-drain task to finish.
 const SUBMIT_DRAIN_POLL_MS: u64 = 100;
 /// Poll interval for the service supervisor watching the daemon subprocess.
@@ -875,23 +874,16 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 }
             }
         }
-
         // ── Resume session history: snapshot-first, legacy transcript fallback ──
-        // An archived id must not adopt another same-surface transcript, so
-        // the fallback is skipped and the caller is told why (#860).
-        let resumed = if archived {
-            false
-        } else {
-            ipc::lifecycle::lc_restore_session_history(
-                &session,
-                is_new,
-                resumed,
-                &work_cwd,
-                &session_id_clone,
-            )
-            .await
-        };
-
+        let resumed = ipc::lifecycle::lc_restore_session_history(
+            &session,
+            is_new,
+            resumed,
+            archived,
+            &work_cwd,
+            &session_id_clone,
+        )
+        .await;
         let (client_id, broadcast_rx) = session.add_client().await;
         let msg_count = session.engine_read().await.get_messages().len();
 
@@ -1939,6 +1931,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &home_session,
             is_new,
             resumed,
+            _archived,
             &home_cwd,
             "home",
         )
