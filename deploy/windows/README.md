@@ -118,21 +118,17 @@ sc qc KervanDaemon    # 查看详细配置（含失败恢复策略）
 
 也可以通过 `services.msc`（在开始菜单搜索 "services"）图形化管理。
 
-## 崩溃后启动失败：清理 `daemon.lock`
+## 崩溃后 `daemon.lock` 的自动回收
 
-Windows 没有可移植的 advisory `flock`（Unix 用内核锁自动释放），因此 daemon 用一个 create-new 的 `daemon.lock` 标记单例。当前 Windows 的存活探测是 **fail-closed**（没有进程句柄检查时一律按存活处理），所以 daemon 崩溃或 `Stop-Process -Force` 之后，标记可能仍留在状态根（`C:\ProgramData\kervan\home\.kervan\daemon.lock` 或 `%USERPROFILE%\.kervan\daemon.lock`）并阻止下一次启动。
+Windows 没有 `flock`，daemon 改用 `LockFileEx` 在 `daemon.lock` 的一个越界字节上持有独占锁；锁由内核在进程退出（包括崩溃、`Stop-Process -Force`、服务被杀）时自动释放。文件里的 pid 只是给人看的提示，因此残留的 `daemon.lock` 不会阻止下一次启动，也不需要人工删除。第二个 daemon 仍会被内核锁拒绝。
 
-恢复步骤（先确认没有第二个 daemon 在运行，否则会破坏单例保护）：
+若启动仍提示锁被占用，先确认是否真的还有 daemon 在运行：
 
 ```powershell
 Get-Process kervan-core -ErrorAction SilentlyContinue
-Get-Content "$env:KERVAN_HOME\daemon.lock"   # 或 %USERPROFILE%\.kervan\daemon.lock
-# 仅当上面的进程不存在、或 pid 不是 kervan-core 时：
-Remove-Item "$env:KERVAN_HOME\daemon.lock"
-Start-Service KervanDaemon
 ```
 
-自动回收需要 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` 探测，这是后续 Windows 工作的范围（#866）；在此之前请把本步骤当作已知的人工恢复路径。
+有进程时请先停止它；没有进程却仍被拒绝属于异常，请保留 `daemon.lock` 并报告，不要直接删除后强行启动。
 
 ## 卸载
 
