@@ -276,16 +276,16 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2354,
-    "reason": "leveled tracing macros replace query-loop diagnostics (#604)"
+    "max": 2357,
+    "reason": "shell usage tool-call hook wiring (#886)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/security.rs": {
-    "max": 1551,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1558,
+    "reason": "shell usage module wiring (#886)"
   },
   "kervan-core/src/engine/session_maintenance.rs": {
     "max": 363,
@@ -364,8 +364,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 526,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 543,
+    "reason": "shell usage collector save and load helpers (#886)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
     "max": 415,

@@ -53,10 +53,19 @@ CREATE TABLE IF NOT EXISTS tool_health_events (
     detail TEXT
 );
 
+CREATE TABLE IF NOT EXISTS shell_usage (
+    program     TEXT    NOT NULL,
+    shape_mask  INTEGER NOT NULL DEFAULT 0,
+    invocations INTEGER NOT NULL DEFAULT 0,
+    last_used   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(program, shape_mask)
+);
+
 CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id);
 CREATE INDEX IF NOT EXISTS idx_turns_timestamp ON turns(timestamp);
 CREATE INDEX IF NOT EXISTS idx_sessions_start ON sessions(start_time);
 CREATE INDEX IF NOT EXISTS idx_tool_health_events_ts ON tool_health_events(timestamp);
+CREATE INDEX IF NOT EXISTS idx_shell_usage_invocations ON shell_usage(invocations);
 ";
 
 const TURN_MIGRATIONS: &[(&str, &str)] = &[

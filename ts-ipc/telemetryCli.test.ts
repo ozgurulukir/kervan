@@ -43,12 +43,35 @@ describe("telemetry CLI formatting and helpers", () => {
         sessions_count: 3,
         files_modified: 4,
         avg_response_time_ms: 842.3,
+        shell_usage: {
+          programs: [{ program: "git", invocations: 7 }],
+          shapes: [{ shape: "pipe", invocations: 3 }],
+        },
       }),
     );
     assert.match(output, /12 \(2 failed, 1 aborted\)/);
     assert.match(output, /45\.0K/);
     assert.match(output, /\$0\.1234/);
     assert.match(output, /Top Tool:\s+Bash/);
+    assert.match(output, /Shell Usage \(lifetime\)/);
+    assert.match(output, /git/);
+  });
+
+  it("omits the shell usage section when shell_usage is absent", () => {
+    const output = stripVTControlCharacters(
+      formatTelemetryStats({
+        enabled: true,
+        total_turns: 0,
+        total_tokens: 0,
+        total_cost_usd: 0,
+        total_tools_called: 0,
+        most_used_tool: null,
+        sessions_count: 0,
+        files_modified: 0,
+        avg_response_time_ms: 0,
+      }),
+    );
+    assert.doesNotMatch(output, /Shell Usage/);
   });
 
   it("formats empty and non-empty daily trends", () => {

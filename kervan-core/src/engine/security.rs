@@ -1128,6 +1128,12 @@ fn command_substitutions(cmd: &str) -> Vec<String> {
     out
 }
 
+pub mod shell_usage;
+pub use shell_usage::{
+    shape_labels, shell_usage_of, SHAPE_BACKGROUND, SHAPE_CHAIN, SHAPE_CONTROL, SHAPE_PIPE,
+    SHAPE_REDIRECT, SHAPE_SUBSHELL, SHAPE_SUBST,
+};
+
 // ---------------------------------------------------------------------------
 // 2. Memory content validation
 // ---------------------------------------------------------------------------
@@ -1548,4 +1554,5 @@ mod tests {
     mod command_tests;
     mod redaction_tests;
     mod review_tests;
+    mod shell_usage_tests;
 }

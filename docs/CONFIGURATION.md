@@ -21,7 +21,7 @@
 ├── mcp.json                         # User-level MCP servers (executed by the daemon: stdio, http, sse)
 ├── models/                          # Local model files (whisper etc.)
 │   └── ggml-base.bin
-├── telemetry.db                    # Local telemetry (SQLite; turns + sessions)
+├── telemetry.db                    # Local telemetry (SQLite; turns + sessions + tool_health + shell_usage counters)
 ├── cross_session.db                # Cross-session search index (SQLite FTS5; backfilled from session snapshots at startup)
 ├── evolution/                       # Self-evolution data
 │   ├── trajectories.jsonl           # Interaction history for RLHF

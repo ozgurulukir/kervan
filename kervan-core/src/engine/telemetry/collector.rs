@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 use super::retention::{self, TelemetryRetentionPolicy, PRUNE_EVERY_N_TURNS};
 use super::types::{
-    DailyStats, SessionSnapshot, TelemetryEventsPage, ToolCallRecord, ToolUsageStat, TurnOutcome,
-    UsageStats,
+    DailyStats, SessionSnapshot, ShellUsageEntry, TelemetryEventsPage, ToolCallRecord,
+    ToolUsageStat, TurnOutcome, UsageStats,
 };
 use crate::engine::tool_health::ToolHealthRecord;
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -220,6 +220,23 @@ impl TelemetryCollector {
     pub fn load_tool_health(&self) -> Result<Vec<ToolHealthRecord>, String> {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
         super::tool_health_store::load_tool_health(&conn)
+    }
+
+    /// Persist shell-usage invocation counters (#886). Sync: the lock is never
+    /// held across an `.await`.
+    pub fn save_shell_usage(&self, entries: &[(String, u32)]) -> Result<(), String> {
+        if !self.is_enabled() || entries.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::shell_usage_store::save_shell_usage(&conn, entries, now)
+    }
+
+    /// Load the persisted shell-usage counters, most-used first (#886).
+    pub fn load_shell_usage(&self, limit: u32) -> Result<Vec<ShellUsageEntry>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::shell_usage_store::load_shell_usage(&conn, limit)
     }
 
     pub fn query_events(

@@ -18,6 +18,26 @@ export interface TelemetryStatsResult {
   failed_turns?: number;
   aborted_turns?: number;
   enabled: boolean;
+  shell_usage?: TelemetryShellUsage;
+}
+
+export interface TelemetryShellUsageProgram {
+  program: string;
+  invocations: number;
+}
+
+export interface TelemetryShellUsageShape {
+  shape: string;
+  invocations: number;
+}
+
+export interface TelemetryShellUsage {
+  /**
+   * Totals over loaded rows (top-1000 by usage) — NOT filtered by `since`.
+   * Counts Shell invocation attempts (including denied/failed calls).
+   */
+  programs: TelemetryShellUsageProgram[];
+  shapes: TelemetryShellUsageShape[];
 }
 
 export interface TelemetryDailyEntry {

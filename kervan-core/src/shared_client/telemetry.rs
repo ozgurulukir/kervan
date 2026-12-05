@@ -56,7 +56,15 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
     .await?;
     let scrubber = WireScrubber::default();
     stats.most_used_tool = stats.most_used_tool.map(|t| scrubber.scrub_text(&t));
-    Ok(serde_json::json!({
+    // Shell-usage counters over the loaded rows (top-1000 by usage), not
+    // `since`-filtered. A shell-usage read error must never fail the stats call.
+    let shell_rows = run_collector(shared, move |c| {
+        c.load_shell_usage(1000)
+            .map_err(|e| (-32000, format!("Failed to load shell usage: {e}")))
+    })
+    .await
+    .unwrap_or_default();
+    let mut payload = serde_json::json!({
         "total_turns": stats.total_turns,
         "total_tokens": stats.total_tokens,
         "total_cost_usd": stats.total_cost_usd,
@@ -70,7 +78,19 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
         "failed_turns": stats.failed_turns,
         "aborted_turns": stats.aborted_turns,
         "enabled": enabled,
-    }))
+    });
+    if !shell_rows.is_empty() {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "shell_usage".to_string(),
+                kervan_core::engine::telemetry::shell_usage_store::summarize(
+                    &shell_rows,
+                    kervan_core::engine::telemetry::shell_usage_store::SHELL_USAGE_PROGRAM_CAP,
+                ),
+            );
+        }
+    }
+    Ok(payload)
 }
 
 pub(crate) async fn reply_trends(shared: &SharedState, days: u32) -> RpcOut {

@@ -5,9 +5,14 @@ use std::sync::Arc;
 use crate::engine::cost_tracker::CostTracker;
 use crate::engine::evolution::TrajectoryOutcome;
 use crate::engine::query_engine::{QueryLoopConfig, EMPTY_USAGE};
+use crate::engine::security::shell_usage_of;
 use crate::engine::telemetry::collector::TelemetryCollector;
+use crate::engine::telemetry::shell_usage_store::bounded_program;
 use crate::engine::telemetry::types::{ToolCallRecord, TurnOutcome};
 use crate::engine::tool_health::ToolHealthRecord;
+use crate::mesh::wire_scrubber::WireScrubber;
+use crate::tools::executor::ToolUseRequest;
+use crate::tools::trait_def::canonical_tool_name;
 
 /// Serialize a failed tool output, scrub credentials before length capping, and
 /// truncate to 200 characters so partial secrets cannot evade `WireScrubber`.
@@ -98,6 +103,48 @@ pub(super) async fn record_turn(
     }
 }
 
+/// Every Shell *invocation attempt* contributes its programs + shape mask.
+/// Counts attempts even if later denied/failed — deterministic, derived from
+/// `tool_uses` only (never the results). Aliases (`Bash`/`sh`/`pwsh`) normalize
+/// to `Shell` and share rows.
+pub(crate) fn collect_shell_usage_entries(tool_uses: &[ToolUseRequest]) -> Vec<(String, u32)> {
+    let scrubber = WireScrubber::default(); // hoisted: one per batch
+    let mut entries = Vec::new();
+    for tu in tool_uses {
+        if canonical_tool_name(&tu.name) != Some("Shell") {
+            continue;
+        }
+        let Some(cmd) = tu.input.get("command").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let (programs, mask) = shell_usage_of(cmd);
+        for program in programs {
+            entries.push((bounded_program(&program, &scrubber), mask));
+        }
+    }
+    entries
+}
+
+/// Persist a batch of shell-usage invocations via `spawn_blocking` so the
+/// collector mutex and SQLite write never block a Tokio worker.
+pub(super) async fn record_shell_usage(config: &QueryLoopConfig, entries: Vec<(String, u32)>) {
+    if entries.is_empty() {
+        return;
+    }
+    let Some(telemetry) = config.telemetry.as_ref().map(Arc::clone) else {
+        return;
+    };
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        if let Err(e) = telemetry.save_shell_usage(&entries) {
+            tracing::warn!("Telemetry save_shell_usage failed: {}", e);
+        }
+    })
+    .await
+    {
+        tracing::warn!("Telemetry shell-usage write task failed: {}", e);
+    }
+}
+
 /// Record a final completed (no-tools) turn cleanly from `run_query_loop`.
 pub(super) async fn record_completed_turn(
     config: &QueryLoopConfig,
@@ -162,100 +209,4 @@ pub(super) async fn record_terminal_outcome(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::tool_health::ToolHealthTracker;
-    use tempfile::tempdir;
-
-    #[test]
-    fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
-        let dir = tempdir().unwrap();
-        let collector = Arc::new(TelemetryCollector::with_path(&dir.path().join("t.db")).unwrap());
-        let health = ToolHealthTracker::new();
-        health.record_failure_with_kind("Bash", "timed out", true);
-
-        record_turn_blocking(
-            Arc::clone(&collector),
-            health.export_records(),
-            "claude-sonnet".into(),
-            Some("s1".into()),
-            120,
-            100,
-            40,
-            TurnOutcome::Completed,
-            None,
-            vec![ToolCallRecord {
-                tool_name: "Bash".into(),
-                duration_ms: 80,
-                success: false,
-                permission_decision: "allow".into(),
-                timed_out: true,
-            }],
-        );
-        for outcome in [
-            TrajectoryOutcome::Completed {
-                final_text_preview: "ok".into(),
-            },
-            TrajectoryOutcome::Aborted,
-            TrajectoryOutcome::MaxTurns,
-            TrajectoryOutcome::Error {
-                code: "budget_exceeded".into(),
-                message: "cap".into(),
-            },
-            TrajectoryOutcome::Error {
-                code: "provider_error".into(),
-                message: "502".into(),
-            },
-        ] {
-            let Some((turn_outcome, fixed_code)) = map_terminal_outcome(&outcome) else {
-                continue;
-            };
-            let err_code = match &outcome {
-                TrajectoryOutcome::Error { code, .. } => code.clone(),
-                _ => fixed_code.to_string(),
-            };
-            record_turn_blocking(
-                Arc::clone(&collector),
-                health.export_records(),
-                "claude-sonnet".into(),
-                Some("s1".into()),
-                50,
-                0,
-                0,
-                turn_outcome,
-                Some(err_code),
-                Vec::new(),
-            );
-        }
-
-        let stats = collector.get_stats().unwrap();
-        assert_eq!(stats.total_turns, 5);
-        assert_eq!(stats.failed_turns, 1);
-        assert_eq!(stats.aborted_turns, 1);
-        let page = collector.query_events(Some(10), None, None).unwrap();
-        let codes: Vec<Option<&str>> = page
-            .events
-            .iter()
-            .map(|e| e.error_code.as_deref())
-            .collect();
-        assert!(codes.contains(&Some("aborted")));
-        assert!(codes.contains(&Some("max_turns")));
-        assert!(codes.contains(&Some("budget_exceeded")));
-        assert!(codes.contains(&Some("provider_error")));
-        assert_eq!(collector.load_tool_health().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn tool_failure_reason_scrubs_secret_spanning_truncation_boundary() {
-        let padding = "x".repeat(170);
-        let payload = serde_json::json!({
-            "error": format!("{padding} sk-abcdefghijklmnopqrstuvwxyz012345 tail")
-        });
-        let reason = format_tool_failure_reason(&payload);
-        assert!(
-            !reason.contains("sk-abcdefgh"),
-            "partial secret across 200-char cap must be redacted first: {reason}"
-        );
-        assert!(reason.contains("[REDACTED_SECRET]"));
-    }
-}
+mod tests;

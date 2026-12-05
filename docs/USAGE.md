@@ -549,10 +549,12 @@ kervan skills install --bundled --source .kervan/skills  # (re)install the bundl
 ```
 
 `kervan telemetry` queries the daemon's telemetry store through the same
-pre-handshake `RecoveryRpc` path (no session opened, no raw `sqlite3` required):
+pre-handshake `RecoveryRpc` path (no session opened, no raw `sqlite3` required).
+`stats` also renders lifetime Shell usage (per-program invocation counts and
+shape totals) from the `shell_usage` counters (#886), which are not `since`-filtered:
 
 ```bash
-kervan telemetry stats --since 24h [--json]     # turns (with failed/aborted), tokens, cost
+kervan telemetry stats --since 24h [--json]     # turns (with failed/aborted), tokens, cost, shell usage
 kervan telemetry trends --days 7 [--json]       # daily breakdown
 kervan telemetry events --count 50 [--since 1h] # DLP-scrubbed turn & tool-health stream
 kervan telemetry export --format json [--out path]

@@ -49,6 +49,9 @@ pub mod events;
 pub mod export;
 pub mod retention;
 pub mod schema;
+pub mod shell_usage_store;
+#[cfg(test)]
+mod shell_usage_store_tests;
 pub mod tool_health_store;
 pub mod trends;
 pub mod types;

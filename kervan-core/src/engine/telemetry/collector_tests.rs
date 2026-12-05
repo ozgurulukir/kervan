@@ -227,3 +227,17 @@ fn test_with_path_rejects_empty_sentinel() {
         .expect("empty path must fail closed");
     assert!(err.contains("empty"), "got: {err}");
 }
+
+#[test]
+fn test_shell_usage_schema_present() {
+    let (collector, _dir) = test_collector();
+    let conn = rusqlite::Connection::open(collector.db_path()).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shell_usage'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "shell_usage table must exist after init");
+}
