@@ -24,23 +24,46 @@ describe("projectsPanel lifecycle actions (#868, #869)", () => {
     assert.match(rowFor(rows, "/b")!.innerHTML, /is-untrusted/);
   });
 
-  test("a shadow-mode gate says so instead of calling the row untrusted (#887)", () => {
+  test("a shadow-mode gate says so once at panel level, not per row (#891)", () => {
     const { panel, rows } = loadPanel();
     panel.render([
       { id: "a", cwd: "/a", exists: true, trust_scope: "off" },
-      { id: "b", cwd: "/b", exists: true, trust_scope: "none" },
+      { id: "b", cwd: "/b", exists: true, trust_scope: "off" },
     ]);
-    const off = rowFor(rows, "/a")!.innerHTML;
-    assert.match(off, /gate off/);
-    assert.doesNotMatch(off, /no trust/);
-    assert.doesNotMatch(
-      off,
-      /is-untrusted/,
-      "a shadow-mode gate refuses nothing, so nothing is red",
+    const gateOff = rows.find((r) => r.className.includes("project-gate-off"));
+    assert.ok(gateOff, "the panel says the gate is off once");
+    assert.match(gateOff!.textContent, /Trust gate off/);
+    for (const cwd of ["/a", "/b"]) {
+      const html = rowFor(rows, cwd)!.innerHTML;
+      assert.doesNotMatch(html, /gate off/, "no per-row gate-off chip");
+      assert.doesNotMatch(html, /proj-trust/, "no trust chip on a shadow row");
+      assert.doesNotMatch(
+        html,
+        /is-untrusted/,
+        "a shadow-mode gate refuses nothing, so nothing is red",
+      );
+    }
+  });
+
+  test("an enforcing gate chips every row and shows no panel line (#891)", () => {
+    const { panel, rows } = loadPanel();
+    panel.render([
+      { id: "a", cwd: "/a", exists: true, trust_scope: "full" },
+      { id: "b", cwd: "/b", exists: true, trust_scope: "read-only" },
+      { id: "c", cwd: "/c", exists: true, trust_scope: "none" },
+    ]);
+    assert.equal(
+      rows.find((r) => r.className.includes("project-gate-off")),
+      undefined,
+      "no panel-wide line when the gate is on",
     );
-    // The enforcing reading is unchanged: no entry then really is a refusal.
-    assert.match(rowFor(rows, "/b")!.innerHTML, /no trust/);
-    assert.match(rowFor(rows, "/b")!.innerHTML, /is-untrusted/);
+    assert.match(rowFor(rows, "/a")!.innerHTML, /Full/);
+    assert.match(rowFor(rows, "/b")!.innerHTML, /read-only/);
+    assert.match(rowFor(rows, "/c")!.innerHTML, /no trust/);
+    // Only `none` — gate on, entry required and missing — is a refusal.
+    assert.doesNotMatch(rowFor(rows, "/a")!.innerHTML, /is-untrusted/);
+    assert.doesNotMatch(rowFor(rows, "/b")!.innerHTML, /is-untrusted/);
+    assert.match(rowFor(rows, "/c")!.innerHTML, /is-untrusted/);
   });
 
   test("remove submits the slash bridge with the id, never the index", () => {

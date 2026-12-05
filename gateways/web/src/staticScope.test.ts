@@ -47,6 +47,7 @@ describe("static client scope gate (#734)", () => {
       "public/moduleGuard.js",
       "public/panels.js",
       "public/projectsPanel.js",
+      "public/projectsTrust.js",
       "public/reconnect.js",
       "public/reconnectControl.js",
       "public/rpcErrorGuard.js",

@@ -2166,6 +2166,14 @@ function handleTabMessage(tab, msg) {
       releaseUnstartedTurn(s, isActive(), msg.message, msg.busy === true);
       break;
     case "submitDone":
+      // #883: a project mutation is a slash command, and the `result` frame that
+      // precedes this one has already reset `queryStartTime`, so the guard below
+      // never sees it. Reload the list the sidebar is built from.
+      if (
+        msg.data?.success !== false &&
+        /^\/project(s)?\s+(new|desc|prune|remove|rm)\b/.test(s.submitText || "")
+      )
+        loadProjects();
       // A resolved submit can still be a failed turn: the daemon answers
       // `{status:"error"}` when the turn's stream closed without a terminal event,
       // and no `result`/`error` frame follows. Nothing else would ever settle it.

@@ -65,7 +65,36 @@ describe("/projects gateway bridge (#868, #869)", () => {
     });
   });
 
-  test("a trust warning is reported without claiming nothing was recorded", async () => {
+  test("a trust warning rolls the unusable entry back (#884)", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const sha = "0123456789abcdef".repeat(4);
+    const output = await handleGatewayProjects(
+      "new /tmp/missing --trust",
+      client(
+        {
+          "trust.add": {
+            success: true,
+            warning: "canonical path does not exist",
+            entry: { path_sha256: sha },
+          },
+          "trust.revoke": { success: true, removed: { path_sha256: sha } },
+        },
+        calls,
+      ),
+      fmt,
+      formatError,
+      state,
+    );
+    assert.match(output, /Workspace not trusted/);
+    assert.match(output, /rolled back/);
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["trust.add", "trust.revoke"],
+    );
+    assert.deepEqual(calls[1].params, { target: sha });
+  });
+
+  test("a trust warning with no entry is reported without a revoke (#884)", async () => {
     const calls: Array<{ method: string; params?: unknown }> = [];
     const output = await handleGatewayProjects(
       "new /tmp/missing --trust",
@@ -83,7 +112,6 @@ describe("/projects gateway bridge (#868, #869)", () => {
       state,
     );
     assert.match(output, /Trust recorded with a warning/);
-    assert.doesNotMatch(output, /was not trusted/);
     assert.deepEqual(
       calls.map((c) => c.method),
       ["trust.add"],

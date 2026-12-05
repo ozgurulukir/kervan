@@ -9,7 +9,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { bootPage, waitFor } from "./bootPage.test-helper.js";
+import { ALPHA, BETA, bootPage, waitFor } from "./bootPage.test-helper.js";
 
 const LIVE = "/projects/live";
 const GONE = "/projects/gone";
@@ -28,6 +28,15 @@ const rowFor = (page: ReturnType<typeof bootPage>, cwd: string) =>
   );
 
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+
+/** Methods/actions this tab's newest socket has sent (same shape as #770). */
+const sent = (page: ReturnType<typeof bootPage>, cwd: string): string[] =>
+  page.window.eval(
+    `tabs.get(${JSON.stringify(cwd)}).ws.sent.slice()`,
+  ) as string[];
+
+const clearSent = (page: ReturnType<typeof bootPage>, cwd: string) =>
+  page.window.eval(`tabs.get(${JSON.stringify(cwd)}).ws.sent.length = 0`);
 
 describe("projects sidebar on the real page (#788)", () => {
   test("a workspace the daemon cannot open is listed, labelled, and opens nothing", async () => {
@@ -77,6 +86,63 @@ describe("projects sidebar on the real page (#788)", () => {
         "a tab for the live project",
         () => page.window.eval("tabs.size") === RESTORED + 1,
       );
+      assert.deepEqual(page.errors, [], "and nothing threw on the way here");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("a project-mutating slash command reloads the sidebar; others do not (#883)", async () => {
+    const page = bootPage({ projects: [] });
+    try {
+      await waitFor(
+        page,
+        "both restored sockets",
+        () =>
+          page.window.eval(
+            `[${JSON.stringify(ALPHA)},${JSON.stringify(BETA)}].every(c => tabs.get(c)?.ws?.readyState === 1)`,
+          ) === true,
+      );
+      await tick();
+      // The gateway frames the real slash path sends: assistant_chunk, result,
+      // submitDone (`gateways/web/src/commands.ts`). `result` resets
+      // `queryStartTime`, which is exactly why the pre-guard branch is needed.
+      const frames = [
+        { type: "stream", data: { type: "assistant_chunk", content: "ok" } },
+        {
+          type: "stream",
+          data: { type: "result", total_tokens: 0, total_cost_usd: 0 },
+        },
+        { type: "submitDone", data: { success: true } },
+      ];
+      const submit = async (cmd: string) => {
+        clearSent(page, ALPHA);
+        page.type(cmd);
+        page.window.eval("sendMessage()");
+        for (const frame of frames) page.inbound(ALPHA, frame);
+        await tick();
+        return sent(page, ALPHA);
+      };
+
+      for (const cmd of [
+        "/projects new /tmp/ws --trust --scope full",
+        "/projects prune",
+      ]) {
+        const after = await submit(cmd);
+        assert.ok(
+          after.includes("projectsList"),
+          `a mutation reloads the sidebar: ${cmd} -> ${JSON.stringify(after)}`,
+        );
+      }
+
+      for (const cmd of ["/projects focus other", "hello there"]) {
+        const after = await submit(cmd);
+        assert.equal(
+          after.includes("projectsList"),
+          false,
+          `a non-mutation must not reload the sidebar: ${cmd} -> ${JSON.stringify(after)}`,
+        );
+      }
       assert.deepEqual(page.errors, [], "and nothing threw on the way here");
     } finally {
       page.close();

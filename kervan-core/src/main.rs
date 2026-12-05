@@ -110,6 +110,10 @@ struct SharedState {
     /// instance for all IPC clients, so a burst of tab restores joins one batch
     /// and reuses its answer instead of re-statting the registry per tab.
     cwd_exists: kervan_core::utils::fs::CwdExistsCache,
+    /// Shared short-TTL batched cache of each workspace's `origin` remote (#885),
+    /// so `projectsList` can downgrade a re-pointed workspace to `none` without
+    /// spawning `git` once per project on the shared-client loop.
+    remote_fingerprints: kervan_core::utils::git_remote_cache::GitRemoteCache,
     /// Shared file cache (LRU) for reducing redundant file reads.
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
     /// Tool result store for persisting large outputs to disk.

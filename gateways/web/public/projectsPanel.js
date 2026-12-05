@@ -20,6 +20,7 @@
       submitPrompt,
       confirmAction,
     } = deps;
+    const trust = window.KervanProjectsTrust || null;
     const ask =
       confirmAction ||
       ((message) =>
@@ -77,27 +78,6 @@
         submitPrompt("/projects remove " + p.id);
       };
       return btn;
-    }
-
-    /** Label for the trust step that gates create/switch (#868; `off` = #887). */
-    function trustLabel(p) {
-      if (p.trust_scope === "full") return "Full";
-      if (p.trust_scope === "read-only") return "read-only";
-      // Shadow mode enforces nothing, so an `off` row is not a refusal.
-      return p.trust_scope === "off" ? "gate off" : "no trust";
-    }
-
-    function trustBadge(p) {
-      const trust = trustLabel(p);
-      return (
-        '<span class="proj-trust' +
-        (p.trust_scope === "none" ? " is-untrusted" : "") +
-        '" title="Workspace trust scope: ' +
-        esc(trust) +
-        '">' +
-        esc(trust) +
-        "</span>"
-      );
     }
 
     /**
@@ -201,7 +181,7 @@
         '<div class="proj-path">' +
         esc(shorten(cwd)) +
         "</div>" +
-        trustBadge(p);
+        (trust ? trust.badge(p, esc) : "");
       div.appendChild(removeButton(p));
       if (missing) {
         // The daemon answered `false`, which covers "gone", "not a directory" and
@@ -219,6 +199,13 @@
     function render(projects) {
       listEl.innerHTML = "";
       listEl.appendChild(homeRow());
+      const gateOff = trust && trust.gateOffLine(projects);
+      if (gateOff) {
+        const line = document.createElement("div");
+        line.className = "project-gate-off";
+        line.textContent = gateOff;
+        listEl.appendChild(line);
+      }
       const activeTab = getActiveTab();
       const live = [];
       const dead = [];

@@ -1,40 +1,23 @@
 //! `projectsList`: the registry as the wire wants it (#788).
 
 use kervan_core::engine::team::types::TeamStatus;
+use kervan_core::engine::trust::{TrustGateConfig, TrustedWorkspace};
 use kervan_core::ipc::protocol::RequestId;
 use kervan_core::utils::fs::STAT_BUDGET;
+use std::collections::HashMap;
 
 use super::super::WriterRef;
 use crate::{cwd_hash, SharedState};
 
-/// The wire label for a workspace's **effective** trust scope (#868, #887).
+/// The registry entry that matches `cwd`, if any (#885).
 ///
-/// One fact per row: the scope this workspace will be given. Not the admission
-/// decision (that is `check_client_workspace`, which runs the full gate), but
-/// total enough that a surface never has to compose it with a second field.
-///
-/// With the gate disabled — `TrustGateConfig::default()`, "phase 1 ships the
-/// engine in shadow mode" — nothing is enforced and `PermissionBridge` is
-/// seeded `Unchecked`, so **no entry is applied** and every row's scope is the
-/// same: `"off"`. Reporting `"none"` there was #887: the sidebar painted a red
-/// `no trust` on every row of a default install while nothing was refused.
-///
-/// The label matches the stored canonical path/hash without the remote/moved
-/// probes and `git remote` spawn that `trust::lookup` performs: a sidebar
-/// refresh must not shell out once per project.
-fn trust_scope_label(
-    gate: &kervan_core::engine::trust::TrustGateConfig,
-    cwd: &str,
-) -> &'static str {
-    use kervan_core::engine::trust::{path_sha256, TrustScope, TRUST_MODEL_VERSION};
-    if !gate.enabled {
-        // Nothing reads the registry while shadowing, so skip the hashing and
-        // the `canonicalize` syscall this would otherwise cost per row.
-        return "off";
-    }
+/// Tries the exact path (digest or stored canonical) first, then falls back to a
+/// single `canonicalize` for a cwd that did not arrive canonical. Shared by the
+/// collection pass and the label so both agree on "which entry this row is".
+fn matched_entry<'a>(gate: &'a TrustGateConfig, cwd: &str) -> Option<&'a TrustedWorkspace> {
+    use kervan_core::engine::trust::{path_sha256, TRUST_MODEL_VERSION};
     let path = std::path::Path::new(cwd);
-    let entry = gate
-        .trusted_workspaces
+    gate.trusted_workspaces
         .iter()
         .find(|e| {
             e.trust_model_version == TRUST_MODEL_VERSION
@@ -47,11 +30,58 @@ fn trust_scope_label(
             gate.trusted_workspaces
                 .iter()
                 .find(|e| e.trust_model_version == TRUST_MODEL_VERSION && e.path_sha256 == sha)
-        });
-    match entry.map(|e| e.scope) {
-        Some(TrustScope::Full) => "full",
-        Some(TrustScope::ReadOnly) => "read-only",
-        None => "none",
+        })
+}
+
+/// The wire label for a workspace's **effective** trust scope (#868, #887, #885).
+///
+/// One fact per row: the scope this workspace will be given. Not the admission
+/// decision (that is `check_client_workspace`, which re-runs the full gate), but
+/// total enough that a surface never has to compose it with a second field.
+///
+/// With the gate disabled — `TrustGateConfig::default()`, "phase 1 ships the
+/// engine in shadow mode" — nothing is enforced and `PermissionBridge` is
+/// seeded `Unchecked`, so **no entry is applied** and every row's scope is the
+/// same: `"off"`. Reporting `"none"` there was #887: the sidebar painted a red
+/// `no trust` on every row of a default install while nothing was refused.
+///
+/// For an enforcing gate the label matches the stored canonical path/hash **and**
+/// keeps the entry's recorded `origin` honest: an entry whose recorded remote no
+/// longer matches the workspace's current one is reported `"none"` — the same
+/// `RemoteChanged` verdict the admission gate reaches — instead of a scope the
+/// gate would refuse (#885). A repo **move** still yields `"none"` because no
+/// entry matches the new path. The remote probe is a **batched, off-loop** call
+/// (`GitRemoteCache`), run only for entries that recorded a remote; the label
+/// itself is a plain map lookup. It is still not the admission decision:
+/// `check_client_workspace` re-runs `lookup`.
+fn trust_scope_label(
+    gate: &TrustGateConfig,
+    cwd: &str,
+    remotes: &HashMap<String, Option<String>>,
+) -> &'static str {
+    use kervan_core::engine::trust::TrustScope;
+    if !gate.enabled {
+        // Nothing reads the registry while shadowing, so skip the hashing and
+        // the `canonicalize` syscall this would otherwise cost per row.
+        return "off";
+    }
+    let Some(entry) = matched_entry(gate, cwd) else {
+        return "none";
+    };
+    if let Some(expected) = entry.git_remote.as_deref() {
+        // An absent key means "not resolved": fail closed to `none` rather than
+        // claim a scope the gate would reject as `RemoteChanged` (#885).
+        if remotes
+            .get(&entry.canonical_path)
+            .and_then(|v| v.as_deref())
+            != Some(expected)
+        {
+            return "none";
+        }
+    }
+    match entry.scope {
+        TrustScope::Full => "full",
+        TrustScope::ReadOnly => "read-only",
     }
 }
 
@@ -88,6 +118,24 @@ pub(in crate::shared_client) async fn scm_projects_list(
         )
         .await;
 
+    // #885: resolve only the entries that recorded an origin, in one batched
+    // off-loop probe, before the sync map below consults it. A disabled gate
+    // never needs a probe, so it short-circuits to an empty batch.
+    let remote_paths: Vec<String> = if trust_gate.enabled {
+        projects
+            .iter()
+            .filter_map(|p| matched_entry(&trust_gate, &p.cwd))
+            .filter(|e| e.git_remote.is_some())
+            .map(|e| e.canonical_path.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let remotes = shared
+        .remote_fingerprints
+        .current_remotes(remote_paths)
+        .await;
+
     let enriched: Vec<serde_json::Value> = projects
         .iter()
         .zip(exists)
@@ -116,7 +164,7 @@ pub(in crate::shared_client) async fn scm_projects_list(
             // Surface the step that gates creation before it refuses (#868).
             // "none" is not "enabled: false": it means no registry entry, which
             // matters because the gate is what `/projects new` checks.
-            v["trust_scope"] = serde_json::json!(trust_scope_label(&trust_gate, &p.cwd));
+            v["trust_scope"] = serde_json::json!(trust_scope_label(&trust_gate, &p.cwd, &remotes));
             if let Some(exists) = exists {
                 v["exists"] = serde_json::json!(exists);
             }
@@ -135,67 +183,5 @@ pub(in crate::shared_client) async fn scm_projects_list(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use kervan_core::engine::trust::{build_entry, TrustGrantVia, TrustScope};
-
-    #[test]
-    fn trust_scope_label_names_the_step_that_gates_creation() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().to_string_lossy().to_string();
-        let mut gate = kervan_core::engine::trust::TrustGateConfig {
-            enabled: true,
-            ..Default::default()
-        };
-        assert_eq!(trust_scope_label(&gate, &cwd), "none");
-
-        gate.trusted_workspaces.push(build_entry(
-            dir.path(),
-            TrustScope::Full,
-            TrustGrantVia::Config,
-        ));
-        assert_eq!(trust_scope_label(&gate, &cwd), "full");
-
-        gate.trusted_workspaces[0].scope = TrustScope::ReadOnly;
-        assert_eq!(trust_scope_label(&gate, &cwd), "read-only");
-    }
-
-    /// #887: the sidebar's false alarm. A default install is shadow mode, where
-    /// nothing is enforced and no entry is applied, so every row is `"off"` —
-    /// not the `"none"` that the panel painted red on a workspace we could use.
-    #[test]
-    fn a_shadow_mode_gate_reports_off_for_every_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().to_string_lossy().to_string();
-        let mut shadow = kervan_core::engine::trust::TrustGateConfig::default();
-        assert!(!shadow.enabled, "shadow mode is the shipped default");
-        assert_eq!(trust_scope_label(&shadow, &cwd), "off");
-
-        // Even a registered entry is `"off"`: while shadowing, `gate()` returns
-        // `ShadowPass` before the registry and the bridge is seeded `Unchecked`,
-        // so the entry grants nothing and the badge must not imply it does.
-        shadow.trusted_workspaces.push(build_entry(
-            dir.path(),
-            TrustScope::Full,
-            TrustGrantVia::Config,
-        ));
-        assert_eq!(trust_scope_label(&shadow, &cwd), "off");
-        assert!(matches!(
-            kervan_core::engine::trust::gate(&shadow, dir.path(), false, true),
-            kervan_core::engine::trust::GateOutcome::ShadowPass { .. }
-        ));
-
-        // Same registry, enforcement on: the entry is real, and its absence is a
-        // refusal — the two states the label has to keep apart.
-        let enforcing = kervan_core::engine::trust::TrustGateConfig {
-            enabled: true,
-            ..shadow
-        };
-        assert_eq!(trust_scope_label(&enforcing, &cwd), "full");
-        let untrusted = kervan_core::engine::trust::TrustGateConfig {
-            enabled: true,
-            ..Default::default()
-        };
-        assert_eq!(trust_scope_label(&untrusted, &cwd), "none");
-    }
-}
+#[path = "projects_list_tests.rs"]
+mod tests;

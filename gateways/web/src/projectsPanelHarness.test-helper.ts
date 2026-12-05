@@ -20,6 +20,7 @@ export const publicDir = path.resolve(
 export interface Row {
   className: string;
   innerHTML: string;
+  textContent: string;
   title: string;
   onclick: ((event?: unknown) => void) | null;
   onkeydown: ((event: Record<string, unknown>) => void) | null;
@@ -91,6 +92,7 @@ export function loadPanel(
     return {
       className: "",
       innerHTML: "",
+      textContent: "",
       title: "",
       onclick: null,
       onkeydown: null,
@@ -111,6 +113,11 @@ export function loadPanel(
     document: { createElement: () => makeEl() },
   };
   sandbox.window = sandbox;
+  const trustSrc = fs.readFileSync(
+    path.join(publicDir, "projectsTrust.js"),
+    "utf-8",
+  );
+  vm.runInNewContext(trustSrc, sandbox, { filename: "projectsTrust.js" });
   const src = fs.readFileSync(
     path.join(publicDir, "projectsPanel.js"),
     "utf-8",

@@ -74,13 +74,33 @@ export async function createProjectFromArgs(
     try {
       const res = await client.request<{
         warning?: string;
-        entry?: { canonical_path?: string };
+        entry?: { canonical_path?: string; path_sha256?: string };
       }>("trust.add", {
         path: cwd,
         scope: scope ?? "read-only",
         via: "gateway",
       });
       if (res?.warning) {
+        // #884: `/projects new --trust` is a scaffold, not an explicit grant. A
+        // warning means the canonical path does not exist, so the entry can never
+        // match — roll it back rather than leave a dangling grant. (This is the
+        // deliberate difference from `/trust add`, which keeps the entry and
+        // shows the warning: there the operator asked for that exact grant.)
+        const sha = res.entry?.path_sha256;
+        if (sha) {
+          try {
+            await client.request("trust.revoke", { target: sha });
+            return formatError(
+              "Workspace not trusted",
+              `${res.warning} — the trust entry was rolled back.`,
+            );
+          } catch (err: any) {
+            return formatError(
+              "Workspace not trusted",
+              `${res.warning} — automatic cleanup failed: ${err?.message || String(err)}`,
+            );
+          }
+        }
         return formatError("Trust recorded with a warning", res.warning);
       }
       if (res?.entry?.canonical_path) target = res.entry.canonical_path;

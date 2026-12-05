@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2696,
-    "reason": "wire the projects sidebar create surface into the web shell (#868)"
+    "max": 2704,
+    "reason": "reload the projects sidebar after a mutating slash command (#883)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
@@ -448,8 +448,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1981,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); SharedState carries the shared CwdExistsCache field (#791); lifecycle lines routed through tracing with structured fields (#775); started_at field, panic hook install and reload-only pre-handshake limiter (#776, #777); startup-sampled crash summary field for the boot crash report (#807); process-stats probe spawn (#845)"
+    "max": 1985,
+    "reason": "SharedState GitRemoteCache field (#885)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -608,8 +608,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3370,
-    "reason": "foreground servers also own the state-root singleton (#812); catalog exporter shutdown at daemon exit (#848)"
+    "max": 3373,
+    "reason": "SharedState literal GitRemoteCache (#885)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,

@@ -757,6 +757,13 @@ body {
   border-radius: 3px;
   color: var(--text);
 }
+/* A panel-wide state (#891): the gate enforces nothing, so this is said once,
+   not as a chip on every row. */
+.project-gate-off {
+  color: var(--text);
+  font-size: 10px;
+  padding: 6px 8px;
+}
 
 /* ── Search ── */
 #search-input {

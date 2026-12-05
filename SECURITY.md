@@ -88,9 +88,10 @@ inferred per prompt.
   every gate point still runs and an untrusted workspace emits a
   `workspace.untrusted` audit record on the fleet event feed, but nothing is
   refused. A non-enforcing default is still never silent: `projectsList`
-  reports the effective `trust_scope` per row, so the sidebar labels such a
-  row `gate off` — distinct from `none`, which means the gate is on, an entry
-  is required and missing, and create/switch will be refused (#887).
+  reports the effective `trust_scope` per row, so the sidebar shows one neutral
+  `Trust gate off — every workspace runs without a trust check.` note for the
+  list, while `none` — gate on, entry required and missing — stays a per-row
+  warning, and create/switch will be refused (#887, #891).
 - **Shadow mode governs admission, not reading.** Whether the gate is on or
   off, the workspace's `AGENTS.md`, `.kervan/KERVAN.md`, `.kervan/skills/`
   and build scripts are loaded and followed from whichever directory the
