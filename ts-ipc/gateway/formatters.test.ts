@@ -9,6 +9,8 @@ import {
   sanitizeTelegramHtml,
   decodeHtmlEntities,
   stripHtmlTags,
+  smartuiToText,
+  replaceSmartuiFences,
 } from "./formatters/index.js";
 
 describe("Gateway Formatters", () => {
@@ -222,5 +224,335 @@ describe("stripHtmlTags / decodeHtmlEntities", () => {
 
   it("leaves an unknown entity alone", () => {
     assert.equal(decodeHtmlEntities("&copy; &amp;"), "&copy; &");
+  });
+});
+
+describe("SmartUI text degradation (#889)", () => {
+  const FALLBACK = "[SmartUI panel — renders only in the Kervan web gateway]";
+
+  describe("per-component conversion", () => {
+    it("heading renders Markdown levels and falls back to plain text", () => {
+      assert.equal(
+        smartuiToText({ type: "heading", text: "Hi", level: 2 }),
+        "## Hi",
+      );
+      assert.equal(
+        smartuiToText({ type: "heading", text: "Hi", level: 9 }),
+        "Hi",
+      );
+    });
+
+    it("text renders verbatim", () => {
+      assert.equal(smartuiToText({ type: "text", text: "hello" }), "hello");
+    });
+
+    it("card renders its title and children recursively", () => {
+      assert.equal(
+        smartuiToText({
+          type: "card",
+          title: "Card",
+          children: [{ type: "text", text: "inner" }],
+        }),
+        "**Card**\n\ninner",
+      );
+    });
+
+    it("metrics emits one key:value line per item", () => {
+      assert.equal(
+        smartuiToText({
+          type: "metrics",
+          items: [
+            { label: "CPU", value: "42%" },
+            { label: "Mem", value: "8GB", delta: "+1" },
+          ],
+        }),
+        "CPU: 42%\nMem: 8GB (+1)",
+      );
+    });
+
+    it("table renders a GFM table with blank missing cells", () => {
+      assert.equal(
+        smartuiToText({
+          type: "table",
+          columns: [{ label: "A" }, { label: "B" }],
+          rows: [["1", "2"], ["3"]],
+        }),
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 |  |",
+      );
+    });
+
+    it("status emits bullets with state and detail", () => {
+      assert.equal(
+        smartuiToText({
+          type: "status",
+          items: [
+            { label: "API", state: "ok" },
+            { label: "DB", state: "warn", detail: "slow" },
+          ],
+        }),
+        "- API: ok\n- DB: warn (slow)",
+      );
+    });
+
+    it("alert prefixes warn/error tones and notes the web-only panel", () => {
+      assert.equal(
+        smartuiToText({
+          type: "alert",
+          tone: "warn",
+          title: "Cat",
+          text: "meow",
+        }),
+        "[!] Cat: meow (panel available in the web UI)",
+      );
+      assert.equal(
+        smartuiToText({ type: "alert", tone: "info", text: "note" }),
+        "note (panel available in the web UI)",
+      );
+    });
+
+    it("progress defaults max to 100", () => {
+      assert.equal(
+        smartuiToText({ type: "progress", label: "Build", value: 40 }),
+        "Build: 40/100 (panel available in the web UI)",
+      );
+    });
+
+    it("list honors ordered and object items", () => {
+      assert.equal(
+        smartuiToText({
+          type: "list",
+          items: ["a", { text: "b", href: "u", detail: "d" }],
+        }),
+        "- a\n- b (u) — d",
+      );
+      assert.equal(
+        smartuiToText({ type: "list", ordered: true, items: ["x", "y"] }),
+        "1. x\n2. y",
+      );
+    });
+
+    it("links emits unordered label/href bullets", () => {
+      assert.equal(
+        smartuiToText({
+          type: "links",
+          items: [{ label: "Docs", href: "https://d" }],
+        }),
+        "- Docs (https://d)",
+      );
+    });
+
+    it("actions emits label and copy-pasteable prompt", () => {
+      assert.equal(
+        smartuiToText({
+          type: "actions",
+          items: [{ label: "Go", prompt: "do it" }],
+        }),
+        "- Go: do it",
+      );
+    });
+
+    it("kv emits key:value lines", () => {
+      assert.equal(
+        smartuiToText({
+          type: "kv",
+          items: [
+            { k: "A", v: "1" },
+            { k: "B", v: "2" },
+          ],
+        }),
+        "A: 1\nB: 2",
+      );
+    });
+
+    it("timeline emits when — title: detail with empty parts omitted", () => {
+      assert.equal(
+        smartuiToText({
+          type: "timeline",
+          items: [
+            { title: "Start", when: "9:00", detail: "ok" },
+            { title: "End" },
+          ],
+        }),
+        "- 9:00 — Start: ok\n- End",
+      );
+    });
+
+    it("chart emits label:value pairs with an optional title", () => {
+      assert.equal(
+        smartuiToText({
+          type: "chart",
+          title: "Sales",
+          labels: ["a", "b"],
+          values: [1, 2],
+        }),
+        "Sales — a: 1, b: 2",
+      );
+      assert.equal(
+        smartuiToText({ type: "chart", labels: ["a"], values: [7] }),
+        "a: 7",
+      );
+    });
+
+    it("form reports its field count as web-only", () => {
+      assert.equal(
+        smartuiToText({
+          type: "form",
+          title: "Signup",
+          fields: [{}, {}, {}],
+        }),
+        'Form "Signup" (3 fields) — available in the web UI',
+      );
+    });
+
+    it("activity-feed reports its title as a web-only panel", () => {
+      assert.equal(
+        smartuiToText({ type: "activity-feed", title: "Events" }),
+        "Events — panel available in the web UI",
+      );
+      assert.equal(
+        smartuiToText({ type: "activity-feed" }),
+        "Activity feed — panel available in the web UI",
+      );
+    });
+
+    it("telemetry reports its title as a web-only panel", () => {
+      assert.equal(
+        smartuiToText({ type: "telemetry", title: "Runs" }),
+        "Runs — panel available in the web UI",
+      );
+      assert.equal(
+        smartuiToText({ type: "telemetry" }),
+        "Telemetry — panel available in the web UI",
+      );
+    });
+  });
+
+  describe("root shapes", () => {
+    it("renders a nested {children} root", () => {
+      assert.equal(
+        smartuiToText({
+          children: [
+            { type: "text", text: "A" },
+            { type: "text", text: "B" },
+          ],
+        }),
+        "A\n\nB",
+      );
+    });
+
+    it("renders a bare array root", () => {
+      assert.equal(
+        smartuiToText([
+          { type: "text", text: "A" },
+          { type: "text", text: "B" },
+        ]),
+        "A\n\nB",
+      );
+    });
+
+    it("renders a typed root", () => {
+      assert.equal(smartuiToText({ type: "heading", text: "T" }), "T");
+    });
+
+    it("resolves a flat {root, elements} graph with props merged", () => {
+      assert.equal(
+        smartuiToText({
+          root: "a",
+          elements: {
+            a: { type: "card", props: { title: "Outer" }, children: ["b"] },
+            b: { type: "text", props: { text: "Inner" } },
+          },
+        }),
+        "**Outer**\n\nInner",
+      );
+    });
+
+    it("cycle-guards flat id resolution", () => {
+      assert.equal(
+        smartuiToText({
+          root: "a",
+          elements: {
+            a: { type: "card", props: { title: "Outer" }, children: ["a"] },
+          },
+        }),
+        "**Outer**",
+      );
+    });
+  });
+
+  describe("unknown type and invalid input", () => {
+    it("emits an unsupported note, never raw JSON", () => {
+      const out = smartuiToText({ type: "kicker", text: "x" });
+      assert.equal(out, "[unsupported SmartUI component: kicker]");
+      assert.doesNotMatch(out, /\{\s*"/);
+    });
+
+    it("lowercases node.type before dispatch", () => {
+      assert.equal(
+        smartuiToText({ type: "HEADING", text: "X", level: 2 }),
+        "## X",
+      );
+    });
+
+    it("falls back on non-object roots", () => {
+      assert.equal(smartuiToText(42), FALLBACK);
+      assert.equal(smartuiToText(null), FALLBACK);
+      assert.equal(smartuiToText("str"), FALLBACK);
+    });
+
+    it("turns an invalid-JSON fence into the fallback note", () => {
+      const out = replaceSmartuiFences("```smartui\n{ not json }\n```");
+      assert.equal(out, FALLBACK);
+      assert.doesNotMatch(out, /\{/);
+      assert.doesNotMatch(out, /not json/);
+    });
+
+    it("turns a non-object JSON fence into the fallback note", () => {
+      assert.equal(replaceSmartuiFences("```smartui\n42\n```"), FALLBACK);
+    });
+  });
+
+  describe("fence scanning", () => {
+    it("converts multiple fences and preserves surrounding prose", () => {
+      const src =
+        "intro\n" +
+        '```smartui\n{"type":"text","text":"one"}\n```\n' +
+        "middle\n" +
+        '```smartui\n{"type":"heading","text":"two","level":2}\n```\n' +
+        "outro";
+      const out = replaceSmartuiFences(src);
+      assert.match(out, /intro/);
+      assert.match(out, /one/);
+      assert.match(out, /## two/);
+      assert.match(out, /middle/);
+      assert.match(out, /outro/);
+      assert.doesNotMatch(out, /```smartui/);
+    });
+
+    it("passes text without a smartui fence through unchanged", () => {
+      const plain = "just === text";
+      assert.equal(replaceSmartuiFences(plain), plain);
+      const js = "```js\nconst x = 1;\n```";
+      assert.equal(replaceSmartuiFences(js), js);
+    });
+
+    it("converts an unclosed trailing fence to the fallback note", () => {
+      const out = replaceSmartuiFences(
+        'before\n```smartui\n{"type":"text","text":"x"}',
+      );
+      assert.match(out, /before/);
+      assert.ok(out.includes(FALLBACK));
+      assert.doesNotMatch(out, /\{\s*"/);
+    });
+
+    it('truncates an embedded fence and never leaks {"type"', () => {
+      const src =
+        "```smartui\n" +
+        '{"type":"actions","items":[{"label":"Run","prompt":"see ```code"}]}\n' +
+        "```";
+      const out = replaceSmartuiFences(src);
+      assert.ok(out.includes(FALLBACK));
+      assert.doesNotMatch(out, /\{"type"/);
+    });
   });
 });

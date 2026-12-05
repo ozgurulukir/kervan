@@ -113,3 +113,20 @@ describe("formatForFeishu", () => {
     assert.strictEqual(formatForFeishu("x".repeat(15001)).length, 15000);
   });
 });
+
+describe("formatForFeishu smartui degradation (#889)", () => {
+  test("degrades a smartui fence to a Markdown table, not raw JSON", () => {
+    const fence =
+      '```smartui\n{"type":"table","columns":[{"label":"Name"},{"label":"Count"}],"rows":[["jobs","2"]]}\n```';
+    const out = formatForFeishu(fence);
+    assert.match(out, /\| Name \| Count \|/);
+    assert.match(out, /\| jobs \| 2 \|/);
+    assert.equal(/\{\s*"type"/.test(out), false, out);
+  });
+
+  test("replaces an invalid-JSON smartui fence with the fallback note", () => {
+    const out = formatForFeishu("```smartui\n{ not json }\n```");
+    assert.match(out, /renders only in the Kervan web gateway/);
+    assert.equal(/\{\s*"type"/.test(out), false, out);
+  });
+});

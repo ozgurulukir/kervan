@@ -210,11 +210,12 @@ describe("assistant output sanitization (#552)", () => {
   it("sanitizes accumulated text before the REPL renders it", () => {
     const code = readCliSource();
     const renderCalls =
-      code.match(/renderMarkdown\(\s*sanitizeTerminalText\(currentText\)/g) ??
-      [];
+      code.match(
+        /renderMarkdownWithSmartui\(\s*sanitizeTerminalText\(currentText\)/g,
+      ) ?? [];
     assert.ok(
       renderCalls.length >= 2,
-      `both renderMarkdown(currentText) call sites must sanitize first (found ${renderCalls.length})`,
+      `both renderMarkdownWithSmartui(currentText) call sites must sanitize first (found ${renderCalls.length})`,
     );
 
     const hostile = HOSTILE_SEQUENCES.join("");

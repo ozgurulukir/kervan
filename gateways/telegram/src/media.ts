@@ -5,6 +5,7 @@
 import {
   decodeHtmlEntities,
   escapeHtml,
+  replaceSmartuiFences,
   stripHtmlTags,
 } from "kervan-ipc/gateway";
 
@@ -177,5 +178,6 @@ export function extractBase64Images(text: string): {
     .replace(/!\[\]\(\)/g, "")
     .replace(/!\[[^\]]*\]\(\s*\)/g, "");
 
-  return { text: cleaned.trim(), images };
+  // #889: non-web surfaces cannot render rich UI — degrade smartui fences before splitting.
+  return { text: replaceSmartuiFences(cleaned.trim()), images };
 }

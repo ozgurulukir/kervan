@@ -53,7 +53,7 @@ import {
   formatToolResult,
   formatToolUse,
 } from "./cli/toolFormatting.js";
-import { renderMarkdown } from "./markdownRenderer.js";
+import { renderMarkdownWithSmartui } from "./markdownSmartui.js";
 import { sanitizeTerminalText } from "./sanitize.js";
 import { IpcClient } from "./client.js";
 import { attachControlChannel } from "./controlChannel.js";
@@ -650,7 +650,7 @@ async function main() {
             process.stdout.write(
               `\n${turnPrefix()}${FG_ORANGE}${BOLD}Kervan${RESET}\n`,
             );
-            const renderedLines = renderMarkdown(
+            const renderedLines = renderMarkdownWithSmartui(
               sanitizeTerminalText(currentText),
             ).split("\n");
             process.stdout.write(
@@ -811,7 +811,7 @@ async function main() {
           // Render accumulated assistant text through Markdown renderer
           process.stdout.write(`\n${FG_ORANGE}${BOLD}Kervan${RESET}\n`);
           process.stdout.write(
-            renderMarkdown(sanitizeTerminalText(currentText)),
+            renderMarkdownWithSmartui(sanitizeTerminalText(currentText)),
           );
           process.stdout.write("\n");
           isStreaming = false;

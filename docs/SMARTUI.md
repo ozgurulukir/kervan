@@ -7,9 +7,11 @@ daemon is not involved.
 
 ## Availability
 
-SmartUI renders only in the web gateway. Other gateways (CLI, TUI, Telegram,
-WhatsApp, Feishu) show the block as a plain code fence — the graceful
-degradation is intentional, and the JSON remains readable there.
+SmartUI renders as components **only** in the web gateway. On every other surface
+(CLI, TUI, Telegram, Feishu, WhatsApp) a `smartui` fence degrades to a readable
+plain-text summary — headings, Markdown tables, `key: value` lines, and bullets —
+produced by `ts-ipc/gateway/formatters/smartuiText.ts` (#889). Raw JSON is never
+shown to the user.
 
 ## Spec format
 
