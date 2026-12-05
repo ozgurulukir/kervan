@@ -70,7 +70,7 @@ function Run-Step([string]$name, [scriptblock]$body) {
     }
 }
 
-# ── [BUILD] ──────────────────────────────────────────────────────────────
+# -- [BUILD] --------------------------------------------------------------
 Run-Step BUILD {
     if ($SkipBuild -and (Test-Path $coreExe) -and (Test-Path $teamExe)) {
         Write-Host "[BUILD] skipped (-SkipBuild), using existing binaries:"
@@ -81,7 +81,7 @@ Run-Step BUILD {
     finally { Pop-Location }
 }
 
-# ── [VERSIONS] suffix proof ─────────────────────────────────────────────
+# -- [VERSIONS] suffix proof ---------------------------------------------
 Run-Step VERSIONS {
     if (-not ((Test-Path $coreExe) -and (Test-Path $teamExe) -and (Test-Path $mjs))) {
         Write-Host "missing artifacts: $coreExe / $teamExe / $mjs"; return $false
@@ -93,7 +93,7 @@ Run-Step VERSIONS {
     return ($v -match '^kervan-core \d{4}\.\d+\.\d+')
 }
 
-# ── [INSTALL] ───────────────────────────────────────────────────────────
+# -- [INSTALL] -----------------------------------------------------------
 Run-Step INSTALL {
     & (Join-Path $PSScriptRoot 'install.ps1') -NonInteractive:$NonInteractive 2>&1 | ForEach-Object { Write-Host "$_" }
     if ($LASTEXITCODE -ne 0) { Write-Host "install.ps1 exit: $LASTEXITCODE"; return $false }
@@ -102,7 +102,7 @@ Run-Step INSTALL {
     return ($svc -and $svc.Status -eq 'Running')
 }
 
-# ── [RENDEZVOUS] machine-env resolution + parity (K2 fix proof) ─────────
+# -- [RENDEZVOUS] machine-env resolution + parity (K2 fix proof) ---------
 Run-Step RENDEZVOUS {
     $machineEnv = [Environment]::GetEnvironmentVariable('KERVAN_SOCKET_DIR', 'Machine')
     $svcRegEnv  = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName" `
@@ -120,7 +120,16 @@ Run-Step RENDEZVOUS {
     return $true
 }
 
-# ── [ROUND-TRIP] user-session CLI -> service pipe (+ fail-closed) ───────
+# -- [HARDENING] machine root owner/DACL/reparse (#831) -----------------
+Run-Step HARDENING {
+    . (Join-Path $PSScriptRoot 'install-hardening.ps1')
+    $root = Join-Path $env:ProgramData 'kervan'
+    Write-Host "owner SID    : $(Get-PathOwnerSid $root)  (SYSTEM=S-1-5-18, Admins=S-1-5-32-544)"
+    Write-Host "reparse point: $(Test-ReparsePoint $root)"
+    return (Test-HardenedMachineRoot -Path $root)
+}
+
+# -- [ROUND-TRIP] user-session CLI -> service pipe (+ fail-closed) -------
 Run-Step ROUNDTRIP {
     Write-Host "-- health from the user session (machine-env resolution) --"
     & node $mjs health 2>&1 | ForEach-Object { Write-Host "$_" }
@@ -138,7 +147,7 @@ Run-Step ROUNDTRIP {
     return ($failExit -ne 0)
 }
 
-# ── [RESTART] stop -> start -> reconnect ────────────────────────────────
+# -- [RESTART] stop -> start -> reconnect --------------------------------
 Run-Step RESTART {
     Stop-Service -Name $serviceName -Force
     Start-Sleep -Seconds 2
@@ -151,7 +160,7 @@ Run-Step RESTART {
     return ($svc.Status -eq 'Running' -and $LASTEXITCODE -eq 0)
 }
 
-# ── [IDEMPOTENT] re-install over the running service ────────────────────
+# -- [IDEMPOTENT] re-install over the running service --------------------
 Run-Step IDEMPOTENT {
     & (Join-Path $PSScriptRoot 'install.ps1') -NonInteractive:$NonInteractive 2>&1 | ForEach-Object { Write-Host "$_" }
     if ($LASTEXITCODE -ne 0) { Write-Host "re-install exit: $LASTEXITCODE"; return $false }
@@ -160,7 +169,7 @@ Run-Step IDEMPOTENT {
     return ($svc -and $svc.Status -eq 'Running')
 }
 
-# ── [CLEANUP] uninstall -> service gone, user data untouched ────────────
+# -- [CLEANUP] uninstall -> service gone, user data untouched ------------
 Run-Step CLEANUP {
     $userData = Join-Path $env:USERPROFILE '.kervan'
     $before   = @{}
@@ -179,7 +188,7 @@ Run-Step CLEANUP {
     return $true
 }
 
-# ── Matrix + exit contract ──────────────────────────────────────────────
+# -- Matrix + exit contract ----------------------------------------------
 Stop-Transcript | Out-Null
 Write-Host ""
 Write-Host "=== PASS/FAIL matrix ==="

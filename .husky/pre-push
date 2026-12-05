@@ -79,7 +79,7 @@ node scripts/check-file-length.mjs || exit 1
 # its own rules are self-tested here too: a checker that silently stops
 # refusing growth is worse than no checker, and this is what catches it
 # locally while CI is unavailable.
-node --test scripts/check-file-length.test.mjs scripts/check-function-length.test.mjs scripts/install-launchers.test.mjs scripts/release-artifacts.test.mjs scripts/release-sync-version.test.mjs scripts/posix-shell.test.mjs scripts/run-sh.test.mjs scripts/ci-gates.test.mjs scripts/ci-workflow.test.mjs scripts/check-installed-imports.test.mjs || exit 1
+node --test scripts/check-file-length.test.mjs scripts/check-function-length.test.mjs scripts/install-launchers.test.mjs scripts/release-artifacts.test.mjs scripts/release-sync-version.test.mjs scripts/posix-shell.test.mjs scripts/run-sh.test.mjs scripts/ci-gates.test.mjs scripts/ci-workflow.test.mjs scripts/check-installed-imports.test.mjs scripts/windows-install-hardening.test.mjs || exit 1
 
 if [ "$ts_changed" = "1" ]; then
   echo "pre-push: TS/JS changed → running kervan-ipc tests…"

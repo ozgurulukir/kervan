@@ -35,7 +35,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# ── Constants (service name must match windows_service.rs SERVICE_NAME) ──
+# Machine-root hardening helpers (#831): owner/DACL/reparse checks used below.
+. (Join-Path $PSScriptRoot 'install-hardening.ps1')
+
+# -- Constants (service name must match windows_service.rs SERVICE_NAME) --
 $serviceName  = 'KervanDaemon'
 $exeName      = 'kervan-core.exe'
 $releaseUrl   = 'https://github.com/ozgurulukir/kervan/releases'
@@ -51,7 +54,7 @@ function Write-Ok([string]$m)   { Write-Host "[OK] $m" -ForegroundColor Green }
 function Write-Warn([string]$m) { Write-Host "[!] $m" -ForegroundColor Yellow }
 function Fail([string]$m)       { Write-Host "[X] $m" -ForegroundColor Red; exit 1 }
 
-# ── Dual-mode: uninstall ────────────────────────────────────────────────
+# -- Dual-mode: uninstall ------------------------------------------------
 if ($Uninstall) {
     & (Join-Path $PSScriptRoot 'uninstall.ps1') -NonInteractive:$NonInteractive -Purge:$Purge -DaemonPath:$DaemonPath
     exit $LASTEXITCODE
@@ -61,7 +64,7 @@ Write-Host '============================================================'
 Write-Host '  Kervan Windows Service - Installation' -ForegroundColor Cyan
 Write-Host '============================================================'
 
-# ── 1. Resolve the daemon executable ────────────────────────────────────
+# -- 1. Resolve the daemon executable ------------------------------------
 # Order: -DaemonPath > repo build output > PATH.
 function Resolve-DaemonExe {
     if ($DaemonPath) {
@@ -93,7 +96,7 @@ if (-not $exe) {
 }
 Write-Ok "Daemon executable: $exe"
 
-# ── 1b. Built-in skills (#372) ──────────────────────────────────────────
+# -- 1b. Built-in skills (#372) ------------------------------------------
 # Same installer the Unix path uses: `kervan-core skills install --bundled`
 # (ONE implementation, so the platforms cannot drift). It writes a marker
 # (`<skills>\.kervan-bundled.json`), reports those entries as `builtin` in
@@ -146,7 +149,7 @@ if (-not (Test-Path -LiteralPath $bundledSource -PathType Container)) {
 $userHome = if ($env:KERVAN_HOME) { $env:KERVAN_HOME } else { Join-Path $HOME '.kervan' }
 $targetHomes = @($userHome)
 
-# ── 2. Resolve service account + shared rendezvous directory ────────────
+# -- 2. Resolve service account + shared rendezvous directory ------------
 # LocalSystem resolves %TEMP% as C:\Windows\Temp and ~ as the SYSTEM profile,
 # so without a pinned KERVAN_SOCKET_DIR the service's discovery metadata
 # lands where the user CLI can never find it. Honored by kervan-core
@@ -165,6 +168,14 @@ switch ($RunAs) {
 }
 
 Write-Step "Preparing rendezvous directory: $socketDir"
+# Harden the machine root BEFORE creating anything inside it, and only when it
+# will be used (LocalSystem => $serviceHome non-null; CurrentUser creates
+# nothing under %ProgramData%). Refuses a reparse-point or foreign non-hardened
+# root, closing the squat window between path derivation and service
+# registration (#831).
+if ($serviceHome) {
+    Assert-OrCreateHardenedMachineRoot -Path $machineRoot
+}
 New-Item -ItemType Directory -Force -Path $socketDir | Out-Null
 # Only the process-local copy is set here; the scope pin is persisted AFTER
 # registration succeeds (step 4) so an aborted/failed install never leaves a
@@ -187,7 +198,7 @@ foreach ($skillsHome in ($targetHomes | Select-Object -Unique)) {
     $skillHomes += $skillsHome
 }
 
-# ── 3. Replace an existing service ──────────────────────────────────────
+# -- 3. Replace an existing service --------------------------------------
 # Upgrade path: remove, re-register, start (exe replaced at the same path).
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
@@ -206,7 +217,7 @@ if ($existing) {
     }
 }
 
-# ── 4. Register the service ─────────────────────────────────────────────
+# -- 4. Register the service ---------------------------------------------
 # Self-install writes quoted binPath (spaces OK), start=auto, description.
 Write-Step 'Registering service (quoted binPath, start=auto)...'
 & $exe --install-service
@@ -226,7 +237,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Ok 'Crash recovery: restart after 5s (up to 3 consecutive failures/day)'
 }
 
-# ── 5. CurrentUser: reconfigure the logon account ───────────────────────
+# -- 5. CurrentUser: reconfigure the logon account -----------------------
 if ($RunAs -eq 'CurrentUser') {
     Write-Warn 'CurrentUser mode needs your account password for the service logon.'
     if ($NonInteractive) {
@@ -259,7 +270,7 @@ if ($RunAs -eq 'CurrentUser') {
     }
 }
 
-# ── 6. Service-scoped environment (reliable for any service account) ────
+# -- 6. Service-scoped environment (reliable for any service account) ----
 # SCM merges HKLM\...\Services\<name>\Environment on every service start.
 try {
     $svcEnv = @("KERVAN_SOCKET_DIR=$socketDir")
@@ -282,7 +293,7 @@ try {
     Write-Warn 'machine/user-scope variable only - the service may not see it until a REBOOT (SCM caches system env at boot)'
 }
 
-# ── 7. Start + readiness probe ──────────────────────────────────────────
+# -- 7. Start + readiness probe ------------------------------------------
 Write-Step 'Starting service...'
 $metaPath      = Join-Path $socketDir $metaFileName
 $installStart  = Get-Date
@@ -330,7 +341,7 @@ if ($ready) {
     Write-Warn "Service status: $($svc.Status) (expected Running) - see README troubleshooting."
 }
 
-# ── 8. Post-install summary ─────────────────────────────────────────────
+# -- 8. Post-install summary ---------------------------------------------
 $cliMjs   = Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs'
 $healthCmd = if (Test-Path $cliMjs) { "node `"$cliMjs`" health" }
              else { "npx tsx `"$repoRoot\ts-ipc\cli.ts`" health" }

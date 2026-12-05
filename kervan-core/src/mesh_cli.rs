@@ -11,14 +11,10 @@ use kervan_core::ipc::server::IpcConnection;
 use std::path::Path;
 
 /// Helper: try connecting to running daemon over IPC socket
-async fn try_connect_daemon() -> Option<IpcConnection> {
-    let socket_path = crate::fixed_socket_path()?;
-    if !socket_path.exists() {
-        return None;
-    }
-    let stream = kervan_core::platform::ipc::connect(&socket_path)
-        .await
-        .ok()?;
+async fn try_connect_daemon() -> Result<IpcConnection, String> {
+    let socket_path = crate::fixed_socket_path()
+        .ok_or_else(|| "Could not resolve the daemon socket path".to_string())?;
+    let stream = kervan_core::team_cli::open_daemon_transport(&socket_path).await?;
     let mut conn = IpcConnection::from_stream(stream);
     let init_params = serde_json::json!({
         "cwd": ".",
@@ -28,10 +24,12 @@ async fn try_connect_daemon() -> Option<IpcConnection> {
     });
     conn.send_request("initialize", init_params, RequestId::Number(1))
         .await
-        .ok()?;
-    match conn.recv_message().await.ok()? {
-        JsonRpcMessage::Response(_) => Some(conn),
-        _ => None,
+        .map_err(|e| format!("Failed to initialize IPC session: {e}"))?;
+    let received = conn.recv_message().await;
+    match received {
+        Ok(JsonRpcMessage::Response(_)) => Ok(conn),
+        Ok(_) => Err("Unexpected initialize response from daemon".to_string()),
+        Err(e) => Err(format!("Failed to read initialize response: {e}")),
     }
 }
 
@@ -40,9 +38,7 @@ async fn call_daemon_rpc(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let mut conn = try_connect_daemon()
-        .await
-        .ok_or_else(|| "Kervan daemon is not running".to_string())?;
+    let mut conn = try_connect_daemon().await?;
     conn.send_request(method, params, RequestId::Number(2))
         .await
         .map_err(|e| format!("Failed to send {method} request: {e}"))?;
@@ -128,8 +124,9 @@ async fn cmd_id(id_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    if let Ok(resp) = call_daemon_rpc("meshStatus", serde_json::json!({})).await {
-        let status: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
+    let mesh_status = call_daemon_rpc("meshStatus", serde_json::json!({})).await;
+    if let Ok(resp) = &mesh_status {
+        let status: kervan_core::mesh::MeshStatus = serde_json::from_value(resp.clone())?;
         println!("Kervan Distributed Fleet Mesh Status (Live Daemon):");
         println!("  Enabled:          {}", status.enabled);
         println!("  Local Node:       {} ({})", status.alias, status.node_urn);
@@ -162,7 +159,9 @@ async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std
         println!("  Pinned Peers: {}", reg.list_peers().len());
         println!("  Identity:     {}", id_path.display());
         println!("  Registry:     {}", peers_path.display());
-        println!("  Note:         Live daemon not running; start with 'kervan --daemon'");
+        let reason = mesh_status.err();
+        let note = reason.as_deref().unwrap_or("unknown");
+        println!("  Note:         daemon not reachable ({note}); start with 'kervan --daemon'");
     }
     Ok(())
 }
@@ -232,8 +231,8 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 println!("\nPair with: kervan mesh pair <endpoint|alias>");
             }
         }
-        Err(_) => {
-            println!("Kervan daemon is not running.");
+        Err(e) => {
+            println!("Kervan daemon is not reachable: {e}");
             println!("Active zero-conf discovery runs as a background service inside the daemon.");
             println!("Start daemon with mesh enabled: kervan --daemon");
         }
@@ -267,8 +266,8 @@ async fn cmd_pending() -> Result<(), Box<dyn std::error::Error>> {
                 println!("Reject with:  kervan mesh reject <pin|urn|alias>");
             }
         }
-        Err(_) => {
-            println!("Kervan daemon is not running.");
+        Err(e) => {
+            println!("Kervan daemon is not reachable: {e}");
             println!("Pending handshakes are held in memory by the running daemon.");
             println!("Start daemon with mesh enabled: kervan --daemon");
         }

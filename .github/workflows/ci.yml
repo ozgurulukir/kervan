@@ -145,6 +145,17 @@ jobs:
       - name: Platform-safe tests
         run: cargo test --manifest-path kervan-core/Cargo.toml --lib -- --test-threads=2
 
+      # Windows IPC coverage (#892): the `--lib` step above never builds
+      # `tests/`, so the named-pipe path was invisible on the one OS that
+      # exercises it. A Linux `cargo check` cannot cover cfg(windows).
+      - name: Windows IPC integration tests (#892)
+        if: matrix.os == 'windows-latest'
+        run: |
+          cargo test --manifest-path kervan-core/Cargo.toml \
+            --test daemon_socket_probe_tests \
+            --test mesh_identity_and_transport_tests \
+            -- --test-threads=2
+
       # Windows-only coverage (#829): the Rust steps above compile the
       # Windows-specific modules. Node install + typecheck run here too, but the
       # full `npm test` stays on Ubuntu: several gateways/web fixtures assert on
@@ -158,6 +169,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      - name: Windows installer ACL predicate tests (#831)
+        if: matrix.os == 'windows-latest'
+        run: node --test scripts/windows-install-hardening.test.mjs
 
       - name: Install workspace dependencies
         if: matrix.os == 'windows-latest'

@@ -112,6 +112,14 @@ pub fn pipe_suffix(name: &str) -> Option<String> {
     }
 }
 
+/// Whether a filesystem pre-check (`Path::exists`) is meaningful for this
+/// platform's daemon sockets. Named pipes cannot be stat'ed, so Windows
+/// callers must attempt the connect and let absence surface from the
+/// transport (mirrors `ts-ipc/platform.ts::fsProbeSupported`).
+pub fn socket_fs_probe_supported() -> bool {
+    !cfg!(windows)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -265,5 +273,18 @@ mod env_override_tests {
                 "non-Linux hosts have no XDG runtime dir to prefer"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::socket_fs_probe_supported;
+
+    #[test]
+    fn fs_probe_supported_matches_the_platform() {
+        #[cfg(windows)]
+        assert!(!socket_fs_probe_supported(), "pipes cannot be stat'ed");
+        #[cfg(not(windows))]
+        assert!(socket_fs_probe_supported(), "unix keeps the exists() guard");
     }
 }

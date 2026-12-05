@@ -75,6 +75,21 @@ pub async fn connect(socket_path: &Path) -> io::Result<TransportStream> {
     Stream::connect(name).await
 }
 
+/// Human-readable endpoint for a socket path: the filesystem path on unix,
+/// the `\\.\pipe\<suffix>` named-pipe path on Windows.
+pub fn endpoint_display(socket_path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(suffix) = socket_path
+            .file_name()
+            .and_then(|n| crate::platform::paths::pipe_suffix(&n.to_string_lossy()))
+        {
+            return format!("\\\\.\\pipe\\{suffix}");
+        }
+    }
+    socket_path.display().to_string()
+}
+
 /// Bind a listener at the given path. Name reclamation for stale unix
 /// socket files is handled by the caller (liveness probe + `remove_file`)
 /// to keep the historical startup semantics.
@@ -227,5 +242,15 @@ mod peer_identity_tests {
                 other => panic!("expected SameUser, got {other:?}"),
             }
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn endpoint_display_names_the_pipe() {
+        let p = std::path::Path::new("C:\\Temp\\kervan-sockets\\kervan.sock");
+        assert_eq!(
+            super::endpoint_display(p),
+            "\\\\.\\pipe\\kervan-kervan.sock"
+        );
     }
 }

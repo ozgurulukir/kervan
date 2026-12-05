@@ -51,6 +51,7 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 2. 创建共享会合目录并设置 `KERVAN_SOCKET_DIR`（作用域变量在服务注册**成功后**才落盘 —— 安装中止/失败不会留下指向空目录的残留变量）：
    - `LocalSystem` 模式：`C:\ProgramData\kervan\sockets`，写入 **Machine** 作用域环境变量
    - `CurrentUser` 模式：`<你的 TEMP>\kervan-sockets`，写入 **User** 作用域环境变量
+   - `LocalSystem` 模式下，`C:\ProgramData\kervan` 根目录在创建任何子目录**之前**先加固：属主为 `Administrators`，受保护的 DACL 只授予 SYSTEM + Administrators 完全控制并关闭继承；若该路径已存在但是 reparse point（junction/符号链接）或外来未加固目录，安装会**失败关闭**并给出修复指引（#831）。`verify-install.ps1` 的 `HARDENING` 步骤会断言这一点。
 3. 通过二进制自带的 `--install-service` 注册服务（binPath 对空格路径正确加引号，`start=auto`，含描述）
 4. 配置崩溃自动恢复：`sc.exe failure ... actions= restart/5000/...`（前三次失败 5 秒后重启，稳定一天后计数清零）
 5. 写入**服务级 Environment**（`HKLM\...\Services\KervanDaemon\Environment`，SCM 每次启动服务时都会合并）：`KERVAN_SOCKET_DIR`（LocalSystem 模式还包含 `HOME=C:\ProgramData\kervan\home` 与 `KERVAN_HOME=C:\ProgramData\kervan\home\.kervan` —— 两族解析器都落在同一数据根，见下）
@@ -94,7 +95,7 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 | 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                            |
 | 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                           |
 
-> 复制 config 后要收紧 ACL：`Copy-Item` 不保留源 ACL，而 `C:\ProgramData` 默认对本地所有用户可读，配置里的 `api_key`/`telegram token` 是明文。复制后执行
+> 复制 config 后要收紧 ACL：`Copy-Item` 不保留源 ACL，而 `C:\ProgramData` 默认对本地所有用户可读，配置里的 `api_key`/`telegram token` 是明文。父根 `C:\ProgramData\kervan` 现在由 `install.ps1` 自动加固（属主 Administrators、受保护 DACL、关闭继承，见上文第 2 步），因此这步手动 `icacls` 只需针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）：
 >
 > ```powershell
 > icacls 'C:\ProgramData\kervan\home\.kervan' /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'
@@ -143,7 +144,7 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1 -Purge
 
 卸载脚本会：停止并删除服务（exe 缺失时回退 `sc.exe delete`）、清理 **Machine 与 User 作用域**的 `KERVAN_SOCKET_DIR`、然后列出（或用 `-Purge` 删除）遗留数据：
 
-- `C:\ProgramData\kervan` — 服务数据（config home、sockets）
+- `C:\ProgramData\kervan` — 服务数据（config home、sockets；安装时自动加固，见第 2 步）
 - `%USERPROFILE%\.kervan` — 你的个人数据（**没有 `-Purge` 绝不触碰**）
 - `C:\Windows\System32\config\systemprofile\.kervan` — 早期安装遗留的 LocalSystem profile 数据（若存在）
 
@@ -212,7 +213,7 @@ Kervan 采用**单 daemon + 多客户端**架构：
 - 使用 [`windows-service`](https://crates.io/crates/windows-service) crate 与 Windows SCM 交互；服务宿主进程（管理 SCM 连接）+ `--daemon` 子进程。
 - **停止是强制的**：SCM Stop 只置位服务宿主进程内的 shutdown 标志，宿主随后 `child.kill()`（`TerminateProcess`）——子进程的优雅持久化路径（`is_shutdown_requested`）在子进程内看不到该标志，依赖周期性保存兜底。（文档旧版声称"子进程优雅退出"，与代码不符，已更正；graceful 传播是 follow-up。）
 - 服务宿主直接将子进程 stderr 重定向到状态根目录 `<state root>\logs\daemon.log`（`Stdio::null()` stdout），避免未排空管道阻塞。
-- 命名管道 ACL 阶段尚未实现（`perms.rs` 在 Windows 上是 no-op）；`KERVAN_SOCKET_DIR` 指向的目录对 Users 可写，多用户机器上的隔离是 follow-up。
+- 服务根目录已加固（#831）：`install.ps1` 在创建子目录前把 `C:\ProgramData\kervan` 设为属主 `Administrators`、受保护 DACL（仅 SYSTEM + Administrators 完全控制、关闭继承），拒绝 reparse point 或外来未加固目录。命名管道本身的 ACL 仍是默认（`perms.rs` 在 Windows 上是 no-op），`-RunAs CurrentUser` 的 `<TEMP>\kervan-sockets` 仍对 Users 可写 —— 多用户机器上这两处隔离是 follow-up。
 - 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响。
 
 ## 内置技能（Built-in skills，#372）
