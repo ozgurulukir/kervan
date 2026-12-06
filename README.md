@@ -218,11 +218,20 @@ KervanDaemon` — editing the user file alone does not update the daemon.
 
 Manage it with `Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service
 KervanDaemon`;
-re-running `install.ps1` is the upgrade path — a running `KervanDaemon` holds
-a kernel image lock on `kervan-core.exe`, so the installer detects the lock,
-stops the service to release it (elevated shells; the run restarts the daemon
-afterwards), and from a non-elevated shell it stops there and tells you to
-`Stop-Service KervanDaemon` first instead of dying mid-copy;
+re-running `install.ps1` is the upgrade path — but the image lock bites
+before the installer: a running `KervanDaemon` holds a kernel image lock on
+`kervan-core.exe`, and when the daemon runs from the build output
+(`kervan-core\target\release\kervan-core.exe`, the default `DaemonPath` for
+a direct `deploy\windows\install.ps1` run — an `-InstallService` install
+copies the exe to `%USERPROFILE%\.kervan\bin` instead), the rebuild itself
+fails first with `error: failed to remove file ... (os error 5)` — so
+`Stop-Service KervanDaemon`, rebuild, then re-run the same
+`install.ps1 -InstallService` (its final step starts the service again).
+The installer's copy step stays lock-aware for the extracted-asset path
+(daemon running from a non-build location): elevated shells stop the
+service to release the lock and restart the daemon afterwards, and from a
+non-elevated shell it stops there and tells you to `Stop-Service
+KervanDaemon` first instead of dying mid-copy;
 `uninstall.ps1` removes the service and keeps your data unless you pass
 `-Purge`. Options
 (`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account

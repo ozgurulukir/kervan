@@ -61,12 +61,14 @@ keep the clone in place, or re-run the installer from the new location after
 moving it. Upgrades are the same command — but the image lock bites before
 the installer: a running `KervanDaemon` holds the lock on `kervan-core.exe`,
 and when the daemon runs from the build output
-(`kervan-core\target\release\kervan-core.exe`, the default for a
-build-from-source install), the rebuild itself fails first — `cargo build
---release` cannot link the locked exe (`error: failed to remove file ...
-(os error 5)`). `Stop-Service KervanDaemon`, rebuild, then re-run
-`install.ps1 -NonInteractive` (it restarts the service). The installer's own
-copy step stays lock-aware for the extracted-asset upgrade path (where the
+(`kervan-core\target\release\kervan-core.exe`, the default `DaemonPath` for
+a direct `deploy\windows\install.ps1` run — an `-InstallService` install
+copies the exe to `%USERPROFILE%\.kervan\bin` instead), the rebuild itself
+fails first — `cargo build --release` cannot link the locked exe
+(`error: failed to remove file ... (os error 5)`). `Stop-Service
+KervanDaemon`, rebuild, then re-run the same `install.ps1 -InstallService`
+(its final step starts the service again). The installer's own copy step
+stays lock-aware for the extracted-asset upgrade path (where the
 service runs from a non-build location): it stops the service to release the
 lock when elevated (and restarts it afterwards); non-elevated, it stops and
 tells you to run `Stop-Service KervanDaemon` first rather than failing
