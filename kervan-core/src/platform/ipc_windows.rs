@@ -68,9 +68,11 @@ pub(crate) fn apply_client_ace<'o>(
         _ => None,
     };
     let Some(sid) = sid else {
+        tracing::debug!("pipe DACL: {PIPE_CLIENT_SID_ENV} unset - using the token default DACL");
         return Ok(options);
     };
     let sddl = pipe_sddl(&sid)?;
+    tracing::info!("pipe DACL pinned: ACE for {sid} plus SYSTEM/Administrators");
     let mut wide: Vec<u16> = sddl.encode_utf16().collect();
     wide.push(0);
     let u16c = U16CStr::from_slice_truncate(&wide)
