@@ -70,17 +70,44 @@ export async function createProjectFromArgs(
     );
   }
   let target = cwd;
+  // The sha of the grant this scaffold wrote, kept so a later failure can roll
+  // it back (see the projectsNew catch below).
+  let grantedSha: string | undefined;
   if (trust) {
     try {
       const res = await client.request<{
         warning?: string;
-        entry?: { canonical_path?: string };
+        entry?: { canonical_path?: string; path_sha256?: string };
       }>("trust.add", {
         path: cwd,
         scope: scope ?? "read-only",
         via: "gateway",
       });
+      grantedSha = res?.entry?.path_sha256;
       if (res?.warning) {
+        // #884: `/projects new --trust` is a scaffold, not an explicit grant. A
+        // warning means the canonical path does not exist, so the entry can never
+        // match — roll it back rather than leave a dangling grant. (This is the
+        // deliberate difference from `/trust add`, which keeps the entry and
+        // shows the warning: there the operator asked for that exact grant.)
+        const sha = res.entry?.path_sha256;
+        if (sha) {
+          try {
+            await client.request("trust.revoke", { target: sha });
+            return formatError(
+              "Workspace not trusted",
+              `${res.warning} — the trust entry was rolled back.`,
+            );
+          } catch (err: any) {
+            // A broad catch also covers transport drops, where the revoke may
+            // have committed server-side — hedge instead of asserting failure.
+            return formatError(
+              "Workspace not trusted",
+              `${res.warning} — automatic cleanup may not have completed (${err?.message || String(err)}); ` +
+                `check ${fmt.code("/trust list")} and remove the entry with ${fmt.code(`/trust revoke ${sha}`)} if it survived.`,
+            );
+          }
+        }
         return formatError("Trust recorded with a warning", res.warning);
       }
       if (res?.entry?.canonical_path) target = res.entry.canonical_path;
@@ -95,11 +122,41 @@ export async function createProjectFromArgs(
     sessionState.currentSessionId !== "home"
       ? sessionState.currentSessionId
       : sessionState.lastProjectSession;
-  const res = await client.request<{
+  let res: {
     project?: { id?: string };
     project_id?: string;
     session_id: string;
-  }>("projectsNew", { cwd: target, description: desc });
+  };
+  try {
+    res = await client.request<{
+      project?: { id?: string };
+      project_id?: string;
+      session_id: string;
+    }>("projectsNew", { cwd: target, description: desc });
+  } catch (err: any) {
+    // The grant outliving its project is the same partial state #884 rolls
+    // back, so a failed create must not keep it silently: best-effort revoke,
+    // and if that fails too, tell the operator how to finish the cleanup.
+    if (!grantedSha) {
+      return formatError(
+        "Could not create project",
+        err?.message || String(err),
+      );
+    }
+    try {
+      await client.request("trust.revoke", { target: grantedSha });
+      return formatError(
+        "Could not create project",
+        `${err?.message || String(err)} — the --trust grant was rolled back.`,
+      );
+    } catch (cleanup: any) {
+      return formatError(
+        "Could not create project",
+        `${err?.message || String(err)} — cleanup of the --trust grant also failed ` +
+          `(${cleanup?.message || String(cleanup)}); check ${fmt.code("/trust list")} and remove it with ${fmt.code(`/trust revoke ${grantedSha}`)} if it survived.`,
+      );
+    }
+  }
   const projectId = res.project?.id ?? res.project_id;
   sessionState.lastProjectId = projectId ?? null;
   sessionState.lastProjectSession = prevSession;

@@ -1637,6 +1637,9 @@ pub(super) async fn assemble_shared_state(
             .clone()
             .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new())),
         cwd_exists: kervan_core::utils::fs::CwdExistsCache::new(),
+        remote_fingerprints: kervan_core::utils::git_remote_cache::GitRemoteCache::new(|p| {
+            kervan_core::engine::trust::detect_git_remote(std::path::Path::new(p))
+        }),
         file_cache,
         tool_result_store,
         headless_kit: {

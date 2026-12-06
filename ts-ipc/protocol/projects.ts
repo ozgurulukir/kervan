@@ -73,9 +73,11 @@ export interface ProjectSummary {
    * The trust scope this workspace will actually run with (#868, #887).
    *
    * `"full"` and `"read-only"` come from the trust registry; `"none"` means no
-   * entry while a workspace needs one, so a create/switch will hit the gate and
-   * be refused. The panel shows this before an operator clicks "Add workspace"
-   * instead of letting the refusal explain it.
+   * entry while a workspace needs one, or a trusted entry whose recorded `origin`
+   * remote no longer matches the workspace's current remote (the admission gate's
+   * `RemoteChanged`), downgraded honestly without a per-row git spawn. Either way
+   * a create/switch will hit the gate and be refused. The panel shows this before
+   * an operator clicks "Add workspace" instead of letting the refusal explain it.
    *
    * `"off"` means the gate enforces nothing at all — `trust_gate.enabled` is
    * `false`, which is the shipped default — so no entry is needed and **this is

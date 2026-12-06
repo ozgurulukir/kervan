@@ -20,6 +20,7 @@ export const publicDir = path.resolve(
 export interface Row {
   className: string;
   innerHTML: string;
+  textContent: string;
   title: string;
   onclick: ((event?: unknown) => void) | null;
   onkeydown: ((event: Record<string, unknown>) => void) | null;
@@ -91,6 +92,7 @@ export function loadPanel(
     return {
       className: "",
       innerHTML: "",
+      textContent: "",
       title: "",
       onclick: null,
       onkeydown: null,
@@ -111,12 +113,27 @@ export function loadPanel(
     document: { createElement: () => makeEl() },
   };
   sandbox.window = sandbox;
+  const trustSrc = fs.readFileSync(
+    path.join(publicDir, "projectsTrust.js"),
+    "utf-8",
+  );
+  vm.runInNewContext(trustSrc, sandbox, { filename: "projectsTrust.js" });
   const src = fs.readFileSync(
     path.join(publicDir, "projectsPanel.js"),
     "utf-8",
   );
   vm.runInNewContext(src, sandbox, { filename: "projectsPanel.js" });
 
+  // Same shape moduleGuard serves the real page: the trust module is created
+  // first and handed to the panel as a dependency (#891 review).
+  const trust = (
+    sandbox.KervanProjectsTrust as {
+      create: () => {
+        badge: (p: Project, esc: (s: unknown) => string) => string;
+        gateOffLine: (projects: Project[]) => string | null;
+      };
+    }
+  ).create();
   const panel = (
     sandbox.KervanProjectsPanel as {
       create: (deps: Record<string, unknown>) => {
@@ -135,6 +152,7 @@ export function loadPanel(
       String(s ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;"),
+    trust,
     getActiveTab: () => opts.activeTab ?? "__none__",
     getTab: () => ({ state: { sessionId: opts.homeTab ? "home" : "abc" } }),
     openHome: () => {

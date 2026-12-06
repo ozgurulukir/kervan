@@ -1192,15 +1192,19 @@ function addSystemMessage(html) {
   addSystemMessageFor(html, tabs.get(activeTab));
 }
 // Projects & WebSocket per tab
-function loadProjects() {
-  const w = getActiveWs();
-  if (w?.readyState === 1)
-    w.send(JSON.stringify({ action: "rpc", method: "projectsList" }));
+function loadProjects(ws = getActiveWs()) {
+  if (ws?.readyState === 1)
+    ws.send(JSON.stringify({ action: "rpc", method: "projectsList" }));
 }
 
 // Projects sidebar moved to projectsPanel.js (#788): the row list is where an
 // entry the daemon cannot open appears, so it owns the rule that such a row is
 // not offered as a tab.
+const projectsTrust = moduleGuard.loadModule(
+  "projectsTrust.js",
+  window.KervanProjectsTrust,
+  {},
+);
 const projectsPanel = moduleGuard.loadModule(
   "projectsPanel.js",
   window.KervanProjectsPanel,
@@ -1210,6 +1214,7 @@ const projectsPanel = moduleGuard.loadModule(
     submitPrompt,
     confirmAction: (message) => window.confirm(message),
     esc,
+    trust: projectsTrust,
     getActiveTab: () => activeTab,
     getTab: (cwd) => tabs.get(cwd),
     openHome,
@@ -2166,6 +2171,22 @@ function handleTabMessage(tab, msg) {
       releaseUnstartedTurn(s, isActive(), msg.message, msg.busy === true);
       break;
     case "submitDone":
+      // #883: a project or trust mutation is a slash command, and the `result`
+      // frame that precedes this one has already reset `queryStartTime`, so the
+      // guard below never sees it. Reload the list the sidebar is built from —
+      // over THIS tab's socket (the one that ran the mutation), and guarded so
+      // a send race can never skip the turn-state settlement below.
+      if (
+        msg.data?.success !== false &&
+        /^\/(projects?\s+(new|desc|prune|remove|rm)\b|trust\s+(?:add|revoke)\b)/.test(
+          s.submitText || "",
+        )
+      )
+        try {
+          loadProjects(tab.ws);
+        } catch (e) {
+          console.warn("sidebar refresh skipped:", e);
+        }
       // A resolved submit can still be a failed turn: the daemon answers
       // `{status:"error"}` when the turn's stream closed without a terminal event,
       // and no `result`/`error` frame follows. Nothing else would ever settle it.
