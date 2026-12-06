@@ -18,7 +18,9 @@ pub use catalog_cli::{
     prune_summary_line, render_fleet_result, render_fleet_result_into, resolve_memory_path,
     write_report_into,
 };
-pub use client::{connect_to_daemon, connect_to_daemon_at, resolve_daemon_socket};
+pub use client::{
+    connect_to_daemon, connect_to_daemon_at, open_daemon_transport, resolve_daemon_socket,
+};
 pub use cockpit::{handle_checkpoint, run_event_loop};
 pub use dag::{cmd_dot, cmd_validate, load_dag, resolve_dag_path};
 pub use registry::{

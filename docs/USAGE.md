@@ -23,7 +23,12 @@ cd kervan
 
 Native Windows runs the daemon as the `KervanDaemon` service over named-pipe
 IPC; the CLI/gateways and the service meet on a pinned rendezvous directory
-(`KERVAN_SOCKET_DIR`), so no WSL2 is required.
+(`KERVAN_SOCKET_DIR`), so no WSL2 is required. The Rust CLI (`kervan mesh …`,
+`kervan-team`) now attempts the named-pipe connect directly — named pipes
+cannot be stat'ed, so it no longer short-circuits on the missing socket _file_
+— so a running `KervanDaemon` is reachable instead of reporting a false
+"daemon not running", and a failed connect names `\\.\pipe\kervan-kervan.sock`
+(#892).
 
 Prerequisites (elevated PowerShell for the service step):
 
@@ -61,7 +66,18 @@ Under the default `LocalSystem` account the service keeps its own state root
 first use — `-RunAs CurrentUser` shares your config and needs no copy
 (note: `CurrentUser` requires your real account password, not a Windows Hello
 PIN, and does not work with passwordless Microsoft Accounts — use `LocalSystem`
-if you sign in with a PIN or passwordless MSA):
+if you sign in with a PIN or passwordless MSA).
+
+`install.ps1` now hardens `%ProgramData%\kervan` itself — owner
+`Administrators`, a protected DACL granting full control to SYSTEM and
+Administrators, read-only `Users` access (discovery metadata stays scannable by
+user sessions — #831's threat is write access, not read) with inheritance off —
+and refuses a reparse-point, a foreign-owned non-hardened root, or a junction
+child under an already-trusted root, so the parent root is trusted (#831). A
+pre-#831 root (SYSTEM/Administrators owner, inherited DACL) is hardened in
+place on upgrade — no data is deleted; only a foreign owner or a reparse point
+refuses. The manual `icacls` below still matters only for the copied
+`config.json`, whose `Copy-Item` does not carry the source ACL.
 
 ```powershell
 # as yourself, from the repo root: writes %USERPROFILE%\.kervan\config.json
@@ -72,8 +88,9 @@ node ts-ipc\dist\kervan.mjs init
 $svcHome = 'C:\ProgramData\kervan\home\.kervan'
 New-Item -ItemType Directory -Force $svcHome | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
-# Copy-Item does not keep the source ACL and C:\ProgramData is world-readable,
-# so re-apply owner-only access (the config holds a plaintext api_key/token).
+# Copy-Item does not carry the source ACL; the parent root is hardened
+# automatically, but keep the copied config itself SYSTEM + Administrators only
+# (it holds a plaintext api_key/token).
 icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 Restart-Service KervanDaemon
 

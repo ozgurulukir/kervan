@@ -17,24 +17,32 @@ pub fn resolve_daemon_socket() -> Option<PathBuf> {
     )
 }
 
-/// Connect to the running Kervan daemon at a specific socket path.
-pub async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, String> {
-    use crate::platform::ipc;
-
-    if !socket_path.exists() {
+/// Open a transport to the daemon socket, honouring the platform
+/// filesystem-probe rule. Unix keeps the `Path::exists` stale-socket guard
+/// byte-for-byte; Windows named pipes skip it so the connect reports absence
+/// and names the `\\.\pipe\...` endpoint on failure.
+pub async fn open_daemon_transport(
+    socket_path: &Path,
+) -> Result<crate::platform::ipc::TransportStream, String> {
+    use crate::platform::{ipc, paths};
+    if paths::socket_fs_probe_supported() && !socket_path.exists() {
         return Err(format!(
             "Daemon socket not found at {}",
             socket_path.display()
         ));
     }
-
-    let stream = ipc::connect(socket_path).await.map_err(|e| {
+    ipc::connect(socket_path).await.map_err(|e| {
         format!(
             "Failed to connect to socket {}: {}",
-            socket_path.display(),
+            ipc::endpoint_display(socket_path),
             e
         )
-    })?;
+    })
+}
+
+/// Connect to the running Kervan daemon at a specific socket path.
+pub async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, String> {
+    let stream = open_daemon_transport(socket_path).await?;
 
     let mut conn = IpcConnection::from_stream(stream);
 

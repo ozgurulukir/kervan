@@ -690,7 +690,7 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 
 `install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务（支持 `-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs CurrentUser`、`-NonInteractive`）。
 
-安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
+安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
 ```powershell
 # 1. 以你自己的身份、在仓库根目录配置 provider，写入 %USERPROFILE%\.kervan\config.json
@@ -700,8 +700,8 @@ node ts-ipc\dist\kervan.mjs init
 $svcHome = 'C:\ProgramData\kervan\home\.kervan'
 New-Item -ItemType Directory -Force $svcHome | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
-#    Copy-Item 不保留源 ACL，而 C:\ProgramData 默认对本地所有用户可读，因此把
-#    含明文 api_key/telegram token 的配置收紧到只有 SYSTEM + Administrators 可访问
+#    Copy-Item 不保留源 ACL；父目录根已由 install.ps1 自动加固（#831），但仍把
+#    含明文 api_key/telegram token 的配置文件收紧到只有 SYSTEM + Administrators 可访问
 icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
@@ -710,6 +710,8 @@ Restart-Service KervanDaemon
 # 4. 开新终端（钉住的环境变量与 PATH 只对新 shell 生效）
 kervan health
 ```
+
+`install.ps1` 现在会自动加固 `%ProgramData%\kervan` 根目录：属主为 `Administrators`，受保护的 DACL 授予 SYSTEM + Administrators 完全控制、`Users` 只读（`(OI)(CI)RX`，发现元数据仍可被用户会话扫描——#831 威胁的是写入而非读取）并关闭继承，且拒绝 reparse point（junction/符号链接）、外来属主的未加固根目录以及已信任根目录下的 junction 子目录，因此父根可信（#831）。#831 之前安装的根目录（属主 SYSTEM/Administrators、继承式 DACL）升级时会被**原位加固**，不删除任何数据。手动 `icacls $svcHome` 仍然重要，但只针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）。
 
 服务侧配置是一份快照：在 `%USERPROFILE%\.kervan\config.json` 里更换 provider 或轮换密钥后，需要重新执行上面的复制并 `Restart-Service KervanDaemon`，只改用户文件不会更新守护进程。
 
