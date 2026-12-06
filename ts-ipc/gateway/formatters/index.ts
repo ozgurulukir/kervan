@@ -20,8 +20,5 @@ export {
 } from "./telegramHtml.js";
 export { whatsappFormatter } from "./whatsappText.js";
 export { decodeHtmlEntities, stripHtmlTags } from "./htmlText.js";
-export {
-  smartuiToText,
-  replaceSmartuiFences,
-  createSmartuiStreamFilter,
-} from "./smartuiText.js";
+export { smartuiToText, replaceSmartuiFences } from "./smartuiText.js";
+export { createSmartuiStreamFilter } from "./smartuiStream.js";

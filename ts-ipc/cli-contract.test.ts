@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { transformSync } from "esbuild";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { sanitizeTerminalText } from "./sanitize.js";
-import { createSmartuiStreamFilter } from "./gateway/formatters/smartuiText.js";
+import { createSmartuiStreamFilter } from "./gateway/formatters/smartuiStream.js";
 
 const cliRoot = fs.existsSync(path.resolve("ts-ipc/cli.ts"))
   ? path.resolve("ts-ipc")
