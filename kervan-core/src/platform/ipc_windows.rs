@@ -83,8 +83,9 @@ pub(crate) fn apply_client_ace<'o>(
         )
     })?;
     let options = options.security_descriptor(sd);
-    // After the descriptor attached: a bind that fails past this line is not
-    // carrying the pin, so the log must not have claimed it yet.
+    // Placed after the attach on purpose: every failure-capable step above
+    // sits strictly before this line, so the log can never precede the pin
+    // it claims.
     tracing::info!("pipe DACL pinned: ACE for {sid} plus SYSTEM/Administrators");
     Ok(options)
 }
