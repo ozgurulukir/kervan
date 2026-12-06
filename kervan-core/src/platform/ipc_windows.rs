@@ -68,6 +68,7 @@ pub(crate) fn apply_client_ace<'o>(
         _ => None,
     };
     let Some(sid) = sid else {
+        tracing::debug!("pipe DACL: {PIPE_CLIENT_SID_ENV} unset - using the token default DACL");
         return Ok(options);
     };
     let sddl = pipe_sddl(&sid)?;
@@ -81,7 +82,12 @@ pub(crate) fn apply_client_ace<'o>(
             format!("converting pinned pipe SID to a security descriptor failed: {e}"),
         )
     })?;
-    Ok(options.security_descriptor(sd))
+    let options = options.security_descriptor(sd);
+    // Placed after the attach on purpose: every failure-capable step above
+    // sits strictly before this line, so the log can never precede the pin
+    // it claims.
+    tracing::info!("pipe DACL pinned: ACE for {sid} plus SYSTEM/Administrators");
+    Ok(options)
 }
 
 #[cfg(test)]
