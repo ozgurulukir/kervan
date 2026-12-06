@@ -711,7 +711,7 @@ Restart-Service KervanDaemon
 kervan health
 ```
 
-`install.ps1` 现在会自动加固 `%ProgramData%\kervan` 根目录：属主为 `Administrators`，受保护的 DACL 只授予 SYSTEM + Administrators 完全控制并关闭继承，且拒绝 reparse point（junction/符号链接）或外来未加固的根目录，因此父根可信（#831）。手动 `icacls $svcHome` 仍然重要，但只针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）。
+`install.ps1` 现在会自动加固 `%ProgramData%\kervan` 根目录：属主为 `Administrators`，受保护的 DACL 授予 SYSTEM + Administrators 完全控制、`Users` 只读（`(OI)(CI)RX`，发现元数据仍可被用户会话扫描——#831 威胁的是写入而非读取）并关闭继承，且拒绝 reparse point（junction/符号链接）、外来属主的未加固根目录以及已信任根目录下的 junction 子目录，因此父根可信（#831）。#831 之前安装的根目录（属主 SYSTEM/Administrators、继承式 DACL）升级时会被**原位加固**，不删除任何数据。手动 `icacls $svcHome` 仍然重要，但只针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）。
 
 服务侧配置是一份快照：在 `%USERPROFILE%\.kervan\config.json` 里更换 provider 或轮换密钥后，需要重新执行上面的复制并 `Restart-Service KervanDaemon`，只改用户文件不会更新守护进程。
 

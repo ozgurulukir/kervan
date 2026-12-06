@@ -47,6 +47,9 @@ function Test-PrivilegedOwner([string]$Path) {
     try {
         $owner = Get-PathOwnerSid -Path $Path
     } catch {
+        # Fail closed, but say why: a blocked ACL read (AV, open handle) must
+        # not be indistinguishable from an attacker-squatted root.
+        Write-Warning "owner read failed for <$Path>, treating as not hardened: $($_.Exception.Message)"
         return $false
     }
     return ($owner -eq $script:SystemSid -or $owner -eq $script:AdminsSid)
@@ -66,10 +69,11 @@ function Test-HardenedMachineRoot([string]$Path) {
         $acl = Get-DirectoryAcl -Path $Path `
             -Sections ([System.Security.AccessControl.AccessControlSections]'Owner, Access')
     } catch {
+        Write-Warning "ACL read failed for <$Path>, treating as not hardened: $($_.Exception.Message)"
         return $false
     }
-    # Inheritance must be off: a protected DACL holds only our explicit ACEs.
     if (-not $acl.AreAccessRulesProtected) { return $false }
+    # Inheritance must be off: a protected DACL holds only our explicit ACEs.
     $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
     foreach ($rule in $rules) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
@@ -90,11 +94,50 @@ function Test-HardenedMachineRoot([string]$Path) {
 }
 
 function Invoke-Icacls([string]$Target, [string[]]$Arguments) {
-    $output = & icacls.exe $Target @Arguments 2>&1
-    $code   = $LASTEXITCODE
+    # icacls reports on stdout, but under Windows PowerShell 5.1 +
+    # $ErrorActionPreference='Stop' any stray stderr line becomes a terminating
+    # error — a mid-sequence throw would leave a fresh root with an empty DACL,
+    # recoverable only via an elevated take-ownership. Scoped to this call.
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & icacls.exe $Target @Arguments 2>&1
+        $code   = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
     if ($code -ne 0) {
         throw ("icacls {0} {1} failed (exit {2}): {3}" -f $Target, ($Arguments -join ' '), $code, ($output -join ' '))
     }
+}
+
+function Assert-NoChildReparsePoints([string]$Path) {
+    # The root was writable by standard users before #831 (and for the
+    # milliseconds between our existence check and New-Item), so a junction
+    # child can pre-date this install. Hardening the root stops new plantings;
+    # LocalSystem would still follow one that is already there.
+    Get-ChildItem -LiteralPath $Path -Force -Directory | ForEach-Object {
+        if (Test-ReparsePoint -Path $_.FullName) {
+            throw ("machine root child <{0}> is a reparse point; refusing. " +
+                "Remove it manually (Remove-Item -Force '{1}') and re-run install.ps1." -f $_.FullName, $_.FullName)
+        }
+    }
+}
+
+function Set-HardenedMachineAcl([string]$Path) {
+    Invoke-Icacls $Path @('/setowner', "*$script:AdminsSid")
+    Invoke-Icacls $Path @('/inheritance:r')
+    Invoke-Icacls $Path @('/grant:r', "*$script:SystemSid:(OI)(CI)F", "*$script:AdminsSid:(OI)(CI)F")
+    Invoke-Icacls $Path @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid")
+    # Discovery metadata (kervan.json) must stay readable by user sessions —
+    # #831's threat is write access (create/junction), not read, and the
+    # pre-#831 root was Users-readable too. RX carries no write-capable bit,
+    # so the broad-principal check in Test-HardenedMachineRoot still passes.
+    Invoke-Icacls $Path @('/grant:r', "*$script:UsersSid:(OI)(CI)RX")
+    if (-not (Test-HardenedMachineRoot -Path $Path)) {
+        throw "machine root not hardened after ACL write: $Path"
+    }
+    Assert-NoChildReparsePoints -Path $Path
 }
 
 function Assert-OrCreateHardenedMachineRoot([string]$Path) {
@@ -103,10 +146,23 @@ function Assert-OrCreateHardenedMachineRoot([string]$Path) {
             throw "refusing machine root <$Path>: it is a reparse point (junction/symlink) and may redirect outside %ProgramData%."
         }
         if (Test-HardenedMachineRoot -Path $Path) {
+            Assert-NoChildReparsePoints -Path $Path
             return  # already hardened: the correct upgrade path
         }
         $owner = 'unknown'
-        try { $owner = Get-PathOwnerSid -Path $Path } catch { }
+        try { $owner = Get-PathOwnerSid -Path $Path } catch {
+            $owner = "unreadable ($($_.Exception.Message))"
+        }
+        # A standard user cannot create a ProgramData child owned by
+        # SYSTEM/Administrators (ownership follows the creating token), so a
+        # privileged-owned, unhardened root is our own pre-#831 install — not a
+        # squat. Harden it in place rather than demand a delete that would take
+        # the service's config.json, sessions and skills with it. Only a
+        # foreign owner (or an unreadable one, which could be either) refuses.
+        if ($owner -eq $script:SystemSid -or $owner -eq $script:AdminsSid) {
+            Set-HardenedMachineAcl -Path $Path
+            return
+        }
         throw ("existing {0} is not hardened (owner {1}); refusing a possibly-squatted directory. " +
             "Fix: in an elevated prompt, delete it (Remove-Item -Recurse -Force '{0}') and re-run install.ps1, " +
             "or harden it in place with: icacls '{0}' /setowner *{2} /inheritance:r " +
@@ -114,12 +170,9 @@ function Assert-OrCreateHardenedMachineRoot([string]$Path) {
     }
     New-Item -ItemType Directory -Force -Path $Path | Out-Null
     # Set owner before asserting: a freshly created dir is owned by the
-    # elevating user until /setowner runs.
-    Invoke-Icacls $Path @('/setowner', "*$script:AdminsSid")
-    Invoke-Icacls $Path @('/inheritance:r')
-    Invoke-Icacls $Path @('/grant:r', "*$script:SystemSid:(OI)(CI)F", "*$script:AdminsSid:(OI)(CI)F")
-    Invoke-Icacls $Path @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid")
-    if (-not (Test-HardenedMachineRoot -Path $Path)) {
-        throw "machine root not hardened after ACL write: $Path"
-    }
+    # elevating user until /setowner runs. (A watcher winning the
+    # check->create window can still plant a junction CHILD; the child scan
+    # inside Set-HardenedMachineAcl catches that rather than trusting the
+    # window to stay closed.)
+    Set-HardenedMachineAcl -Path $Path
 }

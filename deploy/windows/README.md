@@ -51,7 +51,8 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 2. 创建共享会合目录并设置 `KERVAN_SOCKET_DIR`（作用域变量在服务注册**成功后**才落盘 —— 安装中止/失败不会留下指向空目录的残留变量）：
    - `LocalSystem` 模式：`C:\ProgramData\kervan\sockets`，写入 **Machine** 作用域环境变量
    - `CurrentUser` 模式：`<你的 TEMP>\kervan-sockets`，写入 **User** 作用域环境变量
-   - `LocalSystem` 模式下，`C:\ProgramData\kervan` 根目录在创建任何子目录**之前**先加固：属主为 `Administrators`，受保护的 DACL 只授予 SYSTEM + Administrators 完全控制并关闭继承；若该路径已存在但是 reparse point（junction/符号链接）或外来未加固目录，安装会**失败关闭**并给出修复指引（#831）。`verify-install.ps1` 的 `HARDENING` 步骤会断言这一点。
+   - `LocalSystem` 模式下，`C:\ProgramData\kervan` 根目录在创建任何子目录**之前**先加固：属主为 `Administrators`，受保护的 DACL 授予 SYSTEM + Administrators 完全控制、`Users` 只读（`(OI)(CI)RX`，发现元数据 `kervan.json` 要能被用户会话扫描——#831 威胁的是**写入**，不是读）并关闭继承；若该路径已存在但是 reparse point（junction/符号链接）或**外来属主**的未加固目录，安装会**失败关闭**并给出修复指引（#831）。已存在的子目录里若藏着 junction，同样失败关闭并点名该子目录。`verify-install.ps1` 的 `HARDENING` 步骤会断言这一点。
+   - **升级路径**：属主为 SYSTEM/Administrators 的已存在根目录（即 #831 之前由本安装器创建的目录——标准用户无法创建属主为这些组的 ProgramData 子目录）会被**原位加固**并复检，不再要求删除整个目录（删除会连带服务配置 `config.json`、会话与技能）。只有外来属主或 reparse point 仍然拒绝。
 3. 通过二进制自带的 `--install-service` 注册服务（binPath 对空格路径正确加引号，`start=auto`，含描述）
 4. 配置崩溃自动恢复：`sc.exe failure ... actions= restart/5000/...`（前三次失败 5 秒后重启，稳定一天后计数清零）
 5. 写入**服务级 Environment**（`HKLM\...\Services\KervanDaemon\Environment`，SCM 每次启动服务时都会合并）：`KERVAN_SOCKET_DIR`（LocalSystem 模式还包含 `HOME=C:\ProgramData\kervan\home` 与 `KERVAN_HOME=C:\ProgramData\kervan\home\.kervan` —— 两族解析器都落在同一数据根，见下）
@@ -106,6 +107,8 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 ## 升级
 
 重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），也可以只 `Restart-Service KervanDaemon` 加载新二进制。
+
+#831 之前安装的机器重跑 `install.ps1` 时，已有的 `C:\ProgramData\kervan` 根（属主 SYSTEM/Administrators、继承式 DACL）会被**原位加固**，数据（config、会话、技能）不受影响；只有 reparse point、外来属主或已存在子目录里的 junction 会失败关闭并给出定向修复指引（无需删除整个目录）。
 
 ## 管理命令
 
@@ -213,7 +216,7 @@ Kervan 采用**单 daemon + 多客户端**架构：
 - 使用 [`windows-service`](https://crates.io/crates/windows-service) crate 与 Windows SCM 交互；服务宿主进程（管理 SCM 连接）+ `--daemon` 子进程。
 - **停止是强制的**：SCM Stop 只置位服务宿主进程内的 shutdown 标志，宿主随后 `child.kill()`（`TerminateProcess`）——子进程的优雅持久化路径（`is_shutdown_requested`）在子进程内看不到该标志，依赖周期性保存兜底。（文档旧版声称"子进程优雅退出"，与代码不符，已更正；graceful 传播是 follow-up。）
 - 服务宿主直接将子进程 stderr 重定向到状态根目录 `<state root>\logs\daemon.log`（`Stdio::null()` stdout），避免未排空管道阻塞。
-- 服务根目录已加固（#831）：`install.ps1` 在创建子目录前把 `C:\ProgramData\kervan` 设为属主 `Administrators`、受保护 DACL（仅 SYSTEM + Administrators 完全控制、关闭继承），拒绝 reparse point 或外来未加固目录。命名管道本身的 ACL 仍是默认（`perms.rs` 在 Windows 上是 no-op），`-RunAs CurrentUser` 的 `<TEMP>\kervan-sockets` 仍对 Users 可写 —— 多用户机器上这两处隔离是 follow-up。
+- 服务根目录已加固（#831）：`install.ps1` 在创建子目录前把 `C:\ProgramData\kervan` 设为属主 `Administrators`、受保护 DACL（SYSTEM + Administrators 完全控制、`Users` 只读 `(OI)(CI)RX` 以保住发现元数据的用户会话扫描、关闭继承），拒绝 reparse point、外来属主目录与 junction 子目录；属主为 SYSTEM/Administrators 的已存在根目录原位加固。命名管道本身的 ACL 仍是默认（`perms.rs` 在 Windows 上是 no-op），`-RunAs CurrentUser` 的 `<TEMP>\kervan-sockets` 仍对 Users 可写 —— 多用户机器上这两处隔离是 follow-up。
 - 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响。
 
 ## 内置技能（Built-in skills，#372）

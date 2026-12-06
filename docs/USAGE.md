@@ -69,11 +69,15 @@ PIN, and does not work with passwordless Microsoft Accounts — use `LocalSystem
 if you sign in with a PIN or passwordless MSA).
 
 `install.ps1` now hardens `%ProgramData%\kervan` itself — owner
-`Administrators`, a protected DACL granting full control only to SYSTEM and
-Administrators with inheritance off — and refuses a reparse-point or a foreign
-non-hardened root, so the parent root is trusted (#831). The manual `icacls`
-below still matters only for the copied `config.json`, whose `Copy-Item` does
-not carry the source ACL.
+`Administrators`, a protected DACL granting full control to SYSTEM and
+Administrators, read-only `Users` access (discovery metadata stays scannable by
+user sessions — #831's threat is write access, not read) with inheritance off —
+and refuses a reparse-point, a foreign-owned non-hardened root, or a junction
+child under an already-trusted root, so the parent root is trusted (#831). A
+pre-#831 root (SYSTEM/Administrators owner, inherited DACL) is hardened in
+place on upgrade — no data is deleted; only a foreign owner or a reparse point
+refuses. The manual `icacls` below still matters only for the copied
+`config.json`, whose `Copy-Item` does not carry the source ACL.
 
 ```powershell
 # as yourself, from the repo root: writes %USERPROFILE%\.kervan\config.json

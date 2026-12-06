@@ -143,6 +143,13 @@ Run-Step ROUNDTRIP {
     Write-Host "health (service stopped) exit: $failExit"
     Start-Service -Name $serviceName
     Start-Sleep -Seconds 3
+    # The step must not report PASS with the service left stopped: the restart
+    # is part of what this step asserts, not just the fail-closed exit code.
+    $svc = Get-Service -Name $serviceName
+    if ($svc.Status -ne 'Running') {
+        Write-Host "service did not come back after fail-closed sub-step (status: $($svc.Status))"
+        return $false
+    }
     # fail-closed = the CLI must fail loudly (nonzero exit), not hang or lie.
     return ($failExit -ne 0)
 }

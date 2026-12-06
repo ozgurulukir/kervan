@@ -325,7 +325,10 @@ while ((Get-Date) -lt $deadline) {
             $meta   = Get-Content $metaPath -Raw | ConvertFrom-Json
             $stale  = [DateTimeOffset]::Parse($meta.started_at) -lt $installStart
         } catch {
+            # An unreadable meta is not the same event as a missing one; say so
+            # instead of letting the later warning claim it "did not appear".
             $stale = $true
+            Write-Warning "readiness meta $metaPath is unreadable, treating as stale: $($_.Exception.Message)"
         }
         if (-not $stale) { $ready = $true; break }
     }

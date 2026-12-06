@@ -150,6 +150,10 @@ jobs:
       # exercises it. A Linux `cargo check` cannot cover cfg(windows).
       - name: Windows IPC integration tests (#892)
         if: matrix.os == 'windows-latest'
+        # The default `run` shell on Windows runners is pwsh, which treats a
+        # trailing `\` as an argument, not a continuation — the step would
+        # parse-fail (or run a filtered no-op) instead of gating anything.
+        shell: bash
         run: |
           cargo test --manifest-path kervan-core/Cargo.toml \
             --test daemon_socket_probe_tests \

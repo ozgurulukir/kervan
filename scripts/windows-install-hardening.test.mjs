@@ -30,7 +30,17 @@ const NON_WINDOWS_REASON =
 
 function findPowerShell() {
   if (process.platform !== "win32") return null;
-  for (const candidate of ["powershell.exe", "pwsh.exe", "pwsh"]) {
+  // PATH candidates first, then the well-known installs: a win32 host ships
+  // Windows PowerShell in System32, so a broken PATH is not a missing
+  // prerequisite and must not read as one.
+  const candidates = [
+    "powershell.exe",
+    "pwsh.exe",
+    "pwsh",
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+  ];
+  for (const candidate of candidates) {
     const probe = spawnSync(
       candidate,
       ["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
@@ -42,6 +52,17 @@ function findPowerShell() {
 }
 
 const HOST = findPowerShell();
+
+// The skip reason below is only true on a non-Windows host. On win32 a usable
+// PowerShell is a platform feature (see findPowerShell's System32 fallback),
+// so reaching this point means the host is broken — fail, never skip with a
+// false reason (#826: a skip carries the true reason).
+if (process.platform === "win32" && !HOST) {
+  throw new Error(
+    "win32 host: no usable PowerShell found on PATH or in System32/PowerShell 7; " +
+      "cannot run the hardening predicate tests",
+  );
+}
 
 const psQuote = (p) => `'${p.replace(/'/g, "''")}'`;
 
@@ -156,6 +177,88 @@ test("Assert-OrCreateHardenedMachineRoot round-trips on a fresh dir", (t) => {
     );
   } finally {
     fs.rmSync(hardened, { recursive: true, force: true });
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a privileged-owned unhardened dir is hardened in place, not refused", (t) => {
+  if (!HOST) return t.skip(NON_WINDOWS_REASON);
+  if (process.env.KERVAN_RUN_ACL_WRITE !== "1") {
+    return t.skip(
+      "set KERVAN_RUN_ACL_WRITE=1 on an elevated host to exercise the ACL write path",
+    );
+  }
+  const authority = runScript(
+    "[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+  );
+  if (!/true/i.test(authority.stdout)) {
+    return t.skip("ACL write path needs SeRestorePrivilege (elevated host)");
+  }
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-harden-upgrade-"));
+  const upgrade = path.join(base, "upgrade");
+  try {
+    // Rehearse a pre-#831 install: a dir owned by Administrators whose DACL
+    // is still the inherited default. Ownership is what distinguishes our own
+    // install from a squat, so this branch must harden in place — refusing
+    // (with "delete it" as the remediation) would break every upgrade and
+    // point at data loss.
+    const body = [
+      `New-Item -ItemType Directory -Force -Path ${psQuote(upgrade)} | Out-Null`,
+      `icacls.exe ${psQuote(upgrade)} /setowner *S-1-5-32-544 | Out-Null`,
+      `$inplace = Assert-OrCreateHardenedMachineRoot -Path ${psQuote(upgrade)}`,
+      `if (Test-HardenedMachineRoot -Path ${psQuote(upgrade)}) { 'true' } else { 'false' }`,
+    ].join("\n");
+    const res = runScript(body);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(
+      lastToken(res.stdout),
+      "true",
+      "privileged-owned unhardened root must be hardened in place",
+    );
+  } finally {
+    fs.rmSync(upgrade, { recursive: true, force: true });
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a junction child under an already-hardened root refuses the install", (t) => {
+  if (!HOST) return t.skip(NON_WINDOWS_REASON);
+  if (process.env.KERVAN_RUN_ACL_WRITE !== "1") {
+    return t.skip(
+      "set KERVAN_RUN_ACL_WRITE=1 on an elevated host to exercise the ACL write path",
+    );
+  }
+  const authority = runScript(
+    "[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+  );
+  if (!/true/i.test(authority.stdout)) {
+    return t.skip("ACL write path needs SeRestorePrivilege (elevated host)");
+  }
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-harden-plant-"));
+  const root = path.join(base, "root");
+  const target = path.join(base, "elsewhere");
+  try {
+    // A planted junction survives root hardening; LocalSystem would follow
+    // it, so the child scan must fail the install and name the offender.
+    const body = [
+      `New-Item -ItemType Directory -Force -Path ${psQuote(target)} | Out-Null`,
+      `Assert-OrCreateHardenedMachineRoot -Path ${psQuote(root)} | Out-Null`,
+      `New-Item -ItemType Junction -Path ${psQuote(path.join(root, "home"))} -Target ${psQuote(target)} | Out-Null`,
+      `try { Assert-OrCreateHardenedMachineRoot -Path ${psQuote(root)}; 'passed' } catch { 'refused: ' + $_.Exception.Message }`,
+    ].join("\n");
+    const res = runScript(body);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(
+      res.stdout.toLowerCase(),
+      /refused: .*reparse point/,
+      "junction child must refuse with a named remediation",
+    );
+  } finally {
+    try {
+      fs.rmSync(path.join(root, "home"), { force: true });
+    } catch {
+      // junction removal is best-effort; rmSync on base catches the rest
+    }
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
