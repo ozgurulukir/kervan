@@ -58,9 +58,19 @@ registration to `deploy\windows\install.ps1` when `-InstallService` is passed
 (with `-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
 `-ForceDeps`, `-NoPath`). The launchers reference the clone by absolute path —
 keep the clone in place, or re-run the installer from the new location after
-moving it. Upgrades are the same command: a running `KervanDaemon` holds an
-image lock on `kervan-core.exe`, so the installer stops the service to release
-it when elevated (and restarts it afterwards); non-elevated, it stops and
+moving it. Upgrades are the same command — but the image lock bites before
+the installer: a running `KervanDaemon` holds the lock on `kervan-core.exe`,
+and when the daemon runs from the build output
+(`kervan-core\target\release\kervan-core.exe`, the default `DaemonPath` for
+a direct `deploy\windows\install.ps1` run — an `-InstallService` install
+copies the exe to `%USERPROFILE%\.kervan\bin` instead), the rebuild itself
+fails first — `cargo build --release` cannot link the locked exe
+(`error: failed to remove file ... (os error 5)`). `Stop-Service
+KervanDaemon`, rebuild, then re-run the same `install.ps1 -InstallService`
+(its final step starts the service again). The installer's own copy step
+stays lock-aware for the extracted-asset upgrade path (where the
+service runs from a non-build location): it stops the service to release the
+lock when elevated (and restarts it afterwards); non-elevated, it stops and
 tells you to run `Stop-Service KervanDaemon` first rather than failing
 mid-copy.
 
@@ -140,7 +150,9 @@ Logs: the daemon logs to stderr (or `<state root>/logs/daemon.log` when detached
 Windows Logs → Application**.
 
 Re-run `install.ps1` at any time to replace the service with a rebuilt binary
-(idempotent). Uninstall (keeps your data; add `-Purge` to also delete data):
+(idempotent; stop the service before rebuilding if the daemon runs from
+`target\release` — see the lock note above). Uninstall (keeps your data; add
+`-Purge` to also delete data):
 
 ```powershell
 PowerShell -ExecutionPolicy Bypass -File uninstall.ps1

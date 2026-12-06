@@ -395,8 +395,10 @@ Write-Host '  3. Permission asks (trust cards) surface in the connected CLI/gate
 Write-Host ''
 Write-Host "Manage: Start-Service / Stop-Service / Restart-Service $serviceName"
 Write-Host "        (or `Get-Service $serviceName`, or services.msc)"
-Write-Host 'Upgrade: rebuild/re-extract the exe at the same path, then Restart-Service'
-Write-Host '         (or re-run install.ps1 -NonInteractive).'
+Write-Host 'Upgrade: stop the service first when the daemon runs from the build'
+Write-Host '         output - the image lock blocks the cargo link step too (os error 5).'
+Write-Host '         Rebuild, then re-run install.ps1 -NonInteractive (it restarts the'
+Write-Host '         service); the copy step stays lock-aware for extracted assets.'
 Write-Host "Uninstall: PowerShell -ExecutionPolicy Bypass -File uninstall.ps1 [-Purge]"
 
 # Automation contract: a non-ready install must not look successful.
