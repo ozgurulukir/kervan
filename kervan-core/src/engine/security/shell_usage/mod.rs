@@ -2,8 +2,8 @@
 //!
 //! `shell_usage_of` derives the `(argv0 basenames, shell-shape bitmask)` pair
 //! recorded alongside every Shell invocation. This module is the public facade:
-//! the arithmetic and redirection strippers live in `arith`/`redirect` and the
-//! operator scanner in `scan`, keeping each file small.
+//! the arithmetic, redirection and heredoc strippers live in `arith`/`redirect`/
+//! `heredoc` and the operator scanner in `scan`, keeping each file small.
 //!
 //! The parent's splitter, tokenizer and command resolver stay the single source
 //! of truth and are reused here through `super::`.
@@ -13,11 +13,13 @@ use super::{
 };
 
 mod arith;
+mod heredoc;
 mod redirect;
 mod scan;
 
 use arith::strip_arithmetic;
-use redirect::{strip_heredocs, strip_redirections};
+use heredoc::strip_heredocs;
+use redirect::strip_redirections;
 use scan::{is_variable_header, scan_operators};
 
 /// Shell-shape bits recorded alongside every extracted program (#886).
