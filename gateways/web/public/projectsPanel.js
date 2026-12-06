@@ -13,6 +13,7 @@
       listEl,
       newWorkspaceEl,
       esc,
+      trust,
       getActiveTab,
       getTab,
       openHome,
@@ -20,7 +21,8 @@
       submitPrompt,
       confirmAction,
     } = deps;
-    const trust = window.KervanProjectsTrust || null;
+    // `trust` arrives through moduleGuard (#891 review): a failed
+    // projectsTrust.js load becomes a loud stub, never a silently stripped chip.
     const ask =
       confirmAction ||
       ((message) =>
@@ -181,7 +183,7 @@
         '<div class="proj-path">' +
         esc(shorten(cwd)) +
         "</div>" +
-        (trust ? trust.badge(p, esc) : "");
+        trust.badge(p, esc);
       div.appendChild(removeButton(p));
       if (missing) {
         // The daemon answered `false`, which covers "gone", "not a directory" and
@@ -199,7 +201,7 @@
     function render(projects) {
       listEl.innerHTML = "";
       listEl.appendChild(homeRow());
-      const gateOff = trust && trust.gateOffLine(projects);
+      const gateOff = trust.gateOffLine(projects);
       if (gateOff) {
         const line = document.createElement("div");
         line.className = "project-gate-off";

@@ -127,6 +127,10 @@ describe("projects sidebar on the real page (#788)", () => {
       for (const cmd of [
         "/projects new /tmp/ws --trust --scope full",
         "/projects prune",
+        // Trust mutations change the per-row chips too (#883 review): without
+        // the reload the sidebar's trust column would lie until the next one.
+        "/trust add /tmp/ws --scope full",
+        "/trust revoke /tmp/ws",
       ]) {
         const after = await submit(cmd);
         assert.ok(
@@ -135,7 +139,11 @@ describe("projects sidebar on the real page (#788)", () => {
         );
       }
 
-      for (const cmd of ["/projects focus other", "hello there"]) {
+      for (const cmd of [
+        "/projects focus other",
+        "/trust list",
+        "hello there",
+      ]) {
         const after = await submit(cmd);
         assert.equal(
           after.includes("projectsList"),

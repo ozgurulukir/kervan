@@ -87,10 +87,23 @@ impl GitRemoteCache {
                     })
                     .collect::<Vec<_>>()
             })
-            .await
-            // A join error means "not resolved": those paths stay absent and the
-            // label fails closed to `none`, never opens trust by accident.
-            .unwrap_or_default();
+            .await;
+            // A join error (detector panic, runtime shutdown) means "not
+            // resolved": those paths stay absent and the label fails closed to
+            // `none`, never opens trust by accident. The direction is
+            // deliberate; the silence is not — a daemon host with broken `git`
+            // would paint every recorded-remote row red with no daemon-side
+            // trace saying why.
+            let resolved = match resolved {
+                Ok(resolved) => resolved,
+                Err(e) => {
+                    tracing::warn!(
+                        "git remote probe task failed; {} paths unresolved (labels fail closed): {e}",
+                        misses.len()
+                    );
+                    Vec::new()
+                }
+            };
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             for (p, value) in resolved {
                 guard.insert(p.clone(), (value.clone(), now));

@@ -124,6 +124,16 @@ export function loadPanel(
   );
   vm.runInNewContext(src, sandbox, { filename: "projectsPanel.js" });
 
+  // Same shape moduleGuard serves the real page: the trust module is created
+  // first and handed to the panel as a dependency (#891 review).
+  const trust = (
+    sandbox.KervanProjectsTrust as {
+      create: () => {
+        badge: (p: Project, esc: (s: unknown) => string) => string;
+        gateOffLine: (projects: Project[]) => string | null;
+      };
+    }
+  ).create();
   const panel = (
     sandbox.KervanProjectsPanel as {
       create: (deps: Record<string, unknown>) => {
@@ -142,6 +152,7 @@ export function loadPanel(
       String(s ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;"),
+    trust,
     getActiveTab: () => opts.activeTab ?? "__none__",
     getTab: () => ({ state: { sessionId: opts.homeTab ? "home" : "abc" } }),
     openHome: () => {

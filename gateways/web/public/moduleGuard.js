@@ -81,6 +81,13 @@
     "projectsPanel.js": {
       render: () => {},
     },
+    // A dead trust renderer must degrade loudly, not silently strip the
+    // security chips from every row (#891): the stub renders no chip and no
+    // panel line, and names the missing file in the banner.
+    "projectsTrust.js": {
+      badge: () => "",
+      gateOffLine: () => null,
+    },
   };
 
   /** Static members `app.js` reads off a module object, and their absent-file values. */
