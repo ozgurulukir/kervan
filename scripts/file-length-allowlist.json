@@ -444,8 +444,8 @@
     "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509); projectsRemove ClientMethod variant (#788 B); sessionsList and health RPC variants (#776, #777)"
   },
   "kervan-core/src/ipc/server.rs": {
-    "max": 500,
-    "reason": "leveled tracing macros replace accept-path warnings (#604)"
+    "max": 505,
+    "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
     "max": 1985,
