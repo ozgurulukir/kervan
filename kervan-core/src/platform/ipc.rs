@@ -90,9 +90,10 @@ pub fn endpoint_display(socket_path: &Path) -> String {
     socket_path.display().to_string()
 }
 
-/// Bind a listener at the given path. Name reclamation for stale unix
-/// socket files is handled by the caller (liveness probe + `remove_file`)
-/// to keep the historical startup semantics.
+/// Bind a listener at the given path. On unix `interprocess` reclaims the
+/// socket file when the listener drops — a clean shutdown leaves no stale
+/// file for clients to dial. Crash leftovers (no unwind, no drop) are still
+/// handled by the caller's startup liveness probe + `remove_file`.
 pub fn bind(socket_path: &Path) -> io::Result<TransportListener> {
     let name = local_socket_name(socket_path)?;
     ListenerOptions::new().name(name).create_tokio()

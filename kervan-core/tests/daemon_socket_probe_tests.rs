@@ -22,20 +22,36 @@ fn unique_socket() -> (tempfile::TempDir, std::path::PathBuf) {
 // even when the path is not stat-able. Honest scope: it drives the new
 // `open_daemon_transport`, so it is red only if the probe rule regresses to an
 // unconditional `exists()` guard.
+//
+// The listener is owned by this task on purpose: `interprocess` reclaims the
+// unix socket file when the listener drops, and an earlier shape moved it into
+// an accept task whose completion erased the file before the trailing
+// `exists()` assert ran — red on linux, invisible on Windows where both
+// asserts are skipped. No acceptor is spawned at all: a listening socket
+// completes the connect into its backlog, and the served connect + initialize
+// handshake is Test B's job.
 #[tokio::test]
 async fn open_transport_ignores_the_stat_guard_when_the_probe_is_unsupported() {
     let (_dir, socket_path) = unique_socket();
     let listener = bind(&socket_path).expect("bind"); // unix: creates file; win: creates unique pipe
-    let accept_task = tokio::spawn(async move { accept(&listener).await });
-    let stream = open_daemon_transport(&socket_path)
-        .await
-        .expect("connect must be attempted even without a stat-able path");
-    let _peer = accept_task.await.unwrap().expect("accept");
-    drop(stream);
     if socket_fs_probe_supported() {
         assert!(
             socket_path.exists(),
-            "unix bound socket file must still exist"
+            "unix bind must create the socket file the exists() guard checks"
+        );
+    }
+    let stream = open_daemon_transport(&socket_path)
+        .await
+        .expect("connect must be attempted even without a stat-able path");
+    drop(stream);
+    drop(listener);
+    if socket_fs_probe_supported() {
+        // Pinned lifetime: dropping the listener reclaims the socket file, so
+        // a clean shutdown leaves no stale file for clients to dial (crash
+        // leftovers are still the startup liveness probe's job).
+        assert!(
+            !socket_path.exists(),
+            "listener drop must reclaim the unix socket file"
         );
     }
 }
