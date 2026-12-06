@@ -98,19 +98,70 @@ if (-not (Test-Path $wsGitignore)) {
     Set-Content -Path $wsGitignore -Value "*`n!.gitignore" -Encoding ASCII
 }
 
-# 4. Copy Rust binaries into $installDir\bin (and $binDir if different)
+# 4. Copy Rust binaries into $installDir\bin (and $binDir if different).
+#    A RUNNING KervanDaemon holds a kernel image lock on kervan-core.exe (the
+#    service binPath usually IS this file), so a plain Copy-Item dies mid-run
+#    and the documented "re-run install.ps1 to upgrade" path breaks. The lock
+#    probe and the restore helper live in deploy\windows\install-common.ps1.
+. (Join-Path $PSScriptRoot 'deploy\windows\install-common.ps1')
 $installedCore = Join-Path $installDir 'bin\kervan-core.exe'
 $installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
+$serviceStoppedForLock = $false
 foreach ($pair in @(
     @{ Src = (Join-Path $releaseDir 'kervan-core.exe'); Dst = $installedCore },
     @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam }
 )) {
-    if (Test-Path $pair.Src) {
-        Copy-Item -Path $pair.Src -Destination $pair.Dst -Force
-        Write-Ok "Installed $(Split-Path -Leaf $pair.Dst) -> $($pair.Dst)"
-    } else {
+    if (-not (Test-Path $pair.Src)) {
         Write-Warn "Binary not found: $($pair.Src)"
+        continue
     }
+    if (Test-FileLocked $pair.Dst) {
+        $svc = Get-Service KervanDaemon -ErrorAction SilentlyContinue |
+            Where-Object Status -eq 'Running'
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+        if ($svc -and $isAdmin) {
+            Write-Step 'KervanDaemon is running and holds the binary lock - stopping it for the copy...'
+            Stop-Service KervanDaemon -Force
+            if (Test-FileLocked $pair.Dst) {
+                # The lock was held by something else (a foreground daemon) -
+                # put the service back the way we found it before failing.
+                $restoreNote = 'The service has been started again.'
+                try {
+                    Start-Service KervanDaemon -ErrorAction Stop
+                } catch {
+                    $restoreNote = 'KervanDaemon could NOT be restarted - run Start-Service KervanDaemon after clearing the lock.'
+                }
+                Fail @"
+$($pair.Dst) is still locked even with KervanDaemon stopped - a foreground
+'kervan-core' daemon is holding it. Stop it ('Get-Process kervan-core', then
+'Stop-Process -Name kervan-core -Force') and re-run. $restoreNote
+"@
+            }
+            $serviceStoppedForLock = $true
+        } elseif ($svc) {
+            Fail @"
+$($pair.Dst) is locked by the running KervanDaemon service and this shell is not elevated.
+Either run this installer from an elevated shell (it stops and later restarts the service),
+or stop the service first and re-run:
+    Stop-Service KervanDaemon
+    PowerShell -ExecutionPolicy Bypass -File "$PSCommandPath" -InstallService
+"@
+        } else {
+            # The lock may belong to a foreground daemon OR to a second binary
+            # (a running kervan-team) while the service is already stopped for
+            # the first pair - restore it if this run stopped it, then fail.
+            Restart-ServiceIfWeStoppedIt
+            Fail @"
+$($pair.Dst) is locked by another process - most likely a foreground 'kervan-core' daemon
+or a running 'kervan-team' invocation (check 'Get-Process kervan-core kervan-team').
+Stop it and re-run. If this run had stopped KervanDaemon to release the other binary's
+lock, it has been started again.
+"@
+        }
+    }
+    Copy-Item -Path $pair.Src -Destination $pair.Dst -Force
+    Write-Ok "Installed $(Split-Path -Leaf $pair.Dst) -> $($pair.Dst)"
 }
 
 # 5. Built-in skills
@@ -187,14 +238,41 @@ if ($InstallService) {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     $svcArgs = @('-ExecutionPolicy', 'Bypass', '-File', $serviceScript, '-DaemonPath', $installedCore, '-RunAs', $RunAs)
     if ($NonInteractive) { $svcArgs += '-NonInteractive' }
+    # Start-Process joins -ArgumentList elements with spaces and does not
+    # quote them, so pre-quote the path-bearing elements (a clone under
+    # "C:\Users\John Doe\kervan" would otherwise split mid-path). The admin
+    # branch passes the array to `& PowerShell` directly, which needs none.
+    $svcArgsRunAs = @('-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $serviceScript), '-DaemonPath', ('"{0}"' -f $installedCore), '-RunAs', $RunAs)
+    if ($NonInteractive) { $svcArgsRunAs += '-NonInteractive' }
     if ($isAdmin) {
         Write-Step 'Registering KervanDaemon Windows service...'
         & PowerShell @svcArgs
-        if ($LASTEXITCODE -ne 0) { Fail "Service install failed (exit $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) {
+            Restart-ServiceIfWeStoppedIt
+            Fail "Service install failed (exit $LASTEXITCODE)"
+        }
     } else {
         Write-Step 'Elevating to Administrator for KervanDaemon service registration...'
-        Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgs -Wait
+        try {
+            $proc = Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgsRunAs -Wait -PassThru
+        } catch {
+            Restart-ServiceIfWeStoppedIt
+            Fail "Elevation was declined or failed: $($_.Exception.Message)"
+        }
+        if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+            Restart-ServiceIfWeStoppedIt
+            Fail "Elevated service install failed (exit $($proc.ExitCode)). Check the elevated window's output or Event Viewer."
+        }
     }
+}
+
+# If the binary copy stopped the running service to release its image lock,
+# put the daemon back the way this run found it (the -InstallService path
+# already starts the service as its last step).
+if ($serviceStoppedForLock -and -not $InstallService) {
+    Write-Step 'Restarting KervanDaemon (it was stopped to release the binary lock)...'
+    Start-Service KervanDaemon
+    Write-Ok 'KervanDaemon restarted'
 }
 
 Write-Host ''

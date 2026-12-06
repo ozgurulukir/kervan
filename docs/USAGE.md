@@ -48,7 +48,13 @@ launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in
 `%USERPROFILE%\.kervan\bin\` on your User `PATH`, and delegates service
 registration to `deploy\windows\install.ps1` when `-InstallService` is passed
 (with `-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
-`-ForceDeps`, `-NoPath`).
+`-ForceDeps`, `-NoPath`). The launchers reference the clone by absolute path —
+keep the clone in place, or re-run the installer from the new location after
+moving it. Upgrades are the same command: a running `KervanDaemon` holds an
+image lock on `kervan-core.exe`, so the installer stops the service to release
+it when elevated (and restarts it afterwards); non-elevated, it stops and
+tells you to run `Stop-Service KervanDaemon` first rather than failing
+mid-copy.
 
 For service-only registration or upgrades from a prebuilt binary:
 
@@ -94,9 +100,15 @@ Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
 icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 Restart-Service KervanDaemon
 
-# from a NEW terminal (after PATH updates take effect)
+# from a NEW ELEVATED terminal (PATH updates reach new shells only, and the
+# LocalSystem daemon's pipe DACL admits Administrators tokens only - #906)
 kervan health
 ```
+
+The named pipe carries the daemon token's kernel DACL: under the default
+`LocalSystem` service only `SYSTEM` and `Administrators` tokens connect, so a
+standard-session CLI sees `connect EPERM` (#906). Elevated terminals work;
+`-RunAs CurrentUser` serves normal sessions.
 
 The service copy is a snapshot: after changing providers or rotating a key in
 `%USERPROFILE%\.kervan\config.json`, re-run the copy above and
@@ -604,6 +616,10 @@ Get-Service KervanDaemon
 Get-Content 'C:\ProgramData\kervan\sockets\kervan.json'
 node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
+
+Run the probe from an elevated terminal: the LocalSystem daemon's pipe DACL
+admits only Administrators tokens, so standard-session connects fail with
+`connect EPERM` (#906).
 
 ### Where are the logs?
 

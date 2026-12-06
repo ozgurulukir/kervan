@@ -153,7 +153,10 @@ bundled skills, creates global `.cmd` launchers (`kervan`, `kervan-tui`,
 `%USERPROFILE%\.kervan\bin\` (and adds it to your User `PATH`), and — with
 `-InstallService` — delegates to `deploy\windows\install.ps1` to register and
 start `KervanDaemon` (elevating if needed). Useful flags: `-SkipBuild`,
-`-ForceDeps`, `-NoPath`, `-RunAs CurrentUser`, `-NonInteractive`.
+`-ForceDeps`, `-NoPath`, `-RunAs CurrentUser`, `-NonInteractive`. The
+launchers reference the clone by absolute path, so keep the clone where it
+is — moving or deleting it breaks them (re-run the installer from the new
+location to re-point them).
 
 For manual step-by-step builds or service-only registration, you can still run
 `cargo build --release`, `npm install`, `npm run build:cli`, and
@@ -192,9 +195,16 @@ icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(
 # 3. The daemon reads config at startup and does not watch the file, so reload:
 Restart-Service KervanDaemon
 
-# 4. New terminal (the pinned env vars and PATH updates reach new shells only).
+# 4. New ELEVATED terminal (env vars and PATH reach new shells only, and the
+#    LocalSystem daemon's pipe DACL admits Administrators tokens only - #906).
 kervan health
 ```
+
+The named pipe is created with the daemon token's kernel DACL — under the
+default `LocalSystem` service that admits only `SYSTEM` and `Administrators`
+tokens, so a client from a standard (non-elevated) session fails with
+`connect EPERM` (#906). Run CLI round-trips from elevated terminals, or
+install with `-RunAs CurrentUser` to serve normal sessions.
 
 The service copy is a snapshot: after changing providers or rotating a key in
 `%USERPROFILE%\.kervan\config.json`, repeat step 2 and `Restart-Service
@@ -202,8 +212,13 @@ KervanDaemon` — editing the user file alone does not update the daemon.
 
 Manage it with `Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service
 KervanDaemon`;
-re-running `install.ps1` is the upgrade path; `uninstall.ps1` removes the
-service and keeps your data unless you pass `-Purge`. Options
+re-running `install.ps1` is the upgrade path — a running `KervanDaemon` holds
+a kernel image lock on `kervan-core.exe`, so the installer detects the lock,
+stops the service to release it (elevated shells; the run restarts the daemon
+afterwards), and from a non-elevated shell it stops there and tells you to
+`Stop-Service KervanDaemon` first instead of dying mid-copy;
+`uninstall.ps1` removes the service and keeps your data unless you pass
+`-Purge`. Options
 (`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account
 trade-offs, logs and troubleshooting:
 [`deploy/windows/README.md`](deploy/windows/README.md) and

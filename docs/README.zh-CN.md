@@ -707,15 +707,18 @@ icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
 Restart-Service KervanDaemon
 
-# 4. 开新终端（钉住的环境变量与 PATH 只对新 shell 生效）
+# 4. 开新的**管理员**终端（钉住的环境变量与 PATH 只对新 shell 生效；且默认
+#    LocalSystem 服务的命名管道 DACL 只放行 SYSTEM/Administrators token —— #906）
 kervan health
 ```
+
+命名管道以 daemon token 的内核 DACL 创建：默认 `LocalSystem` 服务下只有 `SYSTEM` 与 `Administrators` token 能连接，标准（非提升）会话里的客户端会得到 `connect EPERM`（#906）——CLI 往返请在提升终端里跑，或用 `-RunAs CurrentUser` 服务普通会话。
 
 `install.ps1` 现在会自动加固 `%ProgramData%\kervan` 根目录：属主为 `Administrators`，受保护的 DACL 授予 SYSTEM + Administrators 完全控制、`Users` 只读（`(OI)(CI)RX`，发现元数据仍可被用户会话扫描——#831 威胁的是写入而非读取）并关闭继承，且拒绝 reparse point（junction/符号链接）、外来属主的未加固根目录以及已信任根目录下的 junction 子目录，因此父根可信（#831）。#831 之前安装的根目录（属主 SYSTEM/Administrators、继承式 DACL）升级时会被**原位加固**，不删除任何数据。手动 `icacls $svcHome` 仍然重要，但只针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）。
 
 服务侧配置是一份快照：在 `%USERPROFILE%\.kervan\config.json` 里更换 provider 或轮换密钥后，需要重新执行上面的复制并 `Restart-Service KervanDaemon`，只改用户文件不会更新守护进程。
 
-服务管理：`Get-Service / Start-Service / Stop-Service / Restart-Service KervanDaemon`；重跑 `install.ps1` 即升级路径；卸载用 `uninstall.ps1`（默认保留数据，加 `-Purge` 一并删除）。所有参数（`-RunAs CurrentUser`、`-DaemonPath`、`-NonInteractive`）、服务账户取舍、日志与排错见 [`deploy/windows/README.md`](../deploy/windows/README.md) 与 [`USAGE.md`](USAGE.md#windows-native)。
+服务管理：`Get-Service / Start-Service / Stop-Service / Restart-Service KervanDaemon`；重跑 `install.ps1` 即升级路径——运行中的服务以内核镜像锁持有 `kervan-core.exe`，安装器会探测该锁：管理员 shell 下先停止服务再复制、结束时恢复运行；非管理员 shell 会停下并提示先手动 `Stop-Service KervanDaemon`，而不是复制中途崩掉。`.cmd` 启动器以绝对路径引用克隆目录，克隆移动或删除后启动器会失效（从新位置重跑安装器即可重建）；卸载用 `uninstall.ps1`（默认保留数据，加 `-Purge` 一并删除）。所有参数（`-RunAs CurrentUser`、`-DaemonPath`、`-NonInteractive`）、服务账户取舍、日志与排错见 [`deploy/windows/README.md`](../deploy/windows/README.md) 与 [`USAGE.md`](USAGE.md#windows-native)。
 
 > **CI 不覆盖**：平台 smoke 矩阵只有 `ubuntu-latest` 与 `macos-latest`，且 Linux 上的 `cargo check` 根本不会编译 `cfg(windows)` 的服务代码，因此 PR 全绿并不能说明 Windows 可用。能证明它的是端到端验证脚本 `deploy\windows\verify-install.ps1`（管理员运行：构建 → 安装 → 用户会话往返 → 重启 → 幂等重装 → 最后**卸载**；数据保留）。只想探活一个已装好的服务则用 `node ts-ipc\dist\kervan.mjs health`。
 

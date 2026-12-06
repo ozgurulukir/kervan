@@ -127,13 +127,18 @@ function Assert-NoChildReparsePoints([string]$Path) {
 function Set-HardenedMachineAcl([string]$Path) {
     Invoke-Icacls $Path @('/setowner', "*$script:AdminsSid")
     Invoke-Icacls $Path @('/inheritance:r')
-    Invoke-Icacls $Path @('/grant:r', "*$script:SystemSid:(OI)(CI)F", "*$script:AdminsSid:(OI)(CI)F")
+    # `${script:Sid}` braces are load-bearing: unbraced, PowerShell parses
+    # "$script:SystemSid:" as a drive-qualified variable (drive 'script', name
+    # 'SystemSid:') and expands to nothing — icacls then receives '*(OI)(CI)F'
+    # and fails with exit 87 (Invalid parameter), in Windows PowerShell 5.1 and
+    # pwsh alike.
+    Invoke-Icacls $Path @('/grant:r', "*${script:SystemSid}:(OI)(CI)F", "*${script:AdminsSid}:(OI)(CI)F")
     Invoke-Icacls $Path @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid")
     # Discovery metadata (kervan.json) must stay readable by user sessions —
     # #831's threat is write access (create/junction), not read, and the
     # pre-#831 root was Users-readable too. RX carries no write-capable bit,
     # so the broad-principal check in Test-HardenedMachineRoot still passes.
-    Invoke-Icacls $Path @('/grant:r', "*$script:UsersSid:(OI)(CI)RX")
+    Invoke-Icacls $Path @('/grant:r', "*${script:UsersSid}:(OI)(CI)RX")
     if (-not (Test-HardenedMachineRoot -Path $Path)) {
         throw "machine root not hardened after ACL write: $Path"
     }
