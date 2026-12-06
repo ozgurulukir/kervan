@@ -34,15 +34,14 @@ export async function startNewDaemon(
   // Don't let the child keep the parent alive
   child.unref();
 
-  // Prevent zombie: ensure daemon child is reaped even after we unref'd.
-  // Without this, if the daemon crashes, its zombie persists because
-  // we removed all listeners and the parent never waitpid()'s it.
-  child.on("exit", () => {});
-
   let stderr = "";
   child.stderr?.on("data", (d: Buffer) => {
     stderr += d.toString();
   });
+
+  // True once stdout reported the socket; after that the exit listener only
+  // reaps the unref'd child, it must not reject.
+  let socketSeen = false;
 
   const socketPath = await new Promise<string>((resolve, reject) => {
     let buf = "";
@@ -51,10 +50,27 @@ export async function startNewDaemon(
       reject(new Error(`Timeout waiting for engine startup.\n${stderr}`));
     }, 60000);
 
+    child.on("exit", (code) => {
+      // Attached to the unref'd child, so the exit is observed (reaped)
+      // even after the parent moved on. Before the socket line an exit is
+      // a launch failure worth reporting NOW — e.g. a pipe bind the running
+      // service daemon already owns dies with "Access is denied" within
+      // milliseconds, and waiting out the 60s timer left the operator
+      // staring at a hung spinner (#915).
+      if (socketSeen) return;
+      clearTimeout(timer);
+      reject(
+        new Error(
+          `Engine exited before reporting its socket (exit code ${code}).\n${stderr}`,
+        ),
+      );
+    });
+
     child.stdout?.on("data", (data: Buffer) => {
       buf += data.toString();
       for (const line of buf.split("\n")) {
         if (line.startsWith("SOCKET:")) {
+          socketSeen = true;
           clearTimeout(timer);
           // Detach stdout after getting socket path
           child.stdout?.removeAllListeners();

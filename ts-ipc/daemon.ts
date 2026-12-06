@@ -32,6 +32,7 @@ import { isWorkspaceUntrustedError } from "./trust.js";
 import {
   type DaemonInfo,
   metaFileTrustworthy,
+  processAlive,
   socketEndpointTrustworthy,
   validateDaemonMeta,
 } from "./daemonMeta.js";
@@ -126,8 +127,9 @@ export function daemonMetaDirs(): string[] {
  * Scan a single daemon meta directory for meta files whose owning process is
  * still alive and whose socket endpoint exists. POSIX checks the socket file
  * exists (stale-meta regression guard, unchanged); win32 skips the probe —
- * named pipes cannot be stat'ed, liveness is the `process.kill(pid, 0)` check
- * and IpcClient.connect maps the path onto the pipe.
+ * named pipes cannot be stat'ed, liveness is the `processAlive` zero-signal
+ * probe (EPERM-tolerant, #915) and IpcClient.connect maps the path onto the
+ * pipe.
  *
  * Every record passes strict validation and an ownership/trust check before
  * it is reported (#463): shape-validated metadata, a regular user-owned meta
@@ -147,12 +149,10 @@ function scanMetaDir(dir: string): DaemonInfo[] {
         JSON.parse(fs.readFileSync(metaPath, "utf-8")),
       );
       if (!meta) continue;
-      // Check if the process is still alive (works on win32 too)
-      try {
-        process.kill(meta.pid, 0);
-      } catch {
-        continue; // dead process
-      }
+      // Check if the process is still alive (works on win32 too). EPERM is
+      // "alive but unsignalable" (#915): a non-elevated client discovering
+      // the SYSTEM-owned service daemon must not read it as dead.
+      if (!processAlive(meta.pid)) continue;
       // Socket endpoint trust (POSIX checks existence, type, owner, mode;
       // win32 pipes cannot be stat'ed)
       if (fsProbeSupported() && !fs.existsSync(meta.socket)) continue;

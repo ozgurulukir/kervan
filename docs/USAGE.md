@@ -28,7 +28,14 @@ IPC; the CLI/gateways and the service meet on a pinned rendezvous directory
 cannot be stat'ed, so it no longer short-circuits on the missing socket _file_
 — so a running `KervanDaemon` is reachable instead of reporting a false
 "daemon not running", and a failed connect names `\\.\pipe\kervan-kervan.sock`
-(#892).
+(#892). The meta-scan discovery the TS surfaces (interactive CLI, gateways) use
+probes registration liveness with a zero-signal `process.kill(pid, 0)` that
+counts only `ESRCH` as dead — `EPERM`, which a non-elevated client gets probing
+the SYSTEM-owned daemon, leans alive (#915), so the service daemon's
+registration is honored instead of triggering a doomed second daemon. When a
+spawned engine exits before printing its socket line, the CLI fails immediately
+with the captured stderr instead of hanging on the spinner for the 60-second
+startup timer.
 
 Prerequisites (elevated PowerShell for the service step):
 
