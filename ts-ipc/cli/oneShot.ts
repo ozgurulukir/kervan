@@ -123,15 +123,19 @@ export async function executeOneShot(
   let lastError: { code?: string; message?: string } | null = null;
   // #552 wants chunks on stdout as they arrive; #889 wants raw smartui JSON
   // never on stdout. The stream filter keeps both: prose flows immediately, a
-  // fence is held until it closes, then written as one converted unit.
-  let smartuiFilter: ReturnType<typeof createSmartuiStreamFilter> | null = null;
+  // fence is held until it closes, then written as one converted unit. Built
+  // eagerly (a no-op until the first push) rather than lazily inside the
+  // callback: a `let` written only inside a closure stays narrowed to its
+  // initializer for readers outside it, so the `?.flush()` below would see
+  // `never` under tsc.
+  const smartuiFilter: ReturnType<typeof createSmartuiStreamFilter> | null =
+    jsonMode
+      ? null
+      : createSmartuiStreamFilter((out) =>
+          process.stdout.write(sanitizeTerminalText(out)),
+        );
   const pushAssistantText = (text: string) => {
-    if (!jsonMode) {
-      smartuiFilter ??= createSmartuiStreamFilter((out) =>
-        process.stdout.write(sanitizeTerminalText(out)),
-      );
-      smartuiFilter.push(text);
-    }
+    smartuiFilter?.push(text);
   };
 
   client.onNotification("stream/event", async (params: any) => {
