@@ -712,7 +712,7 @@ Restart-Service KervanDaemon
 kervan health
 ```
 
-命名管道以 daemon token 的内核 DACL 创建：默认 `LocalSystem` 服务下只有 `SYSTEM` 与 `Administrators` token 能连接，标准（非提升）会话里的客户端会得到 `connect EPERM`（#906）——CLI 往返请在提升终端里跑，或用 `-RunAs CurrentUser` 服务普通会话。
+命名管道以 daemon token 的内核 DACL 创建：默认 `LocalSystem` 服务下只有 `SYSTEM` 与 `Administrators` token 能连接，标准（非提升）会话里的客户端会得到 `connect EPERM`（#906）。新装的服务会把安装用户的 SID 钉进管道 DACL（服务级环境变量 `KERVAN_PIPE_CLIENT_SID`，#906），因此操作员的普通终端能直连、其他本地账户仍被内核拒绝；未钉 SID 的安装请用提升终端，或用 `-RunAs CurrentUser` 服务普通会话。
 
 `install.ps1` 现在会自动加固 `%ProgramData%\kervan` 根目录：属主为 `Administrators`，受保护的 DACL 授予 SYSTEM + Administrators 完全控制、`Users` 只读（`(OI)(CI)RX`，发现元数据仍可被用户会话扫描——#831 威胁的是写入而非读取）并关闭继承，且拒绝 reparse point（junction/符号链接）、外来属主的未加固根目录以及已信任根目录下的 junction 子目录，因此父根可信（#831）。#831 之前安装的根目录（属主 SYSTEM/Administrators、继承式 DACL）升级时会被**原位加固**，不删除任何数据。手动 `icacls $svcHome` 仍然重要，但只针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）。
 

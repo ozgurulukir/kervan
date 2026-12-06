@@ -203,8 +203,12 @@ kervan health
 The named pipe is created with the daemon token's kernel DACL — under the
 default `LocalSystem` service that admits only `SYSTEM` and `Administrators`
 tokens, so a client from a standard (non-elevated) session fails with
-`connect EPERM` (#906). Run CLI round-trips from elevated terminals, or
-install with `-RunAs CurrentUser` to serve normal sessions.
+`connect EPERM` (#906). Fresh installs therefore pin the installing user's
+SID into the pipe DACL (`KERVAN_PIPE_CLIENT_SID` in the service
+environment): your normal terminal connects, other local accounts stay
+kernel-denied. Existing installs without the pin — or after installing with
+`-RunAs CurrentUser` — follow the rules above (elevated terminals, or the
+shared profile of a CurrentUser service).
 
 The service copy is a snapshot: after changing providers or rotating a key in
 `%USERPROFILE%\.kervan\config.json`, repeat step 2 and `Restart-Service
