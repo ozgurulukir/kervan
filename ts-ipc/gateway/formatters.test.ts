@@ -11,6 +11,7 @@ import {
   stripHtmlTags,
   smartuiToText,
   replaceSmartuiFences,
+  createSmartuiStreamFilter,
 } from "./formatters/index.js";
 
 describe("Gateway Formatters", () => {
@@ -637,6 +638,33 @@ describe("SmartUI text degradation (#889)", () => {
       );
       assert.ok(out.includes(FALLBACK));
       assert.doesNotMatch(out, /\{"type"/);
+    });
+
+    it("the stream filter emits prose immediately and never tears a fence", () => {
+      const out: string[] = [];
+      const filter = createSmartuiStreamFilter((t) => out.push(t));
+      // Prose flows chunk-by-chunk with no holdback.
+      filter.push("hello ");
+      assert.deepEqual(out, ["hello "], "prose is immediate");
+      // A fence split across chunks is held until it closes, then converted
+      // as one unit — raw JSON never prints mid-stream.
+      const body = '{"type":"text","text":"in a fence"}';
+      filter.push("```smart");
+      filter.push("ui\n");
+      assert.deepEqual(out, ["hello "], "a partial/pending fence is held");
+      filter.push(`${body}\n`);
+      assert.deepEqual(out, ["hello "], "still held: no closer yet");
+      filter.push("```\nafter");
+      assert.ok(out.join("").includes("in a fence"));
+      assert.ok(out.join("").includes("after"));
+      assert.ok(!out.join("").includes('{"type"'), "no raw JSON leaked");
+      // An unterminated fence at flush becomes the fallback note.
+      const tail: string[] = [];
+      const filter2 = createSmartuiStreamFilter((t) => tail.push(t));
+      filter2.push('text\n```smartui\n{"type":"text"');
+      filter2.flush();
+      assert.ok(tail.join("").includes(FALLBACK));
+      assert.ok(!tail.join("").includes('{"type"'));
     });
   });
 });
