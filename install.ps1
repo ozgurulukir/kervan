@@ -146,12 +146,16 @@ foreach ($pair in @(
             if (Test-FileLocked $pair.Dst) {
                 # The lock was held by something else (a foreground daemon) -
                 # put the service back the way we found it before failing.
-                Start-Service KervanDaemon
+                $restoreNote = 'The service has been started again.'
+                try {
+                    Start-Service KervanDaemon -ErrorAction Stop
+                } catch {
+                    $restoreNote = 'KervanDaemon could NOT be restarted - run Start-Service KervanDaemon after clearing the lock.'
+                }
                 Fail @"
 $($pair.Dst) is still locked even with KervanDaemon stopped - a foreground
 'kervan-core' daemon is holding it. Stop it ('Get-Process kervan-core', then
-'Stop-Process -Name kervan-core -Force') and re-run; the service has been
-started again.
+'Stop-Process -Name kervan-core -Force') and re-run. $restoreNote
 "@
             }
             $serviceStoppedForLock = $true
@@ -164,9 +168,15 @@ or stop the service first and re-run:
     PowerShell -ExecutionPolicy Bypass -File "$PSCommandPath" -InstallService
 "@
         } else {
+            # The lock may belong to a foreground daemon OR to a second binary
+            # (a running kervan-team) while the service is already stopped for
+            # the first pair - restore it if this run stopped it, then fail.
+            Restart-ServiceIfWeStoppedIt
             Fail @"
-$($pair.Dst) is locked by another process - most likely a foreground 'kervan-core' daemon.
-Stop it first ('Get-Process kervan-core', then 'Stop-Process -Name kervan-core -Force') and re-run.
+$($pair.Dst) is locked by another process - most likely a foreground 'kervan-core' daemon
+or a running 'kervan-team' invocation (check 'Get-Process kervan-core kervan-team').
+Stop it and re-run. If this run had stopped KervanDaemon to release the other binary's
+lock, it has been started again.
 "@
         }
     }
