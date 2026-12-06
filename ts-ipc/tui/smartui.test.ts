@@ -26,7 +26,11 @@ describe("renderTuiText (#889)", () => {
   });
 
   it("still strips terminal escapes after conversion", () => {
-    const out = renderTuiText(`${SMARTUI_METRICS}${ESC}[31m`);
+    // The escapes ride on their own line AFTER the closing fence: a fence
+    // closes only when nothing but whitespace follows it on the line
+    // (CommonMark, and exactly what the web renderer accepts), so junk glued
+    // to the fence leaves it open — and open means fallback, never raw JSON.
+    const out = renderTuiText(`${SMARTUI_METRICS}\n${ESC}[31m`);
     assert.match(out, /PR: 3/);
     assert.equal(out.includes(ESC), false, out);
   });

@@ -9,6 +9,7 @@
 import { IpcClient } from "../client.js";
 import type { ControlChannel } from "../controlChannel.js";
 import { sanitizeTerminalText } from "../sanitize.js";
+import { replaceSmartuiFences } from "../gateway/formatters/smartuiText.js";
 import { DIM, FG_RED, RESET } from "../colors.js";
 
 /** Idle cutoff for piped stdin, reset on every chunk after the first. */
@@ -134,16 +135,13 @@ export async function executeOneShot(
     }
     if (params.type === "assistant_chunk" && params.content) {
       // Current stream vocabulary (same as the interactive REPL and TUI).
+      // Text is written once at stream end, converted (#889 review): a fence
+      // split across chunks cannot be degraded mid-stream, and raw JSON must
+      // never reach stdout even transiently.
       fullResponse += params.content;
-      if (!jsonMode) {
-        process.stdout.write(sanitizeTerminalText(params.content));
-      }
     } else if (params.type === "text_delta" && params.text) {
       // Legacy event shape kept for older daemons.
       fullResponse += params.text;
-      if (!jsonMode) {
-        process.stdout.write(sanitizeTerminalText(params.text));
-      }
     } else if (params.type === "tool_use" && params.tool_name) {
       toolsUsed.push({ name: params.tool_name, input: params.input });
       if (!jsonMode && process.stderr.isTTY) {
@@ -221,7 +219,11 @@ export async function executeOneShot(
         );
       }
     } else {
-      if (!fullResponse.endsWith("\n")) {
+      // Degrade then sanitize, like the TUI (#889): the same rule as the
+      // interactive surfaces, applied to the one non-JSON stdout path.
+      const degraded = sanitizeTerminalText(replaceSmartuiFences(fullResponse));
+      process.stdout.write(degraded);
+      if (!degraded.endsWith("\n")) {
         process.stdout.write("\n");
       }
     }

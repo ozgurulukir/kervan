@@ -8,10 +8,21 @@ daemon is not involved.
 ## Availability
 
 SmartUI renders as components **only** in the web gateway. On every other surface
-(CLI, TUI, Telegram, Feishu, WhatsApp) a `smartui` fence degrades to a readable
-plain-text summary — headings, Markdown tables, `key: value` lines, and bullets —
-produced by `ts-ipc/gateway/formatters/smartuiText.ts` (#889). Raw JSON is never
-shown to the user.
+(CLI — interactive, one-shot, and history — TUI, Telegram, Feishu, WhatsApp) a
+`smartui` fence degrades to a readable plain-text summary — headings, Markdown
+tables, `key: value` lines, and bullets — produced by
+`ts-ipc/gateway/formatters/smartuiText.ts` (#889). The language token is matched
+the way the web renderer matches it (first whitespace-delimited word of the info
+string), and a fence closes at line start, so qualifiers like ` ```smartui status `
+or an inline backtick inside the spec degrade as one block. Raw JSON from an
+assistant reply is never shown on those surfaces.
+
+Remaining raw paths, deliberately out of scope for the interim mitigation:
+**thinking previews** (Telegram preview, TUI and CLI thinking lines) and an
+uppercase ` ```SMARTUI ` token — the web renderer is case-sensitive too, so a
+uppercase fence stays a plain code block everywhere. Degenerate specs (unknown
+components, invalid JSON, graphs beyond the element budget) degrade to a single
+fallback note instead of raw JSON.
 
 ## Spec format
 

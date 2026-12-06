@@ -545,12 +545,96 @@ describe("SmartUI text degradation (#889)", () => {
       assert.doesNotMatch(out, /\{\s*"/);
     });
 
-    it('truncates an embedded fence and never leaks {"type"', () => {
+    it("converts a fence with an info-string suffix (#889 review)", () => {
+      // The web renderer takes the first whitespace-delimited token as the
+      // language, so `smartui status` renders rich THERE; every other surface
+      // must degrade the same spec instead of printing raw JSON.
+      const src =
+        '```smartui status\n{"type":"text","text":"running"}\n```\nafter';
+      const out = replaceSmartuiFences(src);
+      assert.ok(out.includes("running"));
+      assert.doesNotMatch(out, /\{"type"/);
+      assert.ok(out.includes("after"));
+    });
+
+    it("an inline triple-backtick never truncates the body (#889 review)", () => {
+      // A fence closes at line start (CommonMark), so an inline ``` inside a
+      // spec string cannot split the body into leaked fragments.
       const src =
         "```smartui\n" +
         '{"type":"actions","items":[{"label":"Run","prompt":"see ```code"}]}\n' +
         "```";
       const out = replaceSmartuiFences(src);
+      assert.ok(out.includes("Run"), `label rendered: ${out}`);
+      assert.ok(out.includes("see ```code"), `prompt kept: ${out}`);
+      assert.doesNotMatch(out, /\{"type"/);
+      // And no second SmartUI section: the whole spec degraded as one unit
+      // rather than body + leaked tail each producing output.
+      assert.equal(out.split(FALLBACK).length, 1);
+    });
+
+    it("a shared-subtree DAG degrades instead of exploding (#889 review)", () => {
+      // 30 layers x 2-wide, every node referencing both next-layer nodes: the
+      // old build-a-tree-per-path walk expanded 2^30 paths from a ~4 KB spec
+      // and OOM-aborted the process (uncatchable V8 heap crash). Memoized
+      // resolution is linear in work; the rendered TEXT of that much sharing
+      // is still exponential, so the production fence path catches the
+      // RangeError and degrades to the fallback note — bounded, never fatal.
+      const elements: Record<string, unknown> = {};
+      const layers = 30;
+      for (let layer = 0; layer < layers; layer++) {
+        for (let col = 0; col < 2; col++) {
+          const id = `n${layer}-${col}`;
+          const next =
+            layer + 1 < layers ? [`n${layer + 1}-0`, `n${layer + 1}-1`] : [];
+          elements[id] = {
+            type: "card",
+            props: { title: `L${layer}${col}` },
+            children: next,
+          };
+        }
+      }
+      const out = replaceSmartuiFences(
+        "```smartui\n" + JSON.stringify({ root: "n0-0", elements }) + "\n```",
+      );
+      assert.ok(out.includes(FALLBACK), `degraded: ${out.slice(0, 80)}`);
+      assert.doesNotMatch(out, /\{"type"/);
+    });
+
+    it("a moderate shared-subtree DAG renders its content", () => {
+      // Sharing that stays small enough to print must keep printing: 4 layers
+      // x 2-wide duplicates each leaf a bounded number of times.
+      const elements: Record<string, unknown> = {};
+      const layers = 4;
+      for (let layer = 0; layer < layers; layer++) {
+        for (let col = 0; col < 2; col++) {
+          const id = `m${layer}-${col}`;
+          const next =
+            layer + 1 < layers ? [`m${layer + 1}-0`, `m${layer + 1}-1`] : [];
+          elements[id] = {
+            type: "card",
+            props: { title: `M${layer}${col}` },
+            children: next,
+          };
+        }
+      }
+      const out = smartuiToText({ root: "m0-0", elements });
+      assert.ok(out.includes("**M00**"), `root rendered: ${out.slice(0, 80)}`);
+      assert.ok(out.includes("M31"), "deepest layer reached");
+    });
+
+    it("a flat graph beyond the element budget degrades to the fallback note", () => {
+      const elements: Record<string, unknown> = {};
+      for (let i = 0; i < 2500; i++) {
+        elements[`e${i}`] = {
+          type: "card",
+          props: { title: `c${i}` },
+          children: i + 1 < 2500 ? [`e${i + 1}`] : [],
+        };
+      }
+      const out = replaceSmartuiFences(
+        "```smartui\n" + JSON.stringify({ root: "e0", elements }) + "\n```",
+      );
       assert.ok(out.includes(FALLBACK));
       assert.doesNotMatch(out, /\{"type"/);
     });

@@ -17,6 +17,7 @@ import {
   RESET,
 } from "../colors.js";
 import { sanitizeTerminalText } from "../sanitize.js";
+import { replaceSmartuiFences } from "../gateway/formatters/smartuiText.js";
 
 export async function showHistory(client: IpcClient, count: number) {
   try {
@@ -52,7 +53,9 @@ export async function showHistory(client: IpcClient, count: number) {
           }
         }
       } else if (m.role === "assistant") {
-        const text = m.text || "";
+        // Degrade smartui before the line split (#889 review): a stored spec
+        // must not print as raw JSON on the history view either.
+        const text = replaceSmartuiFences(m.text || "");
         const cost = m.cost_usd ? `$${Number(m.cost_usd).toFixed(4)}` : "";
         const dur = m.duration_ms
           ? `${(m.duration_ms / 1000).toFixed(1)}s`

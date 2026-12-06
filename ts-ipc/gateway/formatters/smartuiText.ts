@@ -12,8 +12,15 @@ const SMARTUI_FALLBACK =
 const MAX_DEPTH = 50;
 const HEADING_LEVELS = new Set([1, 2, 3, 4, 5, 6]);
 
-const FENCE = /```smartui[ \t]*\r?\n([\s\S]*?)```/g;
-const UNCLOSED_FENCE = /```smartui[ \t]*\r?\n([\s\S]*)$/;
+// The language token is the FIRST whitespace-delimited word of the info
+// string — the same rule the web renderer applies (`split(/\s+/)[0]`) — so
+// ```smartui status converts here and renders rich there; an info suffix must
+// never mean raw JSON on one surface and components on another. A fence
+// closes only at line start (CommonMark), never at an inline triple-backtick,
+// which would truncate the body into fragments.
+const FENCE =
+  /```smartui(?:[ \t]+[^\n]*)?[ \t]*\r?\n([\s\S]*?)\n[ \t]*```(?=[ \t]*\r?\n|$)/g;
+const UNCLOSED_FENCE = /```smartui(?:[ \t]+[^\n]*)?[ \t]*\r?\n([\s\S]*)$/;
 
 type Node = Record<string, unknown>;
 
@@ -190,28 +197,50 @@ function renderNode(node: unknown, depth: number): string {
     : `[unsupported SmartUI component: ${type}]`;
 }
 
-/** Resolve a flat `{root, elements}` graph to a nested tree (cycle-guarded). */
-function flatToTree(spec: Node): unknown {
+/** Budget on distinct elements resolved in a flat graph. A shared-subtree DAG
+ * is legitimate (`elements` exists so specs can reuse nodes); what must never
+ * happen is work proportional to the number of root-to-leaf PATHS. */
+const MAX_FLAT_NODES = 2000;
+
+/** Render a flat `{root, elements}` graph to text.
+ *
+ * Memoized per element id and cycle-guarded: each element's text is computed
+ * once even when many parents reference it, so a diamond of shared subtrees
+ * costs O(elements), not O(paths) — the previous build-a-tree-per-path walk
+ * went exponential on a 4 KB doubly-referenced chain and OOM-aborted the
+ * process (an uncatchable V8 heap crash, not an exception). Exceeding the
+ * budget throws a RangeError, which `convertFence` turns into the fallback
+ * note like any other degenerate spec. */
+function renderFlat(spec: Node): string {
   const elements = asNode(spec.elements) ?? {};
-  const build = (id: unknown, path: Set<string>): unknown => {
+  const memo = new Map<string, string>();
+  const visiting = new Set<string>();
+  let budget = MAX_FLAT_NODES;
+  const resolve = (id: unknown): string => {
     const key = asString(id);
+    if (memo.has(key)) return memo.get(key) as string;
+    if (visiting.has(key)) return ""; // reference cycle: drop the back-edge
     const element = asNode(elements[key]);
-    if (!element || path.has(key)) return null;
-    path.add(key);
+    if (!element) return "";
+    visiting.add(key);
     const node: Node = {
       type: asString(element.type).toLowerCase(),
       ...(asNode(element.props) ?? {}),
     };
-    const children = asArray(element.children);
-    if (children.length > 0) {
-      node.children = children
-        .map((child) => build(child, path))
-        .filter((child) => child !== null);
+    const children = asArray(element.children)
+      .map((child) => resolve(child))
+      .filter(Boolean);
+    if (children.length > 0) node.children = children;
+    visiting.delete(key);
+    if (budget <= 0) {
+      throw new RangeError("SmartUI graph expansion budget exceeded");
     }
-    path.delete(key);
-    return node;
+    budget -= 1;
+    const text = renderNode(node, 0);
+    memo.set(key, text);
+    return text;
   };
-  return build(spec.root, new Set());
+  return resolve(spec.root);
 }
 
 function renderSpec(spec: unknown): string {
@@ -221,7 +250,7 @@ function renderSpec(spec: unknown): string {
   const root = asNode(spec);
   if (!root) return "";
   if (root.root != null && root.elements != null) {
-    return renderNode(flatToTree(root), 0);
+    return renderFlat(root);
   }
   if (typeof root.type === "string") return renderNode(root, 0);
   if (Array.isArray(root.children)) {
@@ -230,7 +259,12 @@ function renderSpec(spec: unknown): string {
   return "";
 }
 
-/** Convert one parsed smartui spec (any of the 4 root shapes) to readable text. */
+/** Convert one parsed smartui spec (any of the 4 root shapes) to readable text.
+ *
+ * May throw RangeError on a degenerate graph (depth or element budget
+ * exceeded) — the fence path catches it and degrades to the fallback note, so
+ * a direct caller must be prepared to do the same. Exported for tests and for
+ * surfaces that already own a try boundary. */
 export function smartuiToText(spec: unknown): string {
   const text = renderSpec(spec).trim();
   return text || SMARTUI_FALLBACK;
