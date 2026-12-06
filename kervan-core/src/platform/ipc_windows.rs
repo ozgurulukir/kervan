@@ -72,7 +72,6 @@ pub(crate) fn apply_client_ace<'o>(
         return Ok(options);
     };
     let sddl = pipe_sddl(&sid)?;
-    tracing::info!("pipe DACL pinned: ACE for {sid} plus SYSTEM/Administrators");
     let mut wide: Vec<u16> = sddl.encode_utf16().collect();
     wide.push(0);
     let u16c = U16CStr::from_slice_truncate(&wide)
@@ -83,7 +82,11 @@ pub(crate) fn apply_client_ace<'o>(
             format!("converting pinned pipe SID to a security descriptor failed: {e}"),
         )
     })?;
-    Ok(options.security_descriptor(sd))
+    let options = options.security_descriptor(sd);
+    // After the descriptor attached: a bind that fails past this line is not
+    // carrying the pin, so the log must not have claimed it yet.
+    tracing::info!("pipe DACL pinned: ACE for {sid} plus SYSTEM/Administrators");
+    Ok(options)
 }
 
 #[cfg(test)]
