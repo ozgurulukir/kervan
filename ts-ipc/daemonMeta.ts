@@ -100,10 +100,13 @@ export function socketEndpointTrustworthy(socketPath: string): boolean {
  * Whether a process answers a zero-signal probe, with the permission-denied
  * nuance discovery needs (#915): `process.kill(pid, 0)` fails with EPERM for
  * a live process the caller may not signal — a SYSTEM-owned service daemon
- * discovered by a non-elevated client on Windows — and ESRCH only for a gone
- * one. Only ESRCH counts as dead; every other failure leans alive and lets
- * the connect decide. `kill` is injectable so tests can exercise both codes
- * without summoning a real privileged process.
+ * discovered by a non-elevated client on Windows — and ESRCH for a gone one.
+ * A well-formed probe answers only those two, so EPERM leans alive while
+ * every other failure reads as dead: ESRCH names no process, and a pid Node
+ * refuses to probe at all (e.g. beyond int32, ERR_INVALID_ARG_TYPE) names
+ * none either; the caller's follow-up connect stays the authority either
+ * way. `kill` is injectable so tests can exercise both codes without
+ * summoning a real privileged process.
  */
 export function processAlive(
   pid: number,

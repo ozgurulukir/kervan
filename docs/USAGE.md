@@ -30,12 +30,13 @@ cannot be stat'ed, so it no longer short-circuits on the missing socket _file_
 "daemon not running", and a failed connect names `\\.\pipe\kervan-kervan.sock`
 (#892). The meta-scan discovery the TS surfaces (interactive CLI, gateways) use
 probes registration liveness with a zero-signal `process.kill(pid, 0)` that
-counts only `ESRCH` as dead — `EPERM`, which a non-elevated client gets probing
-the SYSTEM-owned daemon, leans alive (#915), so the service daemon's
-registration is honored instead of triggering a doomed second daemon. When a
-spawned engine exits before printing its socket line, the CLI fails immediately
-with the captured stderr instead of hanging on the spinner for the 60-second
-startup timer.
+reads `EPERM` — which a non-elevated client gets probing the SYSTEM-owned
+daemon — as alive (#915): a well-formed probe answers only `ESRCH` (gone) or
+`EPERM` (alive but unsignalable), so every other failure reads as dead. The
+service daemon's registration is therefore honored instead of triggering a
+doomed second daemon. When a spawned engine exits before printing its socket
+line, the CLI fails immediately with the captured stderr instead of hanging on
+the spinner for the 60-second startup timer.
 
 Prerequisites (elevated PowerShell for the service step):
 

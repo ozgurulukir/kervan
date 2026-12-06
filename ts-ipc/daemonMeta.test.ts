@@ -26,6 +26,13 @@ test("processAlive: EPERM (alive but unsignalable) is alive (#915)", () => {
   assert.equal(processAlive(999_999_999, killThrowing("EPERM")), true);
 });
 
+test("processAlive: a pid Node refuses to probe reads as dead", () => {
+  // Beyond-int32 pids fail argument validation (ERR_INVALID_ARG_TYPE)
+  // before any syscall; such a pid names no process, so dead is the honest
+  // answer — EPERM is the ONLY failure that leans alive.
+  assert.equal(processAlive(99_999_999_999_999), false);
+});
+
 test("processAlive: a real dead pid reports dead through the real kill", () => {
   assert.equal(processAlive(999_999_999), false);
 });
