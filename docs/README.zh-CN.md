@@ -690,7 +690,7 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 
 `install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务（支持 `-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs CurrentUser`、`-NonInteractive`）。
 
-安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
+安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。TS 侧（交互式 CLI、各网关）的元数据扫描发现用零信号 `process.kill(pid, 0)` 探测注册存活：格式良好的探测只回答 `ESRCH`（进程已不存在）或 `EPERM`（存活但无权发信号）两种 —— `EPERM` 视为存活（非提升客户端探测 SYSTEM 服务进程正得此码），其余失败一律视为死亡（#915），因此服务的注册会被采纳，而不是触发一个注定失败的第二个守护进程。spawn 的引擎在打印 socket 行之前退出时，CLI 立即以捕获的 stderr 报错，而不再挂在 60 秒启动计时器的转轮上。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
 ```powershell
 # 1. 以你自己的身份、在仓库根目录配置 provider，写入 %USERPROFILE%\.kervan\config.json

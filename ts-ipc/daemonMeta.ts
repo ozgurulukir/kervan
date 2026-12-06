@@ -97,6 +97,30 @@ export function socketEndpointTrustworthy(socketPath: string): boolean {
 }
 
 /**
+ * Whether a process answers a zero-signal probe, with the permission-denied
+ * nuance discovery needs (#915): `process.kill(pid, 0)` fails with EPERM for
+ * a live process the caller may not signal — a SYSTEM-owned service daemon
+ * discovered by a non-elevated client on Windows — and ESRCH for a gone one.
+ * A well-formed probe answers only those two, so EPERM leans alive while
+ * every other failure reads as dead: ESRCH names no process, and a pid Node
+ * refuses to probe at all (e.g. beyond int32, ERR_INVALID_ARG_TYPE) names
+ * none either; for everything the probe lets through, the caller's
+ * follow-up connect stays the authority. `kill` is injectable so tests can
+ * exercise both codes without summoning a real privileged process.
+ */
+export function processAlive(
+  pid: number,
+  kill: (pid: number, signal?: number) => void = (p, s) => process.kill(p, s),
+): boolean {
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/**
  * Whether a meta file is a regular user-owned file (never a symlink) (#463).
  */
 export function metaFileTrustworthy(metaPath: string): boolean {

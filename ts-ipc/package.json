@@ -18,7 +18,7 @@
   "scripts": {
     "start": "tsx cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"*.test.ts\" \"cli/**/*.test.ts\" \"gateway/*.test.ts\" \"tui/*.test.ts\" \"mesh/*.test.ts\"",
+    "test": "tsx --test \"*.test.ts\" \"cli/*.test.ts\" \"cli/**/*.test.ts\" \"gateway/*.test.ts\" \"tui/*.test.ts\" \"mesh/*.test.ts\"",
     "build": "esbuild cli.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/kervan.mjs --external:mammoth --external:pdf-parse",
     "tui": "tsx tui/index.tsx",
     "build:rust": "cd ../kervan-core && cargo build --release"
