@@ -9,7 +9,7 @@
 import { IpcClient } from "../client.js";
 import type { ControlChannel } from "../controlChannel.js";
 import { sanitizeTerminalText } from "../sanitize.js";
-import { createSmartuiStreamFilter } from "../gateway/formatters/smartuiText.js";
+import { createSmartuiStreamFilter } from "../gateway/formatters/smartuiStream.js";
 import { DIM, FG_RED, RESET } from "../colors.js";
 
 /** Idle cutoff for piped stdin, reset on every chunk after the first. */

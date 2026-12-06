@@ -11,7 +11,8 @@ SmartUI renders as components **only** in the web gateway. On every other surfac
 (CLI — interactive, one-shot, and history — TUI, Telegram, Feishu, WhatsApp) a
 `smartui` fence degrades to a readable plain-text summary — headings, Markdown
 tables, `key: value` lines, and bullets — produced by
-`ts-ipc/gateway/formatters/smartuiText.ts` (#889). The language token is matched
+`ts-ipc/gateway/formatters/smartuiText.ts` (whole message) with its streaming
+sibling `smartuiStream.ts` (#889). The language token is matched
 the way the web renderer matches it (first whitespace-delimited word of the info
 string), and a fence closes at line start, so qualifiers like ` ```smartui status `
 or an inline backtick inside the spec degrade as one block. Raw JSON from an
