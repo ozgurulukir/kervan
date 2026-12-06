@@ -261,6 +261,9 @@ impl IpcServer {
 
 impl Drop for IpcServer {
     fn drop(&mut self) {
+        // Looks redundant with `interprocess`'s own drop-time name
+        // reclamation, but this runs first (self.listener drops after this
+        // body) and also covers non-unix transports — leave it in place.
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }

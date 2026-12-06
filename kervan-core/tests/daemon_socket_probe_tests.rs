@@ -82,3 +82,21 @@ async fn connect_to_daemon_at_reaches_a_listening_pipe_without_a_stat_able_path(
     drop(conn);
     server.await.unwrap();
 }
+
+// Test C — unix keeps the `exists()` guard byte-for-byte: a missing socket
+// file short-circuits to the "not found" error without any connect attempt
+// (the Windows half of the probe rule — skip the guard, let absence surface
+// from the transport — is Test A's job). Unix-only, because that is the only
+// side where the guard runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_transport_reports_absence_for_a_missing_unix_socket_file() {
+    let (_dir, socket_path) = unique_socket(); // never bound: the path does not exist
+    let err = open_daemon_transport(&socket_path)
+        .await
+        .expect_err("missing unix socket file must fail the exists() guard");
+    assert!(
+        err.contains("Daemon socket not found"),
+        "unexpected error: {err}"
+    );
+}
