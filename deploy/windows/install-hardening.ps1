@@ -22,11 +22,19 @@ $script:EveryoneSid          = 'S-1-1-0'       # Everyone
 $script:AuthenticatedUsersSid = 'S-1-5-11'     # Authenticated Users
 
 # Any of these bits set on an Allow ACE means a write-capable grant.
-$script:WriteMask = [int][System.Security.AccessControl.FileSystemRights]::Write `
-    -bor [int][System.Security.AccessControl.FileSystemRights]::Delete `
+# SPECIFIC rights only: the aggregate enum members (Modify, FullControl)
+# overlap read-only masks - Synchronize is part of Modify and of every
+# default ACE - so banding a ReadAndExecute ACE against them flags it as
+# write-capable and made the hardening test reject its own grants (#906
+# walkthrough: a correct Users:(OI)(CI)RX grant failed the test every run).
+$script:WriteMask = [int][System.Security.AccessControl.FileSystemRights]::WriteData `
+    -bor [int][System.Security.AccessControl.FileSystemRights]::AppendData `
+    -bor [int][System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes `
+    -bor [int][System.Security.AccessControl.FileSystemRights]::WriteAttributes `
     -bor [int][System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles `
-    -bor [int][System.Security.AccessControl.FileSystemRights]::Modify `
-    -bor [int][System.Security.AccessControl.FileSystemRights]::FullControl
+    -bor [int][System.Security.AccessControl.FileSystemRights]::Delete `
+    -bor [int][System.Security.AccessControl.FileSystemRights]::ChangePermissions `
+    -bor [int][System.Security.AccessControl.FileSystemRights]::TakeOwnership
 
 function Get-DirectoryAcl([string]$Path, [System.Security.AccessControl.AccessControlSections]$Sections) {
     # Portable owner/DACL read: instance method on Windows PowerShell, static
