@@ -9,8 +9,22 @@ use crate::ipc::server::IpcConnection;
 /// Resolve the fixed daemon socket path — the same single platform
 /// resolution the daemon uses: preferred fixed location when available,
 /// otherwise the temp-dir fixed name (historical client behavior).
+///
+/// A non-blank `KERVAN_DAEMON_SOCKET` wins verbatim, client-side only
+/// (#910): the hermetic seam that actually relocates the endpoint on
+/// Windows, where a socket path maps onto a named pipe derived from the
+/// file name alone (`paths::pipe_suffix`) — `XDG_RUNTIME_DIR` moves
+/// nothing there, so tests asserting offline behavior pin the override to
+/// a tempdir path whose unique file name lands on a pipe nobody listens
+/// on and the connect fails cleanly into the offline fallback. The
+/// daemon's bind side never reads this variable.
 pub fn resolve_daemon_socket() -> Option<PathBuf> {
     use crate::platform::paths;
+    if let Ok(path) = std::env::var("KERVAN_DAEMON_SOCKET") {
+        if !path.trim().is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
     Some(
         paths::fixed_socket_path(brand::SOCKET_NAME)
             .unwrap_or_else(|| paths::socket_path(brand::SOCKET_NAME)),

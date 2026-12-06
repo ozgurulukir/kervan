@@ -64,8 +64,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
-    "max": 1310,
-    "reason": "test helper also clears KERVAN_HOME so the no-default-store assertion is not vacuous (#669)"
+    "max": 1355,
+    "reason": "#910 hermetic socket seam: RAII env-pin guard + override tests replace the manual XDG save/restore blocks; file grows net +45"
   },
   "kervan-core/src/config.rs": {
     "max": 3416,
