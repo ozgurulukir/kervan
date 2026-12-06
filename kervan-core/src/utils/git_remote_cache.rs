@@ -77,6 +77,9 @@ impl GitRemoteCache {
         }
         if !misses.is_empty() {
             let detect = Arc::clone(&self.detect);
+            // Counted before the move: the batch is handed to the blocking
+            // thread, so the join-error log below cannot borrow it back.
+            let miss_count = misses.len();
             // The only subprocess path, and it is off the async worker.
             let resolved = tokio::task::spawn_blocking(move || {
                 misses
@@ -99,7 +102,7 @@ impl GitRemoteCache {
                 Err(e) => {
                     tracing::warn!(
                         "git remote probe task failed; {} paths unresolved (labels fail closed): {e}",
-                        misses.len()
+                        miss_count
                     );
                     Vec::new()
                 }
@@ -218,5 +221,29 @@ mod tests {
         for p in &paths {
             assert!(out.contains_key(p), "missing key {p}");
         }
+    }
+
+    /// A probe task that dies (detector panic, runtime shutdown) is a join
+    /// error: the paths stay absent from the map — the label reads that as
+    /// "no remote" and fails closed — and nothing is cached, so the next call
+    /// probes again instead of treating the outage as an answer.
+    #[tokio::test]
+    async fn a_dying_probe_task_leaves_paths_uncached_and_absent() {
+        #[allow(clippy::type_complexity)]
+        let panicking = |p: &str| -> Option<String> {
+            let _ = p;
+            panic!("detector task died");
+        };
+        let (_cell, clock) = fake_clock();
+        let cache = GitRemoteCache::with_parts(CACHE_TTL, clock, panicking);
+        let paths = vec!["/ws".to_string()];
+
+        let first = cache.current_remotes(paths.clone()).await;
+        assert!(!first.contains_key("/ws"));
+
+        // Nothing was cached as a hit, so the retry probes again — and fails
+        // closed the same way rather than replaying a stale answer.
+        let second = cache.current_remotes(paths).await;
+        assert!(!second.contains_key("/ws"));
     }
 }
