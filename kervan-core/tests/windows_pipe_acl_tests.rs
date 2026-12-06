@@ -86,8 +86,11 @@ async fn pinned_own_sid_admits_the_owner_session() {
 
 #[tokio::test]
 async fn pinned_foreign_sid_denies_this_session() {
-    // Valid SID shape, not ours: the kernel decides, and this session's
-    // token matches no ACE in the protected DACL.
+    // Valid SID shape, deliberately not ours (a machine-local prefix and RID
+    // no real account on a normal host carries): the kernel decides, and this
+    // session's token matches no ACE in the protected DACL. A false pass is
+    // impossible - the test asserts the error; the only theoretical flake is
+    // a false alarm on a host whose token really carries this SID.
     let _env = pin_sid(Some("S-1-5-21-3857484303-1004336348-1399274530-4242")).await;
     let (_dir, path) = unique_pipe_dir();
     let listener = bind(&path).expect("bind with a foreign-SID ACE");

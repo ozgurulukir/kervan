@@ -100,8 +100,10 @@ Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
 icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 Restart-Service KervanDaemon
 
-# from a NEW ELEVATED terminal (PATH updates reach new shells only, and the
-# LocalSystem daemon's pipe DACL admits Administrators tokens only - #906)
+# from a NEW terminal (PATH updates reach new shells only; a fresh
+# LocalSystem install pins your SID into the pipe DACL, so a normal
+# terminal connects - installs without the pin need an elevated
+# one, #906)
 kervan health
 ```
 

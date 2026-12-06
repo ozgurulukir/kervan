@@ -44,26 +44,22 @@ fn validate_sid(sid: &str) -> io::Result<()> {
 }
 
 /// The pipe's security-descriptor string: protected DACL with `SYSTEM` and
-/// `Administrators` full control plus, when pinned, the client SID. Full
-/// control is intentional for the operator's own account — the kernel grants
-/// the owner nothing on the pipe beyond the DACL, and the ACE is what makes
-/// their standard session reach the daemon at all.
-pub(crate) fn pipe_sddl(client_sid: Option<&str>) -> io::Result<String> {
-    match client_sid {
-        None => Ok(format!("D:P(A;;GA;;;{SYSTEM_SID})(A;;GA;;;{ADMINS_SID})")),
-        Some(sid) => {
-            validate_sid(sid)?;
-            Ok(format!(
-                "D:P(A;;GA;;;{SYSTEM_SID})(A;;GA;;;{ADMINS_SID})(A;;GA;;;{sid})"
-            ))
-        }
-    }
+/// `Administrators` full control plus the pinned client SID's ACE. The ACE is
+/// load-bearing — the kernel grants the pipe's owner nothing beyond the DACL,
+/// and it is what lets the operator's standard session reach a LocalSystem
+/// daemon at all.
+pub(crate) fn pipe_sddl(client_sid: &str) -> io::Result<String> {
+    validate_sid(client_sid)?;
+    Ok(format!(
+        "D:P(A;;GA;;;{SYSTEM_SID})(A;;GA;;;{ADMINS_SID})(A;;GA;;;{client_sid})"
+    ))
 }
 
 /// Attach the descriptor to the listener options when [`PIPE_CLIENT_SID_ENV`]
-/// is set; unset keeps the crate default (the creating token's default DACL).
-/// A malformed pinned SID fails the bind loudly: the value is installer- or
-/// operator-controlled, and silently downgrading the DACL would hide it.
+/// is set; unset keeps the crate default (the creating token's default DACL,
+/// no descriptor attached at all). A malformed pinned SID fails the bind
+/// loudly: the value is installer- or operator-controlled, and silently
+/// downgrading the DACL would hide it.
 pub(crate) fn apply_client_ace<'o>(
     options: ListenerOptions<'o>,
 ) -> io::Result<ListenerOptions<'o>> {
@@ -74,7 +70,7 @@ pub(crate) fn apply_client_ace<'o>(
     let Some(sid) = sid else {
         return Ok(options);
     };
-    let sddl = pipe_sddl(Some(&sid))?;
+    let sddl = pipe_sddl(&sid)?;
     let mut wide: Vec<u16> = sddl.encode_utf16().collect();
     wide.push(0);
     let u16c = U16CStr::from_slice_truncate(&wide)
@@ -93,28 +89,20 @@ mod tests {
     use super::pipe_sddl;
 
     #[test]
-    fn unset_sid_keeps_the_token_default_equivalent_protected_dacl() {
+    fn pinned_sid_composes_the_protected_dacl_with_one_ace() {
         assert_eq!(
-            pipe_sddl(None).unwrap(),
-            "D:P(A;;GA;;;S-1-5-18)(A;;GA;;;S-1-5-32-544)"
-        );
-    }
-
-    #[test]
-    fn pinned_sid_adds_exactly_one_ace() {
-        assert_eq!(
-            pipe_sddl(Some("S-1-5-21-3857484303-1004336348-1399274530-1001")).unwrap(),
+            pipe_sddl("S-1-5-21-3857484303-1004336348-1399274530-1001").unwrap(),
             "D:P(A;;GA;;;S-1-5-18)(A;;GA;;;S-1-5-32-544)(A;;GA;;;S-1-5-21-3857484303-1004336348-1399274530-1001)"
         );
     }
 
     #[test]
     fn non_sid_values_are_rejected() {
-        assert!(pipe_sddl(Some("nonsense")).is_err());
+        assert!(pipe_sddl("nonsense").is_err());
         // A value that starts like a SID but smuggles an extra ACE: the
         // charset guard must reject it, because the expansion would otherwise
         // grant Everyone full control.
-        assert!(pipe_sddl(Some("S-1-5)(A;;GA;;;S-1-1-0")).is_err());
-        assert!(pipe_sddl(Some("")).is_err());
+        assert!(pipe_sddl("S-1-5)(A;;GA;;;S-1-1-0").is_err());
+        assert!(pipe_sddl("").is_err());
     }
 }

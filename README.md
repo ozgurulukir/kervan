@@ -195,8 +195,10 @@ icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(
 # 3. The daemon reads config at startup and does not watch the file, so reload:
 Restart-Service KervanDaemon
 
-# 4. New ELEVATED terminal (env vars and PATH reach new shells only, and the
-#    LocalSystem daemon's pipe DACL admits Administrators tokens only - #906).
+# 4. New terminal (env vars and PATH reach new shells only; a fresh
+#    LocalSystem install pins your SID into the pipe DACL, so a normal
+#    terminal connects - installs without the pin need an elevated
+#    one, #906).
 kervan health
 ```
 
