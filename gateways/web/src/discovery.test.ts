@@ -102,4 +102,42 @@ describe("web discovery: POSIX fixed-socket meta branch (regression)", () => {
     assert.equal(found[0].pid, -1, "synthesized (display only)");
     assert.equal(found[0].socket, fixed);
   });
+
+  test("dead pid + leftover socket file serves the synthesized entry (#917)", () => {
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    // A crash leaves the socket file behind (no unwind, no drop): meta
+    // parses, the socket target exists, but the recorded pid is gone. The
+    // dead daemon's real meta must NOT be served as alive — the probe's
+    // answer is load-bearing.
+    writeFileSync(
+      fixed.replace(/\.sock$/, ".json"),
+      JSON.stringify(
+        metaWith({ pid: 999_999_999, socket: fixed, cwd: "/dead" }),
+      ),
+    );
+    const found = discoverDaemons();
+    assert.equal(found.length, 1);
+    assert.equal(found[0].pid, -1, "dead pid must not surface its real meta");
+    assert.equal(found[0].socket, fixed);
+    assert.equal(found[0].cwd, "", "synthesized entries carry no real cwd");
+  });
+
+  test("live pid + missing socket target serves the synthesized entry", () => {
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    // The "stale meta" throw path: meta parses and the pid is alive, but
+    // the recorded socket target is gone — synthesized, not a crash.
+    writeFileSync(
+      fixed.replace(/\.sock$/, ".json"),
+      JSON.stringify(
+        metaWith({
+          pid: process.pid,
+          socket: path.join(tempDir, "gone.sock"),
+        }),
+      ),
+    );
+    const found = discoverDaemons();
+    assert.equal(found.length, 1);
+    assert.equal(found[0].pid, -1);
+    assert.equal(found[0].socket, fixed);
+  });
 });

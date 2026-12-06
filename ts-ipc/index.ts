@@ -14,6 +14,7 @@ export {
   getSocketDir,
   resolveFixedSocket,
 } from "./daemon.js";
+export { processAlive } from "./daemonMeta.js";
 export {
   logger,
   createLogger,
