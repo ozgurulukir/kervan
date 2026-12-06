@@ -100,15 +100,20 @@ Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
 icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 Restart-Service KervanDaemon
 
-# from a NEW ELEVATED terminal (PATH updates reach new shells only, and the
-# LocalSystem daemon's pipe DACL admits Administrators tokens only - #906)
+# from a NEW terminal (PATH updates reach new shells only; a fresh
+# LocalSystem install pins your SID into the pipe DACL, so a normal
+# terminal connects - installs without the pin need an elevated
+# one, #906)
 kervan health
 ```
 
 The named pipe carries the daemon token's kernel DACL: under the default
 `LocalSystem` service only `SYSTEM` and `Administrators` tokens connect, so a
-standard-session CLI sees `connect EPERM` (#906). Elevated terminals work;
-`-RunAs CurrentUser` serves normal sessions.
+standard-session CLI sees `connect EPERM` (#906). Fresh installs pin the
+installing user's SID into the pipe DACL (`KERVAN_PIPE_CLIENT_SID` in the
+service environment) so your normal terminal connects while other accounts
+stay denied; installs without the pin need an elevated terminal, or a
+`-RunAs CurrentUser` service whose pipe follows your own token.
 
 The service copy is a snapshot: after changing providers or rotating a key in
 `%USERPROFILE%\.kervan\config.json`, re-run the copy above and
@@ -617,9 +622,10 @@ Get-Content 'C:\ProgramData\kervan\sockets\kervan.json'
 node C:\path\to\kervan\ts-ipc\dist\kervan.mjs health
 ```
 
-Run the probe from an elevated terminal: the LocalSystem daemon's pipe DACL
-admits only Administrators tokens, so standard-session connects fail with
-`connect EPERM` (#906).
+Run the probe from an elevated terminal unless the install pinned your SID
+(`KERVAN_PIPE_CLIENT_SID`, #906): the LocalSystem daemon's pipe DACL admits
+only Administrators tokens plus that SID, so other standard-session connects
+fail with `connect EPERM`.
 
 ### Where are the logs?
 

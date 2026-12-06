@@ -1404,6 +1404,7 @@ dependencies = [
  "tracing-subscriber",
  "urlencoding",
  "uuid",
+ "widestring",
  "windows-service",
  "windows-sys 0.61.2",
  "zip",
