@@ -118,6 +118,15 @@ function Test-FileLocked([string]$Path) {
 $installedCore = Join-Path $installDir 'bin\kervan-core.exe'
 $installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
 $serviceStoppedForLock = $false
+
+# Put the daemon back the way this run found it (best-effort): called on the
+# failure paths where the normal restart may never happen (inner service
+# install failed, UAC declined, ...).
+function Restart-ServiceIfWeStoppedIt {
+    if ($serviceStoppedForLock) {
+        try { Start-Service KervanDaemon -ErrorAction Stop } catch { Write-Warn "Could not restart KervanDaemon: $($_.Exception.Message)" }
+    }
+}
 foreach ($pair in @(
     @{ Src = (Join-Path $releaseDir 'kervan-core.exe'); Dst = $installedCore },
     @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam }
@@ -127,14 +136,23 @@ foreach ($pair in @(
         continue
     }
     if (Test-FileLocked $pair.Dst) {
-        $svc = Get-Service KervanDaemon -ErrorAction SilentlyContinue
+        $svc = Get-Service KervanDaemon -ErrorAction SilentlyContinue |
+            Where-Object Status -eq 'Running'
         $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
             [Security.Principal.WindowsBuiltInRole]::Administrator)
         if ($svc -and $isAdmin) {
             Write-Step 'KervanDaemon is running and holds the binary lock - stopping it for the copy...'
             Stop-Service KervanDaemon -Force
             if (Test-FileLocked $pair.Dst) {
-                Fail "KervanDaemon is stopped but $($pair.Dst) is still locked - check 'Get-Process kervan-core' and stop the stragglers."
+                # The lock was held by something else (a foreground daemon) -
+                # put the service back the way we found it before failing.
+                Start-Service KervanDaemon
+                Fail @"
+$($pair.Dst) is still locked even with KervanDaemon stopped - a foreground
+'kervan-core' daemon is holding it. Stop it ('Get-Process kervan-core', then
+'Stop-Process -Name kervan-core -Force') and re-run; the service has been
+started again.
+"@
             }
             $serviceStoppedForLock = $true
         } elseif ($svc) {
@@ -143,7 +161,7 @@ $($pair.Dst) is locked by the running KervanDaemon service and this shell is not
 Either run this installer from an elevated shell (it stops and later restarts the service),
 or stop the service first and re-run:
     Stop-Service KervanDaemon
-    PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
+    PowerShell -ExecutionPolicy Bypass -File "$PSCommandPath" -InstallService
 "@
         } else {
             Fail @"
@@ -230,18 +248,29 @@ if ($InstallService) {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     $svcArgs = @('-ExecutionPolicy', 'Bypass', '-File', $serviceScript, '-DaemonPath', $installedCore, '-RunAs', $RunAs)
     if ($NonInteractive) { $svcArgs += '-NonInteractive' }
+    # Start-Process joins -ArgumentList elements with spaces and does not
+    # quote them, so pre-quote the path-bearing elements (a clone under
+    # "C:\Users\John Doe\kervan" would otherwise split mid-path). The admin
+    # branch passes the array to `& PowerShell` directly, which needs none.
+    $svcArgsRunAs = @('-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $serviceScript), '-DaemonPath', ('"{0}"' -f $installedCore), '-RunAs', $RunAs)
+    if ($NonInteractive) { $svcArgsRunAs += '-NonInteractive' }
     if ($isAdmin) {
         Write-Step 'Registering KervanDaemon Windows service...'
         & PowerShell @svcArgs
-        if ($LASTEXITCODE -ne 0) { Fail "Service install failed (exit $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) {
+            Restart-ServiceIfWeStoppedIt
+            Fail "Service install failed (exit $LASTEXITCODE)"
+        }
     } else {
         Write-Step 'Elevating to Administrator for KervanDaemon service registration...'
         try {
-            $proc = Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgs -Wait -PassThru
+            $proc = Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgsRunAs -Wait -PassThru
         } catch {
+            Restart-ServiceIfWeStoppedIt
             Fail "Elevation was declined or failed: $($_.Exception.Message)"
         }
         if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+            Restart-ServiceIfWeStoppedIt
             Fail "Elevated service install failed (exit $($proc.ExitCode)). Check the elevated window's output or Event Viewer."
         }
     }

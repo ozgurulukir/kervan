@@ -106,7 +106,7 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 
 ## 升级
 
-重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），也可以只 `Restart-Service KervanDaemon` 加载新二进制。
+重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），新二进制仍要先复制到服务路径——运行中的服务锁着该文件，所以照样走下一节的锁处理（脚本自动停止/恢复，或手动停止后复制），再 `Restart-Service KervanDaemon` 加载。
 
 **运行中的服务会锁住二进制**：服务以内核镜像锁持有 `kervan-core.exe`（binPath 通常正是 `%USERPROFILE%\.kervan\bin\kervan-core.exe`）。仓库根目录的 `install.ps1` 在复制前会探测锁——管理员 shell 下先 `Stop-Service KervanDaemon` 再复制并在结束时恢复运行；非管理员 shell 会在此停下、提示先手动停止，而不是复制中途报错退出（`-InstallService` 的最后一步本来就会启动服务）。直接调用本脚本（`deploy\windows\install.ps1 -DaemonPath <exe>`）升级时，请自行先停止服务，或让 `-DaemonPath` 指向未被锁定的新文件。
 
