@@ -101,32 +101,12 @@ if (-not (Test-Path $wsGitignore)) {
 # 4. Copy Rust binaries into $installDir\bin (and $binDir if different).
 #    A RUNNING KervanDaemon holds a kernel image lock on kervan-core.exe (the
 #    service binPath usually IS this file), so a plain Copy-Item dies mid-run
-#    and the documented "re-run install.ps1 to upgrade" path breaks. Stop the
-#    service first when this shell can (the -InstallService step restarts it;
-#    a plain run restarts it itself), and fail with instructions when it cannot.
-function Test-FileLocked([string]$Path) {
-    if (-not (Test-Path $Path)) { return $false }
-    try {
-        $stream = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
-        $stream.Close()
-        return $false
-    } catch [System.IO.IOException] {
-        return $true
-    }
-}
-
+#    and the documented "re-run install.ps1 to upgrade" path breaks. The lock
+#    probe and the restore helper live in deploy\windows\install-common.ps1.
+. (Join-Path $PSScriptRoot 'deploy\windows\install-common.ps1')
 $installedCore = Join-Path $installDir 'bin\kervan-core.exe'
 $installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
 $serviceStoppedForLock = $false
-
-# Put the daemon back the way this run found it (best-effort): called on the
-# failure paths where the normal restart may never happen (inner service
-# install failed, UAC declined, ...).
-function Restart-ServiceIfWeStoppedIt {
-    if ($serviceStoppedForLock) {
-        try { Start-Service KervanDaemon -ErrorAction Stop } catch { Write-Warn "Could not restart KervanDaemon: $($_.Exception.Message)" }
-    }
-}
 foreach ($pair in @(
     @{ Src = (Join-Path $releaseDir 'kervan-core.exe'); Dst = $installedCore },
     @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam }
