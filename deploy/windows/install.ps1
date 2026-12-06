@@ -282,10 +282,16 @@ try {
         # parent as the fallback for a process started without KERVAN_HOME.
         $svcEnv += "HOME=$serviceHome"
         $svcEnv += "KERVAN_HOME=$(Join-Path $serviceHome '.kervan')"
+        # Pin the installing user's SID as the extra pipe ACE (#906): the
+        # LocalSystem daemon's pipe DACL is otherwise SYSTEM + Administrators
+        # only, and the operator's standard session would get `connect EPERM`.
+        # This elevated context runs as the same account, so the SID is the
+        # operator's own; every other account stays kernel-denied.
+        $svcEnv += "KERVAN_PIPE_CLIENT_SID=$([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
     }
     New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName" `
         -Name Environment -PropertyType MultiString -Value $svcEnv -Force | Out-Null
-    $envNote = if ($serviceHome) { 'KERVAN_SOCKET_DIR + service HOME/KERVAN_HOME' } else { 'KERVAN_SOCKET_DIR' }
+    $envNote = if ($serviceHome) { 'KERVAN_SOCKET_DIR + service HOME/KERVAN_HOME + KERVAN_PIPE_CLIENT_SID' } else { 'KERVAN_SOCKET_DIR' }
     Write-Ok "Service-scoped environment written ($envNote)"
 } catch {
     $svcEnvFailed = $true

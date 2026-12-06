@@ -85,7 +85,7 @@ node C:\path\to\Kervan\ts-ipc\dist\kervan.mjs health
 npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 ```
 
-`health` 成功即证明 CLI 连上了服务的命名管道 `\\.\pipe\kervan-kervan.sock`（管道名只由 socket 文件名派生，跨用户上下文有效）。**注意 #906**：管道以 daemon token 的默认 DACL 创建（SYSTEM + Administrators），标准（非提升）会话里的客户端会得到 `connect EPERM` —— 提升终端可用；需要普通会话直连时用 `-RunAs CurrentUser`。**会合目录**这一层则由上面的 `kervan.json` 验证：meta 扫描型发现（交互式 TUI、各网关）依赖 `KERVAN_SOCKET_DIR` 指向同一目录 —— 没有它，这些客户端扫的是自己的 `%TEMP%\kervan-sockets\`，永远看不到服务的元数据。
+`health` 成功即证明 CLI 连上了服务的命名管道 `\\.\pipe\kervan-kervan.sock`（管道名只由 socket 文件名派生，跨用户上下文有效）。**注意 #906**：管道以 daemon token 的默认 DACL 创建（SYSTEM + Administrators），标准（非提升）会话里的客户端会得到 `connect EPERM` —— 提升终端可用；需要普通会话直连时用 `-RunAs CurrentUser`。**新装LocalSystem服务会额外把安装用户的 SID 钉进管道 DACL**（服务级环境变量 `KERVAN_PIPE_CLIENT_SID`，daemon bind 时生成对应 ACE）：操作员的普通终端因此能直连，其余本地账户仍被内核拒绝；未钉 SID 的既有安装与被覆盖的手工环境变量遵循上一句的规则（提升终端 / CurrentUser）。**会合目录**这一层则由上面的 `kervan.json` 验证：meta 扫描型发现（交互式 TUI、各网关）依赖 `KERVAN_SOCKET_DIR` 指向同一目录 —— 没有它，这些客户端扫的是自己的 `%TEMP%\kervan-sockets\`，永远看不到服务的元数据。
 
 ## 服务账户
 

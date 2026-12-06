@@ -96,7 +96,10 @@ pub fn endpoint_display(socket_path: &Path) -> String {
 /// handled by the caller's startup liveness probe + `remove_file`.
 pub fn bind(socket_path: &Path) -> io::Result<TransportListener> {
     let name = local_socket_name(socket_path)?;
-    ListenerOptions::new().name(name).create_tokio()
+    let options = ListenerOptions::new().name(name);
+    #[cfg(windows)]
+    let options = super::ipc_windows::apply_client_ace(options)?;
+    options.create_tokio()
 }
 
 /// Accept one incoming connection.
@@ -119,7 +122,11 @@ pub enum PeerIdentity {
     /// On Windows the named pipe is created with the daemon token's *default*
     /// DACL (owner, `SYSTEM` and `Administrators`) — not owner-only — and
     /// `PIPE_REJECT_REMOTE_CLIENTS` plus `FILE_FLAG_FIRST_PIPE_INSTANCE` are
-    /// set, so a different standard user is denied by the kernel.
+    /// set, so a different standard user is denied by the kernel. When
+    /// `KERVAN_PIPE_CLIENT_SID` is set (the installer pins the installing
+    /// user's SID in the service Environment hive, #906), the DACL gains one
+    /// full-control ACE for that SID so the operator's standard session
+    /// reaches the daemon; every other account stays kernel-denied.
     Unknown,
     /// Unix: peer credentials are supposed to be available but the query
     /// failed. Refused rather than served — folding this into [`Self::Unknown`]

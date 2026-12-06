@@ -16,6 +16,8 @@
 //!   allocation (`CREATE_NO_WINDOW`) on Windows.
 
 pub mod ipc;
+#[cfg(windows)]
+pub mod ipc_windows;
 pub mod paths;
 pub mod perms;
 pub mod process;
