@@ -104,9 +104,9 @@ export function socketEndpointTrustworthy(socketPath: string): boolean {
  * A well-formed probe answers only those two, so EPERM leans alive while
  * every other failure reads as dead: ESRCH names no process, and a pid Node
  * refuses to probe at all (e.g. beyond int32, ERR_INVALID_ARG_TYPE) names
- * none either; the caller's follow-up connect stays the authority either
- * way. `kill` is injectable so tests can exercise both codes without
- * summoning a real privileged process.
+ * none either; for everything the probe lets through, the caller's
+ * follow-up connect stays the authority. `kill` is injectable so tests can
+ * exercise both codes without summoning a real privileged process.
  */
 export function processAlive(
   pid: number,
