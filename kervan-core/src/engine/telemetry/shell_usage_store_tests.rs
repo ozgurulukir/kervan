@@ -108,7 +108,7 @@ fn shell_usage_dlp_sentinel_argv0_absent() {
         name: "Shell".into(),
         input: serde_json::json!({ "command": format!("{sentinel} run") }),
     }];
-    let entries = collect_shell_usage_entries(&uses);
+    let entries = collect_shell_usage_entries(&uses, None);
     let dir = tempdir().unwrap();
     let collect = TelemetryCollector::with_path(&dir.path().join("t.db")).unwrap();
     collect.save_shell_usage(&entries).unwrap();
@@ -124,4 +124,36 @@ fn shell_usage_dlp_sentinel_argv0_absent() {
         "no loaded program may equal the raw sentinel"
     );
     assert!(loaded.iter().any(|r| r.program == "other"));
+}
+
+#[test]
+fn shell_usage_dlp_heredoc_body_absent_from_db() {
+    // A charset-clean, NOT secret-shaped token line-initial in a heredoc body:
+    // the exact shape the vocabulary bound and the pattern scrubber both miss,
+    // so only the body-strip itself can keep it out of the database.
+    let body_secret = "correct-horse-battery-staple";
+    let cmd = format!("cat > /tmp/p <<EOF\n{body_secret}\nEOF\ngit status");
+    let (programs, _) = shell_usage_of(&cmd);
+    assert!(
+        !programs.iter().any(|p| p.contains("horse")),
+        "heredoc body tokens must not be counted: {programs:?}"
+    );
+    assert_eq!(programs, vec!["cat".to_string(), "git".to_string()]);
+
+    // End-to-end production pipeline: tool-use -> entries -> save -> DB bytes.
+    let uses = [ToolUseRequest {
+        id: "tu".into(),
+        name: "Shell".into(),
+        input: serde_json::json!({ "command": cmd }),
+    }];
+    let entries = collect_shell_usage_entries(&uses, None);
+    let dir = tempdir().unwrap();
+    let collect = TelemetryCollector::with_path(&dir.path().join("t.db")).unwrap();
+    collect.save_shell_usage(&entries).unwrap();
+    collect.flush();
+    let bytes = std::fs::read(collect.db_path()).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains(body_secret),
+        "heredoc body bytes must never reach the database"
+    );
 }

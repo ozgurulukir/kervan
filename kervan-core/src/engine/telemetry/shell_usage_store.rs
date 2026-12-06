@@ -31,11 +31,15 @@ pub fn bounded_program(raw: &str, scrubber: &WireScrubber) -> String {
     }
 }
 
-/// Upsert one invocation per `(program, mask)` entry.
+/// Upsert one invocation per `(program, mask)` entry. The vocabulary bound is
+/// re-applied here at the write path — defense in depth against a future
+/// caller that skips the collector-side [`bounded_program`] — using the
+/// daemon's secret-aware scrubber, not a bare default.
 pub fn save_shell_usage(
     conn: &Connection,
     entries: &[(String, u32)],
     now: i64,
+    scrubber: &WireScrubber,
 ) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
@@ -50,8 +54,12 @@ pub fn save_shell_usage(
         )
         .map_err(|e| format!("Failed to prepare save_shell_usage: {e}"))?;
     for (program, mask) in entries {
-        stmt.execute(params![program, *mask as i64, now])
-            .map_err(|e| format!("Failed to persist shell_usage: {e}"))?;
+        stmt.execute(params![
+            bounded_program(program, scrubber),
+            *mask as i64,
+            now
+        ])
+        .map_err(|e| format!("Failed to persist shell_usage: {e}"))?;
     }
     Ok(())
 }
@@ -78,8 +86,10 @@ pub fn load_shell_usage(conn: &Connection, limit: u32) -> Result<Vec<ShellUsageE
         })
         .map_err(|e| format!("Failed to load shell_usage: {e}"))?;
     let mut out = Vec::new();
-    for row in rows.flatten() {
-        out.push(row);
+    for row in rows {
+        // A row that fails to decode is a store bug, not a missing program:
+        // propagate it so a partial aggregate can never present as the truth.
+        out.push(row.map_err(|e| format!("Failed to decode shell_usage row: {e}"))?);
     }
     Ok(out)
 }

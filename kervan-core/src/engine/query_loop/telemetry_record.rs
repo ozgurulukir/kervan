@@ -106,20 +106,32 @@ pub(super) async fn record_turn(
 /// Every Shell *invocation attempt* contributes its programs + shape mask.
 /// Counts attempts even if later denied/failed — deterministic, derived from
 /// `tool_uses` only (never the results). Aliases (`Bash`/`sh`/`pwsh`) normalize
-/// to `Shell` and share rows.
-pub(crate) fn collect_shell_usage_entries(tool_uses: &[ToolUseRequest]) -> Vec<(String, u32)> {
-    let scrubber = WireScrubber::default(); // hoisted: one per batch
+/// to `Shell` and share rows. The daemon collector's secret-aware scrubber
+/// bounds the names; without a collector (telemetry off) a bare default is
+/// used, matching what a bare store write would apply.
+pub(crate) fn collect_shell_usage_entries(
+    tool_uses: &[ToolUseRequest],
+    collector: Option<&TelemetryCollector>,
+) -> Vec<(String, u32)> {
+    let bare = WireScrubber::default();
+    let scrubber = collector.map(|c| c.scrubber()).unwrap_or(&bare);
     let mut entries = Vec::new();
     for tu in tool_uses {
         if canonical_tool_name(&tu.name) != Some("Shell") {
             continue;
         }
         let Some(cmd) = tu.input.get("command").and_then(|v| v.as_str()) else {
+            // Schema drift or a malformed model call: `turns.tool_calls` still
+            // counts this Shell attempt, so say why `shell_usage` will not.
+            tracing::warn!(
+                tool_use_id = %tu.id,
+                "Shell tool call has a missing or non-string 'command'; not counted in shell_usage"
+            );
             continue;
         };
         let (programs, mask) = shell_usage_of(cmd);
         for program in programs {
-            entries.push((bounded_program(&program, &scrubber), mask));
+            entries.push((bounded_program(&program, scrubber), mask));
         }
     }
     entries

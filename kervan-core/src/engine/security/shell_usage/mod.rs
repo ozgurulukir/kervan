@@ -17,7 +17,7 @@ mod redirect;
 mod scan;
 
 use arith::strip_arithmetic;
-use redirect::strip_redirections;
+use redirect::{strip_heredocs, strip_redirections};
 use scan::{is_variable_header, scan_operators};
 
 /// Shell-shape bits recorded alongside every extracted program (#886).
@@ -67,17 +67,18 @@ fn skip_paren_span(chars: &[char], start: usize) -> usize {
 /// Derive `(argv0 basenames, shell-shape bitmask)` from a Shell command string.
 /// **COUNTERS ONLY** — arguments never leave this function.
 ///
-/// Redirection clauses and `$((...))` arithmetic are stripped (quote-aware)
-/// before `split_segments`, because that splitter is security-oriented and would
-/// surface their contents as phantom programs (`cmd >& out` -> `out`;
-/// `echo $((1+2))` -> `1+2`). The shape mask is computed on the ORIGINAL string.
-/// `$(...)` is NOT stripped: an unquoted body remains its own segment and is
-/// counted (`echo $(git rev-parse HEAD)` -> `["echo","git"]`); quoted
-/// `$(...)`/backticks set `SHAPE_SUBST` only. Duplicates preserved
-/// (`git a; git b` -> `["git","git"]`).
+/// Heredoc bodies, redirection clauses and `$((...))` arithmetic are stripped
+/// (quote-aware) before `split_segments`, because that splitter is
+/// security-oriented and would surface their contents as phantom programs
+/// (`cmd >& out` -> `out`; `echo $((1+2))` -> `1+2`; a line-initial token of a
+/// heredoc body — routinely a secret — as a "program"). The shape mask is
+/// computed on the ORIGINAL string. `$(...)` is NOT stripped: an unquoted body
+/// remains its own segment and is counted (`echo $(git rev-parse HEAD)` ->
+/// `["echo","git"]`); quoted `$(...)`/backticks set `SHAPE_SUBST` only.
+/// Duplicates preserved (`git a; git b` -> `["git","git"]`).
 pub fn shell_usage_of(cmd: &str) -> (Vec<String>, u32) {
     let mask = scan_operators(cmd);
-    let cleaned = strip_redirections(&strip_arithmetic(cmd));
+    let cleaned = strip_redirections(&strip_arithmetic(&strip_heredocs(cmd)));
     let mut programs = Vec::new();
     for (_sep, segment) in split_segments(&cleaned) {
         let trimmed = segment.trim();

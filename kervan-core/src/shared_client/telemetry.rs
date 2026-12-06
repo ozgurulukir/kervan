@@ -62,8 +62,14 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
         c.load_shell_usage(1000)
             .map_err(|e| (-32000, format!("Failed to load shell usage: {e}")))
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    let shell_rows = shell_rows.unwrap_or_else(|(_, e)| {
+        // The stats call still succeeds (the shell-usage read must never fail
+        // it), but the degradation is witnessed: an absent section must mean
+        // "no usage", never "read silently broken".
+        tracing::warn!("load_shell_usage failed; omitting shell_usage from stats: {e}");
+        Vec::new()
+    });
     let mut payload = serde_json::json!({
         "total_turns": stats.total_turns,
         "total_tokens": stats.total_tokens,

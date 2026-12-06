@@ -105,9 +105,14 @@ pub fn open_for_daemon(
     tool_health: &crate::engine::tool_health::ToolHealthTracker,
 ) -> Option<std::sync::Arc<super::collector::TelemetryCollector>> {
     match super::collector::TelemetryCollector::new() {
-        Ok(c) => {
+        Ok(mut c) => {
             c.set_enabled(config.telemetry_enabled);
             c.set_retention_policy(TelemetryRetentionPolicy::from_config(config));
+            // Same exact-secret list as the wire (#643), so a configured
+            // secret can never land in telemetry.db via a program name (#886).
+            c.set_scrubber(crate::mesh::wire_scrubber::WireScrubber::new(
+                &config.wire_secret_values(),
+            ));
             let _ = c.prune_now();
             if let Ok(saved) = c.load_tool_health() {
                 tool_health.load_records(saved);

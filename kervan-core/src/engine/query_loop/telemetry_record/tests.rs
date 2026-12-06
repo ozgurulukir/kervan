@@ -113,15 +113,18 @@ fn shell_usage_entries_ignore_non_shell_tools() {
         name: "FileRead".into(),
         input: serde_json::json!({ "path": "x" }),
     }];
-    assert!(collect_shell_usage_entries(&uses).is_empty());
+    assert!(collect_shell_usage_entries(&uses, None).is_empty());
 }
 
 #[test]
 fn shell_usage_alias_shares_rows() {
-    let entries = collect_shell_usage_entries(&[
-        shell_use("Bash", "git status"),
-        shell_use("sh", "git status"),
-    ]);
+    let entries = collect_shell_usage_entries(
+        &[
+            shell_use("Bash", "git status"),
+            shell_use("sh", "git status"),
+        ],
+        None,
+    );
     assert_eq!(entries.len(), 2);
     assert!(
         entries.iter().all(|(p, _)| p == "git"),
@@ -140,7 +143,7 @@ fn shell_usage_alias_shares_rows() {
 
 #[test]
 fn shell_usage_hook_acceptance_git_pipe_head() {
-    let entries = collect_shell_usage_entries(&[shell_use("Shell", "git status | head")]);
+    let entries = collect_shell_usage_entries(&[shell_use("Shell", "git status | head")], None);
     let names: Vec<&str> = entries.iter().map(|(p, _)| p.as_str()).collect();
     assert!(names.contains(&"git") && names.contains(&"head"));
     assert!(entries.iter().any(|(_, m)| m & SHAPE_PIPE != 0));
@@ -150,6 +153,61 @@ fn shell_usage_hook_acceptance_git_pipe_head() {
 fn shell_usage_counts_attempts_even_if_denied() {
     // Pure helper: entries derive from the input list alone, so a denied or
     // failed invocation still contributes (attempt semantics).
-    let entries = collect_shell_usage_entries(&[shell_use("Shell", "ls")]);
+    let entries = collect_shell_usage_entries(&[shell_use("Shell", "ls")], None);
     assert_eq!(entries, vec![("ls".to_string(), 0)]);
+}
+
+#[test]
+fn shell_usage_heredoc_body_never_becomes_a_program() {
+    // A body line's first token would otherwise land in the counters — and
+    // bodies routinely carry secrets, so this is a DLP invariant, not a
+    // cosmetic parser preference.
+    let cmd = "cat > /tmp/p <<EOF\ncorrect-horse-battery-staple\nEOF\necho done";
+    let (programs, _) = shell_usage_of(cmd);
+    assert_eq!(programs, vec!["cat".to_string(), "echo".to_string()]);
+}
+
+#[test]
+fn shell_usage_unterminated_heredoc_swallows_the_rest() {
+    // No delimiter line ever arrives: everything after the operator must be
+    // consumed (the safe direction), not counted.
+    let (programs, _) = shell_usage_of("cat <<EOF\nsk-live-token-abc123");
+    assert_eq!(programs, vec!["cat".to_string()]);
+}
+
+#[test]
+fn shell_usage_heredoc_dash_tag_and_quoted_delimiter_terminate() {
+    let cmd = "cat <<-EOF\n\tsecret-value-1\n\tEOF\ncat <<'X'\nsecret-value-2\nX\ntrue";
+    let (programs, _) = shell_usage_of(cmd);
+    assert_eq!(
+        programs,
+        vec!["cat".to_string(), "cat".to_string(), "true".to_string()]
+    );
+}
+
+#[test]
+fn shell_usage_herestring_is_not_a_heredoc() {
+    // `<<<` has a one-line word target, not a body: the target is consumed by
+    // the redirect stripper, nothing after it is swallowed.
+    let (programs, _) = shell_usage_of("cat <<< secret-value-3 && git status");
+    assert!(programs.contains(&"git".to_string()));
+}
+
+#[test]
+fn shell_usage_two_heredocs_on_one_line_queue_in_order() {
+    let cmd = "cat <<A <<B\nfirst-secret\nA\nsecond-secret\nB\nls";
+    let (programs, _) = shell_usage_of(cmd);
+    assert_eq!(programs, vec!["cat".to_string(), "ls".to_string()]);
+}
+
+#[test]
+fn shell_usage_command_missing_or_non_string_is_witnessed_not_counted() {
+    // Schema drift must leave a witness (tracing::warn) while still not
+    // counting; here we pin the counting side of that contract.
+    let malformed = [ToolUseRequest {
+        id: "tu".into(),
+        name: "Shell".into(),
+        input: serde_json::json!({ "command": 42 }),
+    }];
+    assert!(collect_shell_usage_entries(&malformed, None).is_empty());
 }
