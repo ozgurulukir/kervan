@@ -1578,39 +1578,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // The wire scrubber is built with the daemon's actual secret
                 // values (#643): an empty list made the exact-secret pass a
                 // no-op and left the regex passes as the only guard, which
-                // nothing invoked on outbound payloads.
-                let mut wire_secrets: Vec<String> = Vec::new();
-                for profile in kervan_config.model_profiles.values() {
-                    if let Some(key) = profile
-                        .api_key
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|k| !k.is_empty())
-                    {
-                        wire_secrets.push(key.to_string());
-                    }
-                }
-                for secret in [
-                    kervan_config.search.brave_api_key.as_deref(),
-                    kervan_config.image.api_key.as_deref(),
-                    kervan_config
-                        .telegram
-                        .as_ref()
-                        .and_then(|t| t.token.as_deref()),
-                    kervan_config
-                        .feishu
-                        .as_ref()
-                        .and_then(|f| f.app_secret.as_deref()),
-                    kervan_config.web.as_ref().and_then(|w| w.token.as_deref()),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    let secret = secret.trim();
-                    if !secret.is_empty() {
-                        wire_secrets.push(secret.to_string());
-                    }
-                }
+                // nothing invoked on outbound payloads. The list comes from
+                // the shared helper so the telemetry store scrubs the same
+                // set (#886).
+                let wire_secrets = kervan_config.wire_secret_values();
                 let scrubber = Arc::new(kervan_core::mesh::WireScrubber::new(&wire_secrets));
 
                 // Inbound execution sandbox: remote sub-agent tasks run in

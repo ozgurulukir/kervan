@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 use super::retention::{self, TelemetryRetentionPolicy, PRUNE_EVERY_N_TURNS};
 use super::types::{
-    DailyStats, SessionSnapshot, TelemetryEventsPage, ToolCallRecord, ToolUsageStat, TurnOutcome,
-    UsageStats,
+    DailyStats, SessionSnapshot, ShellUsageEntry, TelemetryEventsPage, ToolCallRecord,
+    ToolUsageStat, TurnOutcome, UsageStats,
 };
 use crate::engine::tool_health::ToolHealthRecord;
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -32,6 +32,11 @@ pub struct TelemetryCollector {
     enabled: AtomicBool,
     retention: Mutex<TelemetryRetentionPolicy>,
     writes_since_prune: AtomicU64,
+    /// Scrubber for any content-derived string that reaches the store (shell
+    /// program names, #886). Default has no exact secrets registered; the
+    /// daemon installs one built from `config.wire_secret_values()` so a
+    /// configured secret never lands in `telemetry.db`.
+    scrubber: WireScrubber,
 }
 
 impl TelemetryCollector {
@@ -39,6 +44,16 @@ impl TelemetryCollector {
     pub fn db_path(&self) -> &std::path::Path {
         // Reconstructed from the connection is impossible; stored at open.
         self.stored_path.as_path()
+    }
+
+    /// Install the daemon's secret-aware scrubber (see the field doc).
+    pub fn set_scrubber(&mut self, scrubber: WireScrubber) {
+        self.scrubber = scrubber;
+    }
+
+    /// The scrubber applied to content-derived store writes (#886).
+    pub fn scrubber(&self) -> &WireScrubber {
+        &self.scrubber
     }
 
     /// Create a new collector using the default database path.
@@ -70,6 +85,7 @@ impl TelemetryCollector {
             enabled: AtomicBool::new(true),
             retention: Mutex::new(TelemetryRetentionPolicy::default()),
             writes_since_prune: AtomicU64::new(0),
+            scrubber: WireScrubber::default(),
         };
         collector.init_schema()?;
         Ok(collector)
@@ -220,6 +236,23 @@ impl TelemetryCollector {
     pub fn load_tool_health(&self) -> Result<Vec<ToolHealthRecord>, String> {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
         super::tool_health_store::load_tool_health(&conn)
+    }
+
+    /// Persist shell-usage invocation counters (#886). Sync: the lock is never
+    /// held across an `.await`.
+    pub fn save_shell_usage(&self, entries: &[(String, u32)]) -> Result<(), String> {
+        if !self.is_enabled() || entries.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::shell_usage_store::save_shell_usage(&conn, entries, now, &self.scrubber)
+    }
+
+    /// Load the persisted shell-usage counters, most-used first (#886).
+    pub fn load_shell_usage(&self, limit: u32) -> Result<Vec<ShellUsageEntry>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        super::shell_usage_store::load_shell_usage(&conn, limit)
     }
 
     pub fn query_events(

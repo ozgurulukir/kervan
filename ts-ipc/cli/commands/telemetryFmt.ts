@@ -63,6 +63,15 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
   if (result.most_used_tool) {
     lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
   }
+  if (result.shell_usage?.programs.length) {
+    lines.push(`  ${DIM}Shell Usage (lifetime):${RESET}`);
+    for (const p of result.shell_usage.programs.slice(0, 8)) {
+      const name = sanitizeTerminalText(p.program);
+      lines.push(
+        `    ${FG_WHITE}${name}${RESET} ${DIM}×${p.invocations}${RESET}`,
+      );
+    }
+  }
   return `${lines.join("\n")}\n`;
 }
 

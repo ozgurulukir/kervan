@@ -10,6 +10,7 @@ import {
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
 import { formatTelemetryEvents } from "./telemetryFmt.js";
+import { sanitizeTerminalText } from "../../sanitize.js";
 import type { TelemetryEventsResult } from "../../protocol/telemetry.js";
 
 /**
@@ -36,6 +37,10 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
         files_modified: number;
         avg_response_time_ms: number;
         most_used_tool: string | null;
+        shell_usage?: {
+          programs: { program: string; invocations: number }[];
+          shapes: { shape: string; invocations: number }[];
+        };
       }>("telemetryStats");
       ctx.stopSpinner();
       console.log(`\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`);
@@ -62,6 +67,15 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
         console.log(
           `  ${FG_WHITE}Top Tool:${RESET}     ${result.most_used_tool}`,
         );
+      if (result.shell_usage?.programs.length) {
+        console.log(`  ${DIM}Shell Usage (lifetime):${RESET}`);
+        for (const p of result.shell_usage.programs.slice(0, 8)) {
+          const name = sanitizeTerminalText(p.program);
+          console.log(
+            `    ${FG_WHITE}${name}${RESET} ${DIM}×${p.invocations}${RESET}`,
+          );
+        }
+      }
       console.log();
     } catch (err) {
       ctx.stopSpinner();

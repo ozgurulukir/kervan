@@ -93,6 +93,14 @@ impl ToolUsageStat {
     }
 }
 
+/// One persisted `(program, shape_mask)` counter row (#886). Counters only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellUsageEntry {
+    pub program: String,
+    pub shape_mask: u32,
+    pub invocations: u64,
+}
+
 /// A snapshot of a single session.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionSnapshot {
