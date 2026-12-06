@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { transformSync } from "esbuild";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { sanitizeTerminalText } from "./sanitize.js";
+import { createSmartuiStreamFilter } from "./gateway/formatters/smartuiText.js";
 
 const cliRoot = fs.existsSync(path.resolve("ts-ipc/cli.ts"))
   ? path.resolve("ts-ipc")
@@ -121,6 +122,7 @@ function loadExecuteOneShot() {
     "ONE_SHOT_INIT_TIMEOUT_MS",
     "ONE_SHOT_TURN_TIMEOUT_MS",
     "emitJsonFailure",
+    "createSmartuiStreamFilter",
     `${fnJs}\nreturn executeOneShot;`,
   );
   const run = factory(
@@ -133,6 +135,7 @@ function loadExecuteOneShot() {
     60_000,
     1_800_000,
     (...args: unknown[]) => logs.push(JSON.stringify(args)),
+    createSmartuiStreamFilter,
   ) as (
     client: unknown,
     initParams: unknown,
@@ -210,11 +213,12 @@ describe("assistant output sanitization (#552)", () => {
   it("sanitizes accumulated text before the REPL renders it", () => {
     const code = readCliSource();
     const renderCalls =
-      code.match(/renderMarkdown\(\s*sanitizeTerminalText\(currentText\)/g) ??
-      [];
+      code.match(
+        /renderMarkdownWithSmartui\(\s*sanitizeTerminalText\(currentText\)/g,
+      ) ?? [];
     assert.ok(
       renderCalls.length >= 2,
-      `both renderMarkdown(currentText) call sites must sanitize first (found ${renderCalls.length})`,
+      `both renderMarkdownWithSmartui(currentText) call sites must sanitize first (found ${renderCalls.length})`,
     );
 
     const hostile = HOSTILE_SEQUENCES.join("");

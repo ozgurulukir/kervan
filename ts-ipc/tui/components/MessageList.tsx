@@ -3,6 +3,7 @@ import { Text, Box, Static } from "ink";
 import { colors, zen } from "../theme.js";
 import { Message, ContentBlock } from "../types.js";
 import { sanitizeTerminalText } from "../sanitize.js";
+import { renderTuiText } from "../renderText.js";
 
 interface MessageListProps {
   messages: Message[];
@@ -12,9 +13,7 @@ const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
   switch (block.type) {
     case "text":
       return (
-        <Text color={colors.text.primary}>
-          {sanitizeTerminalText(block.content)}
-        </Text>
+        <Text color={colors.text.primary}>{renderTuiText(block.content)}</Text>
       );
 
     case "thinking":

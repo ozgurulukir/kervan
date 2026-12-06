@@ -3,6 +3,7 @@ import { Text, Box } from "ink";
 import { colors, zen } from "../theme.js";
 import { ToolProgress } from "../types.js";
 import { sanitizeTerminalText } from "../sanitize.js";
+import { renderTuiText } from "../renderText.js";
 
 interface StreamOutputProps {
   content: string;
@@ -39,6 +40,7 @@ export const StreamOutput: React.FC<StreamOutputProps> = ({
   thinking,
   tools = [],
 }) => {
+  const rendered = renderTuiText(content);
   return (
     <Box flexDirection="column" marginY={1}>
       {/* Thinking block */}
@@ -61,13 +63,11 @@ export const StreamOutput: React.FC<StreamOutputProps> = ({
       )}
 
       {/* Streamed content */}
-      {sanitizeTerminalText(content).trim() && (
+      {rendered.trim() && (
         <Box flexDirection="column">
           <Text color={colors.role.assistant}>Kervan {zen.separator}</Text>
           <Box paddingX={1}>
-            <Text color={colors.text.primary}>
-              {sanitizeTerminalText(content)}
-            </Text>
+            <Text color={colors.text.primary}>{rendered}</Text>
           </Box>
         </Box>
       )}

@@ -1,6 +1,6 @@
 ---
 name: smartui
-description: Render rich UI — dashboard, report, status board, chart, form, live panel, CSV/MD export — in the Kervan web gateway instead of plain markdown. Kullanıcı "göster / dashboard / özetle / durum ne / canlı panel" derse ```smartui spec'i üret.
+description: Render rich UI — dashboard, report, status board, chart, form, live panel, CSV/MD export — ONLY in the Kervan web gateway (127.0.0.1:8080). On CLI, TUI, Telegram, Feishu, WhatsApp use plain markdown.
 ---
 
 # Kervan SmartUI — chat içinde zengin UI üretimi
@@ -10,9 +10,8 @@ description: Render rich UI — dashboard, report, status board, chart, form, li
 - Kervan web gateway'de (127.0.0.1:8080) **rapor/dashboard/özet** sunarken: sweep
   sonuçları, PR durumları, issue arc'ları, maliyet/bütçe özetleri, sistem durumu,
   cron/job durumları.
-- Cevap tablo + kart + durum karışımı olacaksa → düz markdown yerine `smartui`
-  spec'i tercih et.
-- Kullanıcı buton/form ile yanıt verecekse → `actions` / `form`.
+- Cevap tablo + kart + durum karışımı olacaksa → YALNIZ Kervan web gateway'de düz markdown yerine `smartui` spec'i tercih et. CLI/TUI/Telegram/Feishu/WhatsApp'te plain markdown kullan; bu yüzeyler smartui render etmez.
+- Kullanıcı buton/form ile yanıt verecekse → YALNIZ web gateway'de `actions` / `form`.
 - Uzun anlatım gereken konularda KULLANMA — smartui kompakt veri sunumu içindir;
   anlatı için markdown daha iyi.
 
@@ -30,7 +29,7 @@ Cevabın içinde ` ```smartui ` fence'i aç, içine **TEK geçerli JSON** yaz
 ````
 
 - Spec'ten ÖNCE 1-2 cümle bağlam ver; bir mesajda 1-2 spec yeter.
-- JSON geçersizse blok düz code block olarak kalır (spec render edilmez).
+- JSON geçersizse: web gateway'de blok hata rozetli düz code block olarak kalır; web-dışı yüzeylerde (CLI/TUI/Telegram/Feishu/WhatsApp) blok tek satırlık fallback notuna dönüşür.
 - `tone` / `state` değerleri case-insensitive.
 
 ## Bileşen kataloğu (17)

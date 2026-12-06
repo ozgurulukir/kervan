@@ -279,6 +279,23 @@ describe("formatError", () => {
   });
 });
 
+describe("formatForWhatsApp smartui degradation (#889)", () => {
+  test("degrades a smartui fence to text, not the raw code block", () => {
+    const fence =
+      '```smartui\n{"type":"metrics","items":[{"label":"CPU","value":"42%"}]}\n```';
+    const out = formatForWhatsApp(fence);
+    assert.match(out, /CPU: 42%/);
+    assert.equal(/\{\s*"type"/.test(out), false, out);
+    assert.equal(out.includes("```"), false, out);
+  });
+
+  test("replaces an invalid-JSON smartui fence with the fallback note", () => {
+    const out = formatForWhatsApp("```smartui\n{ not json }\n```");
+    assert.match(out, /renders only in the Kervan web gateway/);
+    assert.equal(/\{\s*"type"/.test(out), false, out);
+  });
+});
+
 // ── Property-Based Tests ──
 
 // Feature: whatsapp-gateway, Property 5: Message splitting preserves content

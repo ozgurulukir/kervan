@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  extractBase64Images,
   isSafeTelegramLinkTarget,
   markdownToTelegramHtml,
   telegramHtmlToPlain,
@@ -68,5 +69,35 @@ describe("telegramHtmlToPlain fallback", () => {
     assert.match(plain, /-old\n\+new/);
     assert.equal(/<\/?(?:b|i|code|pre|a)\b/.test(plain), false);
     assert.equal(plain.includes("class="), false);
+  });
+});
+
+describe("extractBase64Images smartui degradation (#889)", () => {
+  const metricsFence =
+    '```smartui\n{"type":"metrics","items":[{"label":"CPU","value":"42%"}]}\n```';
+
+  test("degrades a smartui fence to text instead of leaking raw JSON", () => {
+    const { text } = extractBase64Images(metricsFence);
+    assert.match(text, /CPU: 42%/);
+    assert.equal(text.includes('{"type"'), false, text);
+  });
+
+  test("the Telegram HTML composition has no <pre> and no escaped JSON", () => {
+    const { text } = extractBase64Images(metricsFence);
+    const html = markdownToTelegramHtml(text);
+    assert.match(html, /CPU: 42%/);
+    assert.equal(html.includes("<pre>"), false, html);
+    assert.equal(html.includes("&quot;type&quot;"), false, html);
+  });
+
+  test("still extracts a base64 image and keeps surrounding text", () => {
+    const data = Buffer.from("x".repeat(200)).toString("base64");
+    const { text, images } = extractBase64Images(
+      `hello ![](data:image/png;base64,${data}) world`,
+    );
+    assert.equal(images.length, 1);
+    assert.equal(images[0].buffer.length, 200);
+    assert.match(text, /hello/);
+    assert.match(text, /world/);
   });
 });

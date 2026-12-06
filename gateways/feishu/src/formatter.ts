@@ -16,7 +16,11 @@
  *   ❌ HTML tags (strip or convert)
  */
 
-import { decodeHtmlEntities, stripHtmlTags } from "kervan-ipc/gateway";
+import {
+  decodeHtmlEntities,
+  replaceSmartuiFences,
+  stripHtmlTags,
+} from "kervan-ipc/gateway";
 
 const MAX_MSG_LEN = 15000;
 
@@ -26,6 +30,9 @@ const MAX_MSG_LEN = 15000;
 export function formatForFeishu(text: string): string {
   if (!text) return "";
   let out = text;
+
+  // #889: degrade smartui fences before fence protection / HTML conversion.
+  out = replaceSmartuiFences(out);
 
   // 1. Handle HTML <details>/<summary> blocks → plain text with divider
   out = handleDetailsBlocks(out);

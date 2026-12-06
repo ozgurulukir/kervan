@@ -9,6 +9,7 @@
 import { IpcClient } from "../client.js";
 import type { ControlChannel } from "../controlChannel.js";
 import { sanitizeTerminalText } from "../sanitize.js";
+import { createSmartuiStreamFilter } from "../gateway/formatters/smartuiText.js";
 import { DIM, FG_RED, RESET } from "../colors.js";
 
 /** Idle cutoff for piped stdin, reset on every chunk after the first. */
@@ -120,6 +121,18 @@ export async function executeOneShot(
   // Terminal failure carried by the daemon's `error` event — the submitMessage
   // RPC resolves even on failed turns, so success is decided HERE too.
   let lastError: { code?: string; message?: string } | null = null;
+  // #552 wants chunks on stdout as they arrive; #889 wants raw smartui JSON
+  // never on stdout. The stream filter keeps both: prose flows immediately, a
+  // fence is held until it closes, then written as one converted unit.
+  let smartuiFilter: ReturnType<typeof createSmartuiStreamFilter> | null = null;
+  const pushAssistantText = (text: string) => {
+    if (!jsonMode) {
+      smartuiFilter ??= createSmartuiStreamFilter((out) =>
+        process.stdout.write(sanitizeTerminalText(out)),
+      );
+      smartuiFilter.push(text);
+    }
+  };
 
   client.onNotification("stream/event", async (params: any) => {
     if (!params) return;
@@ -135,15 +148,11 @@ export async function executeOneShot(
     if (params.type === "assistant_chunk" && params.content) {
       // Current stream vocabulary (same as the interactive REPL and TUI).
       fullResponse += params.content;
-      if (!jsonMode) {
-        process.stdout.write(sanitizeTerminalText(params.content));
-      }
+      pushAssistantText(params.content);
     } else if (params.type === "text_delta" && params.text) {
       // Legacy event shape kept for older daemons.
       fullResponse += params.text;
-      if (!jsonMode) {
-        process.stdout.write(sanitizeTerminalText(params.text));
-      }
+      pushAssistantText(params.text);
     } else if (params.type === "tool_use" && params.tool_name) {
       toolsUsed.push({ name: params.tool_name, input: params.input });
       if (!jsonMode && process.stderr.isTTY) {
@@ -221,6 +230,9 @@ export async function executeOneShot(
         );
       }
     } else {
+      // Degrade then sanitize, like the TUI (#889): whatever the filter held
+      // back (an open fence) converts now — the fallback note, never raw JSON.
+      smartuiFilter?.flush();
       if (!fullResponse.endsWith("\n")) {
         process.stdout.write("\n");
       }

@@ -11,6 +11,8 @@
  *   Checkbox tasks - [x] / - [ ] → ✅ / ☐
  */
 
+import { replaceSmartuiFences } from "kervan-ipc/gateway";
+
 /**
  * Convert Markdown formatting to WhatsApp formatting.
  * - **bold** → *bold*
@@ -23,6 +25,9 @@
  * - - [ ] text → ☐ text
  */
 export function formatForWhatsApp(markdown: string): string {
+  // #889: degrade smartui fences before the scan loop; non-smartui code blocks
+  // remain preserved by the branch below.
+  markdown = replaceSmartuiFences(markdown);
   let result = "";
   let i = 0;
   const len = markdown.length;
