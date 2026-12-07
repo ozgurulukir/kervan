@@ -58,8 +58,9 @@ registration to `deploy\windows\install.ps1` when `-InstallService` is passed
 (with `-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
 `-ForceDeps`, `-NoPath`). Deps reinstall automatically when `package-lock.json`
 changed since the last install (its hash is stamped into
-`node_modules\.kervan-deps-stamp`), so `git pull` plus a re-run is the whole
-update. The launchers reference the clone by absolute path —
+`node_modules\.kervan-deps-stamp`), so `git pull` plus a re-run is normally
+the whole update (the build-output lock caveat below still applies). The
+launchers reference the clone by absolute path —
 keep the clone in place, or re-run the installer from the new location after
 moving it. Upgrades are the same command — but the image lock bites before
 the installer: a running `KervanDaemon` holds the lock on `kervan-core.exe`,

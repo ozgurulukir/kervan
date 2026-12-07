@@ -47,27 +47,38 @@ function Test-DepsStampCurrent([string]$StampPath, [string]$Hash) {
 # spawn UAC. KERVAN_INSTALL_SELF_ELEVATED=1 is inherited by the child; a
 # child that is still non-admin fails here instead of looping.
 function Offer-SelfElevatedRerun([string]$LockedPath, [string]$ScriptPath, $BoundParameters, [switch]$NonInteractive) {
+    # -NonInteractive must take precedence over everything: automation gets
+    # the caller's manual-instructions failure, never a prompt and never a
+    # UAC spawn - even when the loop guard below would fire (#927 round 1).
+    if ($NonInteractive) { return }
+    # Set by the parent for the elevated child. An elevated child that hits
+    # the lock goes through the admin branch instead, so reaching this line
+    # with the guard set means elevation silently failed - fail rather than
+    # re-offering forever.
     if ($env:KERVAN_INSTALL_SELF_ELEVATED -eq '1') {
         Fail @"
-$LockedPath is still locked and this self-elevation re-run is somehow not
-elevated - check your UAC/policy settings, or stop the service manually:
+This installer was re-launched for self-elevation but is still not elevated,
+so the locked binary cannot be replaced. Check your UAC/policy settings, or
+stop the service manually and re-run:
     Stop-Service KervanDaemon
     PowerShell -ExecutionPolicy Bypass -File "$ScriptPath"
 "@
     }
-    if ($NonInteractive) { return }
     Write-Warn "KervanDaemon is running and holds the binary lock on $LockedPath."
     $answer = Read-Host 'Update it via one elevated re-run (UAC prompt; the service is stopped for the copy and restarted afterwards)? [Y/n]'
     if ($answer -match '^\s*[nN]') { return }
     $env:KERVAN_INSTALL_SELF_ELEVATED = '1'
     # Start-Process joins -ArgumentList elements with spaces without quoting,
     # so pre-quote the path-bearing element (a clone under "C:\Users\John Doe"
-    # would otherwise split mid-path).
+    # would otherwise split mid-path). Switches are reconstructed by VALUE, so
+    # an explicitly bound -ForceDeps:$false does not reappear as a switch;
+    # -NonInteractive is never reconstructed because this code is only
+    # reachable in interactive runs.
     $selfArgs = @('-ExecutionPolicy', 'Bypass', '-NoProfile', '-File', ('"{0}"' -f $ScriptPath))
-    foreach ($kw in @('ForceDeps', 'SkipBuild', 'NoPath', 'InstallService', 'NonInteractive')) {
-        if ($BoundParameters.ContainsKey($kw)) { $selfArgs += "-$kw" }
+    foreach ($kw in @('ForceDeps', 'SkipBuild', 'NoPath', 'InstallService')) {
+        if ($BoundParameters[$kw]) { $selfArgs += "-$kw" }
     }
-    if ($BoundParameters.ContainsKey('RunAs')) { $selfArgs += @('-RunAs', $BoundParameters['RunAs']) }
+    if ($BoundParameters['RunAs']) { $selfArgs += @('-RunAs', $BoundParameters['RunAs']) }
     Write-Step 'Relaunching this installer elevated (progress shows in the elevated window)...'
     try {
         $proc = Start-Process PowerShell -Verb RunAs -Wait -PassThru -ArgumentList $selfArgs
@@ -91,14 +102,27 @@ function Wait-DaemonHealth([string]$BundlePath, [int]$TimeoutSec = 60) {
         return
     }
     Write-Step "Waiting for daemon health (up to ${TimeoutSec}s)..."
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 3
-        & node $BundlePath health *> $null
-        if ($LASTEXITCODE -eq 0) {
-            & node $BundlePath health
-            return
+    # The installer runs with $ErrorActionPreference='Stop'; on Windows
+    # PowerShell 5.1 a native command's stderr becomes a terminating
+    # NativeCommandError that redirection alone does not suppress, and the
+    # health runner writes its not-ready cases to stderr - exactly what this
+    # poll must tolerate. 'Continue' keeps the record non-terminating so the
+    # redirection silences it; the caller's preference is restored on every
+    # path (#926).
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $deadline = (Get-Date).AddSeconds($TimeoutSec)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 3
+            & node $BundlePath health *> $null
+            if ($LASTEXITCODE -eq 0) {
+                & node $BundlePath health
+                return
+            }
         }
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
     Write-Warn "Daemon health did not pass within ${TimeoutSec}s - the binaries were updated; run 'kervan health' and check Event Viewer."
 }

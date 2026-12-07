@@ -295,12 +295,17 @@ if ($serviceStoppedForLock -and -not $InstallService) {
     Write-Step 'Restarting KervanDaemon (it was stopped to release the binary lock)...'
     Start-Service KervanDaemon
     Write-Ok 'KervanDaemon restarted'
+}
+# Every path that (re)started the service gets the best-effort health
+# round-trip (#926): the plain lock-restart above, and the -InstallService
+# registration whose service script only gates on socket-metadata readiness.
+if ($serviceStoppedForLock -or $InstallService) {
     Wait-DaemonHealth -BundlePath (Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs')
 }
 
 Write-Host ''
 Write-Ok 'Kervan Windows installation complete!'
-Write-Host 'Update anytime: git pull, then re-run this installer (it offers elevation when KervanDaemon holds the lock).' -ForegroundColor Cyan
+Write-Host 'Update anytime: git pull, then re-run this installer.' -ForegroundColor Cyan
 Write-Host 'Next steps (open a NEW terminal so PATH updates take effect):' -ForegroundColor Cyan
 Write-Host '  1. kervan init          # configure your LLM provider'
 if (-not $InstallService) {
