@@ -178,6 +178,12 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: node --test scripts/windows-install-hardening.test.mjs
 
+      # End-to-end run of the real installer against a fixture repo: the
+      # self-contained destination contract cannot be pinned from Unix (#930).
+      - name: Windows installer self-contained tests (#930)
+        if: matrix.os == 'windows-latest'
+        run: node --test scripts/install-launchers-windows.test.mjs
+
       - name: Install workspace dependencies
         if: matrix.os == 'windows-latest'
         run: npm ci
