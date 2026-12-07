@@ -140,4 +140,39 @@ describe("web discovery: POSIX fixed-socket meta branch (regression)", () => {
     assert.equal(found[0].pid, -1);
     assert.equal(found[0].socket, fixed);
   });
+
+  test("malformed meta is schema-guarded, not served (#928)", () => {
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    // The load-bearing regression for the #928 fix: this meta would pass
+    // every check the old unvalidated cast performed — live pid, real
+    // existing socket target — and reach the UI with wrong-typed fields.
+    // validateDaemonMeta rejects the non-string cwd/session_id/started_at,
+    // so the branch must fall to the synthesized entry instead.
+    writeFileSync(
+      fixed.replace(/\.sock$/, ".json"),
+      JSON.stringify({
+        pid: process.pid,
+        socket: fixed,
+        cwd: 123,
+        session_id: 456,
+        started_at: 0,
+      }),
+    );
+    const found = discoverDaemons();
+    assert.equal(found.length, 1);
+    assert.equal(found[0].pid, -1, "malformed meta must not be served");
+    assert.equal(found[0].socket, fixed);
+    assert.equal(found[0].cwd, "");
+  });
+
+  test("invalid JSON meta serves the synthesized entry", () => {
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    // Pins the parse-throw path: a truncated/garbage meta file behaves the
+    // same as a missing one.
+    writeFileSync(fixed.replace(/\.sock$/, ".json"), "{ not json");
+    const found = discoverDaemons();
+    assert.equal(found.length, 1);
+    assert.equal(found[0].pid, -1);
+    assert.equal(found[0].socket, fixed);
+  });
 });

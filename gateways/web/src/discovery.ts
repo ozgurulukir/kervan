@@ -11,14 +11,16 @@ import {
   discoverDaemons as discoverDaemonsFromIpc,
   processAlive,
   resolveFixedSocket,
+  validateDaemonMeta,
   type DaemonInfo,
 } from "kervan-ipc";
 
 /**
  * Discover running Kervan daemons: prefer the fixed socket (P3-1c) with its
  * sibling meta file, then fall back to the shared legacy-directory scan.
- * Unlike ts-ipc's DaemonConnector, this reads the fixed socket's meta file so
- * the gateway can display the daemon's real pid/cwd.
+ * Unlike ts-ipc's DaemonConnector, this reads the fixed socket's meta file —
+ * schema-guarded via `validateDaemonMeta` — so the gateway can display the
+ * daemon's real pid/cwd.
  *
  * win32: `fixed_socket_path` is None (Rust paths.rs) and pipes cannot be
  * stat'ed, so this degrades to the shared meta-directory scan
@@ -35,14 +37,28 @@ export function discoverDaemons(legacyDir?: string): DaemonInfo[] {
   if (fixed && fs.existsSync(fixed)) {
     const metaPath = fixed.replace(/\.sock$/, ".json");
     try {
-      const meta: DaemonInfo = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+      // Schema-guard the parse before casting (the shared scan path
+      // validates for the same reason, ts-ipc/daemon.ts): a malformed meta
+      // would otherwise reach the UI as a DaemonInfo with wrong-typed or
+      // missing fields. Null is as stale as a missing file.
+      const meta: DaemonInfo | null = validateDaemonMeta(
+        JSON.parse(fs.readFileSync(metaPath, "utf-8")),
+      );
       // The probe's answer is load-bearing (#917): a crashed daemon leaves
       // the socket file behind (no unwind, no drop), so the file alone
       // proves nothing — a dead pid's real meta must not be served as
       // alive. EPERM leans alive (the #915 contract, one home in
       // `processAlive`); every other failure drops to the synthesized
       // entry, same as a missing/stale meta.
-      if (!processAlive(meta.pid)) throw new Error("dead pid");
+      if (!meta || !processAlive(meta.pid)) {
+        throw new Error("dead pid or malformed meta");
+      }
+      // Deliberately no metaFileTrustworthy/socketEndpointTrustworthy here,
+      // unlike the shared legacy scan (ts-ipc/daemon.ts): that scan's
+      // directory contract cannot be assumed everywhere (the Windows
+      // rendezvous dirs are Users-readable and %TEMP%\kervan-sockets is
+      // Users-writable), while fixed_socket_path lives in the user's 0700
+      // runtime dir, so only the daemon writes these files (#928 review).
       if (!fs.existsSync(meta.socket)) throw new Error("stale meta");
       return [meta];
     } catch {
