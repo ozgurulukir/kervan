@@ -27,6 +27,10 @@ function Write-Ok([string]$m)   { Write-Host "[OK] $m" -ForegroundColor Green }
 function Write-Warn([string]$m) { Write-Host "[!] $m" -ForegroundColor Yellow }
 function Fail([string]$m)       { Write-Host "[X] $m" -ForegroundColor Red; exit 1 }
 
+# Lock probe, restore helper, and the update-flow helpers (deps stamp,
+# self-elevation offer, health wait) live in deploy\windows\install-common.ps1.
+. (Join-Path $PSScriptRoot 'deploy\windows\install-common.ps1')
+
 # Guard against dangerous KERVAN_HOME overrides (root drive or user profile itself).
 if (-not $installDir -or -not [System.IO.Path]::IsPathRooted($installDir)) {
     Fail "KERVAN_HOME must be an absolute path, got: '$installDir'"
@@ -66,9 +70,21 @@ if (-not $SkipBuild) {
     Write-Ok 'Rust core built'
 }
 
-# 2. Install npm workspace dependencies & build CLI bundle
+# 2. Install npm workspace dependencies & build CLI bundle.
+#    Update-aware (#926): a git pull that changes package-lock.json must
+#    reinstall - node_modules existence alone would leave stale deps behind,
+#    and the gateways run tsx from source. The lockfile hash is stamped into
+#    node_modules after a successful ci and re-checked on every run.
 $nodeModules = Join-Path $repoRoot 'node_modules'
-if (-not (Test-Path $nodeModules) -or $ForceDeps) {
+$lockfile = Join-Path $repoRoot 'package-lock.json'
+$stampPath = Join-Path $nodeModules '.kervan-deps-stamp'
+$lockHash = if (Test-Path $lockfile) { (Get-FileHash $lockfile -Algorithm SHA256).Hash } else { $null }
+$needDeps = -not (Test-Path $nodeModules) -or $ForceDeps
+if (-not $needDeps -and $lockHash -and -not (Test-DepsStampCurrent $stampPath $lockHash)) {
+    Write-Warn 'package-lock.json changed since the last install (git pull?) - reinstalling workspace dependencies...'
+    $needDeps = $true
+}
+if ($needDeps) {
     Write-Step 'Installing workspace dependencies (npm ci)...'
     Push-Location $repoRoot
     try {
@@ -79,6 +95,7 @@ if (-not (Test-Path $nodeModules) -or $ForceDeps) {
     } finally {
         Pop-Location
     }
+    if ($lockHash) { Set-Content -Path $stampPath -Value $lockHash -Encoding ASCII }
 }
 Write-Step 'Building fast CLI bundle (esbuild)...'
 Push-Location $repoRoot
@@ -103,7 +120,6 @@ if (-not (Test-Path $wsGitignore)) {
 #    service binPath usually IS this file), so a plain Copy-Item dies mid-run
 #    and the documented "re-run install.ps1 to upgrade" path breaks. The lock
 #    probe and the restore helper live in deploy\windows\install-common.ps1.
-. (Join-Path $PSScriptRoot 'deploy\windows\install-common.ps1')
 $installedCore = Join-Path $installDir 'bin\kervan-core.exe'
 $installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
 $serviceStoppedForLock = $false
@@ -140,6 +156,12 @@ $($pair.Dst) is still locked even with KervanDaemon stopped - a foreground
             }
             $serviceStoppedForLock = $true
         } elseif ($svc) {
+            # Non-elevated interactive runs get a self-elevation offer (one
+            # UAC prompt, same parameters; the elevated re-run stops the
+            # service for the copy and restarts it) - #926. -NonInteractive
+            # returns here and fails with the manual route below.
+            Offer-SelfElevatedRerun -LockedPath $pair.Dst -ScriptPath $PSCommandPath `
+                -BoundParameters $PSBoundParameters -NonInteractive:$NonInteractive
             Fail @"
 $($pair.Dst) is locked by the running KervanDaemon service and this shell is not elevated.
 Either run this installer from an elevated shell (it stops and later restarts the service),
@@ -273,10 +295,12 @@ if ($serviceStoppedForLock -and -not $InstallService) {
     Write-Step 'Restarting KervanDaemon (it was stopped to release the binary lock)...'
     Start-Service KervanDaemon
     Write-Ok 'KervanDaemon restarted'
+    Wait-DaemonHealth -BundlePath (Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs')
 }
 
 Write-Host ''
 Write-Ok 'Kervan Windows installation complete!'
+Write-Host 'Update anytime: git pull, then re-run this installer (it offers elevation when KervanDaemon holds the lock).' -ForegroundColor Cyan
 Write-Host 'Next steps (open a NEW terminal so PATH updates take effect):' -ForegroundColor Cyan
 Write-Host '  1. kervan init          # configure your LLM provider'
 if (-not $InstallService) {

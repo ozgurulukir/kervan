@@ -153,7 +153,10 @@ bundled skills, creates global `.cmd` launchers (`kervan`, `kervan-tui`,
 `%USERPROFILE%\.kervan\bin\` (and adds it to your User `PATH`), and — with
 `-InstallService` — delegates to `deploy\windows\install.ps1` to register and
 start `KervanDaemon` (elevating if needed). Useful flags: `-SkipBuild`,
-`-ForceDeps`, `-NoPath`, `-RunAs CurrentUser`, `-NonInteractive`. The
+`-ForceDeps`, `-NoPath`, `-RunAs CurrentUser`, `-NonInteractive`. Updating is
+the same command — `git pull`, then re-run: workspace deps reinstall when
+`package-lock.json` drifts, and a non-elevated interactive run offers one UAC
+self-elevation when `KervanDaemon` holds the binary lock. The
 launchers reference the clone by absolute path, so keep the clone where it
 is — moving or deleting it breaks them (re-run the installer from the new
 location to re-point them).
@@ -230,8 +233,11 @@ fails first with `error: failed to remove file ... (os error 5)` — so
 The installer's copy step stays lock-aware for the extracted-asset path
 (daemon running from a non-build location): elevated shells stop the
 service to release the lock and restart the daemon afterwards, and from a
-non-elevated shell it stops there and tells you to `Stop-Service
-KervanDaemon` first instead of dying mid-copy;
+non-elevated shell an interactive run offers a `[Y/n]` self-elevation
+re-run (one UAC prompt; the elevated run stops the service for the copy,
+restarts it, and round-trips `health`) while `-NonInteractive` stops there
+and tells you to `Stop-Service KervanDaemon` first instead of dying
+mid-copy;
 `uninstall.ps1` removes the service and keeps your data unless you pass
 `-Purge`. Options
 (`-RunAs CurrentUser`, `-DaemonPath`, `-NonInteractive`), service account
