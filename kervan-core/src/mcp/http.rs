@@ -844,27 +844,56 @@ mod tests {
 
     /// #565: an oversized SSE event poisons the parser and the send fails
     /// with a protocol error instead of leaving the request to time out.
+    ///
+    /// The send is retried (#911): under full-suite parallelism on Windows
+    /// the loopback transport can tear the response stream down before the
+    /// oversized event reaches the parser — measured as a reqwest body
+    /// decode error while the fake server had already written every chunk
+    /// and shut down cleanly — and the pump's deliberate
+    /// degrade-to-accepted arms turn that into `Ok(())`. Those arms are
+    /// legitimate production resolution paths, so each attempt tolerates
+    /// them; what the test pins is the per-attempt contract "poison on
+    /// arrival → protocol error". A pump/parser regression never produces
+    /// a protocol error at all, so it fails on every attempt, while a
+    /// transport fault passes on the first attempt whose bytes arrive.
     #[tokio::test(flavor = "multi_thread")]
     async fn sse_overflow_surfaces_protocol_error() {
-        let server = FakeServer::start(Arc::new(|_req: Request| Response::Sse {
-            status: 200,
-            chunks: vec![
-                b"event: message\ndata: ".to_vec(),
-                vec![b'x'; SSE_MAX_EVENT_BYTES + 1024],
-                b"\n\n".to_vec(),
-            ],
-        }));
-        let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, _rx) = streamable_http(&spec).await.unwrap();
-        let err = sender
-            .send(
-                &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
-                Duration::from_secs(30),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, McpError::Protocol(_)), "got {err}");
-        sender.close().await;
+        for attempt in 0..3 {
+            let server = FakeServer::start(Arc::new(|_req: Request| Response::Sse {
+                status: 200,
+                chunks: vec![
+                    b"event: message\ndata: ".to_vec(),
+                    vec![b'x'; SSE_MAX_EVENT_BYTES + 1024],
+                    b"\n\n".to_vec(),
+                ],
+            }));
+            let spec = http_spec(&format!("{}/mcp", server.url));
+            let (sender, _rx) = streamable_http(&spec).await.unwrap();
+            let sent = sender
+                .send(
+                    &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
+                    Duration::from_secs(30),
+                )
+                .await;
+            sender.close().await;
+            drop(server);
+            match sent {
+                Err(err) => {
+                    assert!(
+                        matches!(err, McpError::Protocol(_)),
+                        "attempt {attempt}: got {err}"
+                    );
+                    return;
+                }
+                // Stream torn down before the oversized event arrived — a
+                // transport fault, not the behavior under test. Re-roll on
+                // a fresh server; the last attempt must not be tolerated.
+                Ok(()) if attempt < 2 => continue,
+                Ok(()) => {
+                    panic!("attempt {attempt}: oversized SSE event surfaced no protocol error")
+                }
+            }
+        }
     }
 
     /// #565: validation lives inside `streamable_http`, so a new caller
