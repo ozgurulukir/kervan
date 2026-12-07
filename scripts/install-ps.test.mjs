@@ -67,6 +67,22 @@ const hostTest = (name, fn) =>
     for (const host of HOSTS) fn(host);
   });
 
+// The stderr pin exists because Windows PowerShell 5.x diverges from pwsh
+// (native stderr is terminating there under $ErrorActionPreference='Stop').
+// Running it on whatever hosts happen to exist would let a pwsh-only machine
+// report green while the regression returned, so it demands a 5.x host and
+// skips with the reason otherwise (#927 round-2 review).
+const FIVE_X = HOSTS.filter((host) => host.version.startsWith("5."));
+const SKIP_51 =
+  SKIP ??
+  (FIVE_X.length === 0
+    ? "no Windows PowerShell 5.x host present — the stderr pin needs the divergent host"
+    : null);
+const test51 = (name, fn) =>
+  test(name, SKIP_51 ? { skip: SKIP_51 } : {}, () => {
+    for (const host of FIVE_X) fn(host);
+  });
+
 /**
  * Writes a scratch harness.ps1 that mimics the installer's context (global
  * $ErrorActionPreference='Stop', the Write-* and Fail helpers, the dot-sourced
@@ -161,7 +177,7 @@ if (Test-DepsStampCurrent '${stamp}' 'ABCD1234') { Write-Output 'STAMP=CURRENT' 
     },
   );
 
-  hostTest(
+  test51(
     "Wait-DaemonHealth: stderr-writing failure polls never abort (PS 5.1 pin)",
     (host) => {
       const scratch = makeScratch();
@@ -226,16 +242,19 @@ Write-Output 'OFFER-RETURNED'`;
       const scratch = makeScratch();
       const body = `
 Offer-SelfElevatedRerun -LockedPath 'X.exe' -ScriptPath 'S.ps1' -BoundParameters @{ ForceDeps = $false }
-Write-Output 'DECLINE-RETURNED'`;
+Write-Output 'DECLINE-RETURNED'
+Write-Output ("CHILDENV={0}" -f $env:KERVAN_INSTALL_SELF_ELEVATED)`;
       const run = runHarness(host, scratch, body, { stdin: "n\r\n" });
       assert.equal(run.status, 0, run.stdout + run.stderr);
       assert.ok(run.stdout.includes("holds the binary lock"), run.stdout);
       assert.ok(run.stdout.includes("DECLINE-RETURNED"), run.stdout);
       assert.ok(!run.stdout.includes("Relaunching this installer"), run.stdout);
-      assert.equal(
-        process.env.KERVAN_INSTALL_SELF_ELEVATED,
-        undefined,
-        "parent env must stay clean on decline",
+      // The guard variable must stay unset in the process that declines —
+      // asserted where it is actually mutated (the harness), not in the Node
+      // parent, whose env a child can never touch (#927 round-2 review).
+      assert.ok(
+        run.stdout.includes("CHILDENV=") && !run.stdout.includes("CHILDENV=1"),
+        `harness env leaked after a decline:\n${run.stdout}`,
       );
     },
   );
