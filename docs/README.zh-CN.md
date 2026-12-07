@@ -721,7 +721,7 @@ kervan health
 
 服务管理：`Get-Service / Start-Service / Stop-Service / Restart-Service KervanDaemon`；重跑 `install.ps1` 即升级路径——但镜像锁在安装器之前就生效：运行中的服务以内核镜像锁持有 `kervan-core.exe`，若 daemon 正从构建输出运行（`kervan-core\target\release\kervan-core.exe`，直接运行 `deploy\windows\install.ps1` 时的默认 `DaemonPath`——`-InstallService` 安装会把 exe 复制到 `%USERPROFILE%\.kervan\bin`），`cargo build --release` 的链接步骤同样会被锁挡住，先报 `error: failed to remove file ... (os error 5)`——先 `Stop-Service KervanDaemon`，重新构建，再重跑同一条 `install.ps1 -InstallService`（最后一步会重新启动服务）。安装器的复制步骤仍保持锁感知，覆盖服务从非构建位置运行（解压 asset 升级）的路径：管理员 shell 下先停止服务再复制、结束时恢复运行；非管理员交互 shell 会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示——提升后的运行停下服务复制、结束后重启并做 `health` 往返验证，超时仅警告不失败），`-NonInteractive` 保持手动 `Stop-Service KervanDaemon` 路径，不会弹出 UAC，而不是复制中途崩掉。`.cmd` 启动器以绝对路径引用克隆目录，克隆移动或删除后启动器会失效（从新位置重跑安装器即可重建）；卸载用 `uninstall.ps1`（默认保留数据，加 `-Purge` 一并删除）。所有参数（`-RunAs CurrentUser`、`-DaemonPath`、`-NonInteractive`）、服务账户取舍、日志与排错见 [`deploy/windows/README.md`](../deploy/windows/README.md) 与 [`USAGE.md`](USAGE.md#windows-native)。
 
-> **CI 不覆盖**：平台 smoke 矩阵只有 `ubuntu-latest` 与 `macos-latest`，且 Linux 上的 `cargo check` 根本不会编译 `cfg(windows)` 的服务代码，因此 PR 全绿并不能说明 Windows 可用。能证明它的是端到端验证脚本 `deploy\windows\verify-install.ps1`（管理员运行：构建 → 安装 → 用户会话往返 → 重启 → 幂等重装 → 最后**卸载**；数据保留）。只想探活一个已装好的服务则用 `node ts-ipc\dist\kervan.mjs health`。
+> **CI 不覆盖服务安装**：平台 smoke 矩阵已有 `ubuntu-latest`、`macos-latest` 与 `windows-latest`——Windows 任务会编译 `cfg(windows)` 的服务代码并运行 Windows IPC 与安装加固测试，但服务的实际安装与端到端验证仍是手动事项：`deploy\windows\verify-install.ps1`（管理员运行：构建 → 安装 → 用户会话往返 → 重启 → 幂等重装 → 最后**卸载**；数据保留）。只想探活一个已装好的服务则用 `node ts-ipc\dist\kervan.mjs health`。
 
 **WSL2 备选方案** —— 在 WSL2 里按 Linux 方式安装：
 

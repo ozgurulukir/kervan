@@ -84,16 +84,16 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 
 ## Support Matrix
 
-| Client/platform | Status    | Verified scope and limitations                                                                                                                                                                                                                                                                   |
-| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| CLI             | Supported | Unix-socket IPC, project sessions, tools, and streaming; see [`ts-ipc/cli.ts`](ts-ipc/cli.ts) and [`ts-ipc/client.test.ts`](ts-ipc/client.test.ts).                                                                                                                                              |
-| Telegram        | Supported | Allowlisted chats and command gateway; see [`gateway.ts`](gateways/telegram/src/gateway.ts) and [`authorization.ts`](gateways/telegram/src/authorization.ts). Provider credentials and network access are required.                                                                              |
-| WhatsApp        | Supported | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                       |
-| Feishu          | Supported | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required. |
-| Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                           |
-| Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                      |
-| macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                       |
-| Windows         | Supported | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. No CI platform smoke coverage — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                           |
+| Client/platform | Status    | Verified scope and limitations                                                                                                                                                                                                                                                                                                               |
+| --------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI             | Supported | Unix-socket IPC, project sessions, tools, and streaming; see [`ts-ipc/cli.ts`](ts-ipc/cli.ts) and [`ts-ipc/client.test.ts`](ts-ipc/client.test.ts).                                                                                                                                                                                          |
+| Telegram        | Supported | Allowlisted chats and command gateway; see [`gateway.ts`](gateways/telegram/src/gateway.ts) and [`authorization.ts`](gateways/telegram/src/authorization.ts). Provider credentials and network access are required.                                                                                                                          |
+| WhatsApp        | Supported | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                                                                   |
+| Feishu          | Supported | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required.                                             |
+| Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                                                                       |
+| Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                                                                  |
+| macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                                                                   |
+| Windows         | Supported | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. Platform smoke compiles the windows-only modules on `windows-latest` (service install stays manual) — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md). |
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
@@ -245,10 +245,11 @@ trade-offs, logs and troubleshooting:
 [`deploy/windows/README.md`](deploy/windows/README.md) and
 [`docs/USAGE.md`](docs/USAGE.md#windows-native).
 
-> **Not exercised by CI.** The platform smoke matrix covers `ubuntu-latest` and
-> `macos-latest` only, and a Linux `cargo check` never compiles the
-> `cfg(windows)` service path, so a green PR says nothing about Windows. What
-> proves it is the end-to-end battery `deploy\windows\verify-install.ps1`
+> **Windows service install is not exercised by CI.** The platform smoke matrix
+> covers `ubuntu-latest`, `macos-latest` and `windows-latest`: the Windows leg
+> compiles the `cfg(windows)` service path and runs the Windows IPC and
+> installer-hardening tests, but installing the service and running the
+> end-to-end battery stay manual — `deploy\windows\verify-install.ps1`
 > (elevated: it builds the Rust core, installs, round-trips, restarts, re-installs and finally
 > **uninstalls** the service, leaving your data intact). For a passive check of
 > a running install, use `node ts-ipc\dist\kervan.mjs health`.
