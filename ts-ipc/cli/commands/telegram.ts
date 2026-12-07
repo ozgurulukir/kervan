@@ -92,27 +92,21 @@ export const telegramCommands: CliCommand[] = [
           return;
         }
 
-        // Find tsx binary: hoisted workspace root first, then relative repo root, then legacy layout
+        // Find tsx: hoisted workspace root first, then relative repo root,
+        // then legacy layout. The gateway is spawned as
+        // `node <tsx-entry> <script>`, so the entry must be JavaScript: on
+        // Windows `node_modules/.bin/tsx` is a `/bin/sh` shim that node
+        // cannot parse — spawn the package's real `dist/cli.mjs` there
+        // instead (the self-contained destination install, #930).
+        const tsxEntry =
+          process.platform === "win32"
+            ? path.join("tsx", "dist", "cli.mjs")
+            : path.join(".bin", "tsx");
         const tsxCandidates = [
-          path.join(homeDir, "node_modules", ".bin", "tsx"),
-          path.resolve(
-            scriptDir,
-            "..",
-            "..",
-            "..",
-            "node_modules",
-            ".bin",
-            "tsx",
-          ),
-          path.join(
-            homeDir,
-            "gateways",
-            "telegram",
-            "node_modules",
-            ".bin",
-            "tsx",
-          ),
-          path.join(homeDir, "kervan-telegram", "node_modules", ".bin", "tsx"),
+          path.join(homeDir, "node_modules", tsxEntry),
+          path.resolve(scriptDir, "..", "..", "..", "node_modules", tsxEntry),
+          path.join(homeDir, "gateways", "telegram", "node_modules", tsxEntry),
+          path.join(homeDir, "kervan-telegram", "node_modules", tsxEntry),
         ];
         const tsxPath =
           tsxCandidates.find((p) => fs.existsSync(p)) ||

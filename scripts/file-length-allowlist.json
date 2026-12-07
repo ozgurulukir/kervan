@@ -48,8 +48,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.ps1": {
-    "max": 315,
-    "reason": "one-command repo update: self-elevation offer, lockfile-drift stamp, health wait (#926)"
+    "max": 372,
+    "reason": "self-contained destination deploy: workspace mirror, deps mirror, crypto patch, docs+fixtures (#930)"
   },
   "install.sh": {
     "max": 307,

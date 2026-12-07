@@ -203,7 +203,64 @@ if ((Test-Path $skillsSrc) -and (Test-Path $installedCore)) {
     }
 }
 
-# 6. Create .cmd launchers in $binDir
+# 6. Self-contained destination workspace (Unix #743/#773 parity): deploy the
+#    TS sources, their dependency trees, and the bundle INTO $installDir so the
+#    launchers never need the repo clone at runtime — moving or deleting the
+#    clone leaves the installed commands working. The mirror helper recreates
+#    the npm workspace links as junctions INTO THE DESTINATION (npm's links in
+#    the repo are absolute junctions to the clone and must never be copied).
+$workspacePkgs = @('ts-ipc', 'gateways\telegram', 'gateways\web', 'gateways\feishu', 'gateways\whatsapp')
+$depsEntries = @(
+    'ts-ipc/cli.ts', 'ts-ipc/tui/index.tsx', 'gateways/web/src/server.ts',
+    'gateways/telegram/src/gateway.ts', 'gateways/feishu/src/gateway.ts',
+    'gateways/whatsapp/src/gateway.ts'
+)
+foreach ($pkg in $workspacePkgs) {
+    node (Join-Path $repoRoot 'scripts\install-workspace-pkg.mjs') $repoRoot $installDir $pkg
+    if ($LASTEXITCODE -ne 0) {
+        Restart-ServiceIfWeStoppedIt
+        Fail "Workspace package install failed for $pkg (exit $LASTEXITCODE)"
+    }
+}
+node (Join-Path $repoRoot 'scripts\install-ts-deps.mjs') $repoRoot $installDir $(if ($ForceDeps) { '1' } else { '0' }) @depsEntries
+if ($LASTEXITCODE -ne 0) {
+    Restart-ServiceIfWeStoppedIt
+    Fail "Destination dependency mirror failed (exit $LASTEXITCODE)"
+}
+Write-Ok "Destination workspace -> $installDir (self-contained; the repo is only needed to rebuild)"
+
+# WhatsApp gateways need two runtime patches inside their hoisted deps
+# (baileys/libsignal); the patch script locates them relative to its own
+# position in the COPIED tree, so it runs with the destination as cwd
+# (install.sh does the same). Warning-only: a WhatsApp-less install must not
+# fail over it.
+$patchScript = Join-Path $installDir 'gateways\whatsapp\scripts\apply-crypto-patch.cjs'
+if (Test-Path $patchScript) {
+    Push-Location $installDir
+    try {
+        node $patchScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn "WhatsApp crypto patch exited with $LASTEXITCODE (continuing; kervan-whatsapp may not work)."
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+# Docs and engine test fixtures ride along for parity with the Unix install.
+$docsSrc = Join-Path $repoRoot 'docs'
+if (Test-Path $docsSrc) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'docs') | Out-Null
+    Copy-Item -Path (Join-Path $docsSrc '*.md') -Destination (Join-Path $installDir 'docs') -Force
+}
+$fixturesSrc = Join-Path $repoRoot 'kervan-core\tests\fixtures'
+if (Test-Path $fixturesSrc) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'fixtures') | Out-Null
+    Copy-Item -Path (Join-Path $fixturesSrc '*') -Destination (Join-Path $installDir 'fixtures') -Force -Recurse
+}
+
+# 7. Create .cmd launchers in $binDir — they point at the self-contained
+#    destination, never at the repo clone.
 function Write-CmdLauncher([string]$Name, [string]$Body) {
     $path = Join-Path $binDir "$Name.cmd"
     Set-Content -Path $path -Value $Body -Encoding ASCII
@@ -220,10 +277,10 @@ set "KERVAN_TEAM_BIN=$installedTeam"
 
 Write-CmdLauncher 'kervan' ($envHeader + @"
 
-if exist "$repoRoot\ts-ipc\dist\kervan.mjs" (
-  node "$repoRoot\ts-ipc\dist\kervan.mjs" %*
+if exist "%KERVAN_HOME%\ts-ipc\dist\kervan.mjs" (
+  node "%KERVAN_HOME%\ts-ipc\dist\kervan.mjs" %*
 ) else (
-  call "$repoRoot\node_modules\.bin\tsx.cmd" "$repoRoot\ts-ipc\cli.ts" %*
+  call "%KERVAN_HOME%\node_modules\.bin\tsx.cmd" "%KERVAN_HOME%\ts-ipc\cli.ts" %*
 )
 "@)
 
@@ -235,10 +292,10 @@ $launchers = @(
     @{ Name = 'kervan-whatsapp'; Entry = 'gateways\whatsapp\src\gateway.ts' }
 )
 foreach ($l in $launchers) {
-    Write-CmdLauncher $l.Name ($envHeader + "`ncall `"$repoRoot\node_modules\.bin\tsx.cmd`" `"$repoRoot\$($l.Entry)`" %*")
+    Write-CmdLauncher $l.Name ($envHeader + "`ncall `"%KERVAN_HOME%\node_modules\.bin\tsx.cmd`" `"%KERVAN_HOME%\$($l.Entry)`" %*")
 }
 
-# 7. Add $binDir to User PATH (idempotent)
+# 8. Add $binDir to User PATH (idempotent)
 if (-not $NoPath) {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $parts = if ($userPath) { $userPath -split ';' | Where-Object { $_ } } else { @() }
@@ -253,7 +310,7 @@ if (-not $NoPath) {
     }
 }
 
-# 8. Optional Windows Service registration
+# 9. Optional Windows Service registration
 $serviceScript = Join-Path $repoRoot 'deploy\windows\install.ps1'
 if ($InstallService) {
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
