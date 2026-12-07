@@ -231,7 +231,8 @@ mod tests {
     }
 
     /// Save/restore for the client socket-resolution env vars, so the
-    /// offline cmd_run tests cannot leak their pins (#910).
+    /// offline client tests (cmd_run, cmd_catalog_status) cannot leak their
+    /// pins (#910).
     /// `XDG_RUNTIME_DIR` relocates the endpoint on unix only;
     /// `KERVAN_DAEMON_SOCKET` relocates it everywhere — on Windows the pipe
     /// name derives from the socket file name alone (`paths::pipe_suffix`),
@@ -512,6 +513,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_catalog_status_not_found() {
+        // Pin the endpoint like the cmd_run tests: cmd_catalog_status dials
+        // the daemon through connect_to_daemon() when no explicit store is
+        // given, and an unpinned call would reach the machine-global pipe of
+        // an installed service (#910). The daemon answers an unknown URN
+        // with an ErrorResponse, so both paths end in Err — but offline is
+        // the deterministic one to assert on.
+        let _env_guard = env_lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _socket_env = pin_offline_daemon_socket(temp_dir.path());
         let res = cmd_catalog_status("urn:kervan:artifact:nonexistent:123").await;
         assert!(res.is_err());
     }
