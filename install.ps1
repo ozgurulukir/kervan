@@ -78,7 +78,19 @@ if (-not $SkipBuild) {
 $nodeModules = Join-Path $repoRoot 'node_modules'
 $lockfile = Join-Path $repoRoot 'package-lock.json'
 $stampPath = Join-Path $nodeModules '.kervan-deps-stamp'
-$lockHash = if (Test-Path $lockfile) { (Get-FileHash $lockfile -Algorithm SHA256).Hash } else { $null }
+# Deliberately NOT Get-FileHash: when powershell.exe 5.1 is launched from a
+# pwsh 7 context, the inherited PSModulePath hides the System32 modules and
+# Get-FileHash fails to autoload (#931 CI). Raw .NET has no such dependency,
+# and 'X2' keeps the uppercase-hex convention Get-FileHash had.
+$lockHash = if (Test-Path $lockfile) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        -join ($sha.ComputeHash([System.IO.File]::ReadAllBytes($lockfile)) |
+            ForEach-Object { $_.ToString('X2') })
+    } finally {
+        $sha.Dispose()
+    }
+} else { $null }
 $needDeps = -not (Test-Path $nodeModules) -or $ForceDeps
 if (-not $needDeps -and $lockHash -and -not (Test-DepsStampCurrent $stampPath $lockHash)) {
     Write-Warn 'package-lock.json changed since the last install (git pull?) - reinstalling workspace dependencies...'

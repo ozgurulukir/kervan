@@ -48,8 +48,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.ps1": {
-    "max": 380,
-    "reason": "self-contained destination deploy + abort-safe parity copies (#930/#931)"
+    "max": 392,
+    "reason": "self-contained destination deploy + abort-safe parity copies + module-free lockfile hash (#930/#931)"
   },
   "install.sh": {
     "max": 307,
