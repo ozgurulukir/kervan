@@ -460,4 +460,34 @@ describe("install.ps1 self-contained destination (#930)", () => {
       "launcher must not reference the real home",
     );
   });
+
+  winTest(
+    "the destination runs with the repo gone — the whole point (#930)",
+    () => {
+      // The definitive proof of self-containment: hide the clone and run the
+      // installed command. Everything the launcher needs — the bundle, the
+      // mirrored dependencies, the junctions — lives in the destination.
+      const held = `${fixture.repo}-held`;
+      fs.renameSync(fixture.repo, held);
+      try {
+        assert.ok(!fs.existsSync(fixture.repo), "clone did not go away");
+        const run = spawnSync(path.join(fixture.bin, "kervan.cmd"), {
+          cwd: fixture.root,
+          env: fixtureEnv(fixture),
+          encoding: "utf8",
+          timeout: 60_000,
+          shell: true,
+        });
+        assert.equal(
+          run.status,
+          0,
+          `dest CLI failed without the repo:\n${run.stdout}\n${run.stderr}`,
+        );
+        assert.ok(run.stdout.includes("ok-dest-bundle"), run.stdout);
+      } finally {
+        fs.renameSync(held, fixture.repo);
+      }
+      assert.ok(fs.existsSync(fixture.repo), "clone restored");
+    },
+  );
 });
