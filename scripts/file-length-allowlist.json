@@ -47,6 +47,10 @@
     "max": 442,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
+  "install.ps1": {
+    "max": 315,
+    "reason": "one-command repo update: self-elevation offer, lockfile-drift stamp, health wait (#926)"
+  },
   "install.sh": {
     "max": 307,
     "reason": "lowered from 347 by #773: the workspace copy + prune moved into scripts/install-workspace-pkg.sh, so the ceiling shrinks with the file"

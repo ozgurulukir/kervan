@@ -56,7 +56,11 @@ launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in
 `%USERPROFILE%\.kervan\bin\` on your User `PATH`, and delegates service
 registration to `deploy\windows\install.ps1` when `-InstallService` is passed
 (with `-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
-`-ForceDeps`, `-NoPath`). The launchers reference the clone by absolute path —
+`-ForceDeps`, `-NoPath`). Deps reinstall automatically when `package-lock.json`
+changed since the last install (its hash is stamped into
+`node_modules\.kervan-deps-stamp`), so `git pull` plus a re-run is normally
+the whole update (the build-output lock caveat below still applies). The
+launchers reference the clone by absolute path —
 keep the clone in place, or re-run the installer from the new location after
 moving it. Upgrades are the same command — but the image lock bites before
 the installer: a running `KervanDaemon` holds the lock on `kervan-core.exe`,
@@ -70,9 +74,11 @@ KervanDaemon`, rebuild, then re-run the same `install.ps1 -InstallService`
 (its final step starts the service again). The installer's own copy step
 stays lock-aware for the extracted-asset upgrade path (where the
 service runs from a non-build location): it stops the service to release the
-lock when elevated (and restarts it afterwards); non-elevated, it stops and
-tells you to run `Stop-Service KervanDaemon` first rather than failing
-mid-copy.
+lock when elevated (and restarts it afterwards); non-elevated interactive
+runs offer a self-elevation re-run — one `[Y/n]` confirm, one UAC prompt, and
+the elevated run stops the service for the copy, restarts it, and round-trips
+`health` (warns on timeout, never fails) — while `-NonInteractive` keeps the
+manual `Stop-Service KervanDaemon` route rather than spawning UAC.
 
 For service-only registration or upgrades from a prebuilt binary:
 
@@ -151,7 +157,10 @@ Windows Logs → Application**.
 
 Re-run `install.ps1` at any time to replace the service with a rebuilt binary
 (idempotent; stop the service before rebuilding if the daemon runs from
-`target\release` — see the lock note above). Uninstall (keeps your data; add
+`target\release` — see the lock note above). The installer is update-aware:
+deps reinstall on `package-lock.json` drift, and a non-elevated interactive
+run offers one UAC self-elevation when the running service holds the binary
+lock. Uninstall (keeps your data; add
 `-Purge` to also delete data):
 
 ```powershell

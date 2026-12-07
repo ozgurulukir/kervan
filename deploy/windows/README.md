@@ -110,7 +110,7 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 
 重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），新二进制仍要先复制到服务路径——若 daemon 正从构建输出运行（见上文「获取 daemon 可执行文件」一节的注意事项），原地重编时锁更早就生效：`cargo build --release` 的链接步骤同样会被挡住——运行中的服务锁着该文件，所以照样走下一节的锁处理（脚本自动停止/恢复，或手动停止后复制），再 `Restart-Service KervanDaemon` 加载。
 
-**运行中的服务会锁住二进制**：服务以内核镜像锁持有 `kervan-core.exe`（binPath 通常正是 `%USERPROFILE%\.kervan\bin\kervan-core.exe`）。仓库根目录的 `install.ps1` 在复制前会探测锁——管理员 shell 下先 `Stop-Service KervanDaemon` 再复制并在结束时恢复运行；非管理员 shell 会在此停下、提示先手动停止，而不是复制中途报错退出（`-InstallService` 的最后一步本来就会启动服务）。直接调用本脚本（`deploy\windows\install.ps1 -DaemonPath <exe>`）升级时，请自行先停止服务，或让 `-DaemonPath` 指向未被锁定的新文件。
+**运行中的服务会锁住二进制**：服务以内核镜像锁持有 `kervan-core.exe`（binPath 通常正是 `%USERPROFILE%\.kervan\bin\kervan-core.exe`）。仓库根目录的 `install.ps1` 在复制前会探测锁——管理员 shell 下先 `Stop-Service KervanDaemon` 再复制并在结束时恢复运行；非管理员交互 shell 会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示；提升后的运行停下服务复制、结束后重启并做 `health` 往返验证），`-NonInteractive` 则在此停下、提示先手动停止，而不是复制中途报错退出（`-InstallService` 的最后一步本来就会启动服务）。直接调用本脚本（`deploy\windows\install.ps1 -DaemonPath <exe>`）升级时，请自行先停止服务，或让 `-DaemonPath` 指向未被锁定的新文件。
 
 #831 之前安装的机器重跑 `install.ps1` 时，已有的 `C:\ProgramData\kervan` 根（属主 SYSTEM/Administrators、继承式 DACL）会被**原位加固**，数据（config、会话、技能）不受影响；只有 reparse point、外来属主或已存在子目录里的 junction 会失败关闭并给出定向修复指引（无需删除整个目录）。
 
