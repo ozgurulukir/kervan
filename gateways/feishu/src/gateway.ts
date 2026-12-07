@@ -395,9 +395,7 @@ export class DaemonBridge {
   private connector = createDaemonConnector();
   private control: ControlChannel | null = null;
 
-  // Turn concurrency (slot, watchdog, RPC backstop, stream correlation) lives
-  // in the shared SDK. This bridge only adapts IPC and Feishu transport
-  // concerns: permission cards, tool notices and reply formatting.
+  // Turn concurrency lives in the shared SDK; this bridge adapts transport.
   private session = new TurnSession<string>({
     submit: (text) =>
       this.client!.request("submitMessage", {
@@ -407,13 +405,15 @@ export class DaemonBridge {
     flushNotifications: () =>
       this.client?.flushNotifications("stream/event") ?? Promise.resolve(),
     watchdogMs: 10 * 60 * 1000,
+    // probeTimeoutMs is authoritative; 5_000 here is only a transport hint.
+    isTurnBusy: async () => {
+      const info = await this.control?.call("session.info", undefined, 5_000);
+      return info?.turn_busy === true;
+    },
     onEvent: (chatId, event) => this.handleGatewayEvent(chatId, event),
     onWatchdog: (chatId) => {
-      logger.warn(
-        `Turn for chat=${chatId} timed out — releasing the slot (lost terminal event)`,
-      );
-      // Best effort: stop the abandoned daemon turn so its late terminal
-      // event is less likely to be mistaken for the next turn's (#617).
+      logger.warn(`Turn for chat=${chatId} timed out — releasing slot`);
+      // Best effort: abort the idle turn; late events could mislead (#617).
       void this.control?.request("abort").catch(() => {});
     },
   });

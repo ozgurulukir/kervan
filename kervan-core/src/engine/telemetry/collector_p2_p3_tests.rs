@@ -5,6 +5,7 @@ use super::collector::TelemetryCollector;
 use super::retention::TelemetryRetentionPolicy;
 use super::types::{ToolCallRecord, TurnOutcome};
 use crate::engine::tool_health::{ToolHealthTracker, ToolStatus};
+use crate::tools::execution_result::ToolExecutionKind;
 
 const PLANTED_KEY: &str = "sk-abcdefghij0123456789ABCDEF";
 
@@ -52,6 +53,7 @@ fn pre_migration_db_migrates_cleanly_and_preserves_legacy_rows() {
                 success: false,
                 permission_decision: "deny".to_string(),
                 timed_out: false,
+                kind: ToolExecutionKind::Normal,
             }],
         )
         .unwrap();
@@ -206,4 +208,44 @@ fn telemetry_events_scrub_planted_secrets_from_all_fields() {
     let payload = serde_json::to_string(&page).unwrap();
     assert!(!payload.contains(PLANTED_KEY), "secret leaked: {payload}");
     assert!(payload.contains("[REDACTED_SECRET]"));
+}
+
+#[test]
+fn aborted_and_blocked_are_excluded_from_tool_usage() {
+    let dir = tempdir().unwrap();
+    let collector = TelemetryCollector::with_path(&dir.path().join("usage.db")).unwrap();
+    let call = |kind| ToolCallRecord {
+        tool_name: "Shell".into(),
+        duration_ms: 10,
+        success: false,
+        permission_decision: "allow".into(),
+        timed_out: false,
+        kind,
+    };
+    collector
+        .record_turn_detailed(
+            "sess-usage",
+            10,
+            5,
+            0.0,
+            30,
+            TurnOutcome::Aborted,
+            Some("aborted"),
+            "mock-model",
+            vec![
+                call(ToolExecutionKind::Normal),
+                call(ToolExecutionKind::Aborted),
+                call(ToolExecutionKind::Blocked),
+            ],
+        )
+        .unwrap();
+
+    let usage = collector.get_tool_usage().unwrap();
+    let stat = usage
+        .iter()
+        .find(|s| s.tool_name == "Shell")
+        .expect("Shell usage row must exist");
+    assert_eq!(stat.call_count, 1);
+    assert_eq!(stat.error_count, 1);
+    assert_eq!(stat.success_count, 0);
 }

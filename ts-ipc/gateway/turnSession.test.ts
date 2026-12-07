@@ -346,4 +346,130 @@ describe("TurnSession concurrency protocol", () => {
     assert.equal(result.reason, "terminal");
     assert.equal(result.text, "answer");
   });
+
+  test("spaced events keep a turn alive past the deadline", async () => {
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: 10 * 60 * 1000,
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {}); // avoid an unhandled rejection if it settles early
+    await tick();
+    assert.equal(session.hasWatchdog, true);
+
+    for (let i = 0; i < 4; i++) {
+      clock.advance(9 * 60 * 1000);
+      session.handleStreamEvent(chunk(`c${i}`));
+      await tick();
+      assert.equal(session.isProcessing, true);
+    }
+
+    // No further event: the idle deadline finally releases the turn.
+    clock.advance(10 * 60 * 1000);
+    await assert.rejects(turn, /timed out waiting for the daemon response/);
+    assert.equal(watchdogCalls, 1);
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("a busy daemon keeps a turn alive with no events", async () => {
+    let busy = true;
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: 1_000,
+      isTurnBusy: async () => busy,
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {});
+    await tick();
+
+    // First idle deadline: the probe says busy, so the turn is re-armed.
+    clock.advance(1_000);
+    await tick();
+    assert.equal(session.isProcessing, true);
+    assert.equal(watchdogCalls, 0);
+
+    // Daemon goes idle: the next deadline settles the turn.
+    busy = false;
+    clock.advance(1_000);
+    await tick();
+    await assert.rejects(turn, /timed out waiting for the daemon response/);
+    assert.equal(watchdogCalls, 1);
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("a probe timeout counts as not busy", async () => {
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: 1_000,
+      probeTimeoutMs: 500,
+      isTurnBusy: () => new Promise<boolean>(() => {}),
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {});
+    await tick();
+
+    clock.advance(1_000); // watchdog fires; the probe is in flight
+    await tick();
+    assert.equal(session.isProcessing, true);
+
+    clock.advance(500); // the runner's authoritative bound expires
+    await tick();
+    await assert.rejects(turn, /timed out waiting for the daemon response/);
+    assert.equal(watchdogCalls, 1);
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("dispose during an in-flight probe cannot settle a disposed turn", async () => {
+    let resolveProbe!: (busy: boolean) => void;
+    const probe = new Promise<boolean>((resolve) => {
+      resolveProbe = resolve;
+    });
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: 1_000,
+      isTurnBusy: () => probe,
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {});
+    await tick();
+
+    clock.advance(1_000); // watchdog fires; probe is in flight
+    await tick();
+    assert.equal(session.isProcessing, true);
+
+    session.dispose();
+    assert.equal(session.isProcessing, false);
+
+    // A late probe resolution must be inert: no settle, no re-arm, no leak.
+    resolveProbe(true);
+    await tick();
+    assert.equal(clock.size, 0);
+
+    await assert.rejects(turn, (err: Error & { turnReason?: string }) => {
+      assert.equal(err.turnReason, "disposed");
+      assert.match(err.message, /disposed/);
+      return true;
+    });
+    assert.equal(watchdogCalls, 0);
+    assert.equal(session.isProcessing, false);
+  });
 });

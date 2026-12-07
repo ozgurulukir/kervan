@@ -448,7 +448,7 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1985,
+    "max": 1956,
     "reason": "SharedState GitRemoteCache field (#885)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -544,7 +544,7 @@
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 831,
+    "max": 830,
     "reason": "split handle_mesh_cli into per-subcommand handlers (#608)"
   },
   "kervan-core/src/models/message.rs": {
@@ -762,10 +762,6 @@
   "ts-ipc/gateway/commandBridge.ts": {
     "max": 832,
     "reason": "reviewed and merged growth from the PR stack #540 through #547; /task and /cron and /spec subcommands restored to the shared bridge (#628)"
-  },
-  "ts-ipc/gateway/turnSession.ts": {
-    "max": 303,
-    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,

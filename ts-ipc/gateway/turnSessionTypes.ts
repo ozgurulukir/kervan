@@ -58,6 +58,11 @@ export interface TurnSessionOptions<TKey> {
   onEvent?: (key: TKey, event: TurnEvent, accumulated: string) => void;
   /** Called when the watchdog releases a wedged turn (e.g. send abort). */
   onWatchdog?: (key: TKey) => void;
+  /** Asked at each idle deadline; `true` re-arms instead of settling a live turn. */
+  isTurnBusy?: () => Promise<boolean>;
+  /** AUTHORITATIVE bound on every `isTurnBusy` call; a timeout counts as not busy.
+   *  Default 5000. Transport-level timeouts are only a hint (see §4.4). */
+  probeTimeoutMs?: number;
   /** Called when a key is parked because another key holds the slot. */
   onBusy?: (key: TKey) => void;
   /**

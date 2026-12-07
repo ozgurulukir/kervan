@@ -1,5 +1,6 @@
 //! P2/P3 turn outcome and event-stream types (#799, #800).
 
+use crate::tools::execution_result::ToolExecutionKind;
 use serde::{Deserialize, Serialize};
 
 /// Terminal outcome of a single recorded turn (#799).
@@ -32,6 +33,30 @@ pub struct ToolCallRecord {
     pub permission_decision: String,
     #[serde(default)]
     pub timed_out: bool,
+    #[serde(default)]
+    pub kind: ToolExecutionKind,
+}
+
+impl ToolCallRecord {
+    /// A call synthesized from a name alone (no per-call measurement).
+    pub fn named(tool_name: String, permission_decision: &str) -> Self {
+        Self {
+            tool_name,
+            duration_ms: 0,
+            success: true,
+            permission_decision: permission_decision.to_string(),
+            timed_out: false,
+            kind: ToolExecutionKind::Normal,
+        }
+    }
+
+    /// Turn aborts and health-blocked refusals are not accounted tool work.
+    pub fn is_accounted(&self) -> bool {
+        !matches!(
+            self.kind,
+            ToolExecutionKind::Aborted | ToolExecutionKind::Blocked
+        )
+    }
 }
 
 /// One bounded, DLP-scrubbed row returned by `telemetryEvents` (#800).

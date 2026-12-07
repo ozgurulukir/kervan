@@ -159,6 +159,7 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 - **三级状态**：健康 → 降级（连续 3 次失败）→ 禁用（连续 6 次）
 - 降级工具在系统提示词中显示警告信息
 - 连续 5 次成功后自动恢复
+- 只有真实的工具结果才会更新计数器：轮次中断或被健康机制禁用的工具拒绝，既不会降低工具健康度，也不会推迟其恢复时间
 
 #### 🎯 意图预测（#11）
 
@@ -256,7 +257,7 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 
 ### 运行时可观测性
 
-- `kervan telemetry [status|stats|trends|events|export|on|off]`（#799、#800、#814）：通过预握手 `RecoveryRpc` 直接查询或导出 `telemetry.db`，无需打开会话或手写 `sqlite3`；`turns` 表记录 `outcome`、`error_code`、`model` 与工具明细（含中断/预算/超时终止路径），`tool_health_state` 跨重启持久化工具健康状态，并由 `telemetry_max_rows`（默认 `50000`，限幅 `100..=1000000`，`0` 回退默认值）与 `telemetry_retention_days`（默认 `90`，限幅 `1..=3650`，`0` 回退默认值）在启动及每 100 条写入时裁剪，`telemetryEvents` 返回经 `WireScrubber` 脱敏的游标分页事件流。`stats` 额外显示累计 Shell 用法（#886）：`shell_usage` 表仅存计数器（程序名 + 形态位掩码 + 调用次数，无命令文本或参数），按 Shell 调用尝试统计（含被拒/失败），程序名经 DLP 收敛为 `^[a-z0-9._+-]{1,32}$` 否则记为 `other`，`programs[]` 上限 50；该聚合不受 `since` 过滤。
+- `kervan telemetry [status|stats|trends|events|export|on|off]`（#799、#800、#814）：通过预握手 `RecoveryRpc` 直接查询或导出 `telemetry.db`，无需打开会话或手写 `sqlite3`；`turns` 表记录 `outcome`、`error_code`、`model` 与工具明细（含中断/预算/超时终止路径），`tool_health_state` 跨重启持久化工具健康状态，并由 `telemetry_max_rows`（默认 `50000`，限幅 `100..=1000000`，`0` 回退默认值）与 `telemetry_retention_days`（默认 `90`，限幅 `1..=3650`，`0` 回退默认值）在启动及每 100 条写入时裁剪，`telemetryEvents` 返回经 `WireScrubber` 脱敏的游标分页事件流。`stats` 额外显示累计 Shell 用法（#886）：`shell_usage` 表仅存计数器（程序名 + 形态位掩码 + 调用次数，无命令文本或参数），按 Shell 调用尝试统计（含被拒/失败），程序名经 DLP 收敛为 `^[a-z0-9._+-]{1,32}$` 否则记为 `other`，`programs[]` 上限 50；该聚合不受 `since` 过滤。`tool_calls[]` 每条记录带 `kind`（`normal`/`aborted`/`blocked`）：中断的工具调用与被健康机制拒绝的调用不计入单工具用量统计，中断的轮次记为 `TurnOutcome::Aborted`，计入 `aborted_turns` 而非 `failed_turns`。
 - `kervan sessions [--json]`：只读查看当前守护进程的活跃会话（类型、工作目录、模型、连接客户端数、是否正在执行/是否停滞、在途工具及其耗时、Token/花费、最后活跃时间），并合并数量受限的持久化会话；Web 网关新增只读 **Live** 面板实时展示同一快照。
 - `kervan diag [--json] [--timeout <ms>]` 与 `SIGUSR1` 任务转储（#802、#803、#806、#844、#845、#850）：通过预握手 `health` 检测守护进程响应并在超时时明确报错，汇报 `/proc/self` 进程资源指标（RSS/CPU/FD/线程、窗口化 `cpu_pct`、事件循环 `loop_lag_ms`/`loop_lag_p99_ms`、`runtime_starved`，仅 Linux）、健康载荷中的 `daemon pid`（并与探测进程自己的 `cli pid` 分开展示）与有界停滞环（`turn_stall_threshold_secs`，默认 300s）；在途工具会抑制轮次停滞计时，工具超过 300s 预算（加 30s 宽限）则置位独立的 `tool_overdue`；systemd 单元启用 `Type=notify` 与 `WatchdogSec=60s`/`CPUQuota=200%`/`TasksMax=512`（仅在全部活跃轮次均停滞或工具超预算时暂停 `WATCHDOG=1` 心跳）；Unix 收到 `SIGUSR1`/`SIGQUIT` 时原子覆盖写入脱敏的 `<状态根>/diag/task-dump.json`。
 - 守护进程日志归属（#813）：在 systemd 托管环境下（检测到 `JOURNAL_STREAM` 或 `INVOCATION_ID`），`kervan-core --daemon` 保留 stderr 直连 journald（`log_sink: "journal"`）；独立启动或 Windows 服务模式写入状态根目录下的 `<state root>/logs/daemon.log`（8 MiB 上限与最多 3 代 `.1`..`.3` 轮转，并在 `health`/`sessionsList` 探测时按需懒轮转，不再写入易失 tmpfs），`health`、`sessionsList` 与 `kervan doctor` 均直接报告 `log_sink`/`log_path`/`log_bytes`/`log_rotated_at`。

@@ -185,13 +185,7 @@ fn collect_turn_events(
             let names: Vec<String> = serde_json::from_str(&row.11).unwrap_or_default();
             tool_calls = names
                 .into_iter()
-                .map(|tool_name| ToolCallRecord {
-                    tool_name,
-                    duration_ms: 0,
-                    success: true,
-                    permission_decision: "unknown".to_string(),
-                    timed_out: false,
-                })
+                .map(|tool_name| ToolCallRecord::named(tool_name, "unknown"))
                 .collect();
         }
         for tc in &mut tool_calls {

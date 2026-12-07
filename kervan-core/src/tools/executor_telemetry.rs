@@ -1,7 +1,7 @@
 //! Measured tool-execution wrapper for telemetry (#799).
 
 use crate::engine::telemetry::types::ToolCallRecord;
-use crate::tools::executor::ToolExecutionResult;
+use crate::tools::executor::{ToolExecutionKind, ToolExecutionResult};
 
 /// Result of a single tool invocation paired with timing and classification.
 #[derive(Clone, Debug)]
@@ -20,6 +20,7 @@ impl MeasuredToolExecution {
             success: !self.result.is_error,
             permission_decision: self.permission_decision.to_string(),
             timed_out: self.timed_out,
+            kind: self.result.kind,
         }
     }
 }
@@ -34,14 +35,15 @@ pub fn classify(result: ToolExecutionResult, duration_ms: u64) -> MeasuredToolEx
             owned.as_str()
         }
     };
-    let permission_decision = if result.is_error
-        && (text.starts_with("Permission denied:") || text.contains("temporarily disabled"))
+    let permission_decision = if result.kind == ToolExecutionKind::Blocked
+        || (result.is_error && text.starts_with("Permission denied:"))
     {
         "deny"
     } else {
         "allow"
     };
-    let timed_out = result.is_error
+    let timed_out = result.kind == ToolExecutionKind::Normal
+        && result.is_error
         && (text.contains("timed out")
             || text.contains("TimedOut")
             || text.contains("timeout after"));
@@ -50,5 +52,37 @@ pub fn classify(result: ToolExecutionResult, duration_ms: u64) -> MeasuredToolEx
         duration_ms,
         permission_decision,
         timed_out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::execution_result::ToolExecutionKind;
+    use serde_json::json;
+
+    #[test]
+    fn to_record_marks_aborted() {
+        let result = ToolExecutionResult::aborted(
+            "tu".into(),
+            "Shell".into(),
+            json!({"error": "Tool was aborted"}),
+        );
+        let record = classify(result, 42).to_record();
+        assert_eq!(record.kind, ToolExecutionKind::Aborted);
+        assert!(!record.timed_out);
+        assert!(!record.success);
+    }
+
+    #[test]
+    fn blocked_records_deny_permission_decision() {
+        let result = ToolExecutionResult::blocked(
+            "tu".into(),
+            "Shell".into(),
+            json!("Tool 'Shell' is temporarily disabled"),
+        );
+        let record = classify(result, 0).to_record();
+        assert_eq!(record.kind, ToolExecutionKind::Blocked);
+        assert_eq!(record.permission_decision, "deny");
     }
 }

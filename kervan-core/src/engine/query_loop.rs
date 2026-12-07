@@ -1401,20 +1401,13 @@ async fn execute_tool_turn(
         .await;
     }
 
-    // Feed the shared tool-health tracker. Only real tools are recorded —
-    // unknown-tool results would otherwise pile garbage records under the
-    // raw (misspelled) names the model sent.
+    // Feed the shared tool-health tracker. Aborts and health-blocked refusals
+    // are turn/health state, not tool faults, and unknown-tool results never
+    // accrue records under the misspelled name the model sent. The unknown-name
+    // scan stays on the error path only (success short-circuits it).
     for (res, timed_out) in tool_results.iter().zip(timed_out_flags) {
-        if res.is_error {
-            if config.tools.iter().any(|t| t.name() == res.tool_name) {
-                let reason = telemetry_record::format_tool_failure_reason(&res.output);
-                config
-                    .tool_health
-                    .record_failure_with_kind(&res.tool_name, &reason, timed_out);
-            }
-        } else {
-            config.tool_health.record_success(&res.tool_name);
-        }
+        let is_known_tool = !res.is_error || config.tools.iter().any(|t| t.name() == res.tool_name);
+        telemetry_record::record_health(&config.tool_health, res, timed_out, is_known_tool);
     }
 
     // Sticky deferred activation: any invoked deferred tool, and any

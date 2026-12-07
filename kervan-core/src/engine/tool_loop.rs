@@ -199,12 +199,7 @@ mod tests {
     use serde_json::json;
 
     fn result_with_output(output: Value) -> ToolExecutionResult {
-        ToolExecutionResult {
-            tool_use_id: "t1".to_string(),
-            tool_name: "Test".to_string(),
-            output,
-            is_error: false,
-        }
+        ToolExecutionResult::normal("t1".into(), "Test".into(), output, false)
     }
 
     /// The truncation guard reads the process-wide atomic. Serialize with

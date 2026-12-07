@@ -146,13 +146,7 @@ impl TelemetryCollector {
     ) -> Result<(), String> {
         let calls = tools
             .into_iter()
-            .map(|tool_name| ToolCallRecord {
-                tool_name,
-                duration_ms: 0,
-                success: true,
-                permission_decision: "allow".to_string(),
-                timed_out: false,
-            })
+            .map(|tool_name| ToolCallRecord::named(tool_name, "allow"))
             .collect();
         self.record_turn_detailed(
             session_id,
@@ -425,7 +419,7 @@ impl TelemetryCollector {
         for (tools_json, calls_json) in rows.flatten() {
             if let Ok(calls) = serde_json::from_str::<Vec<ToolCallRecord>>(&calls_json) {
                 if !calls.is_empty() {
-                    for call in calls {
+                    for call in calls.into_iter().filter(ToolCallRecord::is_accounted) {
                         let (entry, dur_sum) = tool_map
                             .entry(call.tool_name.clone())
                             .or_insert_with(|| (ToolUsageStat::new(call.tool_name), 0));

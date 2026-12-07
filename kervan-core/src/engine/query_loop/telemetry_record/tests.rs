@@ -3,6 +3,7 @@
 use super::*;
 use crate::engine::security::SHAPE_PIPE;
 use crate::engine::tool_health::ToolHealthTracker;
+use crate::tools::execution_result::ToolExecutionKind;
 use crate::tools::executor::ToolUseRequest;
 use tempfile::tempdir;
 
@@ -37,6 +38,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
             success: false,
             permission_decision: "allow".into(),
             timed_out: true,
+            kind: ToolExecutionKind::Normal,
         }],
     );
     for outcome in [
@@ -79,6 +81,11 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
     assert_eq!(stats.total_turns, 5);
     assert_eq!(stats.failed_turns, 1);
     assert_eq!(stats.aborted_turns, 1);
+    assert_eq!(
+        map_terminal_outcome(&TrajectoryOutcome::Aborted),
+        Some((TurnOutcome::Aborted, "aborted")),
+        "an aborted turn must be attributed to aborted_turns, not failed_turns"
+    );
     let page = collector.query_events(Some(10), None, None).unwrap();
     let codes: Vec<Option<&str>> = page
         .events
@@ -211,3 +218,7 @@ fn shell_usage_command_missing_or_non_string_is_witnessed_not_counted() {
     }];
     assert!(collect_shell_usage_entries(&malformed, None).is_empty());
 }
+
+#[cfg(test)]
+#[path = "health_tests.rs"]
+mod health_tests;

@@ -1,6 +1,7 @@
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
+
+pub use crate::tools::execution_result::{ToolExecutionKind, ToolExecutionResult};
 
 use super::allow_always::{derive as derive_allow_always_grant, AllowAlwaysGrant};
 use super::trait_def::*;
@@ -50,15 +51,6 @@ impl PermissionChannels {
     }
 }
 
-/// Result of a single tool execution
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ToolExecutionResult {
-    pub tool_use_id: String,
-    pub tool_name: String,
-    pub output: Value,
-    pub is_error: bool,
-}
-
 /// A pending tool use from the LLM
 #[derive(Clone, Debug)]
 pub struct ToolUseRequest {
@@ -80,12 +72,12 @@ pub async fn execute_tool(
     // Step 1: Validate input
     let validation = tool.validate_input(&request.input, context).await;
     if let ValidationResult::Invalid { message, .. } = validation {
-        return ToolExecutionResult {
+        return ToolExecutionResult::normal(
             tool_use_id,
             tool_name,
-            output: Value::String(format!("Validation error: {}", message)),
-            is_error: true,
-        };
+            Value::String(format!("Validation error: {}", message)),
+            true,
+        );
     }
 
     // Step 2: Check permissions
@@ -93,12 +85,12 @@ pub async fn execute_tool(
     match permission {
         ToolPermissionCheckResult::Allow { .. } => {}
         ToolPermissionCheckResult::Deny { message } => {
-            return ToolExecutionResult {
+            return ToolExecutionResult::normal(
                 tool_use_id,
                 tool_name,
-                output: Value::String(format!("Permission denied: {}", message)),
-                is_error: true,
-            };
+                Value::String(format!("Permission denied: {}", message)),
+                true,
+            );
         }
         ToolPermissionCheckResult::Ask { message, .. } => {
             if tool.is_read_only(&request.input) {
@@ -108,15 +100,15 @@ pub async fn execute_tool(
                     tool_name
                 );
             } else {
-                return ToolExecutionResult {
+                return ToolExecutionResult::normal(
                     tool_use_id,
-                    tool_name: tool_name.clone(),
-                    output: Value::String(format!(
+                    tool_name.clone(),
+                    Value::String(format!(
                         "Permission denied: confirmation required for non-read-only tool '{}' ({}); interactive permission channel not available in direct execution mode",
                         tool_name, message
                     )),
-                    is_error: true,
-                };
+                    true,
+                );
             }
         }
     }
@@ -129,19 +121,17 @@ pub async fn execute_tool(
                 .max_result_size_chars()
                 .min(crate::config::tool_output_threshold());
             let output = maybe_persist_or_truncate(result.data, max_size, context, &tool_use_id);
-            ToolExecutionResult {
-                tool_use_id,
-                tool_name,
-                output,
-                is_error: result.is_error,
+            ToolExecutionResult::normal(tool_use_id, tool_name, output, result.is_error)
+        }
+        Err(err) => {
+            let aborted = matches!(err, ToolError::Aborted);
+            let output = Value::String(format!("Tool execution error: {}", err));
+            if aborted {
+                ToolExecutionResult::aborted(tool_use_id, tool_name, output)
+            } else {
+                ToolExecutionResult::normal(tool_use_id, tool_name, output, true)
             }
         }
-        Err(err) => ToolExecutionResult {
-            tool_use_id,
-            tool_name,
-            output: Value::String(format!("Tool execution error: {}", err)),
-            is_error: true,
-        },
     }
 }
 
@@ -196,12 +186,7 @@ fn tool_error_result(
     tool_name: String,
     message: String,
 ) -> ToolExecutionResult {
-    ToolExecutionResult {
-        tool_use_id,
-        tool_name,
-        output: Value::String(message),
-        is_error: true,
-    }
+    ToolExecutionResult::normal(tool_use_id, tool_name, Value::String(message), true)
 }
 
 fn check_read_only_trust_scope(
@@ -755,12 +740,11 @@ async fn call_tool_and_wrap(
 
     // Early-exit if already aborted before we even start the tool.
     if *context.abort_signal.borrow() {
-        return ToolExecutionResult {
+        return ToolExecutionResult::aborted(
             tool_use_id,
             tool_name,
-            output: serde_json::json!({"error": "Tool execution aborted by user."}),
-            is_error: true,
-        };
+            serde_json::json!({"error": "Tool execution aborted by user."}),
+        );
     }
 
     let call_result = call_tool_with_abort(tool, request, context, progress).await;
@@ -770,19 +754,17 @@ async fn call_tool_and_wrap(
                 .max_result_size_chars()
                 .min(crate::config::tool_output_threshold());
             let output = maybe_persist_or_truncate(result.data, max_size, context, &tool_use_id);
-            ToolExecutionResult {
-                tool_use_id,
-                tool_name,
-                output,
-                is_error: result.is_error,
+            ToolExecutionResult::normal(tool_use_id, tool_name, output, result.is_error)
+        }
+        Err(err) => {
+            let aborted = matches!(err, ToolError::Aborted);
+            let output = Value::String(format!("Tool execution error: {}", err));
+            if aborted {
+                ToolExecutionResult::aborted(tool_use_id, tool_name, output)
+            } else {
+                ToolExecutionResult::normal(tool_use_id, tool_name, output, true)
             }
         }
-        Err(err) => ToolExecutionResult {
-            tool_use_id,
-            tool_name,
-            output: Value::String(format!("Tool execution error: {}", err)),
-            is_error: true,
-        },
     }
 }
 
@@ -857,15 +839,14 @@ async fn dispatch_tool_measured(
     if let Some(th) = tool_health {
         if !th.is_available(tool.name()) {
             crate::log_lifecycle!(warn, "[tool-health] '{}' blocked (disabled)", tool.name());
-            let res = ToolExecutionResult {
-                tool_use_id: request.id.clone(),
-                tool_name: tool.name().to_string(),
-                output: Value::String(format!(
+            let res = ToolExecutionResult::blocked(
+                request.id.clone(),
+                tool.name().to_string(),
+                Value::String(format!(
                     "🚫 Tool '{}' is temporarily disabled after repeated failures. Use an alternative tool or try again later.",
                     tool.name()
                 )),
-                is_error: true,
-            };
+            );
             return crate::tools::executor_telemetry::classify(res, 0);
         }
     }
@@ -966,12 +947,12 @@ pub async fn execute_tools_measured(
     }
     for (idx, req) in &not_found {
         results[*idx] = Some(crate::tools::executor_telemetry::classify(
-            ToolExecutionResult {
-                tool_use_id: req.id.clone(),
-                tool_name: req.name.clone(),
-                output: Value::String(format!("Tool '{}' not found", req.name)),
-                is_error: true,
-            },
+            ToolExecutionResult::normal(
+                req.id.clone(),
+                req.name.clone(),
+                Value::String(format!("Tool '{}' not found", req.name)),
+                true,
+            ),
             0,
         ));
     }
@@ -982,14 +963,12 @@ pub async fn execute_tools_measured(
             res.unwrap_or_else(|| {
                 let req = &requests[idx];
                 crate::tools::executor_telemetry::classify(
-                    ToolExecutionResult {
-                        tool_use_id: req.id.clone(),
-                        tool_name: req.name.clone(),
-                        output: Value::String(
-                            "Internal error: tool execution slot not filled".to_string(),
-                        ),
-                        is_error: true,
-                    },
+                    ToolExecutionResult::normal(
+                        req.id.clone(),
+                        req.name.clone(),
+                        Value::String("Internal error: tool execution slot not filled".into()),
+                        true,
+                    ),
                     0,
                 )
             })
@@ -1080,7 +1059,7 @@ mod tests {
 
     // --- Mock implementations ---
 
-    struct MockProgressSender;
+    pub(super) struct MockProgressSender;
 
     #[async_trait::async_trait]
     impl ProgressSender for MockProgressSender {
@@ -1088,7 +1067,7 @@ mod tests {
     }
 
     /// A simple mock tool for testing
-    struct MockTool {
+    pub(super) struct MockTool {
         tool_name: String,
         tool_aliases: Vec<String>,
         concurrency_safe: bool,
@@ -1097,11 +1076,11 @@ mod tests {
         validation_result: std::sync::Mutex<Option<ValidationResult>>,
         permission_result: std::sync::Mutex<Option<ToolPermissionCheckResult>>,
         call_result: std::sync::Mutex<Option<Result<ToolResult, ToolError>>>,
-        call_count: AtomicUsize,
+        pub(super) call_count: AtomicUsize,
     }
 
     impl MockTool {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             Self {
                 tool_name: name.to_string(),
                 tool_aliases: vec![],
@@ -1135,7 +1114,7 @@ mod tests {
             self
         }
 
-        fn with_validation(self, result: ValidationResult) -> Self {
+        pub(super) fn with_validation(self, result: ValidationResult) -> Self {
             *self.validation_result.lock().unwrap() = Some(result);
             self
         }
@@ -1145,7 +1124,7 @@ mod tests {
             self
         }
 
-        fn with_call_result(self, result: Result<ToolResult, ToolError>) -> Self {
+        pub(super) fn with_call_result(self, result: Result<ToolResult, ToolError>) -> Self {
             *self.call_result.lock().unwrap() = Some(result);
             self
         }
@@ -1224,7 +1203,7 @@ mod tests {
         }
     }
 
-    fn make_context() -> ToolContext {
+    pub(super) fn make_context() -> ToolContext {
         let (tx, rx) = tokio::sync::watch::channel(false);
         // Keep tx alive — dropping it would cause the abort future to resolve immediately
         std::mem::forget(tx);
@@ -1241,7 +1220,7 @@ mod tests {
         }
     }
 
-    fn make_request(id: &str, name: &str) -> ToolUseRequest {
+    pub(super) fn make_request(id: &str, name: &str) -> ToolUseRequest {
         ToolUseRequest {
             id: id.to_string(),
             name: name.to_string(),
@@ -2374,6 +2353,11 @@ mod tests {
             "unexpected output: {:?}",
             results[0].output
         );
+        assert_eq!(
+            results[0].kind,
+            ToolExecutionKind::Blocked,
+            "a health-blocked refusal is not a tool failure"
+        );
         // The tool itself was never invoked.
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
     }
@@ -3456,3 +3440,9 @@ mod ask_rule_tests;
 #[cfg(test)]
 #[path = "executor_allow_always_tests.rs"]
 mod allow_always_tests;
+
+/// #893: execution-kind tests live in a sibling file so this capped module
+/// stays at/below its ratchet.
+#[cfg(test)]
+#[path = "executor_execution_kind_tests.rs"]
+mod execution_kind_tests;

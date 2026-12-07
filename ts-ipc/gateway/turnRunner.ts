@@ -1,0 +1,246 @@
+/**
+ * Single-turn lifecycle for the shared turn-session protocol: submit→terminal
+ * correlation, the RPC-response backstop, and the optional idle watchdog.
+ * Queue/admission state lives in `TurnSession`; this runner never reads it.
+ */
+
+import { createLogger } from "../logger.js";
+import {
+  type TurnEvent,
+  type TurnResult,
+  type TurnSettleReason,
+  type TurnSessionOptions,
+  type TurnSessionTimers,
+} from "./turnSessionTypes.js";
+
+// Keep the original category so log output is unchanged by the split.
+const log = createLogger("turnSession");
+
+const LOST_TURN_MESSAGE =
+  "Turn response was lost (timed out waiting for the daemon response) — please retry.";
+const DISPOSED_MESSAGE = "Turn session disposed before the daemon responded.";
+const DEFAULT_PROBE_TIMEOUT_MS = 5000;
+
+type WatchdogHandle = ReturnType<TurnSessionTimers["setTimeout"]>;
+
+interface PendingTurn<TKey> {
+  key: TKey;
+  seq: number;
+  resolve: (result: TurnResult) => void;
+  accumulated: string;
+  watchdog: WatchdogHandle | null;
+}
+
+export class TurnRunner<TKey> {
+  private pending: PendingTurn<TKey> | null = null;
+  private seq = 0;
+  private generation = 0;
+  private probing = false;
+  private eventDuringProbe = false;
+
+  constructor(
+    private readonly opts: TurnSessionOptions<TKey>,
+    private readonly timers: TurnSessionTimers,
+    private readonly getWatchdogMs: () => number,
+  ) {}
+
+  get hasWatchdog(): boolean {
+    return this.pending?.watchdog != null;
+  }
+
+  async run(key: TKey, text: string): Promise<TurnResult> {
+    const seq = ++this.seq;
+    this.generation++;
+    let resolveTurn!: (result: TurnResult) => void;
+    const done = new Promise<TurnResult>((resolve) => {
+      resolveTurn = resolve;
+    });
+    const pending: PendingTurn<TKey> = {
+      key,
+      seq,
+      resolve: resolveTurn,
+      accumulated: "",
+      watchdog: null,
+    };
+    this.pending = pending;
+    this.schedule();
+
+    // Track the RPC independently of the terminal wait: a hung submit RPC
+    // must not block the watchdog from releasing this turn's slot.
+    let submitPromise: Promise<unknown>;
+    try {
+      submitPromise = this.opts.submit(text, key);
+    } catch (err) {
+      submitPromise = Promise.reject(err);
+    }
+    void submitPromise
+      .then(async () => {
+        if (this.opts.flushNotifications) {
+          try {
+            await this.opts.flushNotifications();
+          } catch {
+            // Ignore flush errors; fall through to the backstop check.
+          }
+        }
+        // The daemon writes the terminal event before the RPC response on the
+        // ordered socket, so a still-pending turn here lost its terminal event.
+        this.settle(seq, {
+          text: pending.accumulated,
+          error: new Error(LOST_TURN_MESSAGE),
+          reason: "backstop",
+        });
+      })
+      .catch((err: unknown) => {
+        this.settle(seq, {
+          text: pending.accumulated,
+          error: err instanceof Error ? err : new Error(String(err)),
+          reason: "rpc_error",
+        });
+      });
+
+    const result = await done;
+    if (result.error) {
+      const err = result.error as Error & { turnReason?: TurnSettleReason };
+      err.turnReason = result.reason;
+      throw err;
+    }
+    return result;
+  }
+
+  /** Correlate an already-owned `stream/event` notification. */
+  handleStreamEvent(params: unknown): void {
+    const event = params as TurnEvent;
+    if (!event?.type) return;
+    const pending = this.pending;
+    if (!pending) return; // late/foreign terminal or event for a settled turn
+    // Every owned event is activity: reset the idle deadline. Remember an
+    // arrival during a probe so fire() never settles a live turn (§4.4).
+    if (this.probing) this.eventDuringProbe = true;
+    this.schedule();
+    try {
+      this.opts.onEvent?.(pending.key, event, pending.accumulated);
+    } catch (err) {
+      // A throwing gateway hook must not corrupt accumulation or skip the
+      // terminal settle below — correlation state stays consistent.
+      log.error(
+        `onEvent hook threw: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (event.type === "assistant_chunk") {
+      pending.accumulated +=
+        typeof event.content === "string" ? event.content : "";
+      return;
+    }
+    if (event.type === "result" || event.type === "error") {
+      const message =
+        typeof event.message === "string" ? event.message : "Unknown error";
+      const error = event.type === "error" ? new Error(message) : undefined;
+      this.settle(pending.seq, {
+        text: pending.accumulated,
+        error,
+        reason: "terminal",
+      });
+    }
+  }
+
+  /** Settle an in-flight turn so awaiting callers reject instead of hanging. */
+  dispose(): void {
+    if (this.pending) {
+      // settle() clears the watchdog and bumps the generation.
+      this.settle(this.pending.seq, {
+        text: this.pending.accumulated,
+        error: new Error(DISPOSED_MESSAGE),
+        reason: "disposed",
+      });
+    }
+  }
+
+  /** (Re-)arm the idle deadline for the current pending turn. */
+  private schedule(): void {
+    const pending = this.pending;
+    if (!pending) return;
+    const ms = this.getWatchdogMs();
+    if (ms <= 0) return;
+    if (pending.watchdog != null) this.timers.clearTimeout(pending.watchdog);
+    const gen = this.generation;
+    pending.watchdog = this.timers.setTimeout(() => {
+      void this.fire(gen).catch((err: unknown) => {
+        log.error(
+          `watchdog fire failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    }, ms);
+    pending.watchdog?.unref?.();
+  }
+
+  /** Bound every isTurnBusy call by the runner's own timeout, not the transport's. */
+  private async probe(fn: () => Promise<boolean>): Promise<boolean> {
+    const result = Promise.resolve()
+      .then(fn)
+      .catch(() => false);
+    // Local bound: overlapping probes cannot clobber a shared timer handle.
+    const timer: { handle?: WatchdogHandle } = {};
+    const timeout = new Promise<boolean>((resolve) => {
+      timer.handle = this.timers.setTimeout(
+        () => resolve(false),
+        this.opts.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+      );
+    });
+    try {
+      return await Promise.race([result, timeout]);
+    } finally {
+      if (timer.handle) this.timers.clearTimeout(timer.handle);
+    }
+  }
+
+  /** Invoke the real watchdog hook with the settled turn's key. */
+  private onFire(key: TKey): void {
+    this.opts.onWatchdog?.(key);
+  }
+
+  private async fire(gen: number): Promise<void> {
+    if (gen !== this.generation) return; // stale callback from an older turn
+    const pending = this.pending;
+    if (!pending) return;
+    const key = pending.key;
+    if (!this.opts.isTurnBusy) {
+      // No probe hook: today's absolute behaviour, pinned by the silence test.
+      if (
+        this.settle(pending.seq, {
+          text: pending.accumulated,
+          error: new Error(LOST_TURN_MESSAGE),
+          reason: "watchdog",
+        })
+      )
+        this.onFire(key);
+      return;
+    }
+    this.probing = true;
+    this.eventDuringProbe = false;
+    const busy = await this.probe(this.opts.isTurnBusy);
+    this.probing = false;
+    if (gen !== this.generation) return; // settled or re-armed while probing
+    if (busy || this.eventDuringProbe) {
+      this.schedule(); // daemon still alive — reset the idle deadline
+      return;
+    }
+    if (
+      this.settle(pending.seq, {
+        text: pending.accumulated,
+        error: new Error(LOST_TURN_MESSAGE),
+        reason: "watchdog",
+      })
+    )
+      this.onFire(key);
+  }
+
+  private settle(seq: number, result: TurnResult): boolean {
+    const pending = this.pending;
+    if (!pending || pending.seq !== seq) return false;
+    this.pending = null;
+    this.generation++;
+    if (pending.watchdog != null) this.timers.clearTimeout(pending.watchdog);
+    pending.resolve(result);
+    return true;
+  }
+}

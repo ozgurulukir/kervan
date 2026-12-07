@@ -498,3 +498,63 @@ describe("runLarkCliSend subprocess hardening (#754)", () => {
     assert.equal(killedWith, "SIGKILL");
   });
 });
+
+describe("DaemonBridge idle-aware turn watchdog (#893)", () => {
+  test("a live turn is not settled at the old wall-clock deadline", async () => {
+    const { DaemonBridge } = await import("./gateway.js");
+    const bridge = new DaemonBridge();
+    let probes = 0;
+    let aborts = 0;
+    let releaseBusyProbe!: () => void;
+    const holdBusyProbe = new Promise<void>((resolve) => {
+      releaseBusyProbe = resolve;
+    });
+
+    // Submit never answers: only the idle watchdog can settle this turn.
+    (bridge as any).client = {
+      request: () => new Promise(() => {}),
+    };
+    // Both methods are required: the hook probes `call`, while onWatchdog
+    // invokes `request("abort")`.
+    (bridge as any).control = {
+      call: async (method: string) => {
+        assert.equal(method, "session.info");
+        probes += 1;
+        if (probes === 1) await holdBusyProbe; // keep the busy decision observable
+        return { turn_busy: probes === 1 };
+      },
+      request: async (method: string) => {
+        assert.equal(method, "abort");
+        aborts += 1;
+      },
+    };
+    (bridge as any).session.watchdogMs = 20;
+
+    const submitted = bridge.submitMessage("oc_chat1", "hello");
+    let settled = false;
+    void submitted.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    // Well past the old 20ms deadline. The first probe is held open, so a
+    // correct runner has re-armed (or is waiting) and cannot have settled.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(probes, 1, "the idle deadline must probe session.info");
+    assert.equal(settled, false, "a busy daemon must not settle the turn");
+    assert.equal(bridge.isProcessing, true);
+
+    // Busy → re-arm; the next fire sees idle → settle + abort once.
+    releaseBusyProbe();
+    await assert.rejects(
+      submitted,
+      /timed out waiting for the daemon response/,
+    );
+    assert.equal(bridge.isProcessing, false);
+    assert.equal(aborts, 1, "only the genuinely idle turn is aborted");
+  });
+});

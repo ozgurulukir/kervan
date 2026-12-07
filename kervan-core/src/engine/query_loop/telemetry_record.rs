@@ -25,6 +25,33 @@ pub(super) fn format_tool_failure_reason(output: &serde_json::Value) -> String {
         .collect()
 }
 
+/// Feed one measured tool execution into health. Aborts and health-blocked
+/// refusals describe the turn/health state, not the tool, so they never move
+/// the failure counters (a blocked refusal must not extend its own disable).
+pub(super) fn record_health(
+    tracker: &crate::engine::tool_health::ToolHealthTracker,
+    result: &crate::tools::executor::ToolExecutionResult,
+    timed_out: bool,
+    is_known_tool: bool,
+) {
+    use crate::tools::executor::ToolExecutionKind;
+    if matches!(
+        result.kind,
+        ToolExecutionKind::Aborted | ToolExecutionKind::Blocked
+    ) {
+        return;
+    }
+    if result.is_error {
+        if !is_known_tool {
+            return; // misspelled tool names must not accrue records
+        }
+        let reason = format_tool_failure_reason(&result.output);
+        tracker.record_failure_with_kind(&result.tool_name, &reason, timed_out);
+    } else {
+        tracker.record_success(&result.tool_name);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_turn_blocking(
     telemetry: Arc<TelemetryCollector>,

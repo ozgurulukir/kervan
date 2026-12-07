@@ -1965,18 +1965,18 @@ mod tests {
     fn test_build_tool_result_message() {
         use crate::tools::executor::ToolExecutionResult;
         let results = vec![
-            ToolExecutionResult {
-                tool_use_id: "tu_1".to_string(),
-                tool_name: "Bash".to_string(),
-                output: json!({"stdout": "hello"}),
-                is_error: false,
-            },
-            ToolExecutionResult {
-                tool_use_id: "tu_2".to_string(),
-                tool_name: "FileRead".to_string(),
-                output: json!("Permission denied"),
-                is_error: true,
-            },
+            ToolExecutionResult::normal(
+                "tu_1".to_string(),
+                "Bash".to_string(),
+                json!({"stdout": "hello"}),
+                false,
+            ),
+            ToolExecutionResult::normal(
+                "tu_2".to_string(),
+                "FileRead".to_string(),
+                json!("Permission denied"),
+                true,
+            ),
         ];
         let msg = build_tool_result_message(&results);
         match &msg.content {
