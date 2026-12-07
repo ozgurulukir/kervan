@@ -60,9 +60,11 @@ registration to `deploy\windows\install.ps1` when `-InstallService` is passed
 changed since the last install (its hash is stamped into
 `node_modules\.kervan-deps-stamp`), so `git pull` plus a re-run is normally
 the whole update (the build-output lock caveat below still applies). The
-launchers reference the clone by absolute path —
-keep the clone in place, or re-run the installer from the new location after
-moving it. Upgrades are the same command — but the image lock bites before
+destination is **self-contained** (#930): the TS sources, their dependency
+trees and the bundle are deployed into `%USERPROFILE%\.kervan` next to the
+binaries, and the launchers run only from there — moving or deleting the
+clone leaves every installed command working. The repo is needed to build and
+re-install, not to run. Upgrades are the same command — but the image lock bites before
 the installer: a running `KervanDaemon` holds the lock on `kervan-core.exe`,
 and when the daemon runs from the build output
 (`kervan-core\target\release\kervan-core.exe`, the default `DaemonPath` for

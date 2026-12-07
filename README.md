@@ -147,19 +147,21 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
 `install.ps1` builds the Rust core (`kervan-core.exe`, `kervan-team.exe`),
-installs npm workspace dependencies, builds `ts-ipc\dist\kervan.mjs`, installs
-bundled skills, creates global `.cmd` launchers (`kervan`, `kervan-tui`,
-`kervan-web`, `kervan-telegram`, `kervan-feishu`, `kervan-whatsapp`) in
-`%USERPROFILE%\.kervan\bin\` (and adds it to your User `PATH`), and — with
-`-InstallService` — delegates to `deploy\windows\install.ps1` to register and
-start `KervanDaemon` (elevating if needed). Useful flags: `-SkipBuild`,
-`-ForceDeps`, `-NoPath`, `-RunAs CurrentUser`, `-NonInteractive`. Updating is
+installs npm workspace dependencies, builds `ts-ipc\dist\kervan.mjs`, deploys
+the TS surfaces and their dependency trees into a self-contained destination
+(#930), installs bundled skills, creates global `.cmd` launchers (`kervan`,
+`kervan-tui`, `kervan-web`, `kervan-telegram`, `kervan-feishu`,
+`kervan-whatsapp`) in `%USERPROFILE%\.kervan\bin\` (and adds it to your User
+`PATH`), and — with `-InstallService` — delegates to
+`deploy\windows\install.ps1` to register and start `KervanDaemon` (elevating
+if needed). Useful flags: `-SkipBuild`, `-ForceDeps`, `-NoPath`,
+`-RunAs CurrentUser`, `-NonInteractive`. Updating is
 the same command — `git pull`, then re-run: workspace deps reinstall when
 `package-lock.json` drifts, and a non-elevated interactive run offers one UAC
-self-elevation when `KervanDaemon` holds the binary lock. The
-launchers reference the clone by absolute path, so keep the clone where it
-is — moving or deleting it breaks them (re-run the installer from the new
-location to re-point them).
+self-elevation when `KervanDaemon` holds the binary lock. The launchers run
+only from the destination, so moving or deleting the clone leaves every
+installed command working — the repo is needed to build and re-install, not
+to run.
 
 For manual step-by-step builds or service-only registration, you can still run
 `cargo build --release`, `npm install`, `npm run build:cli`, and
