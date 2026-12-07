@@ -54,10 +54,11 @@ export function discoverDaemons(legacyDir?: string): DaemonInfo[] {
         throw new Error("dead pid or malformed meta");
       }
       // Deliberately no metaFileTrustworthy/socketEndpointTrustworthy here,
-      // unlike the shared legacy scan (ts-ipc/daemon.ts): that directory is
-      // world-scannable by design, while fixed_socket_path lives in the
-      // user's 0700 runtime dir, so only the daemon writes these files
-      // (#928 review).
+      // unlike the shared legacy scan (ts-ipc/daemon.ts): that scan's
+      // directory contract cannot be assumed everywhere (the Windows
+      // rendezvous dirs are Users-readable and %TEMP%\kervan-sockets is
+      // Users-writable), while fixed_socket_path lives in the user's 0700
+      // runtime dir, so only the daemon writes these files (#928 review).
       if (!fs.existsSync(meta.socket)) throw new Error("stale meta");
       return [meta];
     } catch {
