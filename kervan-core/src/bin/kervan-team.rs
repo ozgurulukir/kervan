@@ -230,6 +230,49 @@ mod tests {
             .await
     }
 
+    /// Save/restore for the client socket-resolution env vars, so the
+    /// offline client tests (cmd_run, cmd_catalog_status) cannot leak their
+    /// pins (#910).
+    /// `XDG_RUNTIME_DIR` relocates the endpoint on unix only;
+    /// `KERVAN_DAEMON_SOCKET` relocates it everywhere — on Windows the pipe
+    /// name derives from the socket file name alone (`paths::pipe_suffix`),
+    /// which is why XDG alone never moved it and these tests reached the
+    /// machine-global daemon pipe of an installed service. The pinned name
+    /// is unique per process, so its pipe has no listener and the connect
+    /// fails cleanly into cmd_run's offline fallback. Hold under
+    /// `env_lock()`; the guard's Drop restores synchronously (plain env
+    /// state, nothing async to wait for).
+    struct SocketEnvPin {
+        prev_xdg: Option<String>,
+        prev_pin: Option<String>,
+    }
+
+    impl Drop for SocketEnvPin {
+        fn drop(&mut self) {
+            match self.prev_xdg.take() {
+                Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+            match self.prev_pin.take() {
+                Some(v) => std::env::set_var("KERVAN_DAEMON_SOCKET", v),
+                None => std::env::remove_var("KERVAN_DAEMON_SOCKET"),
+            }
+        }
+    }
+
+    fn pin_offline_daemon_socket(temp_dir: &std::path::Path) -> SocketEnvPin {
+        let pin = SocketEnvPin {
+            prev_xdg: std::env::var("XDG_RUNTIME_DIR").ok(),
+            prev_pin: std::env::var("KERVAN_DAEMON_SOCKET").ok(),
+        };
+        std::env::set_var("XDG_RUNTIME_DIR", temp_dir);
+        std::env::set_var(
+            "KERVAN_DAEMON_SOCKET",
+            temp_dir.join(format!("kervan-offline-{}.sock", std::process::id())),
+        );
+        pin
+    }
+
     #[test]
     fn test_resolve_dag_path_success() {
         let path = resolve_dag_path("software_audit_dag.json");
@@ -347,17 +390,10 @@ mod tests {
     async fn test_cmd_run_fallback_success() {
         let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
-        let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
+        let _socket_env = pin_offline_daemon_socket(temp_dir.path());
 
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
         let res = cmd_run(&path, false, Some(temp_dir.path().to_str().unwrap()), false).await;
-
-        if let Some(ref val) = prev_xdg {
-            std::env::set_var("XDG_RUNTIME_DIR", val);
-        } else {
-            std::env::remove_var("XDG_RUNTIME_DIR");
-        }
 
         assert!(res.is_ok());
     }
@@ -366,18 +402,11 @@ mod tests {
     async fn test_cmd_run_if_stale_not_skipped_when_missing() {
         let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
-        let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
+        let _socket_env = pin_offline_daemon_socket(temp_dir.path());
 
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
         // Since leaf artifact does not exist in catalog/disk, it will run fallback and succeed
         let res = cmd_run(&path, false, Some(temp_dir.path().to_str().unwrap()), true).await;
-
-        if let Some(ref val) = prev_xdg {
-            std::env::set_var("XDG_RUNTIME_DIR", val);
-        } else {
-            std::env::remove_var("XDG_RUNTIME_DIR");
-        }
 
         assert!(res.is_ok());
     }
@@ -462,8 +491,7 @@ mod tests {
             "a missing deliverable must not produce a skip verdict"
         );
 
-        let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
+        let _socket_env = pin_offline_daemon_socket(temp_dir.path());
 
         // Run with if_stale=true and custom catalog_path
         let res = cmd_run_in(
@@ -475,12 +503,6 @@ mod tests {
         )
         .await;
 
-        if let Some(ref val) = prev_xdg {
-            std::env::set_var("XDG_RUNTIME_DIR", val);
-        } else {
-            std::env::remove_var("XDG_RUNTIME_DIR");
-        }
-
         assert!(res.is_ok());
 
         // Test catalog status subcommand with path override
@@ -491,6 +513,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_catalog_status_not_found() {
+        // Pin the endpoint like the cmd_run tests: cmd_catalog_status dials
+        // the daemon through connect_to_daemon() when no explicit store is
+        // given, and an unpinned call would reach the machine-global pipe of
+        // an installed service (#910). The daemon answers an unknown URN
+        // with an ErrorResponse, so both paths end in Err — but offline is
+        // the deterministic one to assert on.
+        let _env_guard = env_lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _socket_env = pin_offline_daemon_socket(temp_dir.path());
         let res = cmd_catalog_status("urn:kervan:artifact:nonexistent:123").await;
         assert!(res.is_err());
     }
@@ -509,12 +540,36 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_resolve_daemon_socket_returns_path() {
+    #[tokio::test]
+    async fn test_resolve_daemon_socket_returns_path() {
+        // Reads KERVAN_DAEMON_SOCKET, so it must hold the env lock like the
+        // pinning tests — an unpinned read could see another test's override.
+        let _env_guard = env_lock().await;
         let p = resolve_daemon_socket();
         assert!(p.is_some());
         let path = p.unwrap();
         assert!(path.to_string_lossy().contains("kervan.sock"));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_daemon_socket_override_wins_verbatim() {
+        let _env_guard = env_lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let pin = temp_dir.path().join("kervan-override-probe.sock");
+        let prev = std::env::var("KERVAN_DAEMON_SOCKET").ok();
+        std::env::set_var("KERVAN_DAEMON_SOCKET", &pin);
+        let pinned = resolve_daemon_socket();
+        // Blank reads as unset — a whitespace-padded value must not fork the
+        // resolution (same rule as KERVAN_SOCKET_DIR).
+        std::env::set_var("KERVAN_DAEMON_SOCKET", "   ");
+        let blank = resolve_daemon_socket();
+        match prev {
+            Some(v) => std::env::set_var("KERVAN_DAEMON_SOCKET", v),
+            None => std::env::remove_var("KERVAN_DAEMON_SOCKET"),
+        }
+        let default = resolve_daemon_socket();
+        assert_eq!(pinned, Some(pin), "the override must win verbatim");
+        assert_eq!(blank, default, "blank override must behave like unset");
     }
 
     #[test]
