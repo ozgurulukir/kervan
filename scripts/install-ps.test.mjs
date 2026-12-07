@@ -136,7 +136,8 @@ foreach ($f in $files) {
     assert.equal(run.status, 0, run.stderr);
     for (const file of files) {
       const parsed = run.stdout
-        .split("\r\n")
+        // pwsh on POSIX hosts emits LF lines; Windows hosts CRLF.
+        .split(/\r?\n/)
         .find((line) => line === `${path.basename(file)}:0`);
       assert.ok(parsed, `expected ${path.basename(file)}:0 in:\n${run.stdout}`);
     }
