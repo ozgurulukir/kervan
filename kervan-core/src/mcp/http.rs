@@ -885,9 +885,12 @@ mod tests {
                     );
                     return;
                 }
-                // Stream torn down before the oversized event arrived — a
-                // transport fault, not the behavior under test. Re-roll on
-                // a fresh server; the last attempt must not be tolerated.
+                // The pump resolved to "accepted" — a transport fault, not
+                // the behavior under test: any of its three Ok arms (stream
+                // torn down before the oversized event arrived, a mid-stream
+                // chunk error, or the deadline elapsing mid-body) can fire
+                // under full-suite load. Re-roll on a fresh server; the last
+                // attempt must not be tolerated.
                 Ok(()) if attempt < 2 => continue,
                 Ok(()) => {
                     panic!("attempt {attempt}: oversized SSE event surfaced no protocol error")

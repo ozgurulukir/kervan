@@ -456,8 +456,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mcp/http.rs": {
-    "max": 920,
-    "reason": "#911 sse_overflow retries across transport teardown: the bounded per-attempt loop trades lines for a deterministic assertion under full-suite load; measured reqwest body-decode faults with the fake server shut down cleanly"
+    "max": 923,
+    "reason": "#911 sse_overflow retries across transport teardown: the bounded per-attempt loop trades lines for a deterministic assertion under full-suite load; measured reqwest body-decode faults with the fake server shut down cleanly; round-1 review NIT-1 comment names all three tolerated pump arms"
   },
   "kervan-core/src/mcp/manager.rs": {
     "max": 972,
