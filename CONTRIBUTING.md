@@ -93,8 +93,8 @@ version-sync check, and shellcheck over _every_ tracked script, not only the
 staged ones.
 
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
-suite, a Linux/macOS platform smoke, and TypeScript typecheck + ESLint + tests
-plus a gitleaks secret scan) is defined in
+suite, a Linux/macOS/Windows platform smoke, and TypeScript typecheck + ESLint +
+tests plus a gitleaks secret scan) is defined in
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Please make sure the
 relevant gates pass locally before pushing.
 

@@ -53,6 +53,11 @@ export function discoverDaemons(legacyDir?: string): DaemonInfo[] {
       if (!meta || !processAlive(meta.pid)) {
         throw new Error("dead pid or malformed meta");
       }
+      // Deliberately no metaFileTrustworthy/socketEndpointTrustworthy here,
+      // unlike the shared legacy scan (ts-ipc/daemon.ts): that directory is
+      // world-scannable by design, while fixed_socket_path lives in the
+      // user's 0700 runtime dir, so only the daemon writes these files
+      // (#928 review).
       if (!fs.existsSync(meta.socket)) throw new Error("stale meta");
       return [meta];
     } catch {
