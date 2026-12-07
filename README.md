@@ -249,8 +249,9 @@ trade-offs, logs and troubleshooting:
 
 > **Windows service install is not exercised by CI.** The platform smoke matrix
 > covers `ubuntu-latest`, `macos-latest` and `windows-latest`: the Windows leg
-> compiles the `cfg(windows)` service path and runs the Windows IPC and
-> installer-hardening tests, but installing the service and running the
+> compiles the `cfg(windows)` service path and runs the Windows IPC,
+> installer-hardening, and self-contained-installer tests, but installing the
+> service and running the
 > end-to-end battery stay manual — `deploy\windows\verify-install.ps1`
 > (elevated: it builds the Rust core, installs, round-trips, restarts, re-installs and finally
 > **uninstalls** the service, leaving your data intact). For a passive check of

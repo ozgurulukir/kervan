@@ -54,7 +54,11 @@ const winTest = (name, fn) => test(name, SKIP ? { skip: SKIP } : {}, fn);
 
 // The stub npm rides first on PATH and intercepts exactly one thing: `npm ci`
 // (the fixture's fake lockfile cannot survive a real one, and the suite must
-// never touch the registry). Everything else — notably the installer's
+// never touch the registry). Like a REAL npm ci it deletes `<cwd>/node_modules`
+// first — so if the seeded-stamp hermeticity ever regresses and the installer
+// invokes ci against the fixture repo, the mirror loses its source and the
+// import probe fails loudly instead of the regression passing silently
+// (#931 round-2 review). Everything else — notably the installer's
 // `npm run build -w kervan-ipc` bundle step — delegates to the REAL npm via
 // its CLI JS next to the current node, so the fixture still exercises the
 // genuine build path.
@@ -71,7 +75,10 @@ function stubNpm(stubsDir) {
     path.join(stubsDir, "npm.cmd"),
     [
       "@echo off",
-      'if /i "%~1"=="ci" exit /b 0',
+      'if /i not "%~1"=="ci" goto delegate',
+      'if exist "%CD%\\node_modules" rmdir /s /q "%CD%\\node_modules"',
+      "exit /b 0",
+      ":delegate",
       `node "${npmCli}" %*`,
       "",
     ].join("\r\n"),
@@ -399,6 +406,14 @@ describe("install.ps1 self-contained destination (#930)", () => {
     assert.ok(
       !run.stdout.includes("pruned stale"),
       `unexpected prunes:\n${run.stdout}`,
+    );
+    // A no-drift re-run must never hit the dependency path: this is the
+    // assertion that turns a seeded-stamp regression into a loud failure,
+    // even though the stub ci deletes the mirror source first (#931 round-2
+    // review).
+    assert.ok(
+      !run.stdout.includes("reinstalling workspace dependencies"),
+      `unexpected dependency reinstall:\n${run.stdout}`,
     );
     assert.ok(run.stdout.includes("✓ 6 entries resolve"));
   });
