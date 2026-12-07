@@ -762,7 +762,7 @@ kervan
 
 ## 配置文件参考
 
-详细的配置文件说明请参考英文版 [Configuration Reference](#configuration-reference) 部分。
+详细的配置文件说明请参考英文版 [Configuration Reference](CONFIGURATION.md#configuration-reference) 部分。
 
 配置键的分类（普通 / 特权 / 密钥）、各层级（全局文件、项目文件、环境变量、`config.set`）的写入权限以及期望的值类型统一定义在 `kervan-core/src/config_keys.rs` 的一张声明表中；`is_secret_config_key`、`is_privileged_config_key`、`is_allowed_config_key` 与 `PROJECT_OVERRIDABLE_KEYS` 均由该表派生。因此新增配置键只需一行，不再需要四处同步修改。若某键存在但不属于当前层级（例如仅全局可写的 `mcp_allow_project_scope`），`config.set` 会返回指明所属层级的精确错误，而不再笼统报为未知键。
 
