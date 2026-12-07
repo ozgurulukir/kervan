@@ -248,15 +248,23 @@ if (Test-Path $patchScript) {
 }
 
 # Docs and engine test fixtures ride along for parity with the Unix install.
+# Non-critical: a failed copy must not abort the install with the daemon still
+# stopped from the lock step, so these warn and continue (the bash originals
+# are `|| true` too).
 $docsSrc = Join-Path $repoRoot 'docs'
-if (Test-Path $docsSrc) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'docs') | Out-Null
-    Copy-Item -Path (Join-Path $docsSrc '*.md') -Destination (Join-Path $installDir 'docs') -Force
-}
 $fixturesSrc = Join-Path $repoRoot 'kervan-core\tests\fixtures'
-if (Test-Path $fixturesSrc) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'fixtures') | Out-Null
-    Copy-Item -Path (Join-Path $fixturesSrc '*') -Destination (Join-Path $installDir 'fixtures') -Force -Recurse
+try {
+    if (Test-Path $docsSrc) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'docs') | Out-Null
+        Copy-Item -Path (Join-Path $docsSrc '*.md') -Destination (Join-Path $installDir 'docs') -Force
+    }
+    if (Test-Path $fixturesSrc) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'fixtures') | Out-Null
+        Copy-Item -Path (Join-Path $fixturesSrc '*') -Destination (Join-Path $installDir 'fixtures') -Force -Recurse
+    }
+} catch {
+    Restart-ServiceIfWeStoppedIt
+    Write-Warn "Docs/fixtures copy failed (continuing): $($_.Exception.Message)"
 }
 
 # 7. Create .cmd launchers in $binDir — they point at the self-contained
@@ -271,8 +279,8 @@ $envHeader = @"
 @echo off
 setlocal
 if not defined KERVAN_HOME set "KERVAN_HOME=$installDir"
-set "KERVAN_CORE_BIN=$installedCore"
-set "KERVAN_TEAM_BIN=$installedTeam"
+set "KERVAN_CORE_BIN=%KERVAN_HOME%\bin\kervan-core.exe"
+set "KERVAN_TEAM_BIN=%KERVAN_HOME%\bin\kervan-team.exe"
 "@
 
 Write-CmdLauncher 'kervan' ($envHeader + @"

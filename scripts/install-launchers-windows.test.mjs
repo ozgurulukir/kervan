@@ -52,14 +52,29 @@ const SKIP =
       : null;
 const winTest = (name, fn) => test(name, SKIP ? { skip: SKIP } : {}, fn);
 
-// A .cmd stub npm never runs: the fixture pre-populates the repo's
-// node_modules so the installer's own npm ci is skipped, and `-SkipBuild`
-// skips cargo entirely. The prereq probe above only asserts both exist.
+// The stub npm rides first on PATH and intercepts exactly one thing: `npm ci`
+// (the fixture's fake lockfile cannot survive a real one, and the suite must
+// never touch the registry). Everything else — notably the installer's
+// `npm run build -w kervan-ipc` bundle step — delegates to the REAL npm via
+// its CLI JS next to the current node, so the fixture still exercises the
+// genuine build path.
 function stubNpm(stubsDir) {
   fs.mkdirSync(stubsDir, { recursive: true });
+  const npmCli = path.join(
+    path.dirname(process.execPath),
+    "node_modules",
+    "npm",
+    "bin",
+    "npm-cli.js",
+  );
   fs.writeFileSync(
     path.join(stubsDir, "npm.cmd"),
-    "@echo off\r\nexit /b 0\r\n",
+    [
+      "@echo off",
+      'if /i "%~1"=="ci" exit /b 0',
+      `node "${npmCli}" %*`,
+      "",
+    ].join("\r\n"),
   );
 }
 
@@ -229,11 +244,18 @@ function makeFixture() {
       path.join(repo, "kervan-core", "target", "release", exe),
     );
   }
-  return { root, repo, home, bin };
+  return { root, repo, home, bin, stubs: path.join(root, "stubs") };
 }
 
 function fixtureEnv(fixture) {
-  const env = { ...process.env, PATH: process.env.PATH };
+  // The stub-npm dir rides FIRST on PATH: if the seeded-stamp hermeticity
+  // ever regressed and the installer tried a real npm ci, it would hit the
+  // stub (exit 0, no network) and then fail loudly at the import probe
+  // instead of reaching out to the registry.
+  const env = {
+    ...process.env,
+    PATH: `${fixture.stubs};${process.env.PATH}`,
+  };
   delete env.KERVAN_INSTALL_SELF_ELEVATED;
   delete env.KERVAN_INSTALL_DRY_RUN;
   delete env.KERVAN_INSTALL_NO_PRUNE;
@@ -465,7 +487,7 @@ describe("install.ps1 self-contained destination (#930)", () => {
     "the destination runs with the repo gone — the whole point (#930)",
     () => {
       // The definitive proof of self-containment: hide the clone and run the
-      // installed command. Everything the launcher needs — the bundle, the
+      // installed commands. Everything the launchers need — the bundle, the
       // mirrored dependencies, the junctions — lives in the destination.
       const held = `${fixture.repo}-held`;
       fs.renameSync(fixture.repo, held);
@@ -484,6 +506,25 @@ describe("install.ps1 self-contained destination (#930)", () => {
           `dest CLI failed without the repo:\n${run.stdout}\n${run.stderr}`,
         );
         assert.ok(run.stdout.includes("ok-dest-bundle"), run.stdout);
+        // A gateway launcher exercises the other branch too: %KERVAN_HOME%'s
+        // mirrored tsx.cmd resolving and executing with the clone hidden.
+        // (The fixture tsx shim just echoes its args — the real gateways
+        // need dependency trees no fixture ships — but the chain
+        // launcher -> mirrored shim is exactly what self-containment is
+        // about.)
+        const web = spawnSync(path.join(fixture.bin, "kervan-web.cmd"), {
+          cwd: fixture.root,
+          env: fixtureEnv(fixture),
+          encoding: "utf8",
+          timeout: 60_000,
+          shell: true,
+        });
+        assert.equal(
+          web.status,
+          0,
+          `dest gateway launcher failed without the repo:\n${web.stdout}\n${web.stderr}`,
+        );
+        assert.ok(web.stdout.includes("tsx-stub"), web.stdout);
       } finally {
         fs.renameSync(held, fixture.repo);
       }

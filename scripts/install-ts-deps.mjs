@@ -90,9 +90,15 @@ const destNm = path.join(installDir, "node_modules");
 if (!fs.existsSync(destNm)) {
   destDepsStale = true;
 } else {
-  const repoLock = fs.readFileSync(path.join(repoDir, "package-lock.json"));
-  const destLock = fs.readFileSync(path.join(installDir, "package-lock.json"));
-  if (!repoLock.equals(destLock)) destDepsStale = true;
+  // A missing lockfile on either side counts as "different" (bash `cmp -s`
+  // said the same), which makes the mirror rebuild and self-heal.
+  const repoLock = path.join(repoDir, "package-lock.json");
+  const destLock = path.join(installDir, "package-lock.json");
+  const same =
+    fs.existsSync(repoLock) &&
+    fs.existsSync(destLock) &&
+    fs.readFileSync(repoLock).equals(fs.readFileSync(destLock));
+  if (!same) destDepsStale = true;
 }
 if (forceDeps === "1") destDepsStale = true;
 for (const [rel] of WORKSPACES) {
@@ -105,10 +111,10 @@ fs.copyFileSync(
   path.join(repoDir, "package.json"),
   path.join(installDir, "package.json"),
 );
-fs.copyFileSync(
-  path.join(repoDir, "package-lock.json"),
-  path.join(installDir, "package-lock.json"),
-);
+const repoLockFile = path.join(repoDir, "package-lock.json");
+if (fs.existsSync(repoLockFile)) {
+  fs.copyFileSync(repoLockFile, path.join(installDir, "package-lock.json"));
+}
 const tsconfigBase = path.join(repoDir, "tsconfig.base.json");
 if (fs.existsSync(tsconfigBase)) {
   fs.copyFileSync(tsconfigBase, path.join(installDir, "tsconfig.base.json"));
@@ -121,19 +127,35 @@ if (destDepsStale) {
     mirrorTree(path.join(repoDir, "node_modules"), destNm);
   } catch {
     // The bash original falls back to a real npm install in the destination
-    // when the copy cannot go through; keep that escape hatch.
-    const run = spawnSync(
-      process.platform === "win32" ? "npm.cmd" : "npm",
-      [
-        "ci",
-        "--include=dev",
-        "--prefer-offline",
-        "--no-audit",
-        "--no-fund",
-        "--silent",
-      ],
-      { cwd: installDir, stdio: "inherit", shell: false },
+    // when the copy cannot go through; keep that escape hatch. Node >= 20
+    // refuses to spawn .cmd shims directly (EINVAL), so drive npm through
+    // node itself whenever the CLI JS can be located next to this node, and
+    // only then through the shell.
+    const npmCli = path.join(
+      path.dirname(process.execPath),
+      "node_modules",
+      "npm",
+      "bin",
+      "npm-cli.js",
     );
+    const args = [
+      "ci",
+      "--include=dev",
+      "--prefer-offline",
+      "--no-audit",
+      "--no-fund",
+      "--silent",
+    ];
+    const run = fs.existsSync(npmCli)
+      ? spawnSync(process.execPath, [npmCli, ...args], {
+          cwd: installDir,
+          stdio: "inherit",
+        })
+      : spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", args, {
+          cwd: installDir,
+          stdio: "inherit",
+          shell: process.platform === "win32",
+        });
     if (run.status !== 0) process.exit(run.status ?? 1);
   }
 }
