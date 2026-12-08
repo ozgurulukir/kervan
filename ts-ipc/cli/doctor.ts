@@ -31,8 +31,28 @@ import { isLoopbackBaseUrl, probeProvider } from "../providerProbe.js";
 import { daemonSocketStatus } from "../daemonStatus.js";
 import { probeDaemonSocket } from "../daemon.js";
 
+/**
+ * The gate state printed by doctor comes from the config file this process
+ * reads, not from the running daemon. Label it as such so a stale shell-value
+ * is never mistaken for the live Trust Gate (#942 follow-up).
+ */
 export function formatTrustGateSummary(enabled: boolean): string {
-  return `${enabled ? FG_GREEN + "✓" : FG_YELLOW + "○"}${RESET} Trust Gate: ${enabled ? `${FG_GREEN}enabled` : `${FG_YELLOW}disabled (shadow mode)`}${RESET}`;
+  return `${enabled ? FG_GREEN + "✓" : FG_YELLOW + "○"}${RESET} Trust Gate (config file): ${enabled ? `${FG_GREEN}enabled` : `${FG_YELLOW}disabled (shadow mode)`}${RESET}`;
+}
+
+/** Print a divergence warning when doctor and the daemon read different files. */
+export function formatConfigPathDivergence(
+  localPath: string,
+  daemonPath: string | null | undefined,
+): string | null {
+  if (
+    !localPath ||
+    !daemonPath ||
+    path.resolve(localPath) === path.resolve(daemonPath)
+  ) {
+    return null;
+  }
+  return `${FG_YELLOW}⚠${RESET} Config Path: ${FG_YELLOW}divergent${RESET} ${DIM}(doctor reads ${localPath}; daemon uses ${daemonPath})${RESET}`;
 }
 
 export async function runDoctor(withProbe = false): Promise<boolean> {
@@ -79,6 +99,9 @@ export async function runDoctor(withProbe = false): Promise<boolean> {
         `  ${formatTrustGateSummary(cfg.trust_gate?.enabled === true)}`,
       );
     } catch {
+      // Invalid JSON is an essential failure: doctor must not end "All checks
+      // passed" while showing fallback defaults as if they were the config.
+      allGood = false;
       console.log(
         `  ${FG_YELLOW}⚠${RESET} Config File: ${FG_YELLOW}Invalid JSON${RESET}`,
       );
@@ -173,6 +196,13 @@ export async function runDoctor(withProbe = false): Promise<boolean> {
   console.log(
     `  ${FG_CYAN}○${RESET} Daemon Log: ${DIM}${formatDaemonLogSummary(healthLog, fallbackLogPath)}${RESET}`,
   );
+  const divergence = formatConfigPathDivergence(
+    cfgPath,
+    healthLog?.config_path,
+  );
+  if (divergence) {
+    console.log(`  ${divergence}`);
+  }
 
   // 5. Sandbox backend
   let hasBwrap = false;

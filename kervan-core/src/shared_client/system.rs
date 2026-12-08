@@ -177,7 +177,9 @@ fn apply_memory_config(
 /// Split out of [`scm_config_reload`] so recovery (#370) can reload daemon-wide state without a session.
 pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Value, String> {
     let _ready_guard = kervan_core::engine::sd_notify::reloading_guard();
-    let config_path = kervan_core::config::config_path();
+    // --config is resolved once at startup; re-resolving here would reload a
+    // different file than the one the daemon is actually running (#942 follow-up).
+    let config_path = shared.config_path.clone();
     let workspace_cwd = shared.workspace_cwd.clone();
     let mut candidate_cfg = {
         let cfg_guard = shared.kervan_config.read().unwrap();
@@ -275,6 +277,62 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
     }
 }
 
+/// Serialized global config read-modify-write at the path the daemon was
+/// started with. `config_path` is injected from `SharedState` so `config.set`
+/// never silently writes the env/default file behind an operator's `--config`
+/// (#942 follow-up). The guard stays inside this synchronous helper so it is
+/// dropped before any await in the caller.
+fn mutate_config_at_path(
+    config_path: &std::path::Path,
+    workspace_cwd: &std::path::Path,
+    live_config: &std::sync::RwLock<kervan_core::config::KervanConfig>,
+    key: &str,
+    value: serde_json::Value,
+    confirm: bool,
+) -> Result<
+    (serde_json::Value, kervan_core::config::KervanConfig),
+    kervan_core::config::ConfigMutationError,
+> {
+    let _mutation_guard = CONFIG_SET_MUTATION_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut ret = None;
+    let mut err = None;
+    let res = kervan_core::config::modify_config_file(config_path, |disk_cfg| {
+        match kervan_core::config::apply_config_mutation(disk_cfg, key, value.clone(), confirm) {
+            Ok(ret_val) => {
+                ret = Some(ret_val);
+                Ok(())
+            }
+            Err(e) => {
+                err = Some(e);
+                Err(std::io::Error::other("mutation rejected"))
+            }
+        }
+    });
+    match res {
+        Ok((new_cfg, _)) => {
+            // `modify_config_file` returns the RAW global config + mutation.
+            // Re-apply the workspace + env tiers so the live effective
+            // model/max_turns/budget do not silently revert to disk values.
+            // The on-disk file was already saved by modify_config_file; only
+            // the live state gets the overrides.
+            let mut live_cfg = new_cfg;
+            kervan_core::config::apply_project_and_env_overrides(
+                &mut live_cfg,
+                Some(workspace_cwd),
+            );
+            let mut cfg_guard = live_config.write().unwrap_or_else(|e| e.into_inner());
+            *cfg_guard = live_cfg.clone();
+            Ok((ret.unwrap(), live_cfg))
+        }
+        Err(e) => Err(match err {
+            Some(mutation_err) => mutation_err,
+            None => kervan_core::config::ConfigMutationError::IoError(e.to_string()),
+        }),
+    }
+}
+
 pub(super) async fn scm_config_set(
     shared: &SharedState,
     writer: WriterRef<'_>,
@@ -283,64 +341,19 @@ pub(super) async fn scm_config_set(
     value: serde_json::Value,
     confirm: bool,
 ) {
-    let (mutation_result, updated_cfg) = {
-        // Held only across this synchronous block; dropped before any await
-        // below so the async handler future stays Send. Serializes the whole
-        // read-modify-save-write cycle so concurrent sets cannot diverge disk
-        // and live config.
-        let _mutation_guard = CONFIG_SET_MUTATION_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut ret = None;
-        let mut err = None;
-        let cfg_path = kervan_core::config::config_path();
-        let res = kervan_core::config::modify_config_file(&cfg_path, |disk_cfg| {
-            match kervan_core::config::apply_config_mutation(disk_cfg, &key, value.clone(), confirm)
-            {
-                Ok(ret_val) => {
-                    ret = Some(ret_val);
-                    Ok(())
-                }
-                Err(e) => {
-                    err = Some(e);
-                    Err(std::io::Error::other("mutation rejected"))
-                }
-            }
-        });
-        match res {
-            Ok((new_cfg, _)) => {
-                // `modify_config_file` returns the RAW global config + mutation.
-                // Re-apply the workspace + env tiers so the live effective
-                // model/max_turns/budget do not silently revert to disk values.
-                // The on-disk file was already saved by modify_config_file; only
-                // the live state gets the overrides.
-                let mut live_cfg = new_cfg;
-                kervan_core::config::apply_project_and_env_overrides(
-                    &mut live_cfg,
-                    Some(std::path::Path::new(&shared.workspace_cwd)),
-                );
-                let mut cfg_guard = shared
-                    .kervan_config
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner());
-                *cfg_guard = live_cfg.clone();
-                drop(cfg_guard);
-                super::telemetry::apply_live_config(shared, &live_cfg);
-                (Ok(ret.unwrap()), Some(live_cfg))
-            }
-            Err(e) => {
-                if let Some(mutation_err) = err {
-                    (Err(mutation_err), None)
-                } else {
-                    (
-                        Err(kervan_core::config::ConfigMutationError::IoError(
-                            e.to_string(),
-                        )),
-                        None,
-                    )
-                }
-            }
+    let (mutation_result, updated_cfg) = match mutate_config_at_path(
+        &shared.config_path,
+        std::path::Path::new(&shared.workspace_cwd),
+        &shared.kervan_config,
+        &key,
+        value,
+        confirm,
+    ) {
+        Ok((ret, live_cfg)) => {
+            super::telemetry::apply_live_config(shared, &live_cfg);
+            (Ok(ret), Some(live_cfg))
         }
+        Err(e) => (Err(e), None),
     };
 
     match mutation_result {
@@ -653,5 +666,81 @@ pub(crate) mod mask_tests {
             twice["token"], "abcd****wxyz",
             "double-masking must not mangle"
         );
+    }
+}
+
+#[cfg(test)]
+mod config_path_authority_tests {
+    use super::*;
+    use kervan_core::brand_home::test_env::HomeEnv;
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+
+    static CONFIG_PATH_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// `config_path()` reads KERVAN_CONFIG_PATH, which `HomeEnv` does not guard.
+    struct ConfigPathEnvGuard {
+        saved: Option<OsString>,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl ConfigPathEnvGuard {
+        fn unset() -> Self {
+            let guard = CONFIG_PATH_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let saved = std::env::var_os("KERVAN_CONFIG_PATH");
+            std::env::remove_var("KERVAN_CONFIG_PATH");
+            Self {
+                saved,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for ConfigPathEnvGuard {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(value) => std::env::set_var("KERVAN_CONFIG_PATH", value),
+                None => std::env::remove_var("KERVAN_CONFIG_PATH"),
+            }
+        }
+    }
+
+    #[test]
+    fn config_set_mutates_injected_path_and_leaves_env_default_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let injected = dir.path().join("--config.json");
+        let _home = HomeEnv::new(Some(dir.path()), None);
+        let _config_env = ConfigPathEnvGuard::unset();
+        let default_path = kervan_core::config::config_path();
+        assert_ne!(injected, default_path, "test needs distinct paths");
+
+        let baseline = kervan_core::config::KervanConfig::default();
+        baseline.save_to(&default_path).unwrap();
+        baseline.save_to(&injected).unwrap();
+        let live = std::sync::RwLock::new(baseline);
+
+        let (ret, _) = mutate_config_at_path(
+            &injected,
+            dir.path(),
+            &live,
+            "tool_output_threshold_chars",
+            serde_json::json!(123_456),
+            false,
+        )
+        .expect("mutation succeeds at the injected path");
+
+        assert_eq!(ret, serde_json::json!(123_456));
+        assert_eq!(
+            kervan_core::config::load_config_from(&injected).tool_output_threshold_chars,
+            123_456,
+        );
+        assert_eq!(
+            kervan_core::config::load_config_from(&default_path).tool_output_threshold_chars,
+            kervan_core::config::KervanConfig::default().tool_output_threshold_chars,
+            "env/default config must not be written",
+        );
+        assert_eq!(live.read().unwrap().tool_output_threshold_chars, 123_456);
     }
 }

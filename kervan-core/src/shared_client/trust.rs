@@ -4,8 +4,9 @@
 //! already-authenticated transport (local Unix socket, token-gated web
 //! gateway) — there is no per-method credential beyond the transport, which
 //! matches every other config-affecting RPC (`config.set`, `permissions.*`).
-//! Grants and revokes always persist to the GLOBAL config; repo-local config
-//! can never self-grant (the `trust_gate` section is not in
+//! Grants and revokes always persist to the daemon's GLOBAL config path,
+//! resolved once at startup (`--config` wins); repo-local config can never
+//! self-grant (the `trust_gate` section is not in
 //! `PROJECT_OVERRIDABLE_KEYS`).
 //!
 //! Every mutation refreshes the daemon's live `TrustGateConfig` from the
@@ -142,7 +143,9 @@ pub(super) async fn scm_trust_add(
             return ScmFlow::Continue;
         }
     };
-    let config_path = kervan_core::config::config_path();
+    // Grants persist to the file the daemon was started with (--config wins);
+    // never re-resolve the env/default path here (#942 follow-up).
+    let config_path = shared.config_path.clone();
     match apply_trust_add(&config_path, &path, scope, via) {
         Ok(entry) => {
             let fresh_gate = refresh_live_trust_gate(shared, &config_path);
@@ -197,7 +200,8 @@ pub(super) async fn scm_trust_revoke(
     id: RequestId,
     target: String,
 ) -> ScmFlow {
-    let config_path = kervan_core::config::config_path();
+    // Same authority as trust.add: the daemon's startup config path.
+    let config_path = shared.config_path.clone();
     match apply_trust_revoke(&config_path, &target) {
         Ok(removed) => {
             if let Some(ref entry) = removed {

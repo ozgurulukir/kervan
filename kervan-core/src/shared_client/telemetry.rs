@@ -164,25 +164,35 @@ pub(crate) async fn reply_events(
     serde_json::to_value(page).map_err(|e| (-32000, format!("Serialization failed: {e}")))
 }
 
+/// Persist a telemetry toggle at the daemon's startup config path. The path is
+/// injected so `telemetry.setEnabled` cannot write the env/default file when
+/// the daemon was launched with `--config` (#942 follow-up).
+fn persist_telemetry_enabled(
+    config_path: &std::path::Path,
+    workspace_cwd: &std::path::Path,
+    enabled: bool,
+) -> Result<kervan_core::config::KervanConfig, (i32, String)> {
+    let _guard = super::system::CONFIG_SET_MUTATION_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (new_cfg, _) = kervan_core::config::modify_config_file(config_path, |disk_cfg| {
+        disk_cfg.telemetry_enabled = enabled;
+        Ok(())
+    })
+    .map_err(|e| (-32000, format!("Failed to persist telemetry_enabled: {e}")))?;
+    let mut live_cfg = new_cfg;
+    kervan_core::config::apply_project_and_env_overrides(&mut live_cfg, Some(workspace_cwd));
+    Ok(live_cfg)
+}
+
 pub(crate) async fn reply_set_enabled(shared: &SharedState, enabled: bool) -> RpcOut {
     let kervan_config = Arc::clone(&shared.kervan_config);
     let workspace_cwd = shared.workspace_cwd.clone();
+    let cfg_path = shared.config_path.clone();
     let telemetry = shared.telemetry.clone();
     tokio::task::spawn_blocking(move || -> Result<(), (i32, String)> {
-        let _guard = super::system::CONFIG_SET_MUTATION_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let cfg_path = kervan_core::config::config_path();
-        let (new_cfg, _) = kervan_core::config::modify_config_file(&cfg_path, |disk_cfg| {
-            disk_cfg.telemetry_enabled = enabled;
-            Ok(())
-        })
-        .map_err(|e| (-32000, format!("Failed to persist telemetry_enabled: {e}")))?;
-        let mut live_cfg = new_cfg;
-        kervan_core::config::apply_project_and_env_overrides(
-            &mut live_cfg,
-            Some(std::path::Path::new(&workspace_cwd)),
-        );
+        let live_cfg =
+            persist_telemetry_enabled(&cfg_path, std::path::Path::new(&workspace_cwd), enabled)?;
         {
             let mut cfg_guard = kervan_config.write().unwrap_or_else(|e| e.into_inner());
             *cfg_guard = live_cfg;
@@ -260,4 +270,26 @@ pub(super) async fn scm_telemetry_set_enabled(
     enabled: bool,
 ) {
     let _ = send_rpc_out(writer, id, reply_set_enabled(shared, enabled).await).await;
+}
+
+#[cfg(test)]
+mod config_path_authority_tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_toggle_persists_to_injected_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        kervan_core::config::KervanConfig::default()
+            .save_to(&path)
+            .unwrap();
+
+        let live_cfg = persist_telemetry_enabled(&path, dir.path(), true)
+            .expect("toggle succeeds at the injected path");
+        assert!(live_cfg.telemetry_enabled);
+        assert!(
+            kervan_core::config::load_config_from(&path).telemetry_enabled,
+            "the injected path must carry the persisted toggle"
+        );
+    }
 }

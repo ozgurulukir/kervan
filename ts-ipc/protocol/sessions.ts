@@ -105,6 +105,8 @@ export interface HealthResult {
   log_path?: string | null;
   log_bytes?: number | null;
   log_rotated_at?: string | null;
+  /** Global config file the daemon was started with (`--config` wins). */
+  config_path?: string;
   session_models?: Array<{
     session_id: string;
     kind: string;
