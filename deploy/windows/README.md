@@ -39,13 +39,16 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 
 ### 参数
 
-| 参数                              | 说明                                                                          |
-| --------------------------------- | ----------------------------------------------------------------------------- |
-| `-DaemonPath <path>`              | 直接指定 `kervan-core.exe`（构建或 release asset 解压均可）                   |
-| `-RunAs LocalSystem\|CurrentUser` | 服务账户，默认 `LocalSystem`（见"服务账户"一节）                              |
-| `-NonInteractive`                 | 全自动：不再 `Read-Host` 询问；已存在的服务直接替换；需要密码的模式会明确报错 |
-| `-Uninstall`                      | 单脚本双模式：转调 `uninstall.ps1`（`-Purge` 一并透传）                       |
-| `-Purge`                          | 仅配合 `-Uninstall`：连数据目录一起删除                                       |
+| 参数                                        | 说明                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `-DaemonPath <path>`                        | 直接指定 `kervan-core.exe`（构建或 release asset 解压均可）                                         |
+| `-Mode Auto\|ScheduledTask\|MachineService` | 托管模式：默认 `Auto`（交互桌面为每用户 `ScheduledTask`；非交互/显式 `-RunAs` 为 `MachineService`） |
+| `-RunAs LocalSystem\|CurrentUser`           | 仅 `-Mode MachineService` 有效，默认 `LocalSystem`（见"服务账户与凭据范围"一节）                    |
+| `-NonInteractive`                           | 全自动：不再 `Read-Host` 询问；已存在的服务/任务直接替换；需要密码的模式会明确报错                  |
+| `-Uninstall`                                | 单脚本双模式：转调 `uninstall.ps1`（`-Purge` 一并透传）                                             |
+| `-Purge`                                    | 仅配合 `-Uninstall`：连数据目录一起删除                                                             |
+
+> **交互桌面默认模式（#940）**：`ScheduledTask` 注册以当前操作员身份运行的登录计划任务（`At log on`, `Interactive` 令牌）：**无需管理员权限或密码**，与 CLI 共享 `%USERPROFILE%\.kervan`（跳过下文 `MachineService` 第 3–5 步服务注册与 ProgramData 加固），且工具 shell 原生可用 Windows Credential Manager（如 `gh auth`）。`MachineService`（`LocalSystem`）适合无头/开机常驻服务端。已注册 `KervanDaemon` 服务时，`-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改为每用户计划任务，先用管理员权限运行 `uninstall.ps1` 移除服务。
 
 ### 脚本会自动
 
@@ -89,22 +92,24 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 
 `health` 成功即证明 CLI 连上了服务的命名管道 `\\.\pipe\kervan-kervan.sock`（管道名只由 socket 文件名派生，跨用户上下文有效）。**注意 #906**：管道以 daemon token 的默认 DACL 创建（SYSTEM + Administrators），标准（非提升）会话里的客户端会得到 `connect EPERM` —— 提升终端可用；需要普通会话直连时用 `-RunAs CurrentUser`。**新装LocalSystem服务会额外把安装用户的 SID 钉进管道 DACL**（服务级环境变量 `KERVAN_PIPE_CLIENT_SID`，daemon bind 时生成对应 ACE）：操作员的普通终端因此能直连，其余本地账户仍被内核拒绝；未钉 SID 的既有安装与被覆盖的手工环境变量遵循上一句的规则（提升终端 / CurrentUser）。**会合目录**这一层则由上面的 `kervan.json` 验证：meta 扫描型发现（交互式 TUI、各网关）依赖 `KERVAN_SOCKET_DIR` 指向同一目录 —— 没有它，这些客户端扫的是自己的 `%TEMP%\kervan-sockets\`，永远看不到服务的元数据。发现的存活探测（`process.kill(pid, 0)`）将 `EPERM` 视为存活；格式良好的探测只可能回答 `ESRCH`（已不存在）或 `EPERM`（存活但无权发信号），其余失败（含 Node 拒绝探测的畸形 pid）一律视为死亡（#915）：非提升客户端因此能认出 SYSTEM 服务的 meta，而不是把它当死进程丢弃、再 spawn 一个注定失败的引擎（其管道 bind 会立即以 "Access is denied" 失败）。
 
-## 服务账户
+## 服务账户与凭据范围
 
-|                     | `-RunAs LocalSystem`（默认）                                                                         | `-RunAs CurrentUser`                                                                                                              |
-| ------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 密码                | 不需要                                                                                               | 必需（`Read-Host -AsSecureString` 输入；通过 `Win32_Service.Change`（`Invoke-CimMethod`）传递，避免密码暴露在 `sc.exe` 命令行中） |
-| 服务配置/trust 位置 | `C:\ProgramData\kervan\home\.kervan`（服务级 `HOME` + `KERVAN_HOME` 固定）                           | `%USERPROFILE%\.kervan`（与 CLI 天然共享）                                                                                        |
-| 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                            |
-| 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                           |
+|                                | `-Mode ScheduledTask`（交互桌面默认，#940）          | `-Mode MachineService -RunAs LocalSystem`                                                                        | `-Mode MachineService -RunAs CurrentUser`                              |
+| ------------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 管理员/密码                    | 不需要                                               | 需要管理员权限（无需密码）                                                                                       | 需要管理员权限 + 账户真实密码（Windows Hello PIN 会报 1069/7038/7000） |
+| 状态根 & 工作区                | `%USERPROFILE%\.kervan`（与 CLI 共享，操作员可读写） | `C:\ProgramData\kervan\home\.kervan`（配置/秘密仅 SYSTEM+Admins；`workspace\` 对安装操作员开放 `RX`）            | `%USERPROFILE%\.kervan`（与 CLI 共享）                                 |
+| Credential Manager / `gh auth` | **可用**（真实交互令牌）                             | **不可用**（tool shell 以 `NT AUTHORITY\SYSTEM` 运行；`GITHUB_TOKEN`/`GH_TOKEN` 亦被 `SENSITIVE_ENV_KEYS` 剥离） | 脆弱（服务令牌不一定加载完整用户凭据库）                               |
+| 适用场景                       | 个人开发机 / 需要 `gh auth` 等用户凭据               | 无头服务器 / 无人值守开机常驻                                                                                    | 需要以特定账户开机常驻                                                 |
 
-> 复制 config 后要收紧 ACL：`Copy-Item` 不保留源 ACL，而 `C:\ProgramData` 默认对本地所有用户可读，配置里的 `api_key`/`telegram token` 是明文。父根 `C:\ProgramData\kervan` 现在由 `install.ps1` 自动加固（属主 Administrators、受保护 DACL、关闭继承，见上文第 2 步），因此这步手动 `icacls` 只需针对复制进去的 `config.json`（`Copy-Item` 不携带源 ACL）：
+> **状态根与目录权限说明（#939）**：`LocalSystem` 模式下，`C:\ProgramData\kervan\home` 与 `.kervan` 使用独立 ACL（禁止 `Users` 继承读取明文密钥），安装与升级时会自动通过 `Repair-OperatorWorkspaceAcl` 为安装操作员的 SID 授予 `home` / `.kervan` 遍历权限以及 `home\.kervan\workspace` 的继承只读（`(OI)(CI)RX`），并在安装摘要输出 `Home workspace: ... (operator-readable: yes/no)`。
+> 若复制 `config.json` 进服务目录后需要手工收紧密钥 ACL，请**仅收紧 `config.json` 文件本身**——切勿对整个 `.kervan` 目录执行 `/inheritance:r` 而把 `workspace` 一并锁死：
 >
 > ```powershell
-> icacls 'C:\ProgramData\kervan\home\.kervan' /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'
+> icacls 'C:\ProgramData\kervan\home\.kervan\config.json' /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F'
 > ```
 >
 > 服务侧配置是快照：更换 provider 或轮换密钥后需重新复制并 `Restart-Service KervanDaemon`（守护进程只在启动时读取）。
+> **无特权往返校验（#830）**：`deploy\windows\verify-install.ps1` 的 `ROUNDTRIP` 步骤现通过 `runas /trustlevel:0x20000` 主动降权至 Medium Mandatory Level（`S-1-16-8192`）执行 `kervan health`，真实验证标准用户会话经 `KERVAN_PIPE_CLIENT_SID` 访问 `LocalSystem` 命名管道。
 
 ## 升级
 

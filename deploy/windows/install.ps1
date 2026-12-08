@@ -1,24 +1,28 @@
-# Kervan Windows Service - User-First Installation Script
+﻿# Kervan Windows Daemon - Installation Script (Per-User Scheduled Task or Machine Service)
 #
-# The main onboarding gate for Windows: registers the Kervan daemon as a
-# Windows service and pins ONE rendezvous directory (KERVAN_SOCKET_DIR) so
-# the service and your user-session CLI/gateways always meet on the same
-# pipe + discovery metadata, regardless of the service account's context.
+# The main onboarding gate for Windows: registers KervanDaemon either as a
+# per-user Scheduled Task ("At log on", interactive token, default on desktops)
+# or as a Windows Machine Service (LocalSystem / CurrentUser), and pins
+# KERVAN_SOCKET_DIR so daemon and CLI/gateways always meet on the same pipe.
 #
-# Usage: install.ps1 [-DaemonPath <exe>] [-RunAs LocalSystem|CurrentUser]
-#                    [-NonInteractive] [-Uninstall [-Purge]]
+# Usage: install.ps1 [-DaemonPath <exe>] [-Mode Auto|ScheduledTask|MachineService]
+#                    [-RunAs LocalSystem|CurrentUser] [-NonInteractive] [-Uninstall [-Purge]]
 #
 # Docs: deploy/windows/README.md
 
 #Requires -Version 5.1
-#Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
     # Direct path to kervan-core.exe (repo build output or extracted release asset).
     [string]$DaemonPath,
 
-    # Service account. LocalSystem (default) needs no password; its config
-    # root is pinned via service-scoped KERVAN_HOME/HOME (see step 6).
+    # Daemon hosting mode. Auto resolves to ScheduledTask on interactive desktops
+    # (unless -RunAs is explicitly passed) and MachineService otherwise (#940).
+    [ValidateSet('Auto', 'ScheduledTask', 'MachineService')]
+    [string]$Mode = 'Auto',
+
+    # Service account when -Mode MachineService is used. LocalSystem needs no
+    # password; its config root is pinned via service-scoped KERVAN_HOME/HOME.
     [ValidateSet('LocalSystem', 'CurrentUser')]
     [string]$RunAs = 'LocalSystem',
 
@@ -35,8 +39,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Machine-root hardening helpers (#831): owner/DACL/reparse checks used below.
+# Machine-root hardening (#831/#939) & ScheduledTask helpers (#940).
 . (Join-Path $PSScriptRoot 'install-hardening.ps1')
+. (Join-Path $PSScriptRoot 'scheduled-task.ps1')
 
 # -- Constants (service name must match windows_service.rs SERVICE_NAME) --
 $serviceName  = 'KervanDaemon'
@@ -96,6 +101,18 @@ if (-not $exe) {
 }
 Write-Ok "Daemon executable: $exe"
 
+$effectiveMode = Resolve-WindowsInstallMode -Mode $Mode -RunAsExplicit $PSBoundParameters.ContainsKey('RunAs')
+if ($effectiveMode -eq 'MachineService') {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        if (Test-KervanServiceRegistered) {
+            Fail "An existing KervanDaemon service is registered. Re-run as Administrator to upgrade it in place, or remove it first (elevated deploy\windows\uninstall.ps1) before installing a per-user Scheduled Task."
+        }
+        Fail "MachineService mode requires an elevated Administrator shell. Omit -Mode/-RunAs to install a per-user Scheduled Task (-Mode ScheduledTask), or re-run as Administrator."
+    }
+}
+
 # -- 1b. Built-in skills (#372) ------------------------------------------
 # Same installer the Unix path uses: `kervan-core skills install --bundled`
 # (ONE implementation, so the platforms cannot drift). It writes a marker
@@ -149,6 +166,88 @@ if (-not (Test-Path -LiteralPath $bundledSource -PathType Container)) {
 $userHome = if ($env:KERVAN_HOME) { $env:KERVAN_HOME } else { Join-Path $HOME '.kervan' }
 $targetHomes = @($userHome)
 
+function Wait-DiscoveryMeta([string]$MetaFile, [datetime]$Since, [int]$Seconds = 30, [scriptblock]$AliveCheck) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (& $AliveCheck)) { break }
+        if (Test-Path $MetaFile) {
+            try {
+                $meta = Get-Content $MetaFile -Raw | ConvertFrom-Json
+                if ([DateTimeOffset]::Parse($meta.started_at) -ge $Since) { return $true }
+            } catch {
+                Write-Warning "readiness meta $MetaFile is unreadable, treating as stale: $($_.Exception.Message)"
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+if ($effectiveMode -eq 'ScheduledTask') {
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        Fail "Windows Service '$serviceName' already exists. Remove it first (elevated deploy\windows\uninstall.ps1) or pass -Mode MachineService."
+    }
+    $socketDir = $userSockDir
+    Write-Step "Preparing user rendezvous directory: $socketDir"
+    New-Item -ItemType Directory -Force -Path $socketDir | Out-Null
+    $env:KERVAN_SOCKET_DIR = $socketDir
+    New-Item -ItemType Directory -Force -Path (Join-Path $userHome 'workspace') | Out-Null
+    Install-BundledSkills -SourceSkills $bundledSource -TargetHome $userHome
+
+    $existingTask = Test-KervanScheduledTaskRegistered -TaskName $serviceName
+    if ($existingTask) {
+        if ($NonInteractive) {
+            Write-Warn "Scheduled Task '$serviceName' exists - replacing it (-NonInteractive)."
+        } else {
+            $resp = Read-Host "Scheduled Task '$serviceName' already exists. Replace it? (y/N)"
+            if ($resp -notmatch '^[yY]') { Write-Host 'Aborted.' -ForegroundColor Red; exit 1 }
+        }
+        Stop-KervanScheduledTaskAndWait -TaskName $serviceName -ExePath $exe
+    }
+
+    Write-Step "Registering per-user Scheduled Task '$serviceName' (At log on, interactive token)..."
+    $metaPath = Join-Path $socketDir $metaFileName
+    $installStart = Get-Date
+    if (Test-Path $metaPath) { Remove-Item $metaPath -ErrorAction SilentlyContinue }
+    # Persist User KERVAN_SOCKET_DIR before starting so Schedule builds the
+    # new task environment with the user socket dir cleanly (#940).
+    [Environment]::SetEnvironmentVariable('KERVAN_SOCKET_DIR', $socketDir, 'User')
+    Write-Ok "KERVAN_SOCKET_DIR pinned (User scope; visible in NEW shells)"
+    Register-KervanScheduledTask -ExePath $exe -TaskName $serviceName -StartNow | Out-Null
+
+    $ready = Wait-DiscoveryMeta -MetaFile $metaPath -Since $installStart -Seconds 30 -AliveCheck {
+        $null -ne (Get-Process -Name 'kervan-core' -ErrorAction SilentlyContinue) -or (Test-KervanScheduledTaskRunning -TaskName $serviceName)
+    }
+    if ($ready) { Write-Ok "Daemon is up (discovery meta observed: $metaPath)" }
+    else { Write-Warn "Scheduled Task started, but discovery meta did not appear within 30s." }
+
+    $cliMjs = Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs'
+    $healthCmd = if (Test-Path $cliMjs) { "node `"$cliMjs`" health" } else { "npx tsx `"$repoRoot\ts-ipc\cli.ts`" health" }
+    Write-Host ''
+    Write-Host '============================================================'
+    if ($ready) { Write-Host '  Installation Complete (Per-User Scheduled Task)' -ForegroundColor Green }
+    else { Write-Host '  Installation completed WITH WARNINGS - review [!] lines above' -ForegroundColor Yellow }
+    Write-Host '============================================================'
+    Write-Host "Mode:            ScheduledTask (At log on, interactive user token)"
+    Write-Host "Account:         $env:USERDOMAIN\$env:USERNAME (Credential Manager / gh auth available)"
+    Write-Host "Daemon:          $exe"
+    Write-Host 'Pipe:            \\.\pipe\kervan-kervan.sock'
+    Write-Host "Rendezvous dir:  $socketDir"
+    Write-Host "Config & state:  $userHome (shared with CLI)"
+    Write-Host "Home workspace:  $(Join-Path $userHome 'workspace') (operator-readable: yes)"
+    Write-Host ''
+    Write-Host "Next: run $healthCmd"
+    Write-Host "Uninstall: PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1 [-Purge]"
+    if (-not $ready) { exit 1 }
+    exit 0
+}
+
+# Remove any conflicting per-user task before switching to MachineService.
+if (Test-KervanScheduledTaskRegistered -TaskName $serviceName) {
+    Write-Warn "Removing existing per-user Scheduled Task '$serviceName' before installing MachineService..."
+    Unregister-KervanScheduledTask -TaskName $serviceName -ExePath $exe | Out-Null
+}
+
 # -- 2. Resolve service account + shared rendezvous directory ------------
 # LocalSystem resolves %TEMP% as C:\Windows\Temp and ~ as the SYSTEM profile,
 # so without a pinned KERVAN_SOCKET_DIR the service's discovery metadata
@@ -183,6 +282,14 @@ New-Item -ItemType Directory -Force -Path $socketDir | Out-Null
 $env:KERVAN_SOCKET_DIR = $socketDir
 if ($serviceHome) {
     New-Item -ItemType Directory -Force -Path $serviceHome | Out-Null
+    $serviceKervanDir = Join-Path $serviceHome '.kervan'
+    $serviceWorkspace = Join-Path $serviceKervanDir 'workspace'
+    $operatorSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $aclReport = Repair-OperatorWorkspaceAcl -ServiceHome $serviceHome -ServiceKervanDir $serviceKervanDir `
+        -WorkspaceDir $serviceWorkspace -OperatorSid $operatorSid
+    if ($aclReport.RepairedPaths.Count -gt 0) {
+        Write-Ok ("Repaired workspace ACLs on: " + ($aclReport.RepairedPaths -join ', '))
+    }
 }
 
 # --- 2b. Install the bundled skills (#372) ---
@@ -372,6 +479,15 @@ Write-Host 'Pipe:            \\.\pipe\kervan-kervan.sock'
 $rendezvousNote = if ($svcEnvFailed) { "$socketDir (UNVERIFIED - service env write failed, see warnings above)" } else { $socketDir }
 Write-Host "Rendezvous dir:  $rendezvousNote"
 Write-Host "Service config:  $configHome"
+if ($serviceHome -and $aclReport) {
+    $readTag = if ($aclReport.OperatorReadable) { 'yes' } else { 'NO' }
+    Write-Host "Home workspace:  $($aclReport.WorkspaceDir) (operator-readable: $readTag)"
+} else {
+    Write-Host "Home workspace:  $env:USERPROFILE\.kervan\workspace (operator-readable: yes)"
+}
+if ($RunAs -eq 'LocalSystem') {
+    Write-Warn 'Identity gap: daemon runs as NT AUTHORITY\SYSTEM — tool shells cannot see your Windows Credential Manager (gh auth). Use -Mode ScheduledTask if tools need user credentials.'
+}
 if ($skillHomes.Count -gt 0) {
     Write-Host "Skills:          $(($skillHomes | Select-Object -Unique) -join ', ') (marker: .kervan-bundled.json)"
 } else {

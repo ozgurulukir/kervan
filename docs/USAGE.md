@@ -55,8 +55,12 @@ the CLI bundle (`ts-ipc\dist\kervan.mjs`), installs bundled skills, creates `.cm
 launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in
 `%USERPROFILE%\.kervan\bin\` on your User `PATH`, and delegates service
 registration to `deploy\windows\install.ps1` when `-InstallService` is passed
-(with `-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
-`-ForceDeps`, `-NoPath`). Deps reinstall automatically when `package-lock.json`
+(with `-Mode Auto|ScheduledTask|MachineService`,
+`-RunAs LocalSystem|CurrentUser`, `-NonInteractive`, `-SkipBuild`,
+`-ForceDeps`, `-NoPath`; interactive desktops default to per-user
+`ScheduledTask` so tool shells retain Windows Credential Manager / `gh auth`,
+#940, while `MachineService -RunAs LocalSystem` preserves operator-readable
+`workspace` ACLs across installs and upgrades, #939). If `KervanDaemon` is already registered as a service, `-Mode Auto` stays in `MachineService` (also through the self-elevated upgrade path); switch to a per-user task only after removing the service with an elevated `deploy\windows\uninstall.ps1`. Deps reinstall automatically when `package-lock.json`
 changed since the last install (its hash is stamped into
 `node_modules\.kervan-deps-stamp`), so `git pull` plus a re-run is normally
 the whole update (the build-output lock caveat below still applies). The

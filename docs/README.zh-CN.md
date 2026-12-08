@@ -689,7 +689,7 @@ cd kervan
 PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
-`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、把 TS 表面及其依赖树部署成**自包含目的地**（#930）、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务（支持 `-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs CurrentUser`、`-NonInteractive`）。工作区依赖在 `package-lock.json` 相比上次安装发生变化时会自动重装（其哈希记录于 `node_modules\.kervan-deps-stamp`），因此 `git pull` 后重跑同一条命令通常即是完整升级（daemon 从构建输出运行时的镜像锁注意事项见下文）；非管理员交互 shell 遇到运行中的服务锁住二进制时，会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示），`-NonInteractive` 保持手动路径。
+`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、把 TS 表面及其依赖树部署成**自包含目的地**（#930）、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务（支持 `-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs CurrentUser`、`-NonInteractive`）。工作区依赖在 `package-lock.json` 相比上次安装发生变化时会自动重装（其哈希记录于 `node_modules\.kervan-deps-stamp`），因此 `git pull` 后重跑同一条命令通常即是完整升级（daemon 从构建输出运行时的镜像锁注意事项见下文）；非管理员交互 shell 遇到运行中的服务锁住二进制时，会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示），`-NonInteractive` 保持手动路径。已注册 `KervanDaemon` 服务时 `-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改用每用户计划任务，先以管理员权限运行 `deploy\windows\uninstall.ps1` 移除服务。
 
 安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。TS 侧（交互式 CLI、各网关）的元数据扫描发现用零信号 `process.kill(pid, 0)` 探测注册存活：格式良好的探测只回答 `ESRCH`（进程已不存在）或 `EPERM`（存活但无权发信号）两种 —— `EPERM` 视为存活（非提升客户端探测 SYSTEM 服务进程正得此码），其余失败一律视为死亡（#915），因此服务的注册会被采纳，而不是触发一个注定失败的第二个守护进程。spawn 的引擎在打印 socket 行之前退出时，CLI 立即以捕获的 stderr 报错，而不再挂在 60 秒启动计时器的转轮上。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
@@ -697,13 +697,12 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 # 1. 以你自己的身份、在仓库根目录配置 provider，写入 %USERPROFILE%\.kervan\config.json
 node ts-ipc\dist\kervan.mjs init
 
-# 2. 管理员：播种服务的状态根。仅 LocalSystem 需要；-RunAs CurrentUser 与 CLI 共享配置
+# 2. 管理员（仅 MachineService -RunAs LocalSystem 需要；默认 ScheduledTask 与 -RunAs CurrentUser 直接共享用户配置）
 $svcHome = 'C:\ProgramData\kervan\home\.kervan'
 New-Item -ItemType Directory -Force $svcHome | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
-#    Copy-Item 不保留源 ACL；父目录根已由 install.ps1 自动加固（#831），但仍把
-#    含明文 api_key/telegram token 的配置文件收紧到只有 SYSTEM + Administrators 可访问
-icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+#    只收紧 config.json 本身的 ACL（勿对整个 .kervan 目录 /inheritance:r 以免锁死 workspace，#939）
+icacls "$svcHome\config.json" /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' | Out-Null
 
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
 Restart-Service KervanDaemon

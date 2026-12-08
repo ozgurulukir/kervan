@@ -95,7 +95,7 @@ Run-Step VERSIONS {
 
 # -- [INSTALL] -----------------------------------------------------------
 Run-Step INSTALL {
-    & (Join-Path $PSScriptRoot 'install.ps1') -NonInteractive:$NonInteractive 2>&1 | ForEach-Object { Write-Host "$_" }
+    & (Join-Path $PSScriptRoot 'install.ps1') -Mode MachineService -RunAs LocalSystem -NonInteractive:$NonInteractive 2>&1 | ForEach-Object { Write-Host "$_" }
     if ($LASTEXITCODE -ne 0) { Write-Host "install.ps1 exit: $LASTEXITCODE"; return $false }
     $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     Write-Host "service status: $($svc.Status)"
@@ -120,37 +120,89 @@ Run-Step RENDEZVOUS {
     return $true
 }
 
-# -- [HARDENING] machine root owner/DACL/reparse (#831) -----------------
+# -- [HARDENING] machine root owner/DACL/reparse (#831) + workspace ACL (#939)
 Run-Step HARDENING {
     . (Join-Path $PSScriptRoot 'install-hardening.ps1')
     $root = Join-Path $env:ProgramData 'kervan'
+    $ws   = Join-Path $root 'home\.kervan\workspace'
+    $opSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     Write-Host "owner SID    : $(Get-PathOwnerSid $root)  (SYSTEM=S-1-5-18, Admins=S-1-5-32-544)"
     Write-Host "reparse point: $(Test-ReparsePoint $root)"
-    return (Test-HardenedMachineRoot -Path $root)
+    $wsReadable = Test-SidHasReadAccess -Path $ws -Sid $opSid -RequireInherit
+    Write-Host "workspace RX : $wsReadable ($ws)"
+    return ((Test-HardenedMachineRoot -Path $root) -and $wsReadable)
 }
 
-# -- [ROUND-TRIP] user-session CLI -> service pipe (+ fail-closed) -------
-Run-Step ROUNDTRIP {
-    Write-Host "-- health from the user session (machine-env resolution) --"
-    & node $mjs health 2>&1 | ForEach-Object { Write-Host "$_" }
-    if ($LASTEXITCODE -ne 0) { Write-Host "health exit: $LASTEXITCODE"; return $false }
+function Invoke-NonElevatedHealth([string]$BundleMjs) {
+    $tmp = Join-Path $env:TEMP ("kervan-nonelev-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    $outFile  = Join-Path $tmp 'out.log'
+    $codeFile = Join-Path $tmp 'exit.code'
+    $cmdFile  = Join-Path $tmp 'run.cmd'
+    $bat = @(
+        '@echo off',
+        'chcp 65001 >nul',
+        ('whoami /groups | findstr /i "S-1-16-" > "{0}" 2>&1' -f $outFile),
+        ('node "{0}" health >> "{1}" 2>&1' -f $BundleMjs, $outFile),
+        ('echo %ERRORLEVEL% > "{0}"' -f $codeFile)
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($cmdFile, $bat, (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        Start-Process -FilePath 'runas.exe' -ArgumentList '/trustlevel:0x20000', "`"cmd /c \`"$cmdFile\`"`"" -WindowStyle Hidden | Out-Null
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline) {
+            if (Test-Path -LiteralPath $codeFile) {
+                $raw = (Get-Content -LiteralPath $codeFile -Raw -ErrorAction SilentlyContinue)
+                if ($null -ne $raw -and $raw.Trim() -match '^-?\d+$') {
+                    $code = [int]$matches[0]
+                    $log  = if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile -Raw } else { '' }
+                    return [pscustomobject]@{ ExitCode = $code; Output = $log }
+                }
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "non-elevated runas wrapper timed out waiting for $codeFile"
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
-    Write-Host "-- fail-closed sub-step: stop service, expect a clean error --"
-    Stop-Service -Name $serviceName -Force
-    Start-Sleep -Seconds 2
-    & node $mjs health 2>&1 | ForEach-Object { Write-Host "$_" }
-    $failExit = $LASTEXITCODE
-    Write-Host "health (service stopped) exit: $failExit"
-    Start-Service -Name $serviceName
-    Start-Sleep -Seconds 3
-    # The step must not report PASS with the service left stopped: the restart
-    # is part of what this step asserts, not just the fail-closed exit code.
+# -- [ROUND-TRIP] non-elevated user-session CLI -> LocalSystem pipe (#830)
+Run-Step ROUNDTRIP {
+    Write-Host "-- non-elevated Medium-IL health probe (runas /trustlevel:0x20000) --"
+    $probe = Invoke-NonElevatedHealth -BundleMjs $mjs
+    Write-Host $probe.Output
+    if ($probe.Output -notmatch 'S-1-16-8192') {
+        Write-Host 'token was not dropped to Medium Mandatory Level (S-1-16-8192)'; return $false
+    }
+    if ($probe.ExitCode -ne 0) {
+        Write-Host "non-elevated health exit: $($probe.ExitCode)"; return $false
+    }
+
+    Write-Host "-- fail-closed sub-step: stop service, expect a clean nonzero error --"
+    $failExit = $null
+    try {
+        Stop-Service -Name $serviceName -Force
+        Start-Sleep -Seconds 2
+        $failProbe = Invoke-NonElevatedHealth -BundleMjs $mjs
+        Write-Host $failProbe.Output
+        $failExit = $failProbe.ExitCode
+        Write-Host "non-elevated health (service stopped) exit: $failExit"
+    } finally {
+        # A throwing probe must not leave the machine with the daemon stopped;
+        # the status check below still records the failed battery step.
+        try {
+            Start-Service -Name $serviceName -ErrorAction Stop
+            Start-Sleep -Seconds 3
+        } catch {
+            Write-Host "could not restart $serviceName after the fail-closed probe: $($_.Exception.Message)"
+        }
+    }
     $svc = Get-Service -Name $serviceName
     if ($svc.Status -ne 'Running') {
         Write-Host "service did not come back after fail-closed sub-step (status: $($svc.Status))"
         return $false
     }
-    # fail-closed = the CLI must fail loudly (nonzero exit), not hang or lie.
     return ($failExit -ne 0)
 }
 
@@ -169,7 +221,7 @@ Run-Step RESTART {
 
 # -- [IDEMPOTENT] re-install over the running service --------------------
 Run-Step IDEMPOTENT {
-    & (Join-Path $PSScriptRoot 'install.ps1') -NonInteractive:$NonInteractive 2>&1 | ForEach-Object { Write-Host "$_" }
+    & (Join-Path $PSScriptRoot 'install.ps1') -Mode MachineService -RunAs LocalSystem -NonInteractive:$NonInteractive 2>&1 | ForEach-Object { Write-Host "$_" }
     if ($LASTEXITCODE -ne 0) { Write-Host "re-install exit: $LASTEXITCODE"; return $false }
     $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     Write-Host "service status after re-install: $($svc.Status)"

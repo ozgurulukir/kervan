@@ -25,6 +25,8 @@ function Test-FileLocked([string]$Path) {
 function Restart-ServiceIfWeStoppedIt {
     if ($serviceStoppedForLock) {
         try { Start-Service KervanDaemon -ErrorAction Stop } catch { Write-Warn "Could not restart KervanDaemon: $($_.Exception.Message)" }
+    } elseif ($taskStoppedForLock) {
+        try { Start-ScheduledTask -TaskName KervanDaemon -ErrorAction Stop } catch { Write-Warn "Could not restart KervanDaemon task: $($_.Exception.Message)" }
     }
 }
 
@@ -78,6 +80,7 @@ stop the service manually and re-run:
     foreach ($kw in @('ForceDeps', 'SkipBuild', 'NoPath', 'InstallService')) {
         if ($BoundParameters[$kw]) { $selfArgs += "-$kw" }
     }
+    if ($BoundParameters['Mode'])  { $selfArgs += @('-Mode', $BoundParameters['Mode']) }
     if ($BoundParameters['RunAs']) { $selfArgs += @('-RunAs', $BoundParameters['RunAs']) }
     Write-Step 'Relaunching this installer elevated (progress shows in the elevated window)...'
     try {
@@ -125,4 +128,41 @@ function Wait-DaemonHealth([string]$BundlePath, [int]$TimeoutSec = 60) {
         $ErrorActionPreference = $prevEap
     }
     Write-Warn "Daemon health did not pass within ${TimeoutSec}s - the binaries were updated; run 'kervan health' and check Event Viewer."
+}
+
+# Dispatches -InstallService to either a non-elevated per-user Scheduled Task
+# or an elevated MachineService registration (#940).
+function Invoke-WindowsDaemonInstall(
+    [string]$ServiceScript,
+    [string]$DaemonExe,
+    [string]$EffectiveMode,
+    [string]$RunAs,
+    [switch]$NonInteractive
+) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    $svcArgs = @('-ExecutionPolicy', 'Bypass', '-File', $ServiceScript, '-DaemonPath', $DaemonExe, '-Mode', $EffectiveMode, '-RunAs', $RunAs)
+    if ($NonInteractive) { $svcArgs += '-NonInteractive' }
+    if ($EffectiveMode -eq 'ScheduledTask' -or $isAdmin) {
+        Write-Step "Registering KervanDaemon ($EffectiveMode)..."
+        & PowerShell @svcArgs
+        if ($LASTEXITCODE -ne 0) {
+            Restart-ServiceIfWeStoppedIt
+            Fail "Daemon install ($EffectiveMode) failed (exit $LASTEXITCODE)"
+        }
+        return
+    }
+    $svcArgsRunAs = @('-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $ServiceScript), '-DaemonPath', ('"{0}"' -f $DaemonExe), '-Mode', $EffectiveMode, '-RunAs', $RunAs)
+    if ($NonInteractive) { $svcArgsRunAs += '-NonInteractive' }
+    Write-Step 'Elevating to Administrator for KervanDaemon MachineService registration...'
+    try {
+        $proc = Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgsRunAs -Wait -PassThru
+    } catch {
+        Restart-ServiceIfWeStoppedIt
+        Fail "Elevation was declined or failed: $($_.Exception.Message)"
+    }
+    if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+        Restart-ServiceIfWeStoppedIt
+        Fail "Elevated service install failed (exit $($proc.ExitCode)). Check the elevated window's output or Event Viewer."
+    }
 }

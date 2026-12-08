@@ -184,6 +184,13 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: node --test scripts/install-launchers-windows.test.mjs
 
+      # Mode resolution / spec / PowerShell AST checks call real cmdlets, so the
+      # Ubuntu `node --test scripts/*.test.mjs` leg only reports skips for them.
+      # Run them where findPowerShell() resolves (#943).
+      - name: Windows scheduled-task tests (#940/#943)
+        if: matrix.os == 'windows-latest'
+        run: node --test scripts/windows-scheduled-task.test.mjs
+
       - name: Install workspace dependencies
         if: matrix.os == 'windows-latest'
         run: npm ci

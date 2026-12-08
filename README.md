@@ -153,9 +153,18 @@ the TS surfaces and their dependency trees into a self-contained destination
 `kervan-tui`, `kervan-web`, `kervan-telegram`, `kervan-feishu`,
 `kervan-whatsapp`) in `%USERPROFILE%\.kervan\bin\` (and adds it to your User
 `PATH`), and — with `-InstallService` — delegates to
-`deploy\windows\install.ps1` to register and start `KervanDaemon` (elevating
-if needed). Useful flags: `-SkipBuild`, `-ForceDeps`, `-NoPath`,
-`-RunAs CurrentUser`, `-NonInteractive`. Updating is
+`deploy\windows\install.ps1` to register and start `KervanDaemon`. By default on
+interactive desktops (`-Mode Auto`), it installs a per-user **Scheduled Task**
+(`ScheduledTask`, #940) running under your own interactive token with no
+elevation or password needed — sharing `%USERPROFILE%\.kervan` and Windows
+Credential Manager (`gh auth`) directly. Pass `-Mode MachineService` (or
+`-RunAs LocalSystem|CurrentUser`) for an elevated always-on Windows Service
+(fixing legacy locked `home\.kervan\workspace` ACLs automatically on upgrade,
+#939). An already-registered `KervanDaemon` service keeps `MachineService` on
+`-Mode Auto` — including the self-elevated upgrade path; switch to a per-user
+task only after removing the service with an elevated `deploy\windows\uninstall.ps1`.
+Useful flags: `-Mode`, `-SkipBuild`, `-ForceDeps`, `-NoPath`,
+`-RunAs`, `-NonInteractive`. Updating is
 the same command — `git pull`, then re-run: workspace deps reinstall when
 `package-lock.json` drifts, and a non-elevated interactive run offers one UAC
 self-elevation when `KervanDaemon` holds the binary lock. The launchers run

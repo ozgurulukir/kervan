@@ -1,9 +1,8 @@
 ﻿# Kervan Windows Installer — builds binaries, bundles CLI, installs global launchers,
-# and optionally registers the KervanDaemon Windows service.
+# and optionally registers the KervanDaemon background daemon (ScheduledTask or MachineService).
 #
-# Usage:
-#   .\install.ps1 [-ForceDeps] [-SkipBuild] [-NoPath] [-InstallService]
-#                 [-RunAs LocalSystem|CurrentUser] [-NonInteractive]
+# Usage: .\install.ps1 [-ForceDeps] [-SkipBuild] [-NoPath] [-InstallService]
+#                      [-Mode Auto|ScheduledTask|MachineService] [-RunAs LocalSystem|CurrentUser] [-NonInteractive]
 
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -12,6 +11,8 @@ param(
     [switch]$SkipBuild,
     [switch]$NoPath,
     [switch]$InstallService,
+    [ValidateSet('Auto', 'ScheduledTask', 'MachineService')]
+    [string]$Mode = 'Auto',
     [ValidateSet('LocalSystem', 'CurrentUser')]
     [string]$RunAs = 'LocalSystem',
     [switch]$NonInteractive
@@ -27,9 +28,9 @@ function Write-Ok([string]$m)   { Write-Host "[OK] $m" -ForegroundColor Green }
 function Write-Warn([string]$m) { Write-Host "[!] $m" -ForegroundColor Yellow }
 function Fail([string]$m)       { Write-Host "[X] $m" -ForegroundColor Red; exit 1 }
 
-# Lock probe, restore helper, and the update-flow helpers (deps stamp,
-# self-elevation offer, health wait) live in deploy\windows\install-common.ps1.
+# Lock probe, restore, ScheduledTask & update-flow helpers live in deploy\windows\.
 . (Join-Path $PSScriptRoot 'deploy\windows\install-common.ps1')
+. (Join-Path $PSScriptRoot 'deploy\windows\scheduled-task.ps1')
 
 # Guard against dangerous KERVAN_HOME overrides (root drive or user profile itself).
 if (-not $installDir -or -not [System.IO.Path]::IsPathRooted($installDir)) {
@@ -135,6 +136,7 @@ if (-not (Test-Path $wsGitignore)) {
 $installedCore = Join-Path $installDir 'bin\kervan-core.exe'
 $installedTeam = Join-Path $installDir 'bin\kervan-team.exe'
 $serviceStoppedForLock = $false
+$taskStoppedForLock = $false
 foreach ($pair in @(
     @{ Src = (Join-Path $releaseDir 'kervan-core.exe'); Dst = $installedCore },
     @{ Src = (Join-Path $releaseDir 'kervan-team.exe'); Dst = $installedTeam }
@@ -144,11 +146,18 @@ foreach ($pair in @(
         continue
     }
     if (Test-FileLocked $pair.Dst) {
+        if (Test-KervanScheduledTaskRunning) {
+            Write-Step 'Stopping per-user KervanDaemon task to release binary lock...'
+            Stop-KervanScheduledTaskAndWait -ExePath $installedCore
+            $taskStoppedForLock = $true
+        }
         $svc = Get-Service KervanDaemon -ErrorAction SilentlyContinue |
             Where-Object Status -eq 'Running'
         $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
             [Security.Principal.WindowsBuiltInRole]::Administrator)
-        if ($svc -and $isAdmin) {
+        if (-not (Test-FileLocked $pair.Dst)) {
+            # Released when the per-user ScheduledTask stopped.
+        } elseif ($svc -and $isAdmin) {
             Write-Step 'KervanDaemon is running and holds the binary lock - stopping it for the copy...'
             Stop-Service KervanDaemon -Force
             if (Test-FileLocked $pair.Dst) {
@@ -330,63 +339,30 @@ if (-not $NoPath) {
     }
 }
 
-# 9. Optional Windows Service registration
+# 9. Optional background daemon registration (per-user ScheduledTask or MachineService)
 $serviceScript = Join-Path $repoRoot 'deploy\windows\install.ps1'
 if ($InstallService) {
-    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)
-    $svcArgs = @('-ExecutionPolicy', 'Bypass', '-File', $serviceScript, '-DaemonPath', $installedCore, '-RunAs', $RunAs)
-    if ($NonInteractive) { $svcArgs += '-NonInteractive' }
-    # Start-Process joins -ArgumentList elements with spaces and does not
-    # quote them, so pre-quote the path-bearing elements (a clone under
-    # "C:\Users\John Doe\kervan" would otherwise split mid-path). The admin
-    # branch passes the array to `& PowerShell` directly, which needs none.
-    $svcArgsRunAs = @('-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $serviceScript), '-DaemonPath', ('"{0}"' -f $installedCore), '-RunAs', $RunAs)
-    if ($NonInteractive) { $svcArgsRunAs += '-NonInteractive' }
-    if ($isAdmin) {
-        Write-Step 'Registering KervanDaemon Windows service...'
-        & PowerShell @svcArgs
-        if ($LASTEXITCODE -ne 0) {
-            Restart-ServiceIfWeStoppedIt
-            Fail "Service install failed (exit $LASTEXITCODE)"
-        }
-    } else {
-        Write-Step 'Elevating to Administrator for KervanDaemon service registration...'
-        try {
-            $proc = Start-Process PowerShell -Verb RunAs -ArgumentList $svcArgsRunAs -Wait -PassThru
-        } catch {
-            Restart-ServiceIfWeStoppedIt
-            Fail "Elevation was declined or failed: $($_.Exception.Message)"
-        }
-        if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
-            Restart-ServiceIfWeStoppedIt
-            Fail "Elevated service install failed (exit $($proc.ExitCode)). Check the elevated window's output or Event Viewer."
-        }
-    }
+    $effectiveMode = Resolve-WindowsInstallMode -Mode $Mode -RunAsExplicit $PSBoundParameters.ContainsKey('RunAs')
+    Invoke-WindowsDaemonInstall -ServiceScript $serviceScript -DaemonExe $installedCore `
+        -EffectiveMode $effectiveMode -RunAs $RunAs -NonInteractive:$NonInteractive
 }
-
-# If the binary copy stopped the running service to release its image lock,
-# put the daemon back the way this run found it (the -InstallService path
-# already starts the service as its last step).
 if ($serviceStoppedForLock -and -not $InstallService) {
-    Write-Step 'Restarting KervanDaemon (it was stopped to release the binary lock)...'
+    Write-Step 'Restarting KervanDaemon service...'
     Start-Service KervanDaemon
     Write-Ok 'KervanDaemon restarted'
+} elseif ($taskStoppedForLock -and -not $InstallService) {
+    Write-Step 'Restarting KervanDaemon task...'
+    Start-ScheduledTask -TaskName KervanDaemon
 }
-# Every path that (re)started the service gets the best-effort health
-# round-trip (#926): the plain lock-restart above, and the -InstallService
-# registration whose service script only gates on socket-metadata readiness.
-if ($serviceStoppedForLock -or $InstallService) {
+if ($serviceStoppedForLock -or $taskStoppedForLock -or $InstallService) {
     Wait-DaemonHealth -BundlePath (Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs')
 }
-
 Write-Host ''
 Write-Ok 'Kervan Windows installation complete!'
 Write-Host 'Update anytime: git pull, then re-run this installer.' -ForegroundColor Cyan
 Write-Host 'Next steps (open a NEW terminal so PATH updates take effect):' -ForegroundColor Cyan
 Write-Host '  1. kervan init          # configure your LLM provider'
 if (-not $InstallService) {
-    Write-Host "  2. (Optional) Register background service (Administrator PowerShell):"
-    Write-Host "     PowerShell -ExecutionPolicy Bypass -File `"$serviceScript`" -DaemonPath `"$installedCore`""
+    Write-Host "  2. (Optional) Register background daemon: `"$serviceScript`" -DaemonPath `"$installedCore`" [-Mode ScheduledTask|MachineService]"
 }
 Write-Host '  3. kervan health        # verify daemon connection'

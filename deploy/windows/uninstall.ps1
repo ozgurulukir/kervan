@@ -1,4 +1,4 @@
-# Kervan Windows Service - Uninstallation Script
+﻿# Kervan Windows Service - Uninstallation Script
 #
 # Symmetric counterpart of install.ps1: removes the service and the
 # KERVAN_SOCKET_DIR environment pin it created. Your personal data
@@ -12,7 +12,6 @@
 #   uninstall.ps1 -DaemonPath C:\...\kervan-core.exe   # when the exe is neither in the repo build dir nor on PATH
 
 #Requires -Version 5.1
-#Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
     # Never prompt.
@@ -39,16 +38,36 @@ function Write-Ok([string]$m)   { Write-Host "[OK] $m" -ForegroundColor Green }
 function Write-Warn([string]$m) { Write-Host "[!] $m" -ForegroundColor Yellow }
 function Fail([string]$m)       { Write-Host "[X] $m" -ForegroundColor Red; exit 1 }
 
+. (Join-Path $PSScriptRoot 'scheduled-task.ps1')
+
 Write-Host '============================================================'
-Write-Host '  Kervan Windows Service - Uninstallation' -ForegroundColor Yellow
+Write-Host '  Kervan Windows Daemon - Uninstallation' -ForegroundColor Yellow
 Write-Host '============================================================'
 
-# ── 1. Remove the service ───────────────────────────────────────────────
+# ── 1. Remove scheduled task and/or Windows service ─────────────────────
+$removedAnything = $false
+if (Test-KervanScheduledTaskRegistered -TaskName $serviceName) {
+    Write-Step "Removing per-user Scheduled Task '$serviceName'..."
+    $taskExe = $DaemonPath
+    if (-not $taskExe) {
+        try {
+            $t = Get-ScheduledTask -TaskName $serviceName -ErrorAction SilentlyContinue
+            if ($t -and $t.Actions.Count -gt 0) { $taskExe = $t.Actions[0].Execute }
+        } catch {}
+    }
+    Unregister-KervanScheduledTask -TaskName $serviceName -ExePath $taskExe | Out-Null
+    Write-Ok "Removed Scheduled Task '$serviceName'"
+    $removedAnything = $true
+}
+
 $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-if (-not $svc) {
-    Write-Host "[i] Service '$serviceName' is not installed."
-    exit 0
-} else {
+if ($svc) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        Fail "Windows Service '$serviceName' requires an Administrator PowerShell to uninstall."
+    }
+    $removedAnything = $true
     # Same resolution order as install.ps1; the exe is optional here because
     # sc.exe can delete the registration without it.
     $exe = $null
@@ -92,6 +111,10 @@ if (-not $svc) {
     }
 }
 
+if (-not $removedAnything) {
+    Write-Host "[i] '$serviceName' is not registered as a service or scheduled task."
+    exit 0
+}
 # ── 2. Clean the environment pin install.ps1 created ────────────────────
 # Per-service Environment values vanish with the service registry key. The
 # machine/user-scope copies are removed ONLY when they hold a value this
@@ -100,7 +123,10 @@ Write-Step 'Cleaning KERVAN_SOCKET_DIR (values install.ps1 pinned)...'
 $machineSock = Join-Path $env:ProgramData 'kervan\sockets'
 $userSockDir = Join-Path ([System.IO.Path]::GetTempPath()) 'kervan-sockets'
 $pinned      = @($machineSock, $userSockDir)
+$isAdminNow  = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
 foreach ($scope in 'Machine', 'User') {
+    if ($scope -eq 'Machine' -and -not $isAdminNow) { continue }
     $current = [Environment]::GetEnvironmentVariable('KERVAN_SOCKET_DIR', $scope)
     if ([string]::IsNullOrEmpty($current)) { continue }
     if ($pinned -contains $current) {
