@@ -672,25 +672,28 @@ pub(crate) mod mask_tests {
 #[cfg(test)]
 mod config_path_authority_tests {
     use super::*;
-    use kervan_core::brand_home::test_env::HomeEnv;
     use std::ffi::OsString;
+    use std::path::Path;
     use std::sync::{Mutex, MutexGuard};
 
     static CONFIG_PATH_ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// `config_path()` reads KERVAN_CONFIG_PATH, which `HomeEnv` does not guard.
+    /// This is a *bin* test module: the lib's `brand_home::test_env::HomeEnv`
+    /// is `pub(crate)` and cfg-gated, so it cannot be used here. Pinning
+    /// `KERVAN_CONFIG_PATH` at a temp file keeps the test hermetic without
+    /// touching HOME or the real state root.
     struct ConfigPathEnvGuard {
         saved: Option<OsString>,
         _guard: MutexGuard<'static, ()>,
     }
 
     impl ConfigPathEnvGuard {
-        fn unset() -> Self {
+        fn set(path: &Path) -> Self {
             let guard = CONFIG_PATH_ENV_LOCK
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let saved = std::env::var_os("KERVAN_CONFIG_PATH");
-            std::env::remove_var("KERVAN_CONFIG_PATH");
+            std::env::set_var("KERVAN_CONFIG_PATH", path);
             Self {
                 saved,
                 _guard: guard,
@@ -711,8 +714,7 @@ mod config_path_authority_tests {
     fn config_set_mutates_injected_path_and_leaves_env_default_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let injected = dir.path().join("--config.json");
-        let _home = HomeEnv::new(Some(dir.path()), None);
-        let _config_env = ConfigPathEnvGuard::unset();
+        let _config_env = ConfigPathEnvGuard::set(&dir.path().join("env-default.json"));
         let default_path = kervan_core::config::config_path();
         assert_ne!(injected, default_path, "test needs distinct paths");
 
