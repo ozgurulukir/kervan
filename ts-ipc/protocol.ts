@@ -183,6 +183,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "meshUnblock",
   "meshRemovePeer",
   "meshSetTier",
+  "meshSetProjects",
 
   // Agent mailbox oversight (issue #136) — read-only
   "mailboxList",

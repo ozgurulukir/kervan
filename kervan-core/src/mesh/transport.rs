@@ -3,18 +3,22 @@
 // Invariant: Multiplexed async TCP transport over Tokio. Handles Noise XX handshakes,
 // First-Encounter Consent Gate quarantine, wire scrubbing, and bidirectional frame streaming.
 
+pub use super::consent_gate::PendingConsentItem;
+use super::consent_gate::{
+    admit_pending_consent, resolve_pending_identifier, try_acquire_connection_permit,
+    PendingConsentMap,
+};
 use super::framing::MeshFrameType;
 use super::handshake_io::{read_exact_pre_auth_frame, write_pre_auth_frame};
 use super::identity::NodeIdentity;
 use super::noise::{
-    build_initiator, build_responder, compute_sas_code, evaluate_remote_hello, HandshakeHello,
-    HandshakeOutcome, NoiseSession,
+    build_initiator, build_responder, compute_sas_code, evaluate_inbound_hello,
+    evaluate_remote_hello, HandshakeHello, HandshakeOutcome, NoiseSession,
 };
-use super::peers::{MeshPeer, PeerRegistry, TrustTier};
+use super::peers::{normalize_allowed_projects, MeshPeer, PeerRegistry, TrustTier};
 use super::wire_scrubber::WireScrubber;
 use crate::config::MeshConfig;
 use crate::utils::time::now_secs;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
@@ -33,23 +37,9 @@ pub const HANDSHAKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// re-handshake. Pruned synchronously on every insert.
 pub const PENDING_CONSENT_TTL_SECS: u64 = 600;
 
-/// Candidate peer awaiting operator Consent Gate approval.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PendingConsentItem {
-    pub candidate_peer: MeshPeer,
-    pub sas_code: String,
-    pub remote_addr: String,
-    pub created_at: u64,
-}
-
-/// Pending consent entries carry no Noise session: the responder drops the
-/// framed stream once the handshake ends, so an approved candidate always
-/// re-establishes its channel through the normal pinned reconnect path
-/// (issue #446) — no session is ever inserted without a stream attached.
-pub type PendingConsentMap = HashMap<String, PendingConsentItem>;
-
 pub struct MeshServerState {
     pub identity: NodeIdentity,
+    pub local_listen_port: u16,
     pub registry: Arc<RwLock<PeerRegistry>>,
     pub scrubber: Arc<WireScrubber>,
     pub pending_consent: Arc<RwLock<PendingConsentMap>>,
@@ -108,6 +98,7 @@ impl MeshTransportServer {
 
         let state = Arc::new(MeshServerState {
             identity,
+            local_listen_port: local_addr.port(),
             registry: registry.into_shared_registry(),
             scrubber,
             pending_consent: Arc::new(RwLock::new(HashMap::new())),
@@ -179,14 +170,23 @@ impl MeshTransportServer {
         node_id: &str,
         trust_tier: TrustTier,
     ) -> Result<MeshPeer, io::Error> {
+        self.approve_consent_with_projects(node_id, trust_tier, None)
+            .await
+    }
+
+    /// Operator Consent Gate approval with optional explicit project allowlist (#918).
+    /// When `allowed_projects` is `None`, the candidate's default `[]` (deny-all) is kept.
+    pub async fn approve_consent_with_projects(
+        &self,
+        node_id: &str,
+        trust_tier: TrustTier,
+        allowed_projects: Option<Vec<String>>,
+    ) -> Result<MeshPeer, io::Error> {
         let item_opt = self.state.pending_consent.write().await.remove(node_id);
         let item = item_opt.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "No pending consent found for node")
         })?;
 
-        // Issue #569: expiry is enforced at approval too, not only on a later
-        // insert. The entry was already removed above, so a stale candidate is
-        // both dropped and refused; it must re-handshake to re-enter the gate.
         let age = now_secs().saturating_sub(item.created_at);
         if age >= self.state.pending_consent_ttl_secs {
             return Err(io::Error::new(
@@ -200,6 +200,9 @@ impl MeshTransportServer {
 
         let mut peer = item.candidate_peer;
         peer.trust_tier = trust_tier;
+        if let Some(projs) = allowed_projects {
+            peer.allowed_projects = normalize_allowed_projects(projs);
+        }
 
         {
             crate::mesh::refresh_registry(&self.state.registry).await;
@@ -247,6 +250,17 @@ impl MeshTransportServer {
         identifier: &str,
         trust_tier: TrustTier,
     ) -> Result<MeshPeer, io::Error> {
+        self.approve_consent_flexible_with_projects(identifier, trust_tier, None)
+            .await
+    }
+
+    /// Operator Consent Gate approval by SAS PIN, URN, alias, or node ID with project scope (#918).
+    pub async fn approve_consent_flexible_with_projects(
+        &self,
+        identifier: &str,
+        trust_tier: TrustTier,
+        allowed_projects: Option<Vec<String>>,
+    ) -> Result<MeshPeer, io::Error> {
         let node_id = match self.find_pending_node_id(identifier).await {
             Ok(Some(id)) => id,
             Ok(None) => {
@@ -257,7 +271,8 @@ impl MeshTransportServer {
             }
             Err(msg) => return Err(io::Error::new(io::ErrorKind::InvalidInput, msg)),
         };
-        self.approve_consent(&node_id, trust_tier).await
+        self.approve_consent_with_projects(&node_id, trust_tier, allowed_projects)
+            .await
     }
 
     /// Operator Consent Gate rejection by SAS PIN, URN, alias, or node ID.
@@ -355,6 +370,17 @@ impl MeshTransportServer {
         reg.set_tier(query, tier)
     }
 
+    /// Updates an existing peer's allowed project list (#918).
+    pub async fn set_peer_projects(
+        &self,
+        query: &str,
+        projects: Vec<String>,
+    ) -> Result<Option<MeshPeer>, io::Error> {
+        crate::mesh::refresh_registry(&self.state.registry).await;
+        let mut reg = self.state.registry.write().await;
+        reg.set_projects(query, projects)
+    }
+
     /// Returns list of node IDs with active established sessions.
     pub async fn list_active_peers(&self) -> Vec<String> {
         self.state
@@ -400,9 +426,21 @@ impl MeshClient {
         identity: &NodeIdentity,
         registry: Arc<RwLock<PeerRegistry>>,
     ) -> Result<(HandshakeOutcome, Option<TcpStream>), io::Error> {
+        Self::connect_stream_with_listen_port(endpoint, identity, registry, None).await
+    }
+
+    /// Connects to a remote peer endpoint while advertising `local_listen_port`
+    /// inside the encrypted handshake hello (#918).
+    #[tracing::instrument(skip_all, fields(endpoint = %endpoint))]
+    pub async fn connect_stream_with_listen_port(
+        endpoint: &str,
+        identity: &NodeIdentity,
+        registry: Arc<RwLock<PeerRegistry>>,
+        local_listen_port: Option<u16>,
+    ) -> Result<(HandshakeOutcome, Option<TcpStream>), io::Error> {
         tokio::time::timeout(
             HANDSHAKE_TOTAL_TIMEOUT,
-            Self::connect_stream_inner(endpoint, identity, registry),
+            Self::connect_stream_inner(endpoint, identity, registry, local_listen_port),
         )
         .await
         .map_err(|_| {
@@ -424,6 +462,7 @@ impl MeshClient {
         endpoint: &str,
         identity: &NodeIdentity,
         registry: Arc<RwLock<PeerRegistry>>,
+        local_listen_port: Option<u16>,
     ) -> Result<(HandshakeOutcome, Option<TcpStream>), io::Error> {
         debug!("[mesh] Handshake initiator connecting to '{endpoint}'");
         let mut stream = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, TcpStream::connect(endpoint))
@@ -499,8 +538,9 @@ impl MeshClient {
 
         // 3. Send Handshake Message 3 (-> s, se + Hello)
         let (_, local_pub) = identity.derive_noise_static_keypair();
-        let my_hello = HandshakeHello::create(identity, &local_pub)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        let my_hello =
+            HandshakeHello::create_with_listen_port(identity, &local_pub, local_listen_port)
+                .map_err(|e| io::Error::other(e.to_string()))?;
         let hello_json =
             serde_json::to_vec(&my_hello).map_err(|e| io::Error::other(e.to_string()))?;
 
@@ -675,8 +715,12 @@ async fn handle_incoming_connection_inner(
 
     // 2. Send Handshake Message 2 (<- e, ee, s, es + Hello)
     let (_, local_pub) = state.identity.derive_noise_static_keypair();
-    let my_hello = HandshakeHello::create(&state.identity, &local_pub)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    let my_hello = HandshakeHello::create_with_listen_port(
+        &state.identity,
+        &local_pub,
+        Some(state.local_listen_port),
+    )
+    .map_err(|e| io::Error::other(e.to_string()))?;
     let hello_json = serde_json::to_vec(&my_hello).map_err(|e| io::Error::other(e.to_string()))?;
 
     let mut msg2_buf = [0u8; 4096];
@@ -747,12 +791,7 @@ async fn handle_incoming_connection_inner(
     );
     let eval_result = {
         let reg = state.registry.read().await;
-        evaluate_remote_hello(
-            &remote_hello,
-            &reg,
-            Some(&remote_addr.to_string()),
-            &remote_static,
-        )
+        evaluate_inbound_hello(&remote_hello, &reg, remote_addr, &remote_static)
     };
 
     let (peer, is_first_encounter) = match eval_result {
@@ -868,124 +907,6 @@ async fn handle_incoming_connection_inner(
     Ok(())
 }
 
-/// Collects the pending node ids whose item satisfies `pred`.
-fn matching_pending_ids(
-    pending: &PendingConsentMap,
-    pred: impl Fn(&str, &PendingConsentItem) -> bool,
-) -> Vec<String> {
-    pending
-        .iter()
-        .filter(|(id, item)| pred(id.as_str(), item))
-        .map(|(id, _)| id.clone())
-        .collect()
-}
-
-/// Core of [`MeshTransportServer::find_pending_node_id`]: exact node id, exact
-/// URN, exact SAS code, or a unique case-insensitive alias / >=8-hex prefix.
-/// Ambiguous matches return `Err` naming every candidate instead of picking
-/// one by map iteration order (issue #412).
-fn resolve_pending_identifier(
-    pending: &PendingConsentMap,
-    identifier: &str,
-) -> Result<Option<String>, String> {
-    let q = identifier.trim();
-    let stripped = q.strip_prefix("urn:kervan:node:").unwrap_or(q);
-
-    // Exact node id and exact URN are unambiguous by construction.
-    for (node_id, item) in pending.iter() {
-        if node_id == stripped || item.candidate_peer.node_urn == q {
-            return Ok(Some(node_id.clone()));
-        }
-    }
-
-    // SAS code match (exact); a collision between two pending handshakes
-    // is refused rather than approved by chance.
-    let sas_hits = matching_pending_ids(pending, |_, item| item.sas_code == q);
-    // Case-insensitive alias match (exact alias only, no prefixing).
-    let alias_hits = matching_pending_ids(pending, |_, item| {
-        item.candidate_peer.alias.eq_ignore_ascii_case(q)
-    });
-    // Hex node-id prefix match (minimum 8 chars).
-    let prefix_hits = if stripped.len() >= 8 {
-        matching_pending_ids(pending, |id, _| id.starts_with(stripped))
-    } else {
-        Vec::new()
-    };
-
-    for (label, hits) in [
-        ("SAS code", sas_hits),
-        ("alias", alias_hits),
-        ("node-id prefix", prefix_hits),
-    ] {
-        match hits.len() {
-            0 => continue,
-            1 => return Ok(Some(hits.into_iter().next().expect("len checked"))),
-            _ => {
-                let mut listed = hits.clone();
-                listed.sort();
-                return Err(format!(
-                    "'{identifier}' matches {} pending consent candidates by {label} ({}); use the full node id, URN, or SAS code to disambiguate",
-                    listed.len(),
-                    listed.join(", ")
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Insert-time maintenance for the pending-consent map (issue #413): prunes
-/// entries older than `ttl_secs` and, while still at or above `max`, evicts
-/// the oldest candidates (deterministic tie-break on node id). Returns the
-/// evicted node ids in eviction order. Synchronous by design — no background
-/// sweep task is needed because every insert pays for the prune.
-fn admit_pending_consent(
-    pending: &mut PendingConsentMap,
-    ttl_secs: u64,
-    max: usize,
-    now: u64,
-) -> Vec<String> {
-    let mut evicted = Vec::new();
-    let expired: Vec<String> = pending
-        .iter()
-        .filter(|(_, item)| now.saturating_sub(item.created_at) >= ttl_secs)
-        .map(|(node_id, _)| node_id.clone())
-        .collect();
-    for node_id in expired {
-        pending.remove(&node_id);
-        evicted.push(node_id);
-    }
-    while pending.len() > max {
-        let oldest = pending
-            .iter()
-            .min_by_key(|(_, item)| (item.created_at, item.candidate_peer.node_id.clone()))
-            .map(|(node_id, _)| node_id.clone());
-        match oldest {
-            Some(node_id) => {
-                pending.remove(&node_id);
-                evicted.push(node_id);
-            }
-            None => break,
-        }
-    }
-    evicted
-}
-
-/// Acquires one of the bounded connection-handler permits (issue #446).
-/// Fails with `WouldBlock` semantics when the configured handler cap is
-/// already saturated — the caller rejects the connection immediately instead
-/// of holding another descriptor in a queue.
-fn try_acquire_connection_permit(
-    permits: &Arc<tokio::sync::Semaphore>,
-) -> Result<tokio::sync::OwnedSemaphorePermit, io::Error> {
-    permits.clone().try_acquire_owned().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "mesh concurrent connection handler limit reached",
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,6 +918,7 @@ mod tests {
             PeerRegistry::load_or_create(dir.path().join("peers.json")).expect("registry");
         let state = Arc::new(MeshServerState {
             identity: NodeIdentity::generate(Some("gate".to_string())),
+            local_listen_port: 0,
             registry: Arc::new(RwLock::new(registry)),
             scrubber: Arc::new(WireScrubber::new(&[])),
             pending_consent: Arc::new(RwLock::new(PendingConsentMap::new())),
@@ -1038,153 +960,6 @@ mod tests {
                 created_at,
             },
         )
-    }
-
-    /// Issue #412: exact identifiers resolve; an alias or >=8-hex prefix that
-    /// matches multiple pending candidates is refused with an error naming
-    /// them — never resolved by HashMap iteration order.
-    #[test]
-    fn pending_identifier_resolution_refuses_ambiguity() {
-        let mut map: PendingConsentMap = PendingConsentMap::new();
-        let (ka, va) = pending_item("aaaaaaaa1111", 1);
-        let (kb, vb) = pending_item("aaaaaaaa2222", 2);
-        map.insert(ka, va);
-        map.insert(kb, vb);
-        // Distinct SAS codes for the two candidates.
-        map.get_mut("aaaaaaaa1111").unwrap().sas_code = "111-111".to_string();
-        map.get_mut("aaaaaaaa2222").unwrap().sas_code = "222-222".to_string();
-
-        // Exact node id, exact URN, and exact SAS resolve.
-        assert_eq!(
-            resolve_pending_identifier(&map, "aaaaaaaa1111")
-                .unwrap()
-                .as_deref(),
-            Some("aaaaaaaa1111")
-        );
-        assert_eq!(
-            resolve_pending_identifier(&map, "urn:kervan:node:aaaaaaaa2222")
-                .unwrap()
-                .as_deref(),
-            Some("aaaaaaaa2222")
-        );
-        assert_eq!(
-            resolve_pending_identifier(&map, "222-222")
-                .unwrap()
-                .as_deref(),
-            Some("aaaaaaaa2222")
-        );
-
-        // Shared alias across two candidates: refused, not order-resolved.
-        map.get_mut("aaaaaaaa1111").unwrap().candidate_peer.alias = "shared".to_string();
-        map.get_mut("aaaaaaaa2222").unwrap().candidate_peer.alias = "shared".to_string();
-        let err = resolve_pending_identifier(&map, "shared").unwrap_err();
-        assert!(err.contains("2 pending consent candidates"), "{err}");
-        assert!(
-            err.contains("aaaaaaaa1111") && err.contains("aaaaaaaa2222"),
-            "{err}"
-        );
-
-        // Shared 8-hex prefix: refused the same way.
-        let err = resolve_pending_identifier(&map, "aaaaaaaa").unwrap_err();
-        assert!(err.contains("node-id prefix"), "{err}");
-
-        // Unique alias still resolves.
-        map.get_mut("aaaaaaaa2222").unwrap().candidate_peer.alias = "unique-b".to_string();
-        assert_eq!(
-            resolve_pending_identifier(&map, "UNIQUE-B")
-                .unwrap()
-                .as_deref(),
-            Some("aaaaaaaa2222"),
-            "alias matching is case-insensitive"
-        );
-
-        // Unique prefix still resolves.
-        assert_eq!(
-            resolve_pending_identifier(&map, "aaaaaaaa1")
-                .unwrap()
-                .as_deref(),
-            Some("aaaaaaaa1111")
-        );
-
-        // No match anywhere: None, no error.
-        assert!(resolve_pending_identifier(&map, "ffffffff")
-            .unwrap()
-            .is_none());
-        // Short prefixes (< 8 hex) never match.
-        assert!(resolve_pending_identifier(&map, "aaaaaa")
-            .unwrap()
-            .is_none());
-    }
-
-    /// Issue #413: expired candidates are pruned on insert, so the Consent
-    /// Gate map cannot accumulate stale unapproved handshakes.
-    #[test]
-    fn pending_consent_prune_drops_expired_entries() {
-        let now = 1_000_000u64;
-        let mut map: PendingConsentMap = PendingConsentMap::new();
-        let (k1, v1) = pending_item("node-old", now - PENDING_CONSENT_TTL_SECS - 1);
-        let (k2, v2) = pending_item("node-fresh", now - 1);
-        map.insert(k1, v1);
-        map.insert(k2, v2);
-
-        let evicted = admit_pending_consent(&mut map, PENDING_CONSENT_TTL_SECS, 32, now);
-
-        assert_eq!(evicted, vec!["node-old".to_string()]);
-        assert!(!map.contains_key("node-old"));
-        assert!(map.contains_key("node-fresh"));
-    }
-
-    /// Issue #413: at capacity the oldest candidate is evicted (never the
-    /// newest), honouring `mesh.max_peers` so an unauthenticated LAN host
-    /// cannot grow the map at handshake rate until OOM.
-    #[test]
-    fn pending_consent_cap_evicts_oldest_first() {
-        let now = 1_000_000u64;
-        let mut map: PendingConsentMap = PendingConsentMap::new();
-        for (i, age) in [50u64, 40, 30].iter().enumerate() {
-            let (k, v) = pending_item(&format!("node-{i}"), now - age);
-            map.insert(k, v);
-        }
-
-        let evicted = admit_pending_consent(&mut map, PENDING_CONSENT_TTL_SECS, 2, now);
-
-        assert_eq!(evicted, vec!["node-0".to_string()]);
-        assert!(!map.contains_key("node-0"));
-        assert!(map.contains_key("node-1"));
-        assert!(map.contains_key("node-2"));
-    }
-
-    /// Issue #413: a zero-capacity configuration still admits exactly one
-    /// candidate (the bound never collapses to zero slots).
-    #[test]
-    fn pending_consent_cap_floor_is_one() {
-        let now = 1_000_000u64;
-        let mut map: PendingConsentMap = PendingConsentMap::new();
-        let (k, v) = pending_item("node-a", now);
-        map.insert(k, v);
-
-        let evicted = admit_pending_consent(&mut map, PENDING_CONSENT_TTL_SECS, 0, now);
-
-        assert_eq!(evicted, vec!["node-a".to_string()]);
-        assert!(map.is_empty());
-    }
-
-    /// Issue #446: connection-handler permits are bounded — the last permit
-    /// is acquirable, and beyond the cap acquisition fails immediately with a
-    /// clear error instead of queueing another descriptor.
-    #[test]
-    fn connection_permit_cap_rejects_beyond_limit() {
-        let permits = Arc::new(tokio::sync::Semaphore::new(1));
-
-        let first = try_acquire_connection_permit(&permits).expect("first permit");
-        assert_eq!(permits.available_permits(), 0);
-
-        let err = try_acquire_connection_permit(&permits).expect_err("cap exceeded");
-        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        assert!(err.to_string().contains("limit reached"));
-
-        drop(first);
-        assert!(try_acquire_connection_permit(&permits).is_ok());
     }
 
     /// Issue #569: a candidate that outlived its TTL is dropped and refused at

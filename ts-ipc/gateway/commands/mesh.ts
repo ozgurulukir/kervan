@@ -11,16 +11,21 @@ import {
   findMeshCommand,
   MESH_USAGE,
   meshPositionals,
+  parseMeshProjectsFlag,
   parseMeshTier,
+  parseProjectsList,
 } from "../../mesh/commandSpec.js";
 import {
   findDiscoveredPeer,
+  formatAllowedProjects,
   formatMeshPeersMarkdown,
   formatMeshPendingMarkdown,
   formatMeshScanMarkdown,
+  formatMeshStatusMarkdown,
   normalizeMeshDiscovered,
   normalizeMeshPeers,
   normalizeMeshPending,
+  normalizeMeshRejections,
   resolveDiscoveredEndpoint,
 } from "../../mesh/format.js";
 
@@ -47,43 +52,7 @@ export async function handleGatewayMesh(
     switch (canonical) {
       case "status": {
         const res = await client.request<MeshStatusResult>("meshStatus", {});
-        const lines = [
-          `### Fleet Mesh Topology Status`,
-          `- **Node Alias**: ${formatter.code(res.alias)}`,
-          `- **Node URN**: ${formatter.code(res.node_urn)}`,
-          `- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``,
-          `- **Active Peers**: ${res.active_peer_count} connected`,
-          `- **Pinned Peers**: ${res.pinned_peer_count}`,
-        ];
-        if (res.pending_consent_count > 0) {
-          lines.push(
-            `- **Consent Gate**: ${res.pending_consent_count} pending approval`,
-          );
-        }
-        const toolConsents = Array.isArray(res.pending_tool_consents)
-          ? res.pending_tool_consents
-          : [];
-        if (toolConsents.length > 0) {
-          lines.push(
-            `- **Tool Consents**: ${toolConsents.length} awaiting operator decision`,
-          );
-          for (const req of toolConsents) {
-            lines.push(
-              `  - ${formatter.code(req.tool_name)} from ${formatter.code(req.originating_node_id)} [${req.risk_tier}] ${req.command_summary} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
-            );
-          }
-        }
-        if (res.discovery_enabled) {
-          lines.push(
-            `- **LAN Discovery**: ${res.discovered_peer_count ?? 0} discovered`,
-          );
-        }
-        if (res.bridge_forwarded_event_count !== undefined) {
-          lines.push(
-            `- **Event Bus Bridge**: ${res.bridge_active_peer_count ?? 0} attached, ${res.bridge_forwarded_event_count} forwarded, ${res.bridge_received_event_count} received`,
-          );
-        }
-        return lines.join("\n");
+        return formatMeshStatusMarkdown(res, formatter);
       }
 
       case "peers": {
@@ -111,8 +80,10 @@ export async function handleGatewayMesh(
 
       case "scan": {
         const res = await client.request<MeshScanResult>("meshScan", {});
-        return formatMeshScanMarkdown(normalizeMeshDiscovered(res), (s) =>
-          formatter.code(s),
+        return formatMeshScanMarkdown(
+          normalizeMeshDiscovered(res),
+          (s) => formatter.code(s),
+          normalizeMeshRejections(res),
         );
       }
 
@@ -176,17 +147,29 @@ export async function handleGatewayMesh(
       case "approve": {
         const targetId = positional[0];
         const tier = parseMeshTier(rest, "worker", 1);
+        const projects = parseMeshProjectsFlag(rest);
         if (!targetId) {
-          return `Usage: /mesh approve <node_id|alias> [--tier <tier>]`;
+          return `Usage: /mesh approve <node_id|alias> [--tier <tier>] [--projects <p1,p2|*|none>]`;
         }
-        const res = (await client.request("meshApproveConsent", {
+        const params: { node_id: string; tier: string; projects?: string[] } = {
           node_id: targetId,
           tier,
-        })) as { tool_consent?: { tool_name?: string } } | null | undefined;
+        };
+        if (projects !== undefined) params.projects = projects;
+        const res = (await client.request("meshApproveConsent", params)) as
+          | {
+              tool_consent?: { tool_name?: string };
+              peer?: { allowed_projects?: string[] };
+            }
+          | null
+          | undefined;
         if (res && res.tool_consent) {
           return `Consent granted for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
         }
-        return `Approved and pinned peer '${targetId}' with tier '${tier}'.`;
+        const scope = res?.peer
+          ? ` (projects: ${formatAllowedProjects(res.peer.allowed_projects)})`
+          : "";
+        return `Approved and pinned peer '${targetId}' with tier '${tier}'${scope}.`;
       }
 
       case "reject": {
@@ -249,6 +232,26 @@ export async function handleGatewayMesh(
         }
         await client.request("meshSetTier", { identifier: targetId, tier });
         return `Peer '${targetId}' is now '${tier}'.`;
+      }
+
+      case "set-projects": {
+        const targetId = positional[0];
+        const projects = rest.includes("--clear")
+          ? []
+          : positional[1] !== undefined
+            ? parseProjectsList(positional.slice(1).join(","))
+            : undefined;
+        if (!targetId || projects === undefined) {
+          return `Usage: /mesh set-projects <node_id|alias> <p1,p2|*|none|--clear>`;
+        }
+        const res = (await client.request("meshSetProjects", {
+          identifier: targetId,
+          projects,
+        })) as { peer?: { alias?: string; allowed_projects?: string[] } };
+        const shown = formatAllowedProjects(
+          res?.peer?.allowed_projects ?? projects,
+        );
+        return `Peer '${res?.peer?.alias ?? targetId}' allowed projects updated to: ${shown}.`;
       }
 
       default:

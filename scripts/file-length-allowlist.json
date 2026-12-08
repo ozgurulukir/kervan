@@ -444,8 +444,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 624,
-    "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509); projectsRemove ClientMethod variant (#788 B); sessionsList and health RPC variants (#776, #777)"
+    "max": 631,
+    "reason": "MeshApproveConsent projects field and MeshSetProjects ClientMethod variant (#918)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 505,

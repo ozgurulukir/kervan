@@ -6,6 +6,8 @@
 // first-encounter peers at the Consent Gate.
 
 use super::beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel};
+use super::beacon_diagnostics::{public_fingerprint, BeaconRejectionSummary};
+use super::beacon_txt::{beacon_to_txt_properties, parse_beacon_txt_fields, RawBeaconTxt};
 use super::identity::{NodeIdentity, NODE_URN_PREFIX};
 use super::noise::HandshakeOutcome;
 use super::pairing::{
@@ -16,7 +18,6 @@ use super::transport::{MeshClient, MeshTransportServer};
 use crate::config::MeshConfig;
 use crate::utils::time::now_secs;
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
-use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ pub const DISCOVERED_PEER_TTL_SECS: u64 = 900;
 /// never rebinds at runtime today. If a runtime rebind path is ever added,
 /// the beacon registration and its 30s refresh task below must be re-armed
 /// with the new port in the same change.
-pub(crate) fn beacon_port(config_port: u16, actual_bound: Option<u16>) -> u16 {
+pub fn beacon_port(config_port: u16, actual_bound: Option<u16>) -> u16 {
     actual_bound.unwrap_or(config_port)
 }
 
@@ -102,15 +103,7 @@ impl MeshDiscoveryManager {
             let beacon = DiscoveryBeaconPayload::create(&identity, effective_port, &local_caps)?;
             let instance_name = format!("{}_{}", identity.alias, &identity.node_id[..8]);
             let host_name = format!("{}.local.", identity.alias);
-
-            let mut properties = HashMap::new();
-            properties.insert("node_id".to_string(), beacon.node_id);
-            properties.insert("node_urn".to_string(), beacon.node_urn);
-            properties.insert("alias".to_string(), beacon.alias);
-            properties.insert("port".to_string(), beacon.port.to_string());
-            properties.insert("caps".to_string(), beacon.caps.join(","));
-            properties.insert("sig".to_string(), beacon.sig);
-            properties.insert("ts".to_string(), beacon.ts.to_string());
+            let properties = beacon_to_txt_properties(beacon);
 
             let service_info = ServiceInfo::new(
                 MESH_SERVICE_TYPE,
@@ -151,14 +144,7 @@ impl MeshDiscoveryManager {
                                 let inst =
                                     format!("{}_{}", r_identity.alias, &r_identity.node_id[..8]);
                                 let host = format!("{}.local.", r_identity.alias);
-                                let mut props = HashMap::new();
-                                props.insert("node_id".to_string(), fresh_beacon.node_id);
-                                props.insert("node_urn".to_string(), fresh_beacon.node_urn);
-                                props.insert("alias".to_string(), fresh_beacon.alias);
-                                props.insert("port".to_string(), fresh_beacon.port.to_string());
-                                props.insert("caps".to_string(), fresh_beacon.caps.join(","));
-                                props.insert("sig".to_string(), fresh_beacon.sig);
-                                props.insert("ts".to_string(), fresh_beacon.ts.to_string());
+                                let props = beacon_to_txt_properties(fresh_beacon);
 
                                 if let Ok(s_info) = ServiceInfo::new(
                                     MESH_SERVICE_TYPE,
@@ -275,32 +261,38 @@ impl MeshDiscoveryManager {
                     .collect()
             })
             .unwrap_or_default();
-        let sig = match info.get_property_val_str("sig") {
-            Some(s) => s.to_string(),
-            None => return,
-        };
-        let ts: u64 = match info.get_property_val_str("ts").and_then(|t| t.parse().ok()) {
-            Some(t) => t,
-            None => return,
-        };
-
-        let beacon = DiscoveryBeaconPayload {
-            v: 1,
-            node_id: node_id.clone(),
-            node_urn: node_urn.clone(),
-            alias: alias.clone(),
+        let beacon = match parse_beacon_txt_fields(RawBeaconTxt {
+            node_id: &node_id,
+            node_urn: &node_urn,
+            alias: &alias,
             port,
             caps: caps.clone(),
-            ts,
-            sig,
+            raw_proto: info.get_property_val_str("proto"),
+            raw_sig: info.get_property_val_str("sig"),
+            raw_ts: info.get_property_val_str("ts"),
+        }) {
+            Ok(b) => b,
+            Err(err) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[mesh-discovery] Rejected mDNS beacon from '{alias}' ({}): [{}] {}",
+                    public_fingerprint(&node_id),
+                    err.reason,
+                    err.detail
+                );
+                self.pairing_state
+                    .rejections()
+                    .record(&alias, &node_id, err.reason, err.detail)
+                    .await;
+                return;
+            }
         };
 
         // Cryptographically verify beacon payload (allow 120s for DNS-SD caching TTL)
-        if beacon.verify(Some(120)).is_err() {
-            crate::log_lifecycle!(
-                warn,
-                "[mesh-discovery] Warning: rejected invalid beacon signature from {alias}"
-            );
+        if !self
+            .verify_and_record_beacon(&beacon, Some(120), "mDNS")
+            .await
+        {
             return;
         }
 
@@ -419,7 +411,12 @@ impl MeshDiscoveryManager {
                                 }
                             }
 
-                            match MeshClient::connect_stream(&ep, &id, reg).await {
+                            let local_port = Some(srv_clone.local_addr.port());
+                            match MeshClient::connect_stream_with_listen_port(
+                                &ep, &id, reg, local_port,
+                            )
+                            .await
+                            {
                                 Ok((HandshakeOutcome::Established(session), stream_opt)) => {
                                     let session_arc = Arc::new(session);
                                     srv_clone
@@ -530,7 +527,7 @@ impl MeshDiscoveryManager {
                             if beacon.node_id == self.identity.node_id {
                                 continue;
                             }
-                            if beacon.verify(None).is_err() {
+                            if !self.verify_and_record_beacon(&beacon, None, "UDP multicast").await {
                                 continue;
                             }
                             let endpoint = match remote_addr.ip() {
@@ -552,6 +549,26 @@ impl MeshDiscoveryManager {
                 }
             }
         }
+    }
+
+    pub async fn verify_and_record_beacon(
+        &self,
+        beacon: &DiscoveryBeaconPayload,
+        max_skew_secs: Option<u64>,
+        source: &str,
+    ) -> bool {
+        super::beacon_txt::verify_and_record_beacon(
+            self.pairing_state.rejections(),
+            beacon,
+            max_skew_secs,
+            source,
+        )
+        .await
+    }
+
+    /// Returns bounded per-alias rejection counters collected since daemon startup (#914).
+    pub async fn list_rejections(&self) -> Vec<BeaconRejectionSummary> {
+        self.pairing_state.rejections().list().await
     }
 
     /// Returns list of all currently discovered peers on LAN.
@@ -680,29 +697,4 @@ pub async fn probe_endpoint(endpoint: &str, timeout_duration: Duration) -> bool 
         .await
         .map(|res| res.is_ok())
         .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::beacon_port;
-
-    /// 24E E2: no transport server bound (passive/disabled mode) → the beacon
-    /// announces the configured port.
-    #[test]
-    fn t_beacon_port_falls_back_to_config() {
-        assert_eq!(beacon_port(8443, None), 8443);
-    }
-
-    /// 24E E2: an actually bound transport port wins over the config value.
-    #[test]
-    fn t_beacon_port_prefers_actual_bound() {
-        assert_eq!(beacon_port(8443, Some(9999)), 9999);
-    }
-
-    /// 24E E2: `listen_port: 0` (ephemeral) + a bound port → the actual port
-    /// is announced; port 0 must never reach the wire.
-    #[test]
-    fn t_beacon_port_ephemeral_config_announces_actual() {
-        assert_eq!(beacon_port(0, Some(41234)), 41234);
-    }
 }

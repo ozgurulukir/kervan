@@ -1,10 +1,12 @@
 import type {
+  BeaconRejectionSummary,
   MeshDiscoveredPeer,
   MeshPeer,
   MeshPeersResult,
   MeshPendingCandidate,
   MeshPendingResult,
   MeshScanResult,
+  MeshStatusResult,
 } from "../protocol/payloads.js";
 
 export function normalizeMeshPeers(res: MeshPeersResult): MeshPeer[] {
@@ -46,6 +48,18 @@ export function findDiscoveredPeer(
   );
 }
 
+export function normalizeMeshRejections(
+  res: MeshScanResult,
+): BeaconRejectionSummary[] {
+  return Array.isArray(res) ? [] : (res?.rejections ?? []);
+}
+
+export function formatAllowedProjects(projects?: string[]): string {
+  return projects && projects.length > 0
+    ? projects.join(", ")
+    : "none (deny-all)";
+}
+
 export function formatMeshPeersMarkdown(
   peers: MeshPeer[],
   formatCode: (s: string) => string,
@@ -55,7 +69,7 @@ export function formatMeshPeersMarkdown(
   }
   const lines = [`### Trusted Mesh Peers (${peers.length} peers)`];
   for (const peer of peers) {
-    const projs = peer.allowed_projects?.join(", ") || "*";
+    const projs = formatAllowedProjects(peer.allowed_projects);
     lines.push(
       `- **${peer.alias}** [${peer.trust_tier.toUpperCase()}] (${formatCode(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.join(", ") || "none"} | *Projects*: ${projs}`,
     );
@@ -63,17 +77,93 @@ export function formatMeshPeersMarkdown(
   return lines.join("\n");
 }
 
+export function formatReachabilityLabel(
+  peer: MeshDiscoveredPeer,
+  tags: { reachable: string; unreachable: string; unchecked: string },
+): string {
+  if (peer.reachability === "verified_reachable") return tags.reachable;
+  if (peer.reachability === "unreachable") return tags.unreachable;
+  return tags.unchecked;
+}
+
 export function formatMeshScanMarkdown(
   discovered: MeshDiscoveredPeer[],
   formatCode: (s: string) => string,
+  rejections: BeaconRejectionSummary[] = [],
 ): string {
+  const lines: string[] = [];
   if (discovered.length === 0) {
-    return "No active peers discovered on local subnet.";
+    lines.push("No active peers discovered on local subnet.");
+  } else {
+    lines.push(`### Discovered Mesh Candidates (${discovered.length} found)`);
+    for (const p of discovered) {
+      const ep = formatDiscoveredEndpoints(p);
+      lines.push(`- **${p.alias}** @ \`${ep}\` (${formatCode(p.node_urn)})`);
+    }
   }
-  const lines = [`### Discovered Mesh Candidates (${discovered.length} found)`];
-  for (const p of discovered) {
-    const ep = formatDiscoveredEndpoints(p);
-    lines.push(`- **${p.alias}** @ \`${ep}\` (${formatCode(p.node_urn)})`);
+  if (rejections.length > 0) {
+    lines.push(`\n### Rejected Discovery Beacons (${rejections.length})`);
+    for (const r of rejections) {
+      lines.push(
+        `- **${r.alias}** (${formatCode(r.fingerprint)}) [${r.reason} x${r.count}]: ${r.detail}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatMeshStatusMarkdown(
+  res: MeshStatusResult,
+  formatter: { bold(text: string): string; code(text: string): string },
+): string {
+  const lines = [
+    `### Fleet Mesh Topology Status`,
+    `- **Node Alias**: ${formatter.code(res.alias)}`,
+    `- **Node URN**: ${formatter.code(res.node_urn)}`,
+    `- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``,
+    `- **Active Peers**: ${res.active_peer_count} connected`,
+    `- **Pinned Peers**: ${res.pinned_peer_count}`,
+  ];
+  if (res.pending_consent_count > 0) {
+    lines.push(
+      `- **Consent Gate**: ${res.pending_consent_count} pending approval`,
+    );
+  }
+  const toolConsents = Array.isArray(res.pending_tool_consents)
+    ? res.pending_tool_consents
+    : [];
+  if (toolConsents.length > 0) {
+    lines.push(
+      `- **Tool Consents**: ${toolConsents.length} awaiting operator decision`,
+    );
+    for (const req of toolConsents) {
+      lines.push(
+        `  - ${formatter.code(req.tool_name)} from ${formatter.code(req.originating_node_id)} [${req.risk_tier}] ${req.command_summary} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
+      );
+    }
+  }
+  if (res.discovery_enabled) {
+    lines.push(
+      `- **LAN Discovery**: ${res.discovered_peer_count ?? 0} discovered`,
+    );
+  }
+  if (res.bridge_forwarded_event_count !== undefined) {
+    lines.push(
+      `- **Event Bus Bridge**: ${res.bridge_active_peer_count ?? 0} attached, ${res.bridge_forwarded_event_count} forwarded, ${res.bridge_received_event_count} received`,
+    );
+  }
+  const rejections = Array.isArray(res.beacon_rejections)
+    ? res.beacon_rejections
+    : [];
+  if (rejections.length > 0) {
+    lines.push(
+      `- **Beacon Rejections**: ${rejections.length} recent failure(s)`,
+    );
+    for (const r of rejections) {
+      lines.push(
+        `  - ${formatter.code(r.alias)} (${formatter.code(r.fingerprint)}) [${r.reason} x${r.count}]: ${r.detail}`,
+      );
+    }
   }
   return lines.join("\n");
 }

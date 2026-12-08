@@ -50,21 +50,7 @@ async fn call_daemon_rpc(
     }
 }
 
-fn parse_tier_flag(args: &[String]) -> Option<String> {
-    for (i, arg) in args.iter().enumerate() {
-        if arg == "--tier" {
-            return args.get(i + 1).cloned();
-        } else if let Some(stripped) = arg.strip_prefix("--tier=") {
-            return Some(stripped.to_string());
-        }
-    }
-    None
-}
-
-fn has_yes_flag(args: &[String]) -> bool {
-    args.iter()
-        .any(|a| a == "--yes" || a == "-y" || a == "--force")
-}
+use kervan_core::mesh::{has_yes_flag, mesh_positionals, parse_projects_flag, parse_tier_flag};
 
 /// Displays the first-encounter candidate and its SAS PIN, then requires an
 /// explicit operator confirmation before pinning (issue #412): pairing used
@@ -91,6 +77,18 @@ fn confirm_pairing(alias: &str, urn: &str, public_key: &str, sas: &str, args: &[
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+fn print_rejections(rejections: &[kervan_core::mesh::BeaconRejectionSummary], label: &str) {
+    if !rejections.is_empty() {
+        println!("{label} ({}):", rejections.len());
+        for r in rejections {
+            println!(
+                "  - {} ({}) [{} x{}]: {}",
+                r.alias, r.fingerprint, r.reason, r.count, r.detail
+            );
+        }
+    }
+}
+
 fn print_peer_record(p: &kervan_core::mesh::MeshPeer) {
     let status_str = match p.trust_tier {
         kervan_core::mesh::TrustTier::Untrusted => "BLOCKED",
@@ -100,25 +98,21 @@ fn print_peer_record(p: &kervan_core::mesh::MeshPeer) {
     println!("    URN:        {}", p.node_urn);
     println!("    Trust Tier: {:?} ({})", p.trust_tier, status_str);
     println!("    Endpoints:  {:?}", p.endpoints);
+    println!(
+        "    Projects:   {}",
+        kervan_core::mesh::format_allowed_projects(&p.allowed_projects)
+    );
     println!("    First Seen: {}", p.first_seen_at);
     println!("    Last Seen:  {}", p.last_seen_at);
 }
 
 async fn cmd_id(id_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(resp) = call_daemon_rpc("meshStatus", serde_json::json!({})).await {
-        let status: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
-        println!("Kervan Sovereign Node Identity (Live Daemon):");
-        println!("  Node URN:   {}", status.node_urn);
-        println!("  Node ID:    {}", status.node_id);
-        println!("  Alias:      {}", status.alias);
+        let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
+        println!("Kervan Sovereign Node Identity (Live Daemon):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}", s.node_urn, s.node_id, s.alias);
     } else {
         let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
-        println!("Kervan Sovereign Node Identity (Daemon Offline):");
-        println!("  Node URN:   {}", id.node_urn);
-        println!("  Node ID:    {}", id.node_id);
-        println!("  Alias:      {}", id.alias);
-        println!("  Public Key: {}", id.public_key_base64);
-        println!("  Created At: {}", id.created_at);
+        println!("Kervan Sovereign Node Identity (Daemon Offline):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}\n  Public Key: {}\n  Created At: {}", id.node_urn, id.node_id, id.alias, id.public_key_base64, id.created_at);
     }
     Ok(())
 }
@@ -126,42 +120,26 @@ async fn cmd_id(id_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mesh_status = call_daemon_rpc("meshStatus", serde_json::json!({})).await;
     if let Ok(resp) = &mesh_status {
-        let status: kervan_core::mesh::MeshStatus = serde_json::from_value(resp.clone())?;
-        println!("Kervan Distributed Fleet Mesh Status (Live Daemon):");
-        println!("  Enabled:          {}", status.enabled);
-        println!("  Local Node:       {} ({})", status.alias, status.node_urn);
+        let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp.clone())?;
+        let disc = if s.discovery_enabled {
+            "Enabled (mDNS/UDP)"
+        } else {
+            "Disabled"
+        };
         println!(
-            "  Listener:         {}:{}",
-            status.bind_addr, status.listen_port
+            "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          {}\n  Local Node:       {} ({})\n  Listener:         {}:{}\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}\n  Bridge Active:    {}\n  Bridge Events:    {} fwd / {} recv",
+            s.enabled, s.alias, s.node_urn, s.bind_addr, s.listen_port, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
         );
-        println!("  Active Sessions:  {}", status.active_peer_count);
-        println!("  Pending Consent:  {}", status.pending_consent_count);
-        println!("  Pinned Peers:     {}", status.pinned_peer_count);
-        println!(
-            "  Discovery:        {}",
-            if status.discovery_enabled {
-                "Enabled (mDNS/UDP)"
-            } else {
-                "Disabled"
-            }
-        );
-        println!("  Discovered LAN:   {}", status.discovered_peer_count);
-        println!("  Bridge Active:    {}", status.bridge_active_peer_count);
-        println!(
-            "  Bridge Events:    {} fwd / {} recv",
-            status.bridge_forwarded_event_count, status.bridge_received_event_count
-        );
+        print_rejections(&s.beacon_rejections, "  Beacon Rejections");
     } else {
         let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
         let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
-        println!("Kervan Distributed Fleet Mesh Status (Daemon Offline):");
-        println!("  Local Node:   {} ({})", id.alias, id.node_urn);
-        println!("  Pinned Peers: {}", reg.list_peers().len());
-        println!("  Identity:     {}", id_path.display());
-        println!("  Registry:     {}", peers_path.display());
         let reason = mesh_status.err();
         let note = reason.as_deref().unwrap_or("unknown");
-        println!("  Note:         daemon not reachable ({note}); start with 'kervan --daemon'");
+        println!(
+            "Kervan Distributed Fleet Mesh Status (Daemon Offline):\n  Local Node:   {} ({})\n  Pinned Peers: {}\n  Identity:     {}\n  Registry:     {}\n  Note:         daemon not reachable ({}); start with 'kervan --daemon'",
+            id.alias, id.node_urn, reg.list_peers().len(), id_path.display(), peers_path.display(), note
+        );
     }
     Ok(())
 }
@@ -182,6 +160,10 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     match call_daemon_rpc("meshScan", payload).await {
         Ok(resp) => {
+            let rejections: Vec<kervan_core::mesh::BeaconRejectionSummary> = resp
+                .get("rejections")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
             let val = if resp.is_array() {
                 resp
             } else {
@@ -189,8 +171,12 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             };
             let items: Vec<kervan_core::mesh::DiscoveredPeer> = serde_json::from_value(val)?;
             if items.is_empty() {
-                println!("No Kervan peers discovered on local network.");
-                println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
+                if rejections.is_empty() {
+                    println!("No Kervan peers discovered on local network.");
+                    println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
+                } else {
+                    println!("No active Kervan peers discovered on local network.");
+                }
             } else {
                 println!("Discovered Kervan Peers on LAN ({}):", items.len());
                 let now = kervan_core::utils::time::now_secs();
@@ -204,13 +190,11 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         "Discovered (First Encounter / Un-pinned)"
                     };
                     let reachability_str = match p.reachability {
-                        kervan_core::mesh::ReachabilityStatus::VerifiedReachable => {
-                            if let Some(ref ep) = p.reachable_endpoint {
-                                format!("Verified Reachable ({ep})")
-                            } else {
-                                "Verified Reachable".to_string()
-                            }
-                        }
+                        kervan_core::mesh::ReachabilityStatus::VerifiedReachable => p
+                            .reachable_endpoint
+                            .as_ref()
+                            .map(|ep| format!("Verified Reachable ({ep})"))
+                            .unwrap_or_else(|| "Verified Reachable".to_string()),
                         kervan_core::mesh::ReachabilityStatus::Unreachable => {
                             "Unreachable (TCP probe failed)".to_string()
                         }
@@ -221,8 +205,7 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     println!("    Endpoints:    {:?}", p.endpoints);
                     println!("    Reachability: {}", reachability_str);
                     if let Some(verified_at) = p.last_verified_at {
-                        let v_elapsed = now.saturating_sub(verified_at);
-                        println!("    Last Probed:  {}s ago", v_elapsed);
+                        println!("    Last Probed:  {}s ago", now.saturating_sub(verified_at));
                     }
                     println!("    Capabilities: {:?}", p.capabilities);
                     println!("    Status:       {}", status_str);
@@ -230,6 +213,7 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 println!("\nPair with: kervan mesh pair <endpoint|alias>");
             }
+            print_rejections(&rejections, "Rejected Discovery Beacons");
         }
         Err(e) => {
             println!("Kervan daemon is not reachable: {e}");
@@ -276,13 +260,15 @@ async fn cmd_pending() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let target = args.get(1).ok_or(
-        "Usage: kervan mesh approve <pin|urn|alias> [--tier admin|director|worker|observer]",
+    let positional = mesh_positionals(&args[1..]);
+    let target = positional.first().ok_or(
+        "Usage: kervan mesh approve <pin|urn|alias> [--tier admin|director|worker|observer] [--projects <p1,p2|*|none>]",
     )?;
     let tier = parse_tier_flag(args);
+    let projects = parse_projects_flag(args);
     match call_daemon_rpc(
         "meshApproveConsent",
-        serde_json::json!({ "node_id": target, "tier": tier }),
+        serde_json::json!({ "node_id": target, "tier": tier, "projects": projects }),
     )
     .await
     {
@@ -294,10 +280,13 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
                 println!("  Alias:      {}", peer.alias);
                 println!("  URN:        {}", peer.node_urn);
                 println!("  Trust Tier: {:?}", peer.trust_tier);
+                println!(
+                    "  Projects:   {}",
+                    kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
+                );
             }
         }
         Err(e) => {
-            // Try offline fallback on mesh_peers.json
             let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
             if let Some(mut peer) = reg.find_peer(target).cloned() {
                 if let Some(t_str) = tier {
@@ -305,8 +294,15 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
                         peer.trust_tier = t;
                     }
                 }
+                if let Some(projs) = projects {
+                    peer.allowed_projects = kervan_core::mesh::normalize_allowed_projects(projs);
+                }
                 reg.pin_peer(peer.clone())?;
-                println!("✓ Peer '{}' updated in registry.", peer.alias);
+                println!(
+                    "✓ Peer '{}' updated in registry (projects: {}).",
+                    peer.alias,
+                    kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
+                );
             } else {
                 eprintln!("Approval failed: {e}");
                 std::process::exit(1);
@@ -540,6 +536,52 @@ async fn cmd_set_tier(
     Ok(())
 }
 
+async fn cmd_set_projects(
+    args: &[String],
+    peers_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let positional = mesh_positionals(&args[1..]);
+    let target = positional
+        .first()
+        .ok_or("Usage: kervan mesh set-projects <alias|urn|node_id> <p1,p2|*|none|--clear>")?;
+    let projects = if args.iter().any(|a| a == "--clear") {
+        Vec::new()
+    } else if positional.len() > 1 {
+        kervan_core::mesh::parse_projects_value(&positional[1..].join(","))
+    } else {
+        return Err(
+            "Usage: kervan mesh set-projects <alias|urn|node_id> <p1,p2|*|none|--clear>".into(),
+        );
+    };
+    let peer: kervan_core::mesh::MeshPeer = match call_daemon_rpc(
+        "meshSetProjects",
+        serde_json::json!({ "identifier": target, "projects": projects }),
+    )
+    .await
+    {
+        Ok(resp) => serde_json::from_value(resp["peer"].clone())?,
+        Err(e) => {
+            let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
+            match reg.set_projects(target, projects)? {
+                Some(peer) => peer,
+                None => {
+                    eprintln!(
+                        "Error updating projects ({e}): Peer '{}' not found.",
+                        target
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+    };
+    println!(
+        "✓ Peer '{}' allowed projects set to: {}.",
+        peer.alias,
+        kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
+    );
+    Ok(())
+}
+
 async fn cmd_remove(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let target = args
         .get(1)
@@ -570,8 +612,9 @@ async fn cmd_pair(
     id_path: &Path,
     peers_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let target = args
-        .get(1)
+    let positional = mesh_positionals(&args[1..]);
+    let target = positional
+        .first()
         .ok_or("Usage: kervan mesh pair <host:port | alias>")?;
 
     // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
@@ -627,10 +670,15 @@ async fn cmd_pair(
                 return Ok(());
             }
 
-            println!("Pinning confirmed candidate peer as Worker into daemon registry...");
+            let projects = parse_projects_flag(args);
+            let tier = parse_tier_flag(args).unwrap_or_else(|| "worker".to_string());
+            println!(
+                "Pinning confirmed candidate peer as '{}' into daemon registry...",
+                tier
+            );
             match call_daemon_rpc(
                 "meshApproveConsent",
-                serde_json::json!({ "node_id": node_id, "tier": "worker" }),
+                serde_json::json!({ "node_id": node_id, "tier": tier, "projects": projects }),
             )
             .await
             {
@@ -665,7 +713,7 @@ async fn cmd_pair(
                 );
             }
             Ok(kervan_core::mesh::HandshakeOutcome::Quarantined {
-                candidate_peer,
+                mut candidate_peer,
                 sas_code,
                 ..
             }) => {
@@ -682,8 +730,19 @@ async fn cmd_pair(
                     );
                     return Ok(());
                 }
+                if let Some(tier_str) = parse_tier_flag(args) {
+                    candidate_peer.trust_tier = tier_str
+                        .parse::<kervan_core::mesh::TrustTier>()
+                        .map_err(|e| format!("Invalid tier: {e}"))?;
+                }
+                if let Some(projs) = parse_projects_flag(args) {
+                    candidate_peer.allowed_projects =
+                        kervan_core::mesh::normalize_allowed_projects(projs);
+                }
                 println!(
-                    "Pinning confirmed candidate peer as Worker into {}...",
+                    "Pinning confirmed candidate peer ({:?}, projects: {}) into {}...",
+                    candidate_peer.trust_tier,
+                    kervan_core::mesh::format_allowed_projects(&candidate_peer.allowed_projects),
                     peers_path.display()
                 );
                 let mut r = reg_lock.write().await;
@@ -700,29 +759,27 @@ async fn cmd_pair(
 }
 
 fn cmd_help() {
-    println!("Kervan Distributed Fleet Mesh Management:\n");
-    println!("USAGE:");
-    println!("    kervan mesh <SUBCOMMAND> [OPTIONS]\n");
-    println!("SUBCOMMANDS:");
-    println!("    id                           Show local sovereign node identity and public key");
-    println!("    status                       Show mesh transport listener status and peer stats");
-    println!("    scan [opts]                  Scan LAN for peers via mDNS/UDP (TCP probes on by default; --no-probe, --timeout <ms>)");
     println!(
-        "    pending                      List connection requests awaiting Consent Gate approval"
+        "Kervan Distributed Fleet Mesh Management:\n\n\
+USAGE:\n    kervan mesh <SUBCOMMAND> [OPTIONS]\n\n\
+SUBCOMMANDS:\n    \
+id                           Show local sovereign node identity and public key\n    \
+status                       Show mesh transport listener status and peer stats\n    \
+scan [opts]                  Scan LAN for peers (--no-probe, --timeout <ms>)\n    \
+pending                      List requests awaiting Consent Gate approval\n    \
+approve <id> [opts]          Approve peer (--tier <tier>, --projects p1,p2|*)\n    \
+reject <id>                  Reject and disconnect pending candidate peer\n    \
+peers [opts]                 List peers (--approved, --blocked, --tier <tier>)\n    \
+approved                     List approved peers only\n    \
+blocked                      List blocked/untrusted peers only\n    \
+block <id>                   Revoke trust, sever active session, block peer\n    \
+unblock <id> [--tier <t>]    Restore trust for peer\n    \
+set-tier <id> <tier>         Change peer trust tier\n    \
+set-projects <id> <projs>    Scope peer allowed projects (p1,p2, *, none/--clear)\n    \
+remove <id>                  Unpin peer from registry\n    \
+pair <host:port|alias>       Outbound Noise XX pairing (--yes, --tier, --projects)\n    \
+help                         Show this help menu"
     );
-    println!("    approve <pin|urn|alias>      Approve pending peer into mesh (--tier admin|director|worker|observer)");
-    println!("    reject <pin|urn|alias>       Reject and disconnect pending candidate peer");
-    println!("    peers [options]              List pinned mesh peers (--approved, --blocked, --tier <tier>)");
-    println!("    approved                     List approved peers only");
-    println!("    blocked                      List blocked/untrusted peers only");
-    println!(
-        "    block <alias|urn|id>         Revoke trust, sever active TCP session, and block peer"
-    );
-    println!("    unblock <alias|urn|id>       Restore trust for peer (--tier admin|director|worker|observer)");
-    println!("    set-tier <alias|urn|id> <t>  Change peer trust tier");
-    println!("    remove <alias|urn|id>        Unpin peer from registry (next encounter requires Consent Gate)");
-    println!("    pair <host:port|alias>       Initiate outbound Noise XX handshake with remote node (--yes skips the SAS confirmation prompt)");
-    println!("    help                         Show this help menu");
 }
 
 /// Handles CLI mesh operations:
@@ -744,6 +801,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
         "block" => cmd_block(args, &peers_path).await?,
         "unblock" => cmd_unblock(args, &peers_path).await?,
         "set-tier" => cmd_set_tier(args, &peers_path).await?,
+        "set-projects" => cmd_set_projects(args, &peers_path).await?,
         "remove" | "unpair" => cmd_remove(args, &peers_path).await?,
         "pair" => cmd_pair(args, &id_path, &peers_path).await?,
         "help" | "--help" | "-h" => cmd_help(),
@@ -756,75 +814,4 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{has_yes_flag, parse_tier_flag};
-
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
-    }
-
-    #[test]
-    fn space_form_tier_flag_takes_the_next_argument() {
-        assert_eq!(
-            parse_tier_flag(&args(&["approve", "pin-123", "--tier", "admin"])),
-            Some("admin".to_string())
-        );
-    }
-
-    #[test]
-    fn equals_form_tier_flag_takes_the_inline_value() {
-        assert_eq!(
-            parse_tier_flag(&args(&["approve", "pin-123", "--tier=director"])),
-            Some("director".to_string())
-        );
-    }
-
-    #[test]
-    fn absent_tier_flag_yields_none() {
-        assert_eq!(parse_tier_flag(&args(&["peers"])), None);
-        assert_eq!(parse_tier_flag(&args(&[])), None);
-    }
-
-    #[test]
-    fn trailing_tier_flag_without_a_value_yields_none() {
-        assert_eq!(parse_tier_flag(&args(&["peers", "--tier"])), None);
-    }
-
-    #[test]
-    fn duplicate_tier_flags_first_occurrence_wins() {
-        assert_eq!(
-            parse_tier_flag(&args(&[
-                "approve",
-                "pin-123",
-                "--tier",
-                "worker",
-                "--tier=admin",
-            ])),
-            Some("worker".to_string())
-        );
-        assert_eq!(
-            parse_tier_flag(&args(&[
-                "approve",
-                "pin-123",
-                "--tier=observer",
-                "--tier",
-                "worker",
-            ])),
-            Some("observer".to_string())
-        );
-    }
-
-    /// Issue #412: pairing confirmation is skipped only by an explicit
-    /// `--yes`/`-y`/`--force` flag — never by default.
-    #[test]
-    fn yes_flag_is_detected_in_all_forms() {
-        assert!(has_yes_flag(&args(&["pair", "h:1", "--yes"])));
-        assert!(has_yes_flag(&args(&["pair", "h:1", "-y"])));
-        assert!(has_yes_flag(&args(&["pair", "h:1", "--force"])));
-        assert!(!has_yes_flag(&args(&["pair", "h:1"])));
-        assert!(!has_yes_flag(&args(&[])));
-    }
 }

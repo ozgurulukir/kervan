@@ -4,11 +4,12 @@
 // signed with the node's Ed25519 private key. Private keys are NEVER broadcast.
 // Replay protection: rolling 60-second timestamp freshness window.
 
+use super::beacon_diagnostics::{verify_beacon_detailed, BeaconRejectionError, BEACON_WIRE_PROTO};
 use super::identity::NodeIdentity;
 use crate::utils::time::now_secs;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::SocketAddr;
@@ -34,6 +35,8 @@ pub const DEFAULT_MULTICAST_ADDR: &str = "239.255.42.99:53535";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveryBeaconPayload {
     pub v: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proto: Option<u8>,
     pub node_id: String,
     pub node_urn: String,
     pub alias: String,
@@ -86,6 +89,7 @@ impl DiscoveryBeaconPayload {
 
         Ok(Self {
             v: 1,
+            proto: Some(BEACON_WIRE_PROTO),
             node_id: identity.node_id.clone(),
             node_urn: identity.node_urn.clone(),
             alias: identity.alias.clone(),
@@ -96,70 +100,19 @@ impl DiscoveryBeaconPayload {
         })
     }
 
+    /// Verifies the cryptographic signature and freshness of a discovery beacon,
+    /// returning a structured rejection reason (`skew` / `parse` / `format` / `signature`).
+    pub fn verify_detailed(
+        &self,
+        max_skew_secs: Option<u64>,
+    ) -> Result<VerifyingKey, BeaconRejectionError> {
+        verify_beacon_detailed(self, max_skew_secs)
+    }
+
     /// Verifies the cryptographic signature and freshness of a discovery beacon.
     pub fn verify(&self, max_skew_secs: Option<u64>) -> Result<VerifyingKey, io::Error> {
-        // 1. Freshness check
-        let skew_limit = max_skew_secs.unwrap_or(BEACON_MAX_SKEW_SECS);
-        let now = now_secs();
-        let delta = now.abs_diff(self.ts);
-        if delta > skew_limit {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("Beacon timestamp expired (delta: {delta}s, max: {skew_limit}s)"),
-            ));
-        }
-
-        // 2. Parse 32-byte Ed25519 public key
-        let pub_bytes = hex_decode(&self.node_id).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Invalid node_id hex: {e}"),
-            )
-        })?;
-        if pub_bytes.len() != 32 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "node_id must be exactly 32 bytes (64 hex characters)",
-            ));
-        }
-
-        let mut key_arr = [0u8; 32];
-        key_arr.copy_from_slice(&pub_bytes);
-        let vk = VerifyingKey::from_bytes(&key_arr).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Invalid Ed25519 verifying key: {e}"),
-            )
-        })?;
-
-        // 3. Verify signature
-        let sig_bytes = BASE64.decode(&self.sig).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Malformed base64 signature: {e}"),
-            )
-        })?;
-        if sig_bytes.len() != 64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Signature must be exactly 64 bytes",
-            ));
-        }
-
-        let mut sig_arr = [0u8; 64];
-        sig_arr.copy_from_slice(&sig_bytes);
-        let signature = Signature::from_bytes(&sig_arr);
-
-        let canonical =
-            canonical_beacon_msg(&self.node_id, &self.alias, self.port, self.ts, &self.caps);
-        vk.verify(canonical.as_bytes(), &signature).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Cryptographic beacon signature verification failed",
-            )
-        })?;
-
-        Ok(vk)
+        self.verify_detailed(max_skew_secs)
+            .map_err(BeaconRejectionError::into_io_error)
     }
 }
 
@@ -188,7 +141,7 @@ pub fn canonical_beacon_msg(
     )
 }
 
-fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+pub(super) fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
     if !s.len().is_multiple_of(2) {
         return Err("Odd length hex string".to_string());
     }

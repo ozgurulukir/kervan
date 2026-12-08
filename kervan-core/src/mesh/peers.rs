@@ -104,6 +104,49 @@ impl MeshPeer {
     }
 }
 
+/// Normalizes an operator-supplied `allowed_projects` list by trimming,
+/// dropping empties, and deduplicating while preserving order.
+pub fn normalize_allowed_projects(projects: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(projects.len());
+    for raw in projects {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// Splits a comma-separated operator project spec (`"proj1,proj2"`, `"*"`, or `"none"`).
+pub fn parse_projects_value(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    normalize_allowed_projects(trimmed.split(',').map(|s| s.to_string()).collect())
+}
+
+/// Human-readable representation of `allowed_projects` (never lies with `*` on empty).
+pub fn format_allowed_projects(projects: &[String]) -> String {
+    if projects.is_empty() {
+        "none (deny-all)".to_string()
+    } else {
+        projects.join(", ")
+    }
+}
+
+/// Actionable remediation hint when a deny-all peer is refused project access.
+pub fn format_project_denial_hint(peer: &MeshPeer) -> String {
+    if peer.allowed_projects.is_empty() {
+        format!(
+            "; peer '{}' has no allowed_projects (deny-all) — run 'kervan mesh set-projects {} <project>' (or '*')",
+            peer.alias, peer.alias
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// Verification outcome when authenticating a peer during handshake.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PeerKeyStatus {
@@ -406,6 +449,25 @@ impl PeerRegistry {
     /// Read-only view of the current key denylist (observability/tests).
     pub fn blocked_key_records(&self) -> &[BlockedKeyRecord] {
         &self.blocked_keys
+    }
+
+    /// Sets a peer's allowed project slugs (`[]` restores deny-all).
+    pub fn set_projects(
+        &mut self,
+        query: &str,
+        projects: Vec<String>,
+    ) -> Result<Option<MeshPeer>, std::io::Error> {
+        let Some(node_id) = self.find_peer_id(query) else {
+            return Ok(None);
+        };
+        if let Some(peer) = self.peers.get_mut(&node_id) {
+            peer.allowed_projects = normalize_allowed_projects(projects);
+            let updated = peer.clone();
+            self.save_to_disk()?;
+            Ok(Some(updated))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Sets a peer's trust tier (admin, director, worker, observer, untrusted).
@@ -824,69 +886,5 @@ mod tests {
 
         reg.flush_peer_seqs().expect("Flush pending seqs");
         assert_eq!(on_disk(), 10, "flush must persist the high-water mark");
-    }
-
-    /// Windows and some filesystems can report the same coarse mtime for two
-    /// writes in one tick. Set an explicit, strictly increasing offset from
-    /// now so each bump is newer than the daemon's last observed mtime.
-    fn bump_mtime(path: &std::path::Path, offset_secs: u64) {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .expect("open for mtime bump");
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(offset_secs);
-        file.set_times(std::fs::FileTimes::new().set_modified(later))
-            .expect("set mtime");
-    }
-
-    #[test]
-    fn test_peer_registry_reload_if_modified() {
-        let dir = TempDir::new().expect("TempDir");
-        let path = dir.path().join("mesh_peers.json");
-
-        let mut daemon_reg = PeerRegistry::load_or_create(&path).expect("Create daemon reg");
-        let mut cli_reg = PeerRegistry::load_or_create(&path).expect("Load cli reg");
-
-        // Initially no change
-        assert!(!daemon_reg.reload_if_modified().expect("reload check"));
-
-        // CLI pins a new peer and saves to disk
-        let peer = MeshPeer {
-            node_id: "node_alpha_1234".to_string(),
-            node_urn: "urn:kervan:node:node_alpha_1234".to_string(),
-            alias: "alpha-worker".to_string(),
-            public_key_base64: "a2V5LWFscGhh".to_string(),
-            trust_tier: TrustTier::Worker,
-            endpoints: vec!["192.168.1.100:4242".to_string()],
-            first_seen_at: 100,
-            last_seen_at: 100,
-            pinned_at: 100,
-            allowed_projects: vec!["*".to_string()],
-            last_seen_seq: 0,
-        };
-        cli_reg.pin_peer(peer).expect("CLI pin peer");
-        bump_mtime(&path, 2);
-
-        // Daemon reloads and observes the change
-        assert!(daemon_reg.reload_if_modified().expect("reload check"));
-        assert!(daemon_reg.get_peer("node_alpha_1234").is_some());
-        assert_eq!(
-            daemon_reg.get_peer("node_alpha_1234").unwrap().alias,
-            "alpha-worker"
-        );
-
-        // Subsequent check returns false (no new modifications)
-        assert!(!daemon_reg.reload_if_modified().expect("subsequent check"));
-
-        // CLI updates tier to Admin
-        cli_reg
-            .set_tier("alpha-worker", TrustTier::Admin)
-            .expect("CLI set tier");
-        bump_mtime(&path, 4);
-        assert!(daemon_reg.reload_if_modified().expect("reload check"));
-        assert_eq!(
-            daemon_reg.get_peer("node_alpha_1234").unwrap().trust_tier,
-            TrustTier::Admin
-        );
     }
 }

@@ -8,7 +8,7 @@ use super::dedup::DedupRingBuffer;
 use super::framing::{MeshFrame, MeshFrameType, EVENT_BUS_STREAM_ID, MAX_HOPS};
 use super::identity::NodeIdentity;
 use super::noise::NoiseSession;
-use super::peers::PeerRegistry;
+use super::peers::{MeshPeer, PeerRegistry};
 use super::sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 use super::wire_scrubber::WireScrubber;
 use crate::engine::catalog::entry::IndexEntry;
@@ -228,6 +228,15 @@ impl MeshEventBridge {
         }
 
         let scrubber = self.wire_scrubber.read().await.clone();
+        // Read live peer registry snapshot before acquiring `self.peers` so
+        // `set-projects`/`set-tier` and reloaded edits apply immediately (#918).
+        let live_peers: HashMap<String, MeshPeer> = {
+            let reg = self.peer_registry.read().await;
+            reg.list_peers()
+                .into_iter()
+                .map(|p| (p.node_id.clone(), p))
+                .collect()
+        };
         let peers_guard = self.peers.read().await;
         if peers_guard.is_empty() {
             return;
@@ -239,12 +248,11 @@ impl MeshEventBridge {
                 continue;
             }
 
-            // Tenant boundary check (#520): peer must be authorized for this project
-            if !peer
-                .session
-                .remote_peer
-                .allows_project(&envelope.source_project)
-            {
+            // Tenant boundary check (#520, #918): use live pinned peer if present.
+            let effective_peer = live_peers
+                .get(&peer.node_id)
+                .unwrap_or(&peer.session.remote_peer);
+            if !effective_peer.allows_project(&envelope.source_project) {
                 continue;
             }
 
@@ -270,6 +278,15 @@ impl MeshEventBridge {
                 }
             }
         }
+    }
+
+    async fn live_peer(&self, peer_node_id: &str, snapshot: &MeshPeer) -> MeshPeer {
+        self.peer_registry
+            .read()
+            .await
+            .get_peer(peer_node_id)
+            .cloned()
+            .unwrap_or_else(|| snapshot.clone())
     }
 
     /// Processes an inbound wire frame received from a peer on Stream 0x03.
@@ -305,12 +322,9 @@ impl MeshEventBridge {
                     return Ok(());
                 }
 
-                // 1b. Tenant boundary check (#644, mirrors the #520 outbound
-                // leg): a peer not authorized for the event's project must
-                // not inject into that project's local event stream. Checked
-                // before the dedup slot is consumed, so refused events leave
-                // no state behind (fail-closed).
-                if !session.remote_peer.allows_project(&envelope.source_project) {
+                // Live tenant boundary check (#644, #918): checked before dedup.
+                let live = self.live_peer(peer_node_id, &session.remote_peer).await;
+                if !live.allows_project(&envelope.source_project) {
                     crate::log_lifecycle!(
                         warn,
                         "[mesh-bridge] dropped EventBroadcast for project '{}' from unauthorized peer {peer_node_id}",
@@ -361,12 +375,13 @@ impl MeshEventBridge {
                 let request: EventSyncRequest = serde_json::from_slice(&plaintext)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
+                let live = self.live_peer(peer_node_id, &session.remote_peer).await;
                 let hist = self.history.read().await;
                 let response = EventCatchupSync::generate_sync_response_for_peer(
                     &self.identity.node_urn,
                     &request,
                     hist.iter(),
-                    Some(&session.remote_peer),
+                    Some(&live),
                 );
 
                 let resp_bytes = serde_json::to_vec(&response)
@@ -393,24 +408,20 @@ impl MeshEventBridge {
                 let response: EventSyncResponse = serde_json::from_slice(&plaintext)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
-                // Tenant boundary check (#644): an unauthorized peer's
-                // catch-up cannot smuggle events into another project's
-                // stream — unauthorized events are dropped before ingest.
-                let allowed = &session.remote_peer;
+                // Live tenant boundary check (#644, #918) before catch-up ingest.
+                let allowed = self.live_peer(peer_node_id, &session.remote_peer).await;
                 let mut response = response;
-                response
-                    .events
-                    .retain(|env| {
-                        let ok = allowed.allows_project(&env.source_project);
-                        if !ok {
-                            crate::log_lifecycle!(
-                                warn,
-                                "[mesh-bridge] dropped catch-up event for project '{}' from unauthorized peer {peer_node_id}",
-                                env.source_project
-                            );
-                        }
-                        ok
-                    });
+                response.events.retain(|env| {
+                    let ok = allowed.allows_project(&env.source_project);
+                    if !ok {
+                        crate::log_lifecycle!(
+                            warn,
+                            "[mesh-bridge] dropped catch-up event for project '{}' from unauthorized peer {peer_node_id}",
+                            env.source_project
+                        );
+                    }
+                    ok
+                });
                 let mut dedup_guard = self.dedup.lock().await;
                 let ingested = EventCatchupSync::ingest_sync_response(
                     &response,
@@ -520,54 +531,6 @@ mod tests {
     use super::*;
     use crate::engine::catalog::store::CatalogEvent;
     use tempfile::TempDir;
-
-    #[test]
-    fn test_subscription_filter_matching() {
-        let envelope = CatalogEventEnvelope {
-            seq: 1,
-            timestamp: 100,
-            source_project: "billing-service".to_string(),
-            urn: Some("urn:kervan:artifact:billing-service:invoice.proto".to_string()),
-            event: CatalogEvent::EntryInvalidated {
-                urn: "urn:kervan:artifact:billing-service:invoice.proto".to_string(),
-                reason: "Version bump".to_string(),
-            },
-            origin_node: Some("urn:kervan:node:origin-01".to_string()),
-            hop_count: 0,
-            correlation_id: None,
-        };
-
-        // All filter matches anything
-        assert!(MeshSubscriptionFilter::all().matches(&envelope));
-
-        // Exact project match
-        let p_filter = MeshSubscriptionFilter {
-            projects: vec!["billing-service".to_string()],
-            ..Default::default()
-        };
-        assert!(p_filter.matches(&envelope));
-
-        // Wrong project
-        let p_wrong = MeshSubscriptionFilter {
-            projects: vec!["auth-service".to_string()],
-            ..Default::default()
-        };
-        assert!(!p_wrong.matches(&envelope));
-
-        // URN prefix match
-        let u_filter = MeshSubscriptionFilter {
-            urn_prefixes: vec!["urn:kervan:artifact:billing-service:".to_string()],
-            ..Default::default()
-        };
-        assert!(u_filter.matches(&envelope));
-
-        // Category match
-        let c_filter = MeshSubscriptionFilter {
-            categories: vec!["artifact".to_string()],
-            ..Default::default()
-        };
-        assert!(c_filter.matches(&envelope));
-    }
 
     #[tokio::test]
     async fn test_mesh_event_bridge_anti_echo_and_dedup() {

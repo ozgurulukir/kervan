@@ -6,6 +6,8 @@
 pub mod abort;
 pub mod attestation;
 pub mod beacon;
+pub mod beacon_diagnostics;
+mod beacon_txt;
 pub mod bridge;
 pub mod cas;
 pub mod cas_attribution;
@@ -13,6 +15,8 @@ pub mod cas_memo;
 pub mod cas_publish;
 #[cfg(test)]
 pub(super) mod cas_test_support;
+pub mod cli_args;
+mod consent_gate;
 pub mod dedup;
 pub mod discovery;
 pub mod events_feed;
@@ -41,12 +45,16 @@ pub mod worker;
 pub use abort::{AbortOutcome, DistributedAbortHandler};
 pub use attestation::{AttestationError, ToolAttestationEnvelope};
 pub use beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel, DEFAULT_MULTICAST_ADDR};
+pub use beacon_diagnostics::{
+    BeaconRejectionError, BeaconRejectionReason, BeaconRejectionSummary, BEACON_WIRE_PROTO,
+};
 pub use bridge::{ActivePeerBridge, MeshEventBridge, MeshSubscriptionFilter};
 pub use cas::{
     peer_allows_all_projects, ArtifactChunkFrame, CasAck, CasArtifactSource, CasServeHandler,
     CasStagingReceiver, CasStore, CasTransferError, FetchArtifactRequest, CAS_CHUNK_SIZE,
     CAS_MAX_TRANSFER_BYTES, DEFAULT_CAS_BUDGET_BYTES,
 };
+pub use cli_args::{has_yes_flag, mesh_positionals, parse_projects_flag, parse_tier_flag};
 pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
 pub use extraction::{ExtractionError, ExtractionGuard};
@@ -66,12 +74,14 @@ pub use mailbox::{
     MAX_MAILBOX_PAYLOAD_BYTES, MAX_MAILBOX_TTL_SECS,
 };
 pub use noise::{
-    compute_sas_code, establish_in_memory_session_pair, HandshakeHello, HandshakeOutcome,
-    NoiseError, NoiseSession,
+    compute_sas_code, establish_in_memory_session_pair, evaluate_inbound_hello,
+    evaluate_remote_hello, HandshakeHello, HandshakeOutcome, NoiseError, NoiseSession,
 };
 pub use pairing::{detect_system_capabilities, DiscoveredPeer, PairingState, ReachabilityStatus};
 pub use peers::{
-    refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload, TrustTier,
+    format_allowed_projects, format_project_denial_hint, normalize_allowed_projects,
+    parse_projects_value, refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload,
+    TrustTier,
 };
 pub use router::{
     MeshStreamRouter, MeshToolDispatcher, DEFAULT_INBOUND_HANDLER_CONCURRENCY,
@@ -126,4 +136,7 @@ pub struct MeshStatus {
     /// Elevated inbound tool executions awaiting operator consent (#636).
     #[serde(default)]
     pub pending_tool_consents: Vec<CrossNodeConsentRequest>,
+    /// Recent failed discovery beacons grouped by alias/fingerprint/reason (#914).
+    #[serde(default)]
+    pub beacon_rejections: Vec<BeaconRejectionSummary>,
 }
