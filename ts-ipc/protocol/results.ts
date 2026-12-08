@@ -257,10 +257,6 @@ export interface StreamUsagePayload {
   output_tokens?: number;
   cache_creation_input_tokens?: number | null;
   cache_read_input_tokens?: number | null;
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  total_tokens?: number;
-  cost?: number;
 }
 
 // ── Gateway tool-result image probes ──

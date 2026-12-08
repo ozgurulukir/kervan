@@ -1,14 +1,11 @@
 import { DIM, FG_GREEN, FG_RED, RESET } from "../../colors.js";
 import type { CliContext } from "../types.js";
-import type { ProjectListItem } from "./project.js";
 
 /** Unregister every workspace the daemon reports as unopenable (#869). */
 export async function pruneProjects(ctx: CliContext): Promise<void> {
   ctx.startSpinner("Pruning unopenable projects...");
   try {
-    const result = (await ctx.client.call("projectsList")) as {
-      projects: ProjectListItem[];
-    };
+    const result = await ctx.client.request("projectsList");
     const dead = result.projects.filter((p) => p.exists === false);
     // Concurrent on purpose: one refusal (an active team) rejects only its
     // own promise, so the rest of the prune still lands. allSettled keeps

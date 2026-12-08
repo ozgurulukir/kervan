@@ -177,16 +177,11 @@ export function subscribeToEvents(
         const usage = (p.usage || (p.type === "usage" ? p : undefined)) as
           StreamUsagePayload | undefined;
         if (usage && typeof usage === "object") {
-          const promptTokens = Number(
-            usage.prompt_tokens ?? usage.input_tokens ?? 0,
-          );
-          const completionTokens = Number(
-            usage.completion_tokens ?? usage.output_tokens ?? 0,
-          );
-          const totalTokens = Number(
-            usage.total_tokens ?? promptTokens + completionTokens,
-          );
-          const cost = Number(usage.cost ?? 0);
+          const promptTokens = Number(usage.input_tokens ?? 0);
+          const completionTokens = Number(usage.output_tokens ?? 0);
+          // The daemon never sends total/cost fields; derive them.
+          const totalTokens = Number(promptTokens + completionTokens);
+          const cost = 0;
           dispatch({
             type: "UPDATE_USAGE",
             payload: {

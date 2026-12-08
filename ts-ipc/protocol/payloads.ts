@@ -50,10 +50,13 @@ export interface MemoryEntry {
   content: string;
   category: string;
   created_at: string;
-  source?: string;
-  importance?: number;
-  pinned?: boolean;
-  score?: number;
+  source: string;
+  /** 0.0-1.0 decay weight; serde default 0.5, always serialized. */
+  importance: number;
+  recall_count: number;
+  /** ISO8601 of the last recall; Rust `Option<String>` serializes as null. */
+  last_recalled_at: string | null;
+  archived: boolean;
 }
 
 export interface MemoryAddParams {
@@ -81,9 +84,11 @@ export interface MemoryClearResult {
 
 export interface MemoryStatsResult {
   total: number;
-  by_category: Record<string, number>;
-  active: number;
+  facts: number;
+  preferences: number;
+  decisions: number;
   archived: number;
+  avg_importance: number;
 }
 
 export interface GitStatusResult {
