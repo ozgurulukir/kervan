@@ -464,8 +464,8 @@
     "reason": "#911 sse_overflow retries across transport teardown: the bounded per-attempt loop trades lines for a deterministic assertion under full-suite load; measured reqwest body-decode faults with the fake server shut down cleanly; round-1 review NIT-1 comment names all three tolerated pump arms"
   },
   "kervan-core/src/mcp/manager.rs": {
-    "max": 972,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 976,
+    "reason": "converted the slot-inner lock guard to the into_inner convention; longer line wrapped (#955)"
   },
   "kervan-core/src/mcp/transport.rs": {
     "max": 448,
