@@ -19,10 +19,9 @@ export const docCommands: CliCommand[] = [
         return;
       }
       try {
-        const result = await ctx.client.request<{
-          attachment: Record<string, unknown>;
-          file_path: string;
-        }>("docUpload", { file_path: filePath });
+        const result = await ctx.client.request("docUpload", {
+          file_path: filePath,
+        });
         // Staging goes through the CliContext seam: the attachment list
         // itself is REPL-loop state (consumed+reassigned by the submit
         // paths) and must stay in cli.ts.

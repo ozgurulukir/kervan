@@ -22,10 +22,7 @@ export const specCommand: CliCommand = {
 
     if (sub === "list" || sub === "") {
       try {
-        const result = await ctx.client.request<{ specs: any[] }>(
-          "specList",
-          {},
-        );
+        const result = await ctx.client.request("specList");
         const specs = result.specs ?? [];
         if (specs.length === 0) {
           console.log(

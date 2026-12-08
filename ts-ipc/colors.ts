@@ -22,4 +22,3 @@ export const FG_BLUE = noColor ? "" : `${ESC}94m`; // bright blue
 export const FG_WHITE = noColor ? "" : `${ESC}97m`; // bright white
 export const FG_GRAY = noColor ? "" : `${ESC}38;2;160;160;160m`; // lighter gray (visible on dark bg)
 export const FG_BRIGHT_WHITE = noColor ? "" : `${ESC}97m`;
-export const BG_DARK = noColor ? "" : `${ESC}48;2;30;30;30m`;

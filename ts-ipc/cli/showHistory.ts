@@ -21,11 +21,7 @@ import { replaceSmartuiFences } from "../gateway/formatters/smartuiText.js";
 
 export async function showHistory(client: IpcClient, count: number) {
   try {
-    const result = await client.request<{
-      messages: any[];
-      count: number;
-      total: number;
-    }>("talkTail", { count });
+    const result = await client.request("talkTail", { count });
     if (result.count === 0) return;
     console.log(
       `\n${FG_ORANGE}${BOLD}━━━ History ━━━${RESET} ${DIM}(${result.count} of ${result.total} messages)${RESET}\n`,

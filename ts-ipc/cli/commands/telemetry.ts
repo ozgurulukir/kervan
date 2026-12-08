@@ -89,11 +89,7 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
     const days = parseInt(parts[1], 10) || 7;
     ctx.startSpinner(`Loading ${days}-day trends...`);
     try {
-      const result = await ctx.client.request<{
-        days: number;
-        daily: any[];
-        count: number;
-      }>("telemetryTrends", { days });
+      const result = await ctx.client.request("telemetryTrends", { days });
       ctx.stopSpinner();
       if (result.count === 0) {
         console.log(

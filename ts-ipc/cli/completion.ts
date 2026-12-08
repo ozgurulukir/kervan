@@ -30,8 +30,6 @@ import { ONE_SHOT_COMMANDS, completionHelp, wantsHelp } from "./oneShotCommands.
 /** Shells with a real generated script. `powershell` is not one of them. */
 export const COMPLETION_SHELLS = ["bash", "zsh", "fish"] as const;
 
-export type CompletionShell = (typeof COMPLETION_SHELLS)[number];
-
 /**
  * Every word that dispatches to a one-shot runner: the table's names **and**
  * their aliases (`onboard`, `/mesh`), in help order. Aliases are included

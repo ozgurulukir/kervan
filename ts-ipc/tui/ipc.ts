@@ -1,13 +1,12 @@
 // IPC Integration for Kervan TUI
 import { IpcClient } from "../client.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "../cli/oneShot.js";
+import type { StreamUsagePayload } from "../protocol/payloads.js";
 import {
   attachControlChannel,
   type ControlChannel,
 } from "../controlChannel.js";
 import { Action } from "./types.js";
-
-export type IpcEventHandler = (event: IpcEvent) => void;
 
 /** Minimal ref shape the TUI app hands down as the streaming source of truth. */
 export interface StreamingBufferRef {
@@ -175,7 +174,8 @@ export function subscribeToEvents(
         // { type: "result", status: string, usage: object }
         flushNow();
         dispatch({ type: "SET_STREAMING", payload: false });
-        const usage = (p.usage || (p.type === "usage" ? p : undefined)) as any;
+        const usage = (p.usage || (p.type === "usage" ? p : undefined)) as
+          StreamUsagePayload | undefined;
         if (usage && typeof usage === "object") {
           const promptTokens = Number(
             usage.prompt_tokens ?? usage.input_tokens ?? 0,

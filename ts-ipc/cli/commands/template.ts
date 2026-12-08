@@ -22,10 +22,7 @@ export const templateCommand: CliCommand = {
 
     if (subCmd === "list" || subCmd === "") {
       try {
-        const result = await ctx.client.request<{
-          templates: any[];
-          count: number;
-        }>("templateList");
+        const result = await ctx.client.request("templateList");
         if (result.count === 0) {
           console.log(
             `\n${DIM}No templates found. Use /template create to create one.${RESET}\n`,
@@ -116,10 +113,7 @@ export const templateCommand: CliCommand = {
         return;
       }
       try {
-        const result = await ctx.client.request<{
-          name: string;
-          template: any;
-        }>("templateExport", { name });
+        const result = await ctx.client.request("templateExport", { name });
         console.log(`\n${FG_ORANGE}${BOLD}Template: ${result.name}${RESET}\n`);
         console.log(JSON.stringify(result.template, null, 2));
         console.log();

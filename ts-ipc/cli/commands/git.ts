@@ -72,10 +72,7 @@ export const gitCommand: CliCommand = {
     if (subCmd === "pr" && parts[1] === "list") {
       ctx.startSpinner("Fetching pull requests...");
       try {
-        const result = await ctx.client.request<{
-          pull_requests?: any[];
-          error?: string;
-        }>("gitPrList");
+        const result = await ctx.client.request("gitPrList");
         ctx.stopSpinner();
         if (result.error) {
           console.log(`\n${FG_YELLOW}${result.error}${RESET}\n`);
@@ -137,10 +134,7 @@ export const gitCommand: CliCommand = {
     if (subCmd === "branch") {
       ctx.startSpinner("Listing branches...");
       try {
-        const result = await ctx.client.request<{
-          branches?: any[];
-          error?: string;
-        }>("gitBranchList");
+        const result = await ctx.client.request("gitBranchList");
         ctx.stopSpinner();
         if (result.error) {
           console.log(`\n${FG_YELLOW}${result.error}${RESET}\n`);
@@ -171,11 +165,7 @@ export const gitCommand: CliCommand = {
     if (subCmd === "conflict") {
       ctx.startSpinner("Checking conflicts...");
       try {
-        const result = await ctx.client.request<{
-          conflicts?: any[];
-          has_conflicts?: boolean;
-          error?: string;
-        }>("gitConflictCheck");
+        const result = await ctx.client.request("gitConflictCheck");
         ctx.stopSpinner();
         if (result.error) {
           console.log(`\n${FG_YELLOW}${result.error}${RESET}\n`);
