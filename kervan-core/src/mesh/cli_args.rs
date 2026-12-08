@@ -8,7 +8,7 @@ fn is_flag_like(token: &str) -> bool {
     token.starts_with('-') && token != "-"
 }
 
-fn space_form_value<'a>(args: &'a [String], index: usize) -> Option<&'a str> {
+fn space_form_value(args: &[String], index: usize) -> Option<&str> {
     args.get(index + 1)
         .map(String::as_str)
         .filter(|value| !is_flag_like(value))

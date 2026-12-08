@@ -36,6 +36,17 @@ describe("formatConfigPathDivergence", () => {
     assert.match(warning ?? "", /doctor reads/);
     assert.match(warning ?? "", /daemon uses/);
   });
+
+  test("case-only path differences do not warn on win32", (t) => {
+    if (process.platform !== "win32")
+      return t.skip("case-sensitive filesystem");
+    const local = path.join(os.tmpdir(), "doctor", "Config.json");
+    assert.equal(
+      formatConfigPathDivergence(local, local.toLowerCase()),
+      null,
+      "Windows paths are case-insensitive",
+    );
+  });
 });
 
 describe("runDoctor strict config handling", () => {

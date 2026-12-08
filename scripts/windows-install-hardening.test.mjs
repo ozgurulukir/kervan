@@ -348,6 +348,10 @@ test("config.json readable only through a foreign group SID is still locked down
       `Invoke-Icacls ${psQuote(cfgPath)} @('/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F')`,
       `Invoke-Icacls ${psQuote(cfgPath)} @('/inheritance:r')`,
       `Invoke-Icacls ${psQuote(cfgPath)} @('/grant', '*${foreignSid}:RX')`,
+      // The operator is usually inside Administrators, so an explicit deny is
+      // needed to make the OLD predicate (operator/Users/Everyone/AuthUsers)
+      // return false. Deny wins over the group grant; the rebuild below clears it.
+      `Invoke-Icacls ${psQuote(cfgPath)} @('/deny', ('*' + $opSid + ':RX'))`,
       `$beforeForeign = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid '${foreignSid}'`,
       `$beforeOp = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid $opSid`,
       `$beforeUsers = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid 'S-1-5-32-545'`,

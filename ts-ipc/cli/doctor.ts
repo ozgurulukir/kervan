@@ -45,13 +45,13 @@ export function formatConfigPathDivergence(
   localPath: string,
   daemonPath: string | null | undefined,
 ): string | null {
-  if (
-    !localPath ||
-    !daemonPath ||
-    path.resolve(localPath) === path.resolve(daemonPath)
-  ) {
-    return null;
-  }
+  if (!localPath || !daemonPath) return null;
+  // Windows paths are case-insensitive: `C:\...` and `c:\...` are one file.
+  const normalize = (p: string): string => {
+    const resolved = path.resolve(p);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  if (normalize(localPath) === normalize(daemonPath)) return null;
   return `${FG_YELLOW}⚠${RESET} Config Path: ${FG_YELLOW}divergent${RESET} ${DIM}(doctor reads ${localPath}; daemon uses ${daemonPath})${RESET}`;
 }
 

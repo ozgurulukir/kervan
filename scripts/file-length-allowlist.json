@@ -596,8 +596,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 746,
-    "reason": "config.set/reload mutate the daemon startup config path with regression tests (#942)"
+    "max": 748,
+    "reason": "hermetic bin test pins the injected config path without the lib-only env guard (#942)"
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 976,
@@ -753,7 +753,7 @@
   },
   "ts-ipc/cli/doctor.ts": {
     "max": 304,
-    "reason": "doctor config-file trust label, daemon config divergence warning and strict invalid-JSON verdict (#942)"
+    "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
   "ts-ipc/client.ts": {
     "max": 437,
