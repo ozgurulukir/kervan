@@ -180,14 +180,24 @@ Run-Step ROUNDTRIP {
     }
 
     Write-Host "-- fail-closed sub-step: stop service, expect a clean nonzero error --"
-    Stop-Service -Name $serviceName -Force
-    Start-Sleep -Seconds 2
-    $failProbe = Invoke-NonElevatedHealth -BundleMjs $mjs
-    Write-Host $failProbe.Output
-    $failExit = $failProbe.ExitCode
-    Write-Host "non-elevated health (service stopped) exit: $failExit"
-    Start-Service -Name $serviceName
-    Start-Sleep -Seconds 3
+    $failExit = $null
+    try {
+        Stop-Service -Name $serviceName -Force
+        Start-Sleep -Seconds 2
+        $failProbe = Invoke-NonElevatedHealth -BundleMjs $mjs
+        Write-Host $failProbe.Output
+        $failExit = $failProbe.ExitCode
+        Write-Host "non-elevated health (service stopped) exit: $failExit"
+    } finally {
+        # A throwing probe must not leave the machine with the daemon stopped;
+        # the status check below still records the failed battery step.
+        try {
+            Start-Service -Name $serviceName -ErrorAction Stop
+            Start-Sleep -Seconds 3
+        } catch {
+            Write-Host "could not restart $serviceName after the fail-closed probe: $($_.Exception.Message)"
+        }
+    }
     $svc = Get-Service -Name $serviceName
     if ($svc.Status -ne 'Running') {
         Write-Host "service did not come back after fail-closed sub-step (status: $($svc.Status))"

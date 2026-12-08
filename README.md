@@ -160,7 +160,10 @@ elevation or password needed — sharing `%USERPROFILE%\.kervan` and Windows
 Credential Manager (`gh auth`) directly. Pass `-Mode MachineService` (or
 `-RunAs LocalSystem|CurrentUser`) for an elevated always-on Windows Service
 (fixing legacy locked `home\.kervan\workspace` ACLs automatically on upgrade,
-#939). Useful flags: `-Mode`, `-SkipBuild`, `-ForceDeps`, `-NoPath`,
+#939). An already-registered `KervanDaemon` service keeps `MachineService` on
+`-Mode Auto` — including the self-elevated upgrade path; switch to a per-user
+task only after removing the service with an elevated `deploy\windows\uninstall.ps1`.
+Useful flags: `-Mode`, `-SkipBuild`, `-ForceDeps`, `-NoPath`,
 `-RunAs`, `-NonInteractive`. Updating is
 the same command — `git pull`, then re-run: workspace deps reinstall when
 `package-lock.json` drifts, and a non-elevated interactive run offers one UAC

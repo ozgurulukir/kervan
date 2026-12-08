@@ -67,17 +67,35 @@ function runScript(body) {
 test("Resolve-WindowsInstallMode defaults to ScheduledTask on interactive desktops and preserves -RunAs", (t) => {
   if (!HOST) return t.skip(NON_WINDOWS_REASON);
   const res = runScript(`
-    $a = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $true
-    $b = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $false
-    $c = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $true  -UserInteractive $true
-    $d = Resolve-WindowsInstallMode -Mode MachineService -RunAsExplicit $false -UserInteractive $true
-    $e = Resolve-WindowsInstallMode -Mode ScheduledTask  -RunAsExplicit $false -UserInteractive $false
+    $a = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $true  -ServiceRegistered $false
+    $b = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $false -ServiceRegistered $false
+    $c = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $true  -UserInteractive $true  -ServiceRegistered $false
+    $d = Resolve-WindowsInstallMode -Mode MachineService -RunAsExplicit $false -UserInteractive $true  -ServiceRegistered $false
+    $e = Resolve-WindowsInstallMode -Mode ScheduledTask  -RunAsExplicit $false -UserInteractive $false -ServiceRegistered $false
     Write-Output "$a|$b|$c|$d|$e"
   `);
   assert.equal(res.status, 0, res.stderr + res.stdout);
   assert.equal(
     res.stdout.trim().split(/\r?\n/).pop(),
     "ScheduledTask|MachineService|MachineService|MachineService|ScheduledTask",
+  );
+});
+
+test("Resolve-WindowsInstallMode keeps an existing service in MachineService mode on an interactive upgrade (#943)", (t) => {
+  if (!HOST) return t.skip(NON_WINDOWS_REASON);
+  // A self-elevated re-run drops -Mode/-RunAs, so UserInteractive alone used
+  // to pick ScheduledTask and die late with "service already exists".
+  const res = runScript(`
+    $a = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $true  -ServiceRegistered $true
+    $b = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $true  -ServiceRegistered $false
+    $c = Resolve-WindowsInstallMode -Mode Auto -RunAsExplicit $false -UserInteractive $false -ServiceRegistered $true
+    $d = Resolve-WindowsInstallMode -Mode ScheduledTask -RunAsExplicit $false -UserInteractive $true -ServiceRegistered $true
+    Write-Output "$a|$b|$c|$d"
+  `);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.equal(
+    res.stdout.trim().split(/\r?\n/).pop(),
+    "MachineService|ScheduledTask|MachineService|ScheduledTask",
   );
 });
 

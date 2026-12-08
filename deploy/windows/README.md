@@ -48,7 +48,7 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 | `-Uninstall`                                | 单脚本双模式：转调 `uninstall.ps1`（`-Purge` 一并透传）                                             |
 | `-Purge`                                    | 仅配合 `-Uninstall`：连数据目录一起删除                                                             |
 
-> **交互桌面默认模式（#940）**：`ScheduledTask` 注册以当前操作员身份运行的登录计划任务（`At log on`, `Interactive` 令牌）：**无需管理员权限或密码**，与 CLI 共享 `%USERPROFILE%\.kervan`（跳过下文 `MachineService` 第 3–5 步服务注册与 ProgramData 加固），且工具 shell 原生可用 Windows Credential Manager（如 `gh auth`）。`MachineService`（`LocalSystem`）适合无头/开机常驻服务端。
+> **交互桌面默认模式（#940）**：`ScheduledTask` 注册以当前操作员身份运行的登录计划任务（`At log on`, `Interactive` 令牌）：**无需管理员权限或密码**，与 CLI 共享 `%USERPROFILE%\.kervan`（跳过下文 `MachineService` 第 3–5 步服务注册与 ProgramData 加固），且工具 shell 原生可用 Windows Credential Manager（如 `gh auth`）。`MachineService`（`LocalSystem`）适合无头/开机常驻服务端。已注册 `KervanDaemon` 服务时，`-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改为每用户计划任务，先用管理员权限运行 `uninstall.ps1` 移除服务。
 
 ### 脚本会自动
 

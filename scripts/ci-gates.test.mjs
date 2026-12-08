@@ -450,3 +450,34 @@ describe("verify-all covers the gates that can run offline", () => {
     },
   );
 });
+
+describe("Windows-only test suites run where PowerShell exists", () => {
+  test("each Windows-only Node suite is invoked by a windows-latest step", () => {
+    // `node --test scripts/*.test.mjs` on Ubuntu still collects these files,
+    // but findPowerShell() returns null there and every case skips — green
+    // without evidence. Require a step on the OS that can actually run them.
+    const suites = fs
+      .readdirSync(path.join(ROOT, "scripts"))
+      .filter((name) =>
+        /^(?:windows-[\w-]+|[\w-]+-windows)\.test\.mjs$/.test(name),
+      );
+    assert.ok(suites.length > 0, "no Windows-only test suites found");
+    const windowsSteps = FILES.flatMap((file) =>
+      blocks(file.text.split(/\r?\n/), /^\s*-\s+\S/)
+        .filter((block) =>
+          /^\s+if:\s*matrix\.os\s*==\s*['"]?windows-latest['"]?\s*$/m.test(
+            block,
+          ),
+        )
+        .map((block) => `${file.name}: ${block}`),
+    );
+    for (const suite of suites) {
+      assert.ok(
+        windowsSteps.some((step) =>
+          step.includes(`node --test scripts/${suite}`),
+        ),
+        `scripts/${suite} never runs on a windows-latest runner`,
+      );
+    }
+  });
+});

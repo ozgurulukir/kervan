@@ -9,15 +9,32 @@
 # with CLI/gateways and tool shells inherit Windows Credential Manager (`gh` auth)
 # without storing a password or triggering error 1069 / 7038 / 7000.
 
+# A registered service is an existing MachineService install (an upgrade),
+# not a fresh desktop install. Injected as a parameter below so tests can
+# exercise both states without touching the local SCM.
+function Test-KervanServiceRegistered {
+    param([string]$ServiceName = 'KervanDaemon')
+    try {
+        return ($null -ne (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue))
+    } catch {
+        return $false
+    }
+}
+
 function Resolve-WindowsInstallMode {
     param(
         [ValidateSet('Auto', 'ScheduledTask', 'MachineService')]
         [string]$Mode = 'Auto',
         [bool]$RunAsExplicit = $false,
-        [bool]$UserInteractive = [Environment]::UserInteractive
+        [bool]$UserInteractive = [Environment]::UserInteractive,
+        [bool]$ServiceRegistered = (Test-KervanServiceRegistered)
     )
     if ($Mode -eq 'Auto') {
         if ($RunAsExplicit) { return 'MachineService' }
+        # Self-elevation re-runs drop -Mode/-RunAs, so an elevated interactive
+        # shell upgrading a LocalSystem install would otherwise resolve to
+        # ScheduledTask and die late with "service already exists" (#943).
+        if ($ServiceRegistered) { return 'MachineService' }
         if ($UserInteractive) { return 'ScheduledTask' }
         return 'MachineService'
     }

@@ -106,6 +106,9 @@ if ($effectiveMode -eq 'MachineService') {
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     if (-not $isAdmin) {
+        if (Test-KervanServiceRegistered) {
+            Fail "An existing KervanDaemon service is registered. Re-run as Administrator to upgrade it in place, or remove it first (elevated deploy\windows\uninstall.ps1) before installing a per-user Scheduled Task."
+        }
         Fail "MachineService mode requires an elevated Administrator shell. Omit -Mode/-RunAs to install a per-user Scheduled Task (-Mode ScheduledTask), or re-run as Administrator."
     }
 }
