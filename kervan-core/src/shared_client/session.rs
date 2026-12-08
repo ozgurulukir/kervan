@@ -386,33 +386,22 @@ pub(super) async fn scm_clear_session(
 }
 
 pub(super) async fn scm_switch_model(
-    session: &Arc<SharedSession>,
+    caller: (&Arc<SharedSession>, &str),
     shared: &SharedState,
     writer: WriterRef<'_>,
     id: RequestId,
     new_model: String,
-) -> ScmFlow {
-    if session.has_active_submitter().await {
-        let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                -32002,
-                "session busy: cannot switch model while a message is being processed".into(),
-            )
-            .await;
-        return ScmFlow::Continue;
-    }
-    let mut engine = session.engine_write().await;
-    engine.update_model(new_model.clone());
-    shared.state_manager.update(|s| {
-        s.model = new_model.clone();
-    });
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"model": new_model}))
-        .await;
-    ScmFlow::Continue
+    target_session_id: Option<String>,
+) {
+    super::session_info::scm_switch_model_for(
+        caller,
+        shared,
+        writer,
+        id,
+        new_model,
+        target_session_id,
+    )
+    .await;
 }
 
 #[cfg(test)]

@@ -8,12 +8,38 @@ use kervan_core::ipc::protocol::RequestId;
 use super::WriterRef;
 use crate::SharedState;
 
+/// Sample non-blocking per-session models for pre-handshake `health` (#925).
+async fn sample_session_models(shared: &SharedState) -> Vec<serde_json::Value> {
+    let mut rows = Vec::new();
+    for (session_id, sess) in shared.session_registry.live_sessions().await {
+        let Some(engine) = sess.try_engine_read() else {
+            continue;
+        };
+        let model = engine.get_model().to_string();
+        drop(engine);
+        let turn_busy = sess.has_active_submitter().await;
+        rows.push(serde_json::json!({
+            "session_id": session_id,
+            "kind": session_snapshot::session_kind(&session_id),
+            "model": model,
+            "turn_busy": turn_busy,
+        }));
+    }
+    rows.sort_by(|a, b| a["session_id"].as_str().cmp(&b["session_id"].as_str()));
+    rows
+}
+
 /// Sample the daemon-wide health payload. Shared with the pre-handshake
 /// recovery path so a wedged session handshake cannot block the answer.
 pub(crate) async fn health_reply(shared: &SharedState) -> serde_json::Value {
     let snapshot =
         session_snapshot::sample(&shared.session_registry, shared.started_at, false).await;
-    build_health_payload(&snapshot, &shared.crash_report).await
+    let mut payload = build_health_payload(&snapshot, &shared.crash_report).await;
+    let session_models = sample_session_models(shared).await;
+    if !session_models.is_empty() {
+        payload["session_models"] = serde_json::Value::Array(session_models);
+    }
+    payload
 }
 
 async fn build_health_payload(

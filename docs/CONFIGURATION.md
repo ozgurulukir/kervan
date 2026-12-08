@@ -437,7 +437,7 @@ Kervan allows updating models, operational knobs, tool caps, and permissions wit
 #### Interactive Commands (CLI / TUI)
 
 - `/config` (or `/config show`): Print full configuration with secret credentials (`api_key`, `token`, `password`) masked.
-- `/config reload`: Hot-reload `~/.kervan/config.json` from disk. Applies changes to all models, timeouts, concurrency limits, and in-memory caches immediately. The CLI equivalent `kervan config reload` issues the same `config.reload` IPC **without opening a session**, so it also works inside an untrusted or moved workspace — it is the recovery command that makes a fresh `kervan trust add` visible to a running daemon (see Workspace Trust).
+- `/config reload`: Hot-reload `~/.kervan/config.json` from disk. Applies changes to timeouts, concurrency limits, in-memory caches, and defaults for **new** sessions immediately (already-live sessions retain their own active model until switched with `/model <name>` or `kervan model set <session> <model>`). The CLI equivalent `kervan config reload` issues the same `config.reload` IPC **without opening a session**, so it also works inside an untrusted or moved workspace — it is the recovery command that makes a fresh `kervan trust add` visible to a running daemon (see Workspace Trust).
 - `/config set <key> <value> [--confirm]`: Atomically modify a configuration key and write it to `~/.kervan/config.json`. Dotted paths (`catalog.debounce_ms`, `network.api_timeout_secs`) are supported. The confirmation line never echoes the raw value (#465): a secret-named key prints only `[REDACTED]`, and any credential-shaped string value is masked as well.
 
 #### JSON-RPC Methods

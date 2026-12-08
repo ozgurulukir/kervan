@@ -93,6 +93,50 @@ describe("kervan diag CLI helper (#806)", () => {
     assert.match(dirty, /panic forged line/);
   });
 
+  it("renders Latest stall model and per-session models (#925)", () => {
+    const out = formatDiagReport({
+      health: {
+        uptime_s: 10,
+        version: "2026.12.0",
+        live_sessions: 2,
+        attached_clients: 1,
+        last_crash: null,
+        crash_artifacts: 0,
+        pruned_total: 0,
+        last_prune_at: null,
+        recent_stalls: [
+          {
+            timestamp: "2026-12-07T00:00:00Z",
+            session_id: "home",
+            stalled_secs: 60,
+            model: "hy4-flash",
+          },
+        ],
+        session_models: [
+          {
+            session_id: "home",
+            kind: "home",
+            model: "deepseek-v4.1-flash",
+            turn_busy: false,
+          },
+          {
+            session_id: "794f-default",
+            kind: "user",
+            model: "hy4-flash",
+            turn_busy: true,
+          },
+        ],
+      },
+      local: { platform: "linux", arch: "x64", pid: 1, socket: "/tmp/s.sock" },
+    });
+    assert.match(out, /Latest stall: .* · model hy4-flash/);
+    assert.match(out, /Session: home \(home\) · model deepseek-v4\.1-flash/);
+    assert.match(
+      out,
+      /Session: 794f-default \(user\) · model hy4-flash · busy/,
+    );
+  });
+
   it("uses pre-handshake health RPC without calling initialize", () => {
     const src = fs.readFileSync(path.join(HERE, "cli", "diag.ts"), "utf8");
     assert.ok(!src.includes('"initialize"'));

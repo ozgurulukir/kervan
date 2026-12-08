@@ -1,11 +1,6 @@
 /**
- * Provider probe: validates an LLM provider endpoint + API key with a single
- * free metadata call (GET /v1/models) — no billable completion request.
- *
- * The endpoint construction mirrors the daemon's URL auto-detection
- * (kervan-core/src/api/client.rs + api/openai_client.rs) so a passing probe
- * validates the exact endpoint shape the daemon will build for real queries.
- * The fetch implementation is injectable for hermetic tests.
+ * Provider probe: validates an LLM endpoint + API key via GET /v1/models
+ * (mirrors api/client.rs + api/openai_client.rs; injectable fetchImpl for tests).
  */
 import type { ModelProfile } from "./config.js";
 
@@ -31,19 +26,16 @@ export interface ProbeResult {
   status: ProbeStatus;
   ok: boolean;
   httpStatus: number | null;
-  /** Human-readable, secret-free explanation. */
   detail: string;
   latencyMs: number;
-  /** Model ids when the provider returned a list (capped). */
   models: string[];
-  /** Whether `model` appears in the returned list; null when no list. */
   modelFound: boolean | null;
-  /** Probed endpoint (contains no secrets). */
   endpoint: string;
 }
 
 const PROBE_TIMEOUT_MS = 10_000;
 const MAX_LISTED_MODELS = 25;
+const MAX_PARSED_MODELS = 1000;
 
 /** Default protocol endpoints — kept in sync with api/client.rs defaults. */
 export const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
@@ -200,6 +192,17 @@ export function classifyHttpStatus(code: number): ProbeStatus {
   return "server_error";
 }
 
+export function matchesProviderModel(
+  allModels: readonly string[],
+  targetModel: string,
+): boolean {
+  if (allModels.includes(targetModel)) return true;
+  return (
+    !targetModel.includes("/") &&
+    allModels.some((id) => id.endsWith(`/${targetModel}`))
+  );
+}
+
 function extractModelIds(payload: unknown): string[] {
   const ids: string[] = [];
   const candidates =
@@ -209,7 +212,7 @@ function extractModelIds(payload: unknown): string[] {
       : undefined;
   if (!Array.isArray(candidates)) return ids;
   for (const entry of candidates) {
-    if (ids.length >= MAX_LISTED_MODELS) break;
+    if (ids.length >= MAX_PARSED_MODELS) break;
     const id =
       entry && typeof entry === "object"
         ? ((entry as Record<string, unknown>).id ??
@@ -323,26 +326,23 @@ export async function probeProvider(
 
       const latencyMs = Date.now() - started;
       const status = classifyHttpStatus(response.status);
-      let models: string[] = [];
+      let allModels: string[] = [];
       if (status === "ok") {
         try {
-          models = extractModelIds(await response.json());
+          allModels = extractModelIds(await response.json());
         } catch {
           // Listing is best-effort; a 200 without a parsable list still passes.
         }
       } else {
-        // Drain the body so the socket is released back to the pool.
         try {
           await response.text();
-        } catch {
-          // Body read failures do not change the classification.
-        }
+        } catch {}
       }
-      // modelFound is tri-state: true/false only when a non-empty list came
-      // back; null means "could not verify" (no parsable list).
+      const models = allModels.slice(0, MAX_LISTED_MODELS);
+      const targetModel = target.model?.trim() || "";
       let modelFound: boolean | null = null;
-      if (status === "ok" && target.model && models.length > 0) {
-        modelFound = models.includes(target.model);
+      if (status === "ok" && targetModel && allModels.length > 0) {
+        modelFound = matchesProviderModel(allModels, targetModel);
       }
       return {
         status,

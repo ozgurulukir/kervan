@@ -368,8 +368,9 @@ fn test_parse_switch_model() {
     let req = make_request("switchModel", json!({ "model": "claude-opus-4-20250514" }));
     let method = parse_client_method(&req).unwrap();
     match method {
-        ClientMethod::SwitchModel { model } => {
+        ClientMethod::SwitchModel { model, session_id } => {
             assert_eq!(model, "claude-opus-4-20250514");
+            assert_eq!(session_id, None);
         }
         _ => panic!("Expected SwitchModel, got {:?}", method),
     }

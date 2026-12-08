@@ -285,13 +285,10 @@ pub(super) async fn scm_session_tokens(
     let engine = session.engine_read().await;
     let messages = engine.get_messages();
     let usage = engine.get_usage();
-    let (context_window, threshold_ratio, model) = {
+    let model = engine.get_model().to_string();
+    let (context_window, threshold_ratio) = {
         let cfg = shared.kervan_config.read().unwrap();
-        (
-            cfg.context_window,
-            cfg.auto_compact_threshold_ratio,
-            cfg.model.clone(),
-        )
+        (cfg.context_window, cfg.auto_compact_threshold_ratio)
     };
     let compact_threshold = (context_window as f64 * threshold_ratio) as u64;
 
@@ -325,13 +322,13 @@ pub(super) async fn scm_session_tokens(
 
 pub(super) async fn scm_session_cost(
     session: &Arc<SharedSession>,
-    shared: &SharedState,
+    _shared: &SharedState,
     writer: WriterRef<'_>,
     id: RequestId,
 ) {
     let engine = session.engine_read().await;
     let usage = engine.get_usage();
-    let model = shared.kervan_config.read().unwrap().model.clone();
+    let model = engine.get_model().to_string();
 
     let cost_tracker = engine::cost_tracker::CostTracker::new();
     let session_cost = cost_tracker.calculate_cost(usage, &model);

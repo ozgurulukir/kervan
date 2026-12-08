@@ -230,3 +230,49 @@ async fn result_cost_updates_budget_only_when_positive() {
     assert!((budget.lock().unwrap().current_daily - 0.25).abs() < 1e-9);
     assert!(budget_path.exists());
 }
+
+#[tokio::test]
+async fn switch_model_targets_idle_session_and_refuses_busy_with_current_model() {
+    let dir = tempdir().unwrap();
+    let (writer, client) = make_ipc_pair(&dir.path().join("t-switch.sock")).await;
+    let (_budget, registry, caller) = make_state(dir.path(), "caller").await;
+    let (target, _, _, _) = registry
+        .get_or_create_with_restore("target-s", || {
+            QueryEngine::new(test_engine_config(dir.path(), "target-s"))
+        })
+        .await;
+    let run = |id, model: &str, sid: &str| {
+        crate::shared_client::session_info::switch_model_in_registry(
+            (&caller, "caller"),
+            &registry,
+            None,
+            &writer,
+            RequestId::Number(id),
+            model.into(),
+            Some(sid.into()),
+        )
+    };
+    run(1, "hy4-flash", "target-s").await;
+    assert_eq!(target.engine_read().await.get_model(), "hy4-flash");
+    assert_eq!(caller.engine_read().await.get_model(), "test-model");
+    run(2, "hy4-flash", "no-such-session").await;
+    assert!(target.try_acquire_submitter(9).await);
+    run(3, "other-model", "target-s").await;
+    run(4, "   ", "target-s").await;
+    drop(writer);
+    let mut lines = BufReader::new(client).lines();
+    let next_json = |line: String| -> serde_json::Value { serde_json::from_str(&line).unwrap() };
+    let r1 = next_json(lines.next_line().await.unwrap().unwrap());
+    assert_eq!(r1["result"]["model"], "hy4-flash");
+    assert_eq!(r1["result"]["session_id"], "target-s");
+    assert_eq!(r1["result"]["switched"], true);
+    let r2 = next_json(lines.next_line().await.unwrap().unwrap());
+    assert_eq!(r2["error"]["code"], -32001);
+    let r3 = next_json(lines.next_line().await.unwrap().unwrap());
+    assert_eq!(r3["error"]["code"], -32002);
+    assert_eq!(r3["error"]["data"]["current_model"], "hy4-flash");
+    assert_eq!(r3["error"]["data"]["session_id"], "target-s");
+    assert_eq!(r3["error"]["data"]["deferred"], false);
+    let r4 = next_json(lines.next_line().await.unwrap().unwrap());
+    assert_eq!(r4["error"]["code"], -32602);
+}

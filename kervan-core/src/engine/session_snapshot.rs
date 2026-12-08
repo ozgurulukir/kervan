@@ -120,7 +120,9 @@ pub fn build_snapshot_with(
 
 /// Sample the registry once. `include_sessions = false` skips `engine_read()`
 /// so a compaction cannot stall `health`, while still evaluating lock-free
-/// turn progress and process stats (#777, #802, #803, #804).
+/// turn progress and process stats (#777, #802, #803, #804). A newly recorded
+/// stall still labels itself with a `try_engine_read()` model snapshot, which
+/// never waits behind a wedged writer.
 pub async fn sample(
     registry: &SessionRegistry,
     started_at: Instant,
@@ -155,7 +157,11 @@ pub async fn sample(
                     stalled_secs = secs,
                     "Turn progress stalled past threshold"
                 );
-                registry.record_stall(&id, secs, "");
+                let model = session
+                    .try_engine_read()
+                    .map(|engine| engine.get_model().to_string())
+                    .unwrap_or_default();
+                registry.record_stall(&id, secs, &model);
             }
         }
     }

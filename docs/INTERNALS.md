@@ -1565,8 +1565,11 @@ skill-less Windows install used to emit).
 both new RPCs. `sample()` snapshots `SessionRegistry::live_sessions()` once per
 call; `sessionsList` asks for per-session rows (cwd/model from the engine,
 `turn_busy` sampled last, like `session.info`), while `health` asks for
-aggregate counts only and skips engine reads. Field names mirror `session.info`
-so the two surfaces use one vocabulary.
+aggregate counts only and never waits on an engine read: models come from the
+non-blocking `try_engine_read()`, including the model attached to a newly
+recorded stall, so `kervan diag` renders it even while a turn holds
+`engine_write()`. Field names mirror `session.info` so the two surfaces use one
+vocabulary.
 
 `sessionsList` is strictly read-only and post-handshake: its rows carry
 per-session cwd/model, so it must not bypass the workspace trust gate. It calls
@@ -1576,9 +1579,12 @@ persisted snapshot. `kervan sessions [--json]` is the CLI surface.
 
 `health` is served **pre-handshake** through the `RecoveryRpc` allowlist in
 `src/recovery.rs`, alongside `config.reload`, so it answers when the session
-path is wedged. The payload is daemon-wide only (uptime, version, live session
-and attached-client counts, plus the retention counters and the crash summary
-below) — no cwd, model, session id or config, and the crash message is the
+path is wedged. The payload is daemon-wide counts (uptime, version, live session
+and attached-client counts), the retention counters, the stall ring and the
+crash summary below — no cwd, session messages or config. It does carry models,
+sampled without waiting on the engine: `session_models` lists per-session
+id/kind/model/`turn_busy` snapshots, and each stall incident records the model
+observed when it crossed the threshold. The crash message is the
 already-scrubbed first line of a panic this uid's own process wrote, so the
 allowlist argument in `recovery.rs` still holds.
 The daemon-wide reload rate limiter applies only to `config.reload`, so health
