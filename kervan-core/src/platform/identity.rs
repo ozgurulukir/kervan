@@ -36,6 +36,24 @@ pub fn current_principal() -> (String, bool) {
     }
 }
 
+/// Conservative LocalSystem detection for the environment-only fallback path.
+///
+/// When the Win32 token lookup fails under LocalSystem, `USERDOMAIN` is not
+/// guaranteed to be `NT AUTHORITY` — it can be empty, the machine name, or
+/// otherwise non-canonical — so matching the combined name against
+/// `NT AUTHORITY\SYSTEM` alone suppresses the credential-scope warning. A
+/// `SYSTEM` account name is enough to warn: warning on an unusual account
+/// named SYSTEM is harmless, while missing a real service account leaves the
+/// operator unaware that Credential Manager / gh auth are unavailable.
+#[cfg(any(windows, test))]
+fn is_env_system_service(name: &str) -> bool {
+    name.eq_ignore_ascii_case("NT AUTHORITY\\SYSTEM")
+        || name
+            .rsplit('\\')
+            .next()
+            .is_some_and(|account| account.eq_ignore_ascii_case("SYSTEM"))
+}
+
 /// Describe whether `<kervan_home>/workspace` currently exists and can be read
 /// by this process.
 pub fn workspace_status_for_home(home: Option<&Path>) -> &'static str {
@@ -96,27 +114,25 @@ mod windows_impl {
     const SYSTEM_SID: &str = "S-1-5-18";
 
     pub(super) fn current_principal() -> (String, bool) {
-        // Fallback if Win32 token lookup fails.
-        let env_name = || {
+        // Fallback if Win32 token lookup fails. Use the conservative helper so
+        // a LocalSystem daemon still reports is_system_service=true even when
+        // USERDOMAIN is missing or non-canonical.
+        let env_fallback = || {
             let user = std::env::var("USERNAME").unwrap_or_else(|_| "unknown".into());
-            match std::env::var("USERDOMAIN") {
+            let name = match std::env::var("USERDOMAIN") {
                 Ok(dom) if !dom.trim().is_empty() => format!("{dom}\\{user}"),
                 _ => user,
-            }
+            };
+            let is_sys = super::is_env_system_service(&name);
+            (name, is_sys)
         };
 
         unsafe {
             let mut token = std::ptr::null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                let name = env_name();
-                let is_sys = name.eq_ignore_ascii_case("NT AUTHORITY\\SYSTEM");
-                return (name, is_sys);
+                return env_fallback();
             }
-            let result = read_token_user(token).unwrap_or_else(|| {
-                let name = env_name();
-                let is_sys = name.eq_ignore_ascii_case("NT AUTHORITY\\SYSTEM");
-                (name, is_sys)
-            });
+            let result = read_token_user(token).unwrap_or_else(env_fallback);
             CloseHandle(token);
             result
         }
@@ -259,5 +275,22 @@ mod tests {
     fn current_principal_returns_non_empty() {
         let (name, _) = current_principal();
         assert!(!name.trim().is_empty());
+    }
+
+    #[test]
+    fn env_only_fallback_flags_local_system_conservatively() {
+        // No test needs to run as SYSTEM: this is the pure detection helper
+        // used when the Win32 token lookup is unavailable.
+        assert!(is_env_system_service("SYSTEM"));
+        assert!(is_env_system_service("system"));
+        assert!(is_env_system_service("NT AUTHORITY\\SYSTEM"));
+        assert!(is_env_system_service("NT AUTHORITY\\system"));
+        // USERDOMAIN under LocalSystem may be empty or the machine name.
+        assert!(is_env_system_service("MACHINE\\SYSTEM"));
+        assert!(!is_env_system_service("alice"));
+        assert!(!is_env_system_service("DOMAIN\\alice"));
+        assert!(!is_env_system_service("SYSTEMS"));
+        assert!(!is_env_system_service("unknown"));
+        assert!(!is_env_system_service(""));
     }
 }
