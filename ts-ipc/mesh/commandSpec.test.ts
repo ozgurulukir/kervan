@@ -7,7 +7,9 @@ import {
   findMeshCommand,
   MESH_COMMANDS,
   meshPositionals,
+  parseMeshProjectsFlag,
   parseMeshTier,
+  parseProjectsList,
 } from "./commandSpec.js";
 
 test("every daemon mesh RPC has a TS subcommand (#865)", () => {
@@ -56,4 +58,21 @@ test("positionals skip value flags instead of treating the flag as the id", () =
     parseMeshTier(["--tier", "admin", "laptop"], "worker", 1),
     "admin",
   );
+  assert.deepEqual(meshPositionals(["--projects", "repo-a,repo-b", "laptop"]), [
+    "laptop",
+  ]);
+  assert.deepEqual(
+    parseMeshProjectsFlag(["approve", "laptop", "--projects", "a, b,a"]),
+    ["a", "b"],
+  );
+  assert.deepEqual(parseProjectsList("none"), []);
+  assert.equal(
+    parseMeshTier(["--projects", "admin", "laptop"], "worker", 1),
+    "worker",
+  );
+  assert.equal(
+    parseMeshTier(["--tier=director", "laptop"], "worker", 1),
+    "director",
+  );
+  assert.equal(parseMeshProjectsFlag(["laptop", "--projects"]), undefined);
 });

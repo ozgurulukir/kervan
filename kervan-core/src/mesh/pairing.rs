@@ -4,6 +4,7 @@
 // Un-pinned peers remain in Discovered / Quarantined state until operator Consent Gate approval.
 // Pinned peers auto-connect zero-touch in the background.
 
+use super::beacon_diagnostics::BeaconRejectionTracker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -105,13 +106,19 @@ pub const MAX_DISCOVERED_ENDPOINTS: usize = 8;
 #[derive(Clone, Default)]
 pub struct PairingState {
     discovered: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
+    rejections: BeaconRejectionTracker,
 }
 
 impl PairingState {
     pub fn new() -> Self {
         Self {
             discovered: Arc::new(RwLock::new(HashMap::new())),
+            rejections: BeaconRejectionTracker::new(),
         }
+    }
+
+    pub fn rejections(&self) -> &BeaconRejectionTracker {
+        &self.rejections
     }
 
     /// Records or updates a discovered peer in the cache. Stored endpoints

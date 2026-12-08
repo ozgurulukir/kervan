@@ -1126,8 +1126,9 @@ impl MeshStreamRouter {
         }
         if let Some(ref proj) = request.project_filter {
             if !peer.allows_project(proj) {
+                let hint = super::peers::format_project_denial_hint(peer);
                 return Err(format!(
-                    "federated search from peer '{caller_node_id}' for unauthorized project '{proj}' refused (tenant boundary, fail-closed)"
+                    "federated search from peer '{caller_node_id}' for unauthorized project '{proj}' refused (tenant boundary, fail-closed){hint}"
                 ));
             }
         }
@@ -1699,12 +1700,10 @@ impl MeshStreamRouter {
         caller_node_id: &str,
         request: &MetaToolRpcRequest,
     ) -> Result<(), String> {
-        let (tier, project_allowed) = {
+        let (tier, project_allowed, hint) = {
             let reg = self.registry.read().await;
             let Some(peer) = reg.get_peer(caller_node_id) else {
-                return Err(format!(
-                    "peer '{caller_node_id}' is not pinned in the registry; refusing remote execution"
-                ));
+                return Err(format!("peer '{caller_node_id}' is not pinned in the registry; refusing remote execution"));
             };
             let project = request
                 .input
@@ -1713,10 +1712,8 @@ impl MeshStreamRouter {
                 .unwrap_or_default();
             let wildcard = peer.allowed_projects.iter().any(|p| p == "*");
             if project.is_empty() && !wildcard {
-                return Err(
-                    "inbound execution request is missing required field 'project_slug'; refusing remote execution"
-                        .to_string(),
-                );
+                let h = super::peers::format_project_denial_hint(peer);
+                return Err(format!("inbound execution request is missing required field 'project_slug'; refusing remote execution{h}"));
             }
             if request.tool_name == "subagent_task" && project.is_empty() {
                 return Err(
@@ -1724,8 +1721,11 @@ impl MeshStreamRouter {
                         .to_string(),
                 );
             }
-            let allowed = project.is_empty() || peer.allows_project(project);
-            (peer.trust_tier, allowed)
+            (
+                peer.trust_tier,
+                project.is_empty() || peer.allows_project(project),
+                super::peers::format_project_denial_hint(peer),
+            )
         };
         if tier.rank() < MIN_INBOUND_EXECUTION_TIER.rank() {
             return Err(format!(
@@ -1740,7 +1740,7 @@ impl MeshStreamRouter {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             return Err(format!(
-                "peer '{caller_node_id}' is not authorized for project '{project}' on this node (tenant boundary, fail-closed)"
+                "peer '{caller_node_id}' is not authorized for project '{project}' on this node (tenant boundary, fail-closed){hint}"
             ));
         }
         Ok(())

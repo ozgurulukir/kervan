@@ -2,12 +2,14 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   findDiscoveredPeer,
+  formatAllowedProjects,
   formatMeshPeersMarkdown,
   formatMeshPendingMarkdown,
   formatMeshScanMarkdown,
   normalizeMeshDiscovered,
   normalizeMeshPeers,
   normalizeMeshPending,
+  normalizeMeshRejections,
   resolveDiscoveredEndpoint,
 } from "./format.js";
 
@@ -52,5 +54,55 @@ describe("mesh/format", () => {
     assert.match(formatMeshPeersMarkdown([], code), /No mesh peers/);
     assert.match(formatMeshScanMarkdown([], code), /No active peers/);
     assert.match(formatMeshPendingMarkdown([]), /No pending peers/);
+  });
+
+  test("empty allowed_projects prints deny-all rather than wildcard (#918)", () => {
+    const code = (s: string) => `\`${s}\``;
+    assert.equal(formatAllowedProjects([]), "none (deny-all)");
+    assert.equal(formatAllowedProjects(undefined), "none (deny-all)");
+    assert.equal(formatAllowedProjects(["*"]), "*");
+    assert.equal(formatAllowedProjects(["a", "b"]), "a, b");
+
+    const md = formatMeshPeersMarkdown(
+      [
+        {
+          node_id: "n1",
+          node_urn: "urn:kervan:node:1",
+          alias: "laptop",
+          trust_tier: "worker",
+          endpoints: ["192.168.1.2:7100"],
+          allowed_projects: [],
+        },
+      ],
+      code,
+    );
+    assert.match(md, /none \(deny-all\)/);
+    assert.doesNotMatch(md, /\*Projects\*: \*/);
+  });
+
+  test("scan markdown renders beacon rejections alongside empty scan (#914)", () => {
+    const code = (s: string) => `\`${s}\``;
+    const res = {
+      discovered: [],
+      rejections: [
+        {
+          alias: "stale-box",
+          fingerprint: "abcdef123456",
+          reason: "skew" as const,
+          detail: "beacon clock skew 340s",
+          count: 3,
+          last_seen_at: 1000,
+        },
+      ],
+    };
+    const md = formatMeshScanMarkdown(
+      normalizeMeshDiscovered(res),
+      code,
+      normalizeMeshRejections(res),
+    );
+    assert.match(md, /Rejected Discovery Beacons/);
+    assert.match(md, /stale-box/);
+    assert.match(md, /skew x3/);
+    assert.match(md, /340s/);
   });
 });

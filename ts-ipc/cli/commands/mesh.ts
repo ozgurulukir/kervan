@@ -3,15 +3,16 @@ import type { CliCommand, CliContext } from "../types.js";
 import {
   handleMeshPair,
   handleMeshPeers,
-  handleMeshPending,
   handleMeshScan,
   handleMeshStatus,
 } from "./meshActions.js";
 import {
   handleMeshApprove,
   handleMeshBlock,
+  handleMeshPending,
   handleMeshReject,
   handleMeshRemove,
+  handleMeshSetProjects,
   handleMeshSetTier,
   handleMeshUnblock,
 } from "./meshPeerActions.js";
@@ -19,7 +20,9 @@ import {
   findMeshCommand,
   MESH_USAGE,
   meshPositionals,
+  parseMeshProjectsFlag,
   parseMeshTier,
+  parseProjectsList,
 } from "../../mesh/commandSpec.js";
 
 export const meshCommand: CliCommand = {
@@ -56,6 +59,7 @@ export const meshCommand: CliCommand = {
             positional[0],
             parseMeshTier(rest, "worker", 1),
             ctx,
+            parseMeshProjectsFlag(rest),
           );
           break;
         case "reject":
@@ -77,6 +81,15 @@ export const meshCommand: CliCommand = {
         case "set-tier":
           await handleMeshSetTier(positional[0], positional[1], ctx);
           break;
+        case "set-projects": {
+          const projects = rest.includes("--clear")
+            ? []
+            : positional[1] !== undefined
+              ? parseProjectsList(positional.slice(1).join(","))
+              : undefined;
+          await handleMeshSetProjects(positional[0], projects, ctx);
+          break;
+        }
         default:
           console.log(`\n${FG_YELLOW}Usage: ${MESH_USAGE}${RESET}\n`);
       }

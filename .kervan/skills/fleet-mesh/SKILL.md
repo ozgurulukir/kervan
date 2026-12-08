@@ -35,7 +35,7 @@ The operator and agent can inspect and govern the local mesh via the `kervan mes
 
 - **`kervan mesh scan`**: Scans the local network for active Kervan fleet nodes discovered via mDNS (`_kervan-mesh._tcp.local.`) or signed UDP multicast fallback (`239.255.42.99:53535`). Displays node aliases, endpoints, hardware/toolchain capabilities (`cuda`, `docker`, `rust`), pairing status (`[quarantined/unapproved]`, `[pinned]`, or `[blocked]`), and reachability (`verified_reachable` with the verified endpoint, `unreachable`, or `unchecked`) via bounded TCP connect probes (default 1500 ms per endpoint, concurrency-capped). Pass `--no-probe` to skip network dials for an instant cached scan, and `--timeout <ms>` to tune the probe timeout (clamped 100–10000 ms).
 - **`kervan mesh pending`**: Lists all incoming connection requests suspended at the Consent Gate awaiting operator authorization, displaying node alias, URN, remote IP, and 6-digit SAS PIN (e.g. `742-109`).
-- **`kervan mesh approve <pin|urn|alias> [--tier <tier>]`**: Authorizes a candidate peer. Can be approved using either the 6-digit SAS PIN or node identifier. Automatically pins the remote public key into `mesh_peers.json` and transitions the connection to active transport.
+- **`kervan mesh approve <pin|urn|alias> [--tier <tier>] [--projects <p1,p2|*|none>]`**: Authorizes a candidate peer, optionally scoping `allowed_projects` at approval time (`[]` / deny-all by default). Automatically pins the remote public key into `mesh_peers.json` and transitions the connection to active transport.
 - **`kervan mesh reject <pin|urn|alias>`**: Explicitly drops and rejects a candidate node.
 - **`kervan mesh pair <endpoint|alias>`**: Initiates an outbound Noise XX handshake with a remote node by address (`host:port`) or discovered alias (`desktop-gpu`). Unknown peers trigger the Consent Gate; already-pinned peers authenticate and connect zero-touch.
 
@@ -50,6 +50,7 @@ The operator and agent can inspect and govern the local mesh via the `kervan mes
 - **`kervan mesh block <alias|urn|id>`**: Immediately marks the peer as `untrusted` in `mesh_peers.json` AND **severs any active in-flight TCP sessions**. Future reconnect attempts fail closed.
 - **`kervan mesh unblock <alias|urn|id> [--tier <tier>]`**: Restores an untrusted peer back to an authorized trust tier (`worker` by default).
 - **`kervan mesh set-tier <alias|urn|id> <tier>`**: Modifies the trust tier of an existing peer.
+- **`kervan mesh set-projects <alias|urn|id> <p1,p2|*|none|--clear>`**: Scopes the projects a peer is allowed to access (`none` / `--clear` restores deny-all).
 - **`kervan mesh remove <alias|urn|id>`**: Unpins the peer from the registry. The next encounter will require operator Consent Gate approval again.
 
 ---

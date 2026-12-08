@@ -10,6 +10,7 @@ pub(crate) mod history;
 pub(crate) mod mcp;
 pub(crate) mod memory;
 pub(crate) mod mesh;
+pub(crate) mod mesh_scoping;
 pub(crate) mod permissions;
 pub(crate) mod permissions_mode;
 pub(crate) mod projects;
@@ -946,9 +947,6 @@ pub(super) async fn handle_shared_client(
                             )
                             .await;
                         }
-                        ClientMethod::MeshStatus => {
-                            mesh::scm_mesh_status(&shared, &writer, id).await;
-                        }
                         ClientMethod::MailboxList => {
                             mesh::scm_mailbox_list(&shared, &writer, id).await;
                         }
@@ -961,36 +959,19 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::MailboxHealth => {
                             mesh::scm_mailbox_health(&shared, &writer, id).await;
                         }
-                        ClientMethod::MeshPeers { filter, tier } => {
-                            mesh::scm_mesh_peers(&shared, &writer, id, filter, tier).await;
-                        }
-                        ClientMethod::MeshPending => {
-                            mesh::scm_mesh_pending(&shared, &writer, id).await;
-                        }
-                        ClientMethod::MeshScan { probe, timeout_ms } => {
-                            mesh::scm_mesh_scan(&shared, &writer, id, probe, timeout_ms).await;
-                        }
-                        ClientMethod::MeshPair { endpoint } => {
-                            mesh::scm_mesh_pair(&shared, &writer, id, endpoint).await;
-                        }
-                        ClientMethod::MeshApproveConsent { node_id, tier } => {
-                            mesh::scm_mesh_approve_consent(&shared, &writer, id, node_id, tier)
-                                .await;
-                        }
-                        ClientMethod::MeshRejectConsent { node_id } => {
-                            mesh::scm_mesh_reject_consent(&shared, &writer, id, node_id).await;
-                        }
-                        ClientMethod::MeshBlock { identifier } => {
-                            mesh::scm_mesh_block(&shared, &writer, id, identifier).await;
-                        }
-                        ClientMethod::MeshUnblock { identifier, tier } => {
-                            mesh::scm_mesh_unblock(&shared, &writer, id, identifier, tier).await;
-                        }
-                        ClientMethod::MeshRemovePeer { identifier } => {
-                            mesh::scm_mesh_remove_peer(&shared, &writer, id, identifier).await;
-                        }
-                        ClientMethod::MeshSetTier { identifier, tier } => {
-                            mesh::scm_mesh_set_tier(&shared, &writer, id, identifier, tier).await;
+                        m @ (ClientMethod::MeshStatus
+                        | ClientMethod::MeshPeers { .. }
+                        | ClientMethod::MeshPending
+                        | ClientMethod::MeshScan { .. }
+                        | ClientMethod::MeshPair { .. }
+                        | ClientMethod::MeshApproveConsent { .. }
+                        | ClientMethod::MeshRejectConsent { .. }
+                        | ClientMethod::MeshBlock { .. }
+                        | ClientMethod::MeshUnblock { .. }
+                        | ClientMethod::MeshRemovePeer { .. }
+                        | ClientMethod::MeshSetTier { .. }
+                        | ClientMethod::MeshSetProjects { .. }) => {
+                            mesh_scoping::dispatch_mesh_rpc(&shared, &writer, id, m).await;
                         }
                     }
                 }

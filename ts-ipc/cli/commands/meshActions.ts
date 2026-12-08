@@ -10,16 +10,35 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
+import { sanitizeTerminalText } from "../../sanitize.js";
 import type { CliContext } from "../types.js";
-import type { MeshDiscoveredPeer } from "../../protocol/payloads.js";
+import type {
+  BeaconRejectionSummary,
+  MeshDiscoveredPeer,
+} from "../../protocol/payloads.js";
 import {
   findDiscoveredPeer,
+  formatAllowedProjects,
   formatDiscoveredEndpoints,
+  formatReachabilityLabel,
   normalizeMeshDiscovered,
   normalizeMeshPeers,
-  normalizeMeshPending,
+  normalizeMeshRejections,
   resolveDiscoveredEndpoint,
 } from "../../mesh/format.js";
+
+function logBeaconRejections(
+  rejections: BeaconRejectionSummary[],
+  heading: string,
+): void {
+  if (rejections.length === 0) return;
+  console.log(`\n${FG_YELLOW}${BOLD}${heading} (${rejections.length})${RESET}`);
+  for (const r of rejections) {
+    console.log(
+      `  ${FG_YELLOW}${sanitizeTerminalText(r.alias)}${RESET} ${DIM}(${sanitizeTerminalText(r.fingerprint)}) [${r.reason} x${r.count}]${RESET}: ${sanitizeTerminalText(r.detail)}`,
+    );
+  }
+}
 
 export async function handleMeshStatus(ctx: CliContext): Promise<void> {
   ctx.startSpinner("Querying fleet mesh status...");
@@ -74,6 +93,10 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
       `  ${BOLD}Event Bus Bridge:${RESET} ${res.bridge_active_peer_count ?? 0} attached, ${res.bridge_forwarded_event_count} fwd, ${res.bridge_received_event_count} recv`,
     );
   }
+  const rejections = Array.isArray(res.beacon_rejections)
+    ? res.beacon_rejections
+    : [];
+  logBeaconRejections(rejections, "Beacon Rejections");
   console.log();
 }
 
@@ -120,7 +143,7 @@ export async function handleMeshPeers(
           : peer.trust_tier === "worker"
             ? FG_GREEN
             : FG_GRAY;
-    const projs = peer.allowed_projects?.join(", ") || "*";
+    const projs = formatAllowedProjects(peer.allowed_projects);
     console.log(
       `  ${FG_WHITE}${BOLD}${peer.alias}${RESET} [${tierColor}${String(peer.trust_tier).toUpperCase()}${RESET}] ${DIM}(${peer.node_urn})${RESET}`,
     );
@@ -151,10 +174,11 @@ export async function handleMeshScan(
   ctx.stopSpinner();
 
   const discovered = normalizeMeshDiscovered(res);
+  const rejections = normalizeMeshRejections(res);
   if (discovered.length === 0) {
-    console.log(
-      `\n${DIM}No active peers discovered on local subnet.${RESET}\n`,
-    );
+    console.log(`\n${DIM}No active peers discovered on local subnet.${RESET}`);
+    logBeaconRejections(rejections, "Rejected Discovery Beacons");
+    console.log();
     return;
   }
 
@@ -163,49 +187,19 @@ export async function handleMeshScan(
   );
   for (const p of discovered) {
     const ep = formatDiscoveredEndpoints(p);
-    const reach =
-      p.reachability === "verified_reachable"
-        ? `${FG_GREEN}[REACHABLE]${RESET}`
-        : p.reachability === "unreachable"
-          ? `${FG_RED}[UNREACHABLE]${RESET}`
-          : `${DIM}[UNCHECKED]${RESET}`;
+    const reach = formatReachabilityLabel(p, {
+      reachable: `${FG_GREEN}[REACHABLE]${RESET}`,
+      unreachable: `${FG_RED}[UNREACHABLE]${RESET}`,
+      unchecked: `${DIM}[UNCHECKED]${RESET}`,
+    });
     console.log(
       `  ${FG_CYAN}${BOLD}${p.alias}${RESET} ${reach} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
     );
-    if (p.capabilities && p.capabilities.length > 0) {
+    if (p.capabilities?.length) {
       console.log(`    ${DIM}Caps:${RESET} ${p.capabilities.join(", ")}`);
     }
   }
-  console.log();
-}
-
-export async function handleMeshPending(ctx: CliContext): Promise<void> {
-  ctx.startSpinner("Checking pending Consent Gate candidates...");
-  const res = await ctx.client.call("meshPending", {});
-  ctx.stopSpinner();
-
-  const pending = normalizeMeshPending(res);
-  if (pending.length === 0) {
-    console.log(
-      `\n${DIM}No pending peers waiting at the Consent Gate.${RESET}\n`,
-    );
-    return;
-  }
-
-  console.log(
-    `\n${FG_YELLOW}${BOLD}Pending Consent Gate Authorizations${RESET}\n`,
-  );
-  for (const item of pending) {
-    console.log(
-      `  ${FG_WHITE}${BOLD}${item.candidate_peer.alias}${RESET} (Addr: ${item.remote_addr})`,
-    );
-    console.log(
-      `    ${FG_ORANGE}${BOLD}SAS PIN:${RESET} ${item.sas_code} | ${DIM}Node ID:${RESET} ${item.candidate_peer.node_id}`,
-    );
-    console.log(
-      `    ${DIM}Approve with:${RESET} /mesh approve ${item.candidate_peer.node_id} [worker|director|admin]`,
-    );
-  }
+  logBeaconRejections(rejections, "Rejected Discovery Beacons");
   console.log();
 }
 

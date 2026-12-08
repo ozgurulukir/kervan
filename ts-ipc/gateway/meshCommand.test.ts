@@ -96,5 +96,68 @@ describe("/mesh gateway parity (#865)", () => {
     const out = await handleGatewayMesh("nope", client([]), fmt, errors);
     assert.match(out, /remove/);
     assert.match(out, /set-tier/);
+    assert.match(out, /set-projects/);
+  });
+
+  test("approve --projects and set-projects pass project scoping (#918)", async () => {
+    const calls1: Array<{ method: string; params?: unknown }> = [];
+    await handleGatewayMesh(
+      "approve --tier worker --projects repo-a,repo-b laptop",
+      client(calls1),
+      fmt,
+      errors,
+    );
+    assert.deepEqual(calls1, [
+      {
+        method: "meshApproveConsent",
+        params: {
+          node_id: "laptop",
+          tier: "worker",
+          projects: ["repo-a", "repo-b"],
+        },
+      },
+    ]);
+
+    const calls2: Array<{ method: string; params?: unknown }> = [];
+    await handleGatewayMesh(
+      "set-projects laptop *",
+      client(calls2),
+      fmt,
+      errors,
+    );
+    assert.deepEqual(calls2, [
+      {
+        method: "meshSetProjects",
+        params: { identifier: "laptop", projects: ["*"] },
+      },
+    ]);
+
+    const calls3: Array<{ method: string; params?: unknown }> = [];
+    await handleGatewayMesh(
+      "set-projects laptop --clear",
+      client(calls3),
+      fmt,
+      errors,
+    );
+    assert.deepEqual(calls3, [
+      {
+        method: "meshSetProjects",
+        params: { identifier: "laptop", projects: [] },
+      },
+    ]);
+
+    const calls4: Array<{ method: string; params?: unknown }> = [];
+    await handleGatewayMesh(
+      "approve --projects admin laptop",
+      client(calls4),
+      fmt,
+      errors,
+    );
+    assert.deepEqual(calls4, [
+      {
+        method: "meshApproveConsent",
+        params: { node_id: "laptop", tier: "worker", projects: ["admin"] },
+      },
+    ]);
   });
 });

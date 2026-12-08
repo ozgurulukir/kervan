@@ -64,6 +64,7 @@ fn test_hello_rejects_urn_not_bound_to_signing_key() {
         public_key_base64: attacker.public_key_base64.clone(),
         signature_base64: BASE64.encode(exploit_sig),
         timestamp: ts,
+        listen_port: None,
     };
     let err = forged
         .verify(&attacker_noise_pub)
@@ -659,4 +660,87 @@ async fn test_saturated_connection_queue_drops_extra_peer() {
         "no consent card from dropped peer"
     );
     server.shutdown();
+}
+
+#[test]
+fn test_noise_handshake_and_session_encryption() {
+    use kervan_core::mesh::{MeshPeer, NoiseSession};
+
+    let node_a = NodeIdentity::generate(Some("node-a".to_string()));
+    let node_b = NodeIdentity::generate(Some("node-b".to_string()));
+
+    let mut initiator = build_initiator(&node_a).expect("build initiator");
+    let mut responder = build_responder(&node_b).expect("build responder");
+
+    let mut buf_msg1 = [0u8; 1024];
+    let mut buf_msg2 = [0u8; 1024];
+    let mut buf_msg3 = [0u8; 1024];
+
+    let len1 = initiator.write_message(&[], &mut buf_msg1).unwrap();
+    let mut payload_buf = [0u8; 1024];
+    responder
+        .read_message(&buf_msg1[..len1], &mut payload_buf)
+        .unwrap();
+
+    let (_, pub_b) = node_b.derive_noise_static_keypair();
+    let hello_b = HandshakeHello::create(&node_b, &pub_b).expect("create hello b");
+    let hello_b_json = serde_json::to_vec(&hello_b).unwrap();
+    let len2 = responder
+        .write_message(&hello_b_json, &mut buf_msg2)
+        .unwrap();
+
+    let len_read = initiator
+        .read_message(&buf_msg2[..len2], &mut payload_buf)
+        .unwrap();
+    let decoded_hello_b: HandshakeHello = serde_json::from_slice(&payload_buf[..len_read]).unwrap();
+    assert_eq!(decoded_hello_b.alias, "node-b");
+    decoded_hello_b
+        .verify(initiator.get_remote_static().unwrap())
+        .expect("verify b");
+
+    let (_, pub_a) = node_a.derive_noise_static_keypair();
+    let hello_a = HandshakeHello::create(&node_a, &pub_a).expect("create hello a");
+    let hello_a_json = serde_json::to_vec(&hello_a).unwrap();
+    let len3 = initiator
+        .write_message(&hello_a_json, &mut buf_msg3)
+        .unwrap();
+
+    let len_read_a = responder
+        .read_message(&buf_msg3[..len3], &mut payload_buf)
+        .unwrap();
+    let decoded_hello_a: HandshakeHello =
+        serde_json::from_slice(&payload_buf[..len_read_a]).unwrap();
+    assert_eq!(decoded_hello_a.alias, "node-a");
+    decoded_hello_a
+        .verify(responder.get_remote_static().unwrap())
+        .expect("verify a");
+
+    let sas_a = compute_sas_code(initiator.get_handshake_hash());
+    let sas_b = compute_sas_code(responder.get_handshake_hash());
+    assert_eq!(sas_a, sas_b);
+
+    let transport_a = initiator.into_transport_mode().unwrap();
+    let transport_b = responder.into_transport_mode().unwrap();
+
+    let dummy_peer = MeshPeer {
+        node_id: "test".to_string(),
+        node_urn: "urn:test".to_string(),
+        alias: "test".to_string(),
+        public_key_base64: "test".to_string(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: 0,
+        last_seen_at: 0,
+        pinned_at: 0,
+        allowed_projects: vec![],
+        last_seen_seq: 0,
+    };
+
+    let session_a = NoiseSession::new(transport_a, dummy_peer.clone());
+    let session_b = NoiseSession::new(transport_b, dummy_peer);
+
+    let secret_msg = b"fleet-mesh-distributed-payload";
+    let ciphertext = session_a.encrypt(secret_msg).unwrap();
+    let decrypted = session_b.decrypt(&ciphertext).unwrap();
+    assert_eq!(decrypted, secret_msg);
 }

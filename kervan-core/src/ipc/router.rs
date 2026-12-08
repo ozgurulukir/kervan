@@ -522,6 +522,8 @@ pub enum ClientMethod {
         node_id: String,
         #[serde(default)]
         tier: Option<String>,
+        #[serde(default)]
+        projects: Option<Vec<String>>,
     },
     #[serde(rename = "meshRejectConsent", alias = "mesh.reject_consent")]
     MeshRejectConsent { node_id: String },
@@ -537,6 +539,11 @@ pub enum ClientMethod {
     MeshRemovePeer { identifier: String },
     #[serde(rename = "meshSetTier", alias = "mesh.set_tier")]
     MeshSetTier { identifier: String, tier: String },
+    #[serde(rename = "meshSetProjects", alias = "mesh.set_projects")]
+    MeshSetProjects {
+        identifier: String,
+        projects: Vec<String>,
+    },
     #[serde(rename = "mailboxList", alias = "mailbox.list")]
     MailboxList,
     #[serde(rename = "mailboxDetail", alias = "mailbox.detail")]

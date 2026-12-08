@@ -12,7 +12,7 @@ use tokio::sync::RwLock;
 use super::WriterRef;
 use crate::SharedState;
 
-fn get_state_paths(shared: &SharedState) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn get_state_paths(shared: &SharedState) -> (std::path::PathBuf, std::path::PathBuf) {
     let cfg = shared.config().mesh;
     let state_dir = kervan_core::mesh::resolve_mesh_state_dir(Some(&cfg));
     kervan_core::mesh::mesh_state_paths(&state_dir)
@@ -61,11 +61,16 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (0, 0)
     };
 
-    let (discovery_enabled, discovered_peer_count) = if let Some(ref disc) = shared.mesh_discovery {
-        (cfg.discovery_enabled, disc.list_discovered().await.len())
-    } else {
-        (cfg.discovery_enabled, 0)
-    };
+    let (discovery_enabled, discovered_peer_count, beacon_rejections) =
+        if let Some(ref disc) = shared.mesh_discovery {
+            (
+                cfg.discovery_enabled,
+                disc.list_discovered().await.len(),
+                disc.list_rejections().await,
+            )
+        } else {
+            (cfg.discovery_enabled, 0, Vec::new())
+        };
 
     let (bridge_active, bridge_fwd, bridge_recv) = if let Some(ref bridge) = shared.mesh_bridge {
         let (active, fwd, recv) = bridge.stats().await;
@@ -105,6 +110,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         bridge_forwarded_event_count: bridge_fwd,
         bridge_received_event_count: bridge_recv,
         pending_tool_consents,
+        beacon_rejections,
     };
 
     let mut guard = writer.lock().await;
@@ -175,15 +181,21 @@ pub(super) async fn scm_mesh_scan(
     timeout_ms: Option<u64>,
 ) {
     let should_probe = probe.unwrap_or(true);
-    let discovered = if let Some(ref disc) = shared.mesh_discovery {
-        disc.scan_with_probe(should_probe, timeout_ms).await
+    let (discovered, rejections) = if let Some(ref disc) = shared.mesh_discovery {
+        (
+            disc.scan_with_probe(should_probe, timeout_ms).await,
+            disc.list_rejections().await,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let mut guard = writer.lock().await;
     let _ = guard
-        .send_response(id, json!({ "discovered": discovered }))
+        .send_response(
+            id,
+            json!({ "discovered": discovered, "rejections": rejections }),
+        )
         .await;
 }
 
@@ -223,7 +235,15 @@ pub(super) async fn scm_mesh_pair(
         (identity, registry)
     };
 
-    match MeshClient::connect_stream(&endpoint, &identity, registry.clone()).await {
+    let local_listen_port = shared.mesh_server.as_ref().map(|s| s.local_addr.port());
+    match MeshClient::connect_stream_with_listen_port(
+        &endpoint,
+        &identity,
+        registry.clone(),
+        local_listen_port,
+    )
+    .await
+    {
         Ok((outcome, stream_opt)) => {
             let mut guard = writer.lock().await;
             match outcome {
@@ -276,112 +296,6 @@ pub(super) async fn scm_mesh_pair(
                 .send_error(Some(id), -32000, format!("Pairing connection failed: {e}"))
                 .await;
         }
-    }
-}
-
-pub(super) async fn scm_mesh_approve_consent(
-    shared: &SharedState,
-    writer: WriterRef<'_>,
-    id: RequestId,
-    node_id: String,
-    tier_str: Option<String>,
-) {
-    let tier = tier_str
-        .as_deref()
-        .and_then(|s| s.parse::<TrustTier>().ok())
-        .unwrap_or(TrustTier::Worker);
-
-    // Tool-consent requests (#636) resolve first: an elevated inbound
-    // execution waiting on the cross-node Consent Gate is decided by exact
-    // request id or by an unambiguous node identifier.
-    if let Some(ref srv) = shared.mesh_server {
-        let router = srv.state.stream_router.read().await.clone();
-        if let Some(router) = router {
-            match router.decide_tool_consent(&node_id, true).await {
-                Ok(Some(req)) => {
-                    let mut guard = writer.lock().await;
-                    let _ = guard
-                        .send_response(id, json!({ "status": "approved", "tool_consent": req }))
-                        .await;
-                    return;
-                }
-                Err(msg) => {
-                    let mut guard = writer.lock().await;
-                    let _ = guard.send_error(Some(id), -32000, msg).await;
-                    return;
-                }
-                Ok(None) => {}
-            }
-        }
-    }
-
-    if let Some(ref srv) = shared.mesh_server {
-        match srv.approve_consent_flexible(&node_id, tier).await {
-            Ok(peer) => {
-                let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "approved", "peer": peer }))
-                    .await;
-                return;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
-                // Ambiguous consent-gate identifier: refuse explicitly instead
-                // of silently falling through to a registry lookup (issue #412).
-                let mut guard = writer.lock().await;
-                let _ = guard.send_error(Some(id), -32000, e.to_string()).await;
-                return;
-            }
-            Err(_) => {
-                // Fall through to file-based update if not in pending memory
-            }
-        }
-    }
-
-    let (_, peers_path) = get_state_paths(shared);
-
-    // Update the authoritative registry: daemon-held when running, on-disk otherwise.
-    let approved = if let Some(ref srv) = shared.mesh_server {
-        refresh_registry(&srv.state.registry).await;
-        let mut reg = srv.state.registry.write().await;
-        pin_with_tier(&mut reg, &node_id, tier)
-    } else {
-        match PeerRegistry::load_or_create(&peers_path) {
-            Ok(mut reg) => pin_with_tier(&mut reg, &node_id, tier),
-            Err(e) => {
-                let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
-                    .await;
-                return;
-            }
-        }
-    };
-
-    if let Some(peer) = approved {
-        let mut guard = writer.lock().await;
-        let _ = guard
-            .send_response(id, json!({ "status": "approved", "peer": peer }))
-            .await;
-    } else {
-        let mut guard = writer.lock().await;
-        let _ = guard
-            .send_error(
-                Some(id),
-                -32000,
-                format!("Peer or pending consent matching '{node_id}' not found"),
-            )
-            .await;
-    }
-}
-
-/// Pins an existing peer at the given trust tier. Returns the updated peer when found.
-fn pin_with_tier(reg: &mut PeerRegistry, node_id: &str, tier: TrustTier) -> Option<MeshPeer> {
-    if let Some(mut peer) = reg.find_peer(node_id).cloned() {
-        peer.trust_tier = tier;
-        let _ = reg.pin_peer(peer.clone());
-        Some(peer)
-    } else {
-        None
     }
 }
 

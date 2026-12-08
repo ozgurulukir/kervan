@@ -48,7 +48,7 @@ export const MESH_COMMANDS: MeshCommandSpec[] = [
   },
   {
     name: "approve",
-    args: "<id> [--tier <tier>]",
+    args: "<id> [--tier <tier>] [--projects <p1,p2|*>]",
     help: "Approve a quarantined node",
     rpc: "meshApproveConsent",
   },
@@ -78,6 +78,12 @@ export const MESH_COMMANDS: MeshCommandSpec[] = [
     help: "Change a peer's trust tier",
     rpc: "meshSetTier",
   },
+  {
+    name: "set-projects",
+    args: "<id> <projects>",
+    help: "Scope a peer's allowed projects (p1,p2, *, or none/--clear)",
+    rpc: "meshSetProjects",
+  },
 ];
 
 export const MESH_USAGE = `/mesh [${MESH_COMMANDS.map(
@@ -92,7 +98,34 @@ export function findMeshCommand(name: string): MeshCommandSpec | undefined {
   );
 }
 
-const VALUE_FLAGS = new Set(["--tier"]);
+const VALUE_FLAGS = new Set(["--tier", "--projects"]);
+
+/** Splits a comma-separated project list (`"none"` -> `[]` deny-all). */
+export function parseProjectsList(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "none") return [];
+  const out: string[] = [];
+  for (const part of trimmed.split(",")) {
+    const item = part.trim();
+    if (item && !out.includes(item)) out.push(item);
+  }
+  return out;
+}
+
+/** Parse `--projects <val>` / `--projects=<val>` if supplied with a value. */
+export function parseMeshProjectsFlag(rest: string[]): string[] | undefined {
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i];
+    if (arg === "--projects") {
+      const val = rest[i + 1];
+      return val && !val.startsWith("--") ? parseProjectsList(val) : undefined;
+    }
+    if (arg.startsWith("--projects=")) {
+      return parseProjectsList(arg.slice("--projects=".length));
+    }
+  }
+  return undefined;
+}
 
 /** Positional arguments, skipping boolean flags and the values of value flags. */
 export function meshPositionals(rest: string[]): string[] {
@@ -109,17 +142,22 @@ export function meshPositionals(rest: string[]): string[] {
   return out;
 }
 
-/** Parse `--tier <value>` (and the legacy positional form) with a default. */
+/** Parse `--tier <value>` / `--tier=<value>` (and positional fallback via `meshPositionals`). */
 export function parseMeshTier(
   rest: string[],
   fallback = "worker",
   positionalIndex = 0,
 ): string {
-  const index = rest.indexOf("--tier");
-  if (index >= 0) {
-    const value = rest[index + 1];
-    if (value && !value.startsWith("--")) return value;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i];
+    if (arg === "--tier") {
+      const value = rest[i + 1];
+      if (value && !value.startsWith("--")) return value;
+    } else if (arg.startsWith("--tier=")) {
+      const value = arg.slice("--tier=".length);
+      if (value) return value;
+    }
   }
-  const positional = rest[positionalIndex];
-  return positional && !positional.startsWith("--") ? positional : fallback;
+  const positional = meshPositionals(rest)[positionalIndex];
+  return positional || fallback;
 }

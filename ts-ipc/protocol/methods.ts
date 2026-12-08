@@ -51,11 +51,6 @@ import type {
   MemoryDeleteResult,
   MemoryListResult,
   MemoryStatsResult,
-  MeshPairResult,
-  MeshPeersResult,
-  MeshPendingResult,
-  MeshScanResult,
-  MeshStatusResult,
   PermissionResponseParams,
   ProjectsNewParams,
   ProjectsStatusParams,
@@ -114,8 +109,9 @@ import type {
 } from "./types.js";
 import type { McpRefreshResult, McpServerList } from "../mcp.js";
 import type { ToolHealthData } from "../toolHealth.js";
+import type { MeshMethodMap } from "./mesh.js";
 import type { TelemetryMethodMap } from "./telemetry.js";
-export interface IpcMethodMap extends TelemetryMethodMap {
+export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   // ── Session & Core Lifecycle ──
   initialize: { params: InitializeParams; result: InitializeResult };
   submitMessage: { params: SubmitMessageParams; result: SubmitMessageResult };
@@ -333,50 +329,6 @@ export interface IpcMethodMap extends TelemetryMethodMap {
   unifiedSearch: {
     params: UnifiedSearchParams;
     result: UnifiedSearchResult;
-  };
-
-  // ── Distributed Fleet Mesh (Plan 23A - 23E) ──
-  meshStatus: {
-    params: Record<string, unknown> | void;
-    result: MeshStatusResult;
-  };
-  meshPeers: {
-    params: { filter?: string; tier?: string } | void;
-    result: MeshPeersResult;
-  };
-  meshPending: {
-    params: void | Record<string, unknown>;
-    result: MeshPendingResult;
-  };
-  meshScan: {
-    params:
-      void | { probe?: boolean; timeout_ms?: number } | Record<string, unknown>;
-    result: MeshScanResult;
-  };
-  meshPair: { params: { endpoint: string }; result: MeshPairResult };
-  meshApproveConsent: {
-    params: { node_id: string; tier?: string };
-    result: Record<string, unknown>;
-  };
-  meshRejectConsent: {
-    params: { node_id: string };
-    result: Record<string, unknown>;
-  };
-  meshBlock: {
-    params: { identifier: string };
-    result: Record<string, unknown>;
-  };
-  meshUnblock: {
-    params: { identifier: string; tier?: string };
-    result: Record<string, unknown>;
-  };
-  meshRemovePeer: {
-    params: { identifier: string };
-    result: Record<string, unknown>;
-  };
-  meshSetTier: {
-    params: { identifier: string; tier: string };
-    result: Record<string, unknown>;
   };
 
   // ── Agent mailbox oversight (issue #136, read-only) ──
