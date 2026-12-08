@@ -371,14 +371,47 @@ impl MeshTransportServer {
     }
 
     /// Updates an existing peer's allowed project list (#918).
+    ///
+    /// The registry is cloned under the (write) lock and released before any
+    /// disk I/O: `set_projects` persists synchronously, so running it while
+    /// holding the daemon's registry lock would block every reader (AGENTS.md
+    /// §3.D). Persistence happens on a blocking worker, then the shared
+    /// registry is refreshed from disk and the peer is revalidated.
     pub async fn set_peer_projects(
         &self,
         query: &str,
         projects: Vec<String>,
     ) -> Result<Option<MeshPeer>, io::Error> {
         crate::mesh::refresh_registry(&self.state.registry).await;
-        let mut reg = self.state.registry.write().await;
-        reg.set_projects(query, projects)
+        let (snapshot, updated) = {
+            let mut reg = self.state.registry.write().await;
+            let Some(updated) = reg.apply_projects_update(query, projects) else {
+                return Ok(None);
+            };
+            (reg.clone(), updated)
+        };
+
+        // The snapshot already carries the mutation; persist on a blocking
+        // worker with no registry lock held.
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut reg = snapshot;
+            reg.save_to_disk()
+        })
+        .await
+        .map_err(io::Error::other)?;
+        saved?;
+
+        // Revalidation: refresh from disk without holding the lock during I/O,
+        // then confirm the shared registry still carries the persisted value.
+        crate::mesh::refresh_registry(&self.state.registry).await;
+        let reg = self.state.registry.read().await;
+        if reg.get_peer(&updated.node_id) != Some(&updated) {
+            return Err(io::Error::other(format!(
+                "peer '{}' changed concurrently while saving projects; retry the update",
+                updated.alias
+            )));
+        }
+        Ok(Some(updated))
     }
 
     /// Returns list of node IDs with active established sessions.

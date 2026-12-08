@@ -107,17 +107,34 @@ enum RpcOutcome {
     OfflineNote(String),
 }
 
-fn classify_rpc_fallback(
+fn classify_rpc_fallback_with(
     res: Result<serde_json::Value, RpcCallError>,
     context: &str,
+    fallback: &str,
 ) -> Result<RpcOutcome, String> {
     match res {
         Ok(val) => Ok(RpcOutcome::Online(val)),
         Err(RpcCallError::Unreachable(e)) => Ok(RpcOutcome::OfflineNote(format!(
-            "Note: daemon not reachable ({e}); falling back to local registry for {context}."
+            "Note: daemon not reachable ({e}); {fallback} for {context}."
         ))),
         Err(RpcCallError::Rejected(msg)) => Err(format!("Daemon rejected {context}: {msg}")),
     }
+}
+
+fn classify_rpc_fallback(
+    res: Result<serde_json::Value, RpcCallError>,
+    context: &str,
+) -> Result<RpcOutcome, String> {
+    classify_rpc_fallback_with(res, context, "falling back to local registry")
+}
+
+/// `pair` never falls back to the local registry: its offline path uses a
+/// direct `MeshClient` Noise XX handshake and only pins on success.
+fn classify_rpc_fallback_direct(
+    res: Result<serde_json::Value, RpcCallError>,
+    context: &str,
+) -> Result<RpcOutcome, String> {
+    classify_rpc_fallback_with(res, context, "falling back to a direct peer handshake")
 }
 
 fn unreachable_or_exit(err: RpcCallError, context: &str) -> String {
@@ -135,6 +152,23 @@ fn rpc_or_offline(
     context: &str,
 ) -> Option<serde_json::Value> {
     match classify_rpc_fallback(res, context) {
+        Ok(RpcOutcome::Online(val)) => Some(val),
+        Ok(RpcOutcome::OfflineNote(note)) => {
+            eprintln!("{note}");
+            None
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn rpc_or_offline_direct(
+    res: Result<serde_json::Value, RpcCallError>,
+    context: &str,
+) -> Option<serde_json::Value> {
+    match classify_rpc_fallback_direct(res, context) {
         Ok(RpcOutcome::Online(val)) => Some(val),
         Ok(RpcOutcome::OfflineNote(note)) => {
             eprintln!("{note}");
@@ -714,7 +748,7 @@ async fn cmd_pair(
     let endpoint = if !target.contains(':') {
         let scan = call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await;
         // #946: rpc_or_offline fails loud on Rejected; only transport failure falls back.
-        match rpc_or_offline(scan, "pair alias resolution") {
+        match rpc_or_offline_direct(scan, "pair alias resolution") {
             Some(resp) => {
                 let items: Vec<kervan_core::mesh::DiscoveredPeer> =
                     serde_json::from_value(resp["discovered"].clone())
@@ -742,7 +776,7 @@ async fn cmd_pair(
 
     println!("Initiating Noise XX handshake to {}...", endpoint);
 
-    let daemon_paired = if let Some(resp) = rpc_or_offline(
+    let daemon_paired = if let Some(resp) = rpc_or_offline_direct(
         call_daemon_rpc("meshPair", serde_json::json!({ "endpoint": endpoint })).await,
         "pair",
     ) {

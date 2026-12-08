@@ -54,6 +54,11 @@ pub async fn open_daemon_transport(
     })
 }
 
+/// Prefix distinguishing a daemon-side `initialize` rejection from a
+/// transport-level "daemon not reachable" failure. Callers must not present a
+/// rejection as an offline daemon (the socket answered; it refused the hello).
+pub const DAEMON_INIT_REJECTION_PREFIX: &str = "Daemon initialization rejected:";
+
 /// Connect to the running Kervan daemon at a specific socket path.
 pub async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, String> {
     let stream = open_daemon_transport(socket_path).await?;
@@ -83,7 +88,7 @@ pub async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, S
     match init_resp {
         JsonRpcMessage::Response(_) => Ok(conn),
         JsonRpcMessage::ErrorResponse(err) => Err(format!(
-            "Daemon initialization rejected: {}",
+            "{DAEMON_INIT_REJECTION_PREFIX} {}",
             err.error.message
         )),
         _ => Err("Unexpected response from daemon during handshake".to_string()),

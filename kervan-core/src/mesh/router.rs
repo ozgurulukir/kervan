@@ -1712,7 +1712,14 @@ impl MeshStreamRouter {
                 .unwrap_or_default();
             let wildcard = peer.allowed_projects.iter().any(|p| p == "*");
             if project.is_empty() && !wildcard {
-                let h = super::peers::format_project_denial_hint(peer);
+                // A scoped peer merely omitted a required field; deny-all
+                // remediation guidance belongs only to a genuinely empty
+                // `allowed_projects` list, never to a missing slug.
+                let h = if peer.allowed_projects.is_empty() {
+                    super::peers::format_project_denial_hint(peer)
+                } else {
+                    String::new()
+                };
                 return Err(format!("inbound execution request is missing required field 'project_slug'; refusing remote execution{h}"));
             }
             if request.tool_name == "subagent_task" && project.is_empty() {
@@ -2624,6 +2631,42 @@ mod tests {
             .gate_inbound_execution(&wild.node_id, &meta_request("bash", None))
             .await
             .is_ok());
+    }
+
+    /// Deny-all remediation guidance must never be appended to a missing-slug
+    /// refusal for a peer that actually has allowed projects.
+    #[tokio::test]
+    async fn test_missing_slug_hint_only_for_deny_all_peers() {
+        let router = test_router("slug-hint");
+        let scoped = NodeIdentity::generate(Some("scoped-hint-peer".to_string()));
+        pin_peer(
+            &router,
+            &pinned_peer(&scoped, TrustTier::Director, &["proj-x"]),
+        )
+        .await;
+        let err = router
+            .gate_inbound_execution(&scoped.node_id, &meta_request("bash", None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("missing required field 'project_slug'"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("has no allowed_projects") && !err.contains("set-projects"),
+            "a scoped peer must not receive deny-all guidance: {err}"
+        );
+
+        let deny_all = NodeIdentity::generate(Some("deny-all-hint-peer".to_string()));
+        pin_peer(&router, &pinned_peer(&deny_all, TrustTier::Director, &[])).await;
+        let err = router
+            .gate_inbound_execution(&deny_all.node_id, &meta_request("bash", None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("has no allowed_projects") && err.contains("set-projects"),
+            "a deny-all peer should get actionable guidance: {err}"
+        );
     }
 
     /// Issue #448: the inbound federated-search gate refuses unpinned peers
