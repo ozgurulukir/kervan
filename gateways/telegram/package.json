@@ -13,11 +13,9 @@
     "mammoth": "^1.12.0",
     "node-telegram-bot-api": "^2.5.0",
     "pdf-parse": "^2.4.5",
-    "pdfkit": "^0.21.0",
     "undici": "^8.14.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "@types/pdfkit": "^0.17.7"
+    "@types/node": "^26.6.11"
   }
 }
