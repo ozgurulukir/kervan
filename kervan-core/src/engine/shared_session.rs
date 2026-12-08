@@ -222,10 +222,31 @@ impl SharedSession {
     }
 }
 
+/// A persisted model is trusted only when it is a trimmed, non-empty,
+/// single-line identifier. Empty or control-character-laden values are
+/// ignored so a corrupt snapshot cannot displace a valid engine default.
+fn valid_persisted_model(model: &str) -> Option<String> {
+    let model = model.trim();
+    if model.is_empty() || model.chars().any(char::is_control) {
+        return None;
+    }
+    Some(model.to_string())
+}
+
+/// Restore a persisted snapshot into a freshly built engine.
+///
+/// Model precedence, highest first:
+/// 1. An explicit `model` supplied in `initialize`: `config_factory` already
+///    built the engine with it, so a persisted value must not replace it.
+/// 2. A valid `persisted.model` for this session id: the per-session choice
+///    made via `switchModel` outranks the client/config/env default.
+/// 3. The engine's built-in default when the persisted model is absent or
+///    invalid.
 async fn restore_persisted_state(
     engine: &mut QueryEngine,
     session_id: &str,
     persisted: PersistedSession,
+    explicit_model_override: Option<&str>,
 ) -> bool {
     if persisted.schema_version != session_persistence::CURRENT_SCHEMA_VERSION
         || persisted.session_id != session_id
@@ -249,6 +270,16 @@ async fn restore_persisted_state(
             session_id
         );
         return false;
+    }
+
+    // The explicit initialize model already lives on the engine (the factory
+    // resolved it), so it wins by leaving the engine untouched. Otherwise the
+    // operator's persisted per-session choice outranks the config default.
+    let has_explicit_override = explicit_model_override.is_some_and(|m| !m.trim().is_empty());
+    if !has_explicit_override {
+        if let Some(model) = valid_persisted_model(&persisted.model) {
+            engine.update_model(model);
+        }
     }
 
     let has_messages = !persisted.messages.is_empty();
@@ -377,12 +408,15 @@ impl SessionRegistry {
         config_factory: impl FnOnce() -> QueryEngine,
     ) -> (Arc<SharedSession>, bool) {
         let (session, is_new, _, _) = self
-            .get_or_create_with_restore(session_id, config_factory)
+            .get_or_create_with_restore(session_id, config_factory, None)
             .await;
         (session, is_new)
     }
 
     /// Look up or create a shared session and restore its snapshot before exposing it.
+    ///
+    /// `explicit_model_override` is the model the client supplied in `initialize`.
+    /// When present it outranks the persisted model: the engine was built with it.
     ///
     /// The lifecycle lock remains held through restore, preventing another client
     /// from observing a newly created session with only partially restored state.
@@ -390,11 +424,17 @@ impl SessionRegistry {
         &self,
         session_id: &str,
         config_factory: impl FnOnce() -> QueryEngine,
+        explicit_model_override: Option<&str>,
     ) -> (Arc<SharedSession>, bool, bool, bool) {
         let _lifecycle_guard = self.lifecycle.lock().await;
         let mut sessions = self.sessions.lock().await;
-        self.get_or_create_unlocked(&mut sessions, session_id, config_factory)
-            .await
+        self.get_or_create_unlocked(
+            &mut sessions,
+            session_id,
+            config_factory,
+            explicit_model_override,
+        )
+        .await
     }
 
     async fn get_or_create_unlocked(
@@ -402,6 +442,7 @@ impl SessionRegistry {
         sessions: &mut HashMap<String, Arc<SharedSession>>,
         session_id: &str,
         config_factory: impl FnOnce() -> QueryEngine,
+        explicit_model_override: Option<&str>,
     ) -> (Arc<SharedSession>, bool, bool, bool) {
         if let Some(existing) = sessions.get(session_id) {
             (Arc::clone(existing), false, false, false)
@@ -421,7 +462,13 @@ impl SessionRegistry {
                 session_id,
             ) {
                 Ok(Some(persisted)) => {
-                    restore_persisted_state(&mut engine, session_id, persisted).await
+                    restore_persisted_state(
+                        &mut engine,
+                        session_id,
+                        persisted,
+                        explicit_model_override,
+                    )
+                    .await
                 }
                 Ok(None) => false,
                 Err(SessionLoadError::Archived { .. }) => {
@@ -493,7 +540,7 @@ impl SessionRegistry {
 
         let mut sessions = self.sessions.lock().await;
         let (target_session, target_is_new, _, _) = self
-            .get_or_create_unlocked(&mut sessions, target_id, config_factory)
+            .get_or_create_unlocked(&mut sessions, target_id, config_factory, None)
             .await;
         drop(sessions);
         if target_session.engine_read().await.get_cwd() != target_cwd {
@@ -915,6 +962,7 @@ pub(crate) mod tests {
             &mut engine,
             "sess-a",
             make_persisted("sess-a", &cwd, Some(summary.clone())),
+            None,
         )
         .await;
 
@@ -941,6 +989,7 @@ pub(crate) mod tests {
                 &cwd,
                 Some("## Stale snapshot\n- from an old boot".to_string()),
             ),
+            None,
         )
         .await;
 
@@ -1369,7 +1418,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
 
         let (_session, is_new, resumed, archived) = registry
-            .get_or_create_with_restore("old-1", || make_engine(cwd.clone(), "old-1"))
+            .get_or_create_with_restore("old-1", || make_engine(cwd.clone(), "old-1"), None)
             .await;
         assert!(is_new, "an archived id is re-created as a live session");
         assert!(!resumed, "the archived snapshot is not resumable");
@@ -1379,10 +1428,99 @@ pub(crate) mod tests {
         );
 
         let (_session, is_new, resumed, archived) = registry
-            .get_or_create_with_restore("never-seen", || make_engine(cwd, "never-seen"))
+            .get_or_create_with_restore("never-seen", || make_engine(cwd, "never-seen"), None)
             .await;
         assert!(is_new);
         assert!(!resumed);
         assert!(!archived, "a genuinely missing session is not archived");
+    }
+
+    fn make_engine_with_model(cwd: PathBuf, session_id: &str, model: &str) -> QueryEngine {
+        let mut config = make_engine_config(cwd, session_id, None);
+        config.model = model.to_string();
+        QueryEngine::new(config)
+    }
+
+    /// #944 follow-up: a model chosen with `switchModel` must survive a daemon
+    /// restart. Persist through the registry, then recreate both registry and
+    /// engine from the same temp dir to emulate the next boot.
+    #[tokio::test]
+    async fn restore_applies_persisted_model_after_simulated_restart() {
+        let dir = CanonTestDir::new();
+        let cwd = dir.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        let chosen = "hy4-flash";
+
+        let first = SessionRegistry::with_persistence_dir(sessions_dir.clone());
+        let (session, _) = first
+            .get_or_create("restart-s", || make_engine(cwd.clone(), "restart-s"))
+            .await;
+        assert_eq!(
+            session.engine_read().await.get_model(),
+            "test-model",
+            "fixture"
+        );
+        session
+            .engine_write()
+            .await
+            .update_model(chosen.to_string());
+        first.persist_session("restart-s").await.expect("persist");
+        drop(session);
+        drop(first);
+
+        let second = SessionRegistry::with_persistence_dir(sessions_dir);
+        let (restored, is_new, _, _) = second
+            .get_or_create_with_restore("restart-s", || make_engine(cwd, "restart-s"), None)
+            .await;
+        assert!(is_new, "simulated restart has no in-memory sessions");
+        assert_eq!(restored.engine_read().await.get_model(), chosen);
+    }
+
+    /// An explicit `initialize` model is already on the engine built by the
+    /// config factory; it must outrank the persisted per-session choice.
+    #[tokio::test]
+    async fn restore_keeps_explicit_model_over_persisted_choice() {
+        let dir = CanonTestDir::new();
+        let cwd = dir.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        let mut state = make_persisted("override-s", &cwd, None);
+        state.model = "persisted-choice".to_string();
+        session_persistence::persist_session_state(&sessions_dir, &state).unwrap();
+
+        let registry = SessionRegistry::with_persistence_dir(sessions_dir);
+        let (session, _, _, _) = registry
+            .get_or_create_with_restore(
+                "override-s",
+                || make_engine_with_model(cwd, "override-s", "explicit-model"),
+                Some("explicit-model"),
+            )
+            .await;
+        assert_eq!(session.engine_read().await.get_model(), "explicit-model");
+    }
+
+    /// Empty, whitespace-only, and multi-line persisted values must never
+    /// displace a valid engine default.
+    #[tokio::test]
+    async fn restore_ignores_invalid_persisted_model() {
+        let dir = CanonTestDir::new();
+        let cwd = dir.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        for (id, model) in [("empty-s", ""), ("blank-s", " \n"), ("multi-s", "a\nb")] {
+            let mut state = make_persisted(id, &cwd, None);
+            state.model = model.to_string();
+            session_persistence::persist_session_state(&sessions_dir, &state).unwrap();
+            let registry = SessionRegistry::with_persistence_dir(sessions_dir.clone());
+            let (session, _, _, _) = registry
+                .get_or_create_with_restore(id, || make_engine(cwd.clone(), id), None)
+                .await;
+            assert_eq!(
+                session.engine_read().await.get_model(),
+                "test-model",
+                "persisted model {model:?} must not win"
+            );
+        }
     }
 }
