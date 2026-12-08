@@ -44,23 +44,30 @@ pub fn save_shell_usage(
     if entries.is_empty() {
         return Ok(());
     }
-    let mut stmt = conn
-        .prepare(
-            "INSERT INTO shell_usage (program, shape_mask, invocations, last_used)
-             VALUES (?1, ?2, 1, ?3)
-             ON CONFLICT(program, shape_mask) DO UPDATE SET
-                invocations = invocations + 1,
-                last_used = excluded.last_used",
-        )
-        .map_err(|e| format!("Failed to prepare save_shell_usage: {e}"))?;
-    for (program, mask) in entries {
-        stmt.execute(params![
-            bounded_program(program, scrubber),
-            *mask as i64,
-            now
-        ])
-        .map_err(|e| format!("Failed to persist shell_usage: {e}"))?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin shell_usage transaction: {e}"))?;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO shell_usage (program, shape_mask, invocations, last_used)
+                 VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(program, shape_mask) DO UPDATE SET
+                    invocations = invocations + 1,
+                    last_used = excluded.last_used",
+            )
+            .map_err(|e| format!("Failed to prepare save_shell_usage: {e}"))?;
+        for (program, mask) in entries {
+            stmt.execute(params![
+                bounded_program(program, scrubber),
+                *mask as i64,
+                now
+            ])
+            .map_err(|e| format!("Failed to persist shell_usage: {e}"))?;
+        }
     }
+    tx.commit()
+        .map_err(|e| format!("Failed to commit shell_usage transaction: {e}"))?;
     Ok(())
 }
 
@@ -131,4 +138,38 @@ pub fn summarize(rows: &[ShellUsageEntry], program_cap: usize) -> serde_json::Va
             "shape": s, "invocations": n
         })).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_shell_usage_is_atomic_on_mid_batch_failure() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE shell_usage (
+                program TEXT NOT NULL,
+                shape_mask INTEGER NOT NULL,
+                invocations INTEGER NOT NULL,
+                last_used INTEGER NOT NULL,
+                PRIMARY KEY (program, shape_mask)
+            );
+            CREATE TRIGGER abort_bad BEFORE INSERT ON shell_usage
+            WHEN NEW.program = 'trigger_fail'
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated failure');
+            END;",
+        )
+        .unwrap();
+        let scrubber = WireScrubber::default();
+        let entries = vec![("git".to_string(), 1), ("trigger_fail".to_string(), 2)];
+        let err = save_shell_usage(&conn, &entries, 123, &scrubber).unwrap_err();
+        assert!(err.contains("simulated failure"), "{err}");
+        let rows = load_shell_usage(&conn, 100).unwrap();
+        assert!(
+            rows.is_empty(),
+            "mid-batch error must roll back partial rows: {rows:?}"
+        );
+    }
 }

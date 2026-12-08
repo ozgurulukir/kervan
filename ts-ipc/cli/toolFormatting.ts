@@ -118,3 +118,63 @@ export function formatPermissionPromptLines(
     optionsLine: `    ${FG_GREEN}[y]${RESET} Allow  ${FG_GREEN}[a]${RESET} Always  ${FG_RED}[n]${RESET} Deny`,
   };
 }
+
+function fmtMs(ms: number): string {
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(2)}s`;
+}
+
+/** Format the per-query debug timing breakdown for `--debug` REPL mode. */
+export function formatDebugTimingReport(opts: {
+  now: number;
+  submitTime: number;
+  firstEventTime: number;
+  thinkingStartTime: number;
+  thinkingEndTime: number;
+  toolTimes: Map<string, { name: string; start: number; end: number }>;
+}): string {
+  const {
+    now,
+    submitTime,
+    firstEventTime,
+    thinkingStartTime,
+    thinkingEndTime,
+    toolTimes,
+  } = opts;
+  const ttfb = firstEventTime ? fmtMs(firstEventTime - submitTime) : "n/a";
+  const lines = [
+    `\n  ${FG_YELLOW}${BOLD}⏱ Debug Timing (first query)${RESET}`,
+    `    ${FG_WHITE}Total wall time:${RESET}    ${FG_CYAN}${fmtMs(now - submitTime)}${RESET}`,
+    `    ${FG_WHITE}TTFB (first byte):${RESET}  ${FG_CYAN}${ttfb}${RESET}`,
+  ];
+  if (thinkingStartTime > 0) {
+    const dur =
+      thinkingEndTime > 0 ? fmtMs(thinkingEndTime - thinkingStartTime) : "n/a";
+    lines.push(
+      `    ${FG_WHITE}Thinking:${RESET}           ${FG_CYAN}${dur}${RESET}`,
+    );
+  }
+  if (thinkingEndTime > 0) {
+    lines.push(
+      `    ${FG_WHITE}Generation:${RESET}         ${FG_CYAN}${fmtMs(now - thinkingEndTime)}${RESET}`,
+    );
+  }
+  let toolTotal = 0;
+  const breakdown: string[] = [];
+  for (const [, t] of toolTimes) {
+    if (t.end > 0) {
+      const dur = t.end - t.start;
+      toolTotal += dur;
+      breakdown.push(
+        `    ${FG_WHITE}${t.name}${RESET}  ${FG_CYAN}${fmtMs(dur)}${RESET}`,
+      );
+    }
+  }
+  if (breakdown.length > 0) {
+    lines.push(
+      `    ${FG_WHITE}Tools total:${RESET}        ${FG_CYAN}${fmtMs(toolTotal)}${RESET}`,
+      ...breakdown,
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}

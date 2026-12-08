@@ -23,7 +23,7 @@ const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
             {zen.arrow} Thinking:
           </Text>
           <Text color={colors.text.dim} dimColor>
-            {sanitizeTerminalText(block.content)}
+            {renderTuiText(block.content)}
           </Text>
         </Box>
       );

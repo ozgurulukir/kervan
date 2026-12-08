@@ -190,16 +190,13 @@ pub fn detect_git_remote(root: &Path) -> Option<String> {
         .arg(root)
         .args(["remote", "get-url", "origin"])
         .output()
+        .inspect_err(|e| tracing::debug!(path = %root.display(), error = %e, "git remote failed"))
         .ok()?;
     if !out.status.success() {
         return None;
     }
     let url = strip_remote_credentials(String::from_utf8_lossy(&out.stdout).trim());
-    if url.is_empty() {
-        None
-    } else {
-        Some(url)
-    }
+    (!url.is_empty()).then_some(url)
 }
 
 /// Resolve a workspace path against the registry.

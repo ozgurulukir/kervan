@@ -18,12 +18,7 @@ string), and a fence closes at line start, so qualifiers like ` ```smartui statu
 or an inline backtick inside the spec degrade as one block. Raw JSON from an
 assistant reply is never shown on those surfaces.
 
-Remaining raw paths, deliberately out of scope for the interim mitigation:
-**thinking previews** (Telegram preview, TUI and CLI thinking lines) and an
-uppercase ` ```SMARTUI ` token — the web renderer is case-sensitive too, so a
-uppercase fence stays a plain code block everywhere. Degenerate specs (unknown
-components, invalid JSON, graphs beyond the element budget) degrade to a single
-fallback note instead of raw JSON.
+Remaining raw paths: an uppercase ` ```SMARTUI ` token — the web renderer is case-sensitive too, so an uppercase fence stays a plain code block everywhere. Thinking previews (Telegram preview, TUI and CLI thinking lines) also pass through `replaceSmartuiFences`. Degenerate specs (unknown components, invalid JSON, graphs beyond the element budget) degrade to a single fallback note instead of raw JSON.
 
 ## Spec format
 

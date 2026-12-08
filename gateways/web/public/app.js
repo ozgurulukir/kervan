@@ -2071,14 +2071,7 @@ function handleTabSearchHistory(msg) {
   for (const r of sr) {
     const ts = r.timestamp ? r.timestamp.slice(11, 19) : "";
     const role = r.role === "user" ? "You" : "Kervan";
-    bh +=
-      '<div class="search-hit"><div class="hit-role">' +
-      esc(ts) +
-      " " +
-      esc(role) +
-      '</div><div class="hit-text">' +
-      highlightEscaped(r.snippet || r.text || "", msg.data.query || "") +
-      "</div></div>";
+    bh += `<div class="search-hit"><div class="hit-role">${esc(ts)} ${esc(role)}</div><div class="hit-text">${highlightEscaped(r.snippet || r.text || "", msg.data.query || "")}</div></div>`;
   }
   searchResults.innerHTML = existing + bh;
   searchOverlay.classList.remove("hidden");
@@ -2089,7 +2082,14 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
     s.contextTokens = msg.data.current_tokens || 0;
     updateSessionInfo(tab, cwd);
   } else if (msg.method === "projectsList" && isActive()) {
-    projectsPanel.render(msg.data.projects || []);
+    if (Array.isArray(msg.data?.projects)) {
+      projectsPanel.render(msg.data.projects);
+    } else {
+      console.warn(
+        "[projectsList] malformed payload; keeping sidebar",
+        msg.data,
+      );
+    }
   } else if (msg.method === "talkTail") {
     // #662: every reply consumes its own request, so no stale purpose survives.
     const purpose = s.tailQueue.shift() ?? "explicit";

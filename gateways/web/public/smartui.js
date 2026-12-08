@@ -251,20 +251,33 @@
     return bar;
   }
 
-  // flat {root, elements} spec → nested tree
+  // flat {root, elements} spec → nested tree (cycle/depth/budget guarded, #898)
   function flatToTree(spec) {
-    const build = (id) => {
-      const e = spec.elements[id];
-      if (!e) return null;
+    if (!spec || typeof spec !== "object" || spec.root == null) return null;
+    const els =
+      spec.elements && typeof spec.elements === "object" ? spec.elements : {};
+    const visiting = new Set();
+    let budget = 1000;
+    const build = (id, depth) => {
+      if (depth > 50 || budget <= 0) return null;
+      const key = String(id ?? "");
+      if (visiting.has(key)) return null;
+      const e = Object.hasOwn(els, key) ? els[key] : null;
+      if (!e || typeof e !== "object") return null;
+      budget -= 1;
+      visiting.add(key);
       const node = Object.assign(
         { type: String(e.type).toLowerCase() },
         e.props || {},
       );
-      if (e.children && e.children.length)
-        node.children = e.children.map(build).filter(Boolean);
+      if (Array.isArray(e.children) && e.children.length)
+        node.children = e.children
+          .map((c) => build(c, depth + 1))
+          .filter(Boolean);
+      visiting.delete(key);
       return node;
     };
-    return build(spec.root);
+    return build(spec.root, 0);
   }
 
   // ── Live data: transport + dataset store + interpolation ─────
@@ -2300,7 +2313,9 @@
 
   function renderSpec(spec, ctx) {
     let tree = spec;
-    if (spec && spec.elements && spec.root) tree = flatToTree(spec);
+    if (spec && spec.elements && spec.root != null) tree = flatToTree(spec);
+    if (!tree || typeof tree !== "object")
+      return el("div", "sui-unknown", "invalid smartui spec");
     const effective =
       ctx && Object.keys(ctx).length ? subst(clone(tree), ctx) : tree;
     const root = el("div", "sui-root");
@@ -2374,6 +2389,8 @@
 
   window.SmartUI = {
     render,
+    flatToTree,
+    renderSpec,
     send: (p) =>
       window.dispatchEvent(new CustomEvent("smartui:send", { detail: p })),
     // Pure helpers: no DOM, node-testable via the stub-window harness

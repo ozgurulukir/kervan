@@ -24,8 +24,8 @@
     "reason": "self-contained mailbox oversight panel moved verbatim out of app.js (#770)"
   },
   "gateways/web/public/smartui.js": {
-    "max": 2441,
-    "reason": "teleRunCount helper so the runs-chip claim is assertable, plus the fold it counts (#708)"
+    "max": 2458,
+    "reason": "cycle, depth, node-budget, and null-spec guards in flatToTree plus null-tree guard in renderSpec (#898)"
   },
   "gateways/web/src/mailboxApi.ts": {
     "max": 428,

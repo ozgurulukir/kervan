@@ -54,23 +54,19 @@ fn matched_entry<'a>(gate: &'a TrustGateConfig, cwd: &str) -> Option<&'a Trusted
 /// (`GitRemoteCache`), run only for entries that recorded a remote; the label
 /// itself is a plain map lookup. It is still not the admission decision:
 /// `check_client_workspace` re-runs `lookup`.
-fn trust_scope_label(
+fn trust_scope_label_for_entry(
     gate: &TrustGateConfig,
-    cwd: &str,
+    entry: Option<&TrustedWorkspace>,
     remotes: &HashMap<String, Option<String>>,
 ) -> &'static str {
     use kervan_core::engine::trust::TrustScope;
     if !gate.enabled {
-        // Nothing reads the registry while shadowing, so skip the hashing and
-        // the `canonicalize` syscall this would otherwise cost per row.
         return "off";
     }
-    let Some(entry) = matched_entry(gate, cwd) else {
+    let Some(entry) = entry else {
         return "none";
     };
     if let Some(expected) = entry.git_remote.as_deref() {
-        // An absent key means "not resolved": fail closed to `none` rather than
-        // claim a scope the gate would reject as `RemoteChanged` (#885).
         if remotes
             .get(&entry.canonical_path)
             .and_then(|v| v.as_deref())
@@ -118,19 +114,22 @@ pub(in crate::shared_client) async fn scm_projects_list(
         )
         .await;
 
-    // #885: resolve only the entries that recorded an origin, in one batched
-    // off-loop probe, before the sync map below consults it. A disabled gate
-    // never needs a probe, so it short-circuits to an empty batch.
-    let remote_paths: Vec<String> = if trust_gate.enabled {
+    // Compute `matched_entry` once per project when the gate is enforcing so
+    // non-exact-sha rows never pay `std::fs::canonicalize` twice (#898).
+    let matched_entries: Vec<Option<&TrustedWorkspace>> = if trust_gate.enabled {
         projects
             .iter()
-            .filter_map(|p| matched_entry(&trust_gate, &p.cwd))
-            .filter(|e| e.git_remote.is_some())
-            .map(|e| e.canonical_path.clone())
+            .map(|p| matched_entry(&trust_gate, &p.cwd))
             .collect()
     } else {
-        Vec::new()
+        vec![None; projects.len()]
     };
+    let remote_paths: Vec<String> = matched_entries
+        .iter()
+        .flatten()
+        .filter(|e| e.git_remote.is_some())
+        .map(|e| e.canonical_path.clone())
+        .collect();
     let remotes = shared
         .remote_fingerprints
         .current_remotes(remote_paths)
@@ -139,7 +138,8 @@ pub(in crate::shared_client) async fn scm_projects_list(
     let enriched: Vec<serde_json::Value> = projects
         .iter()
         .zip(exists)
-        .map(|(p, exists)| {
+        .zip(matched_entries)
+        .filter_map(|((p, exists), entry)| {
             let active_teams: Vec<_> = all_teams
                 .iter()
                 .filter(|t| {
@@ -158,17 +158,23 @@ pub(in crate::shared_client) async fn scm_projects_list(
                     })
                 })
                 .collect();
-            let mut v = serde_json::to_value(p).unwrap_or_default();
+            let mut v = match serde_json::to_value(p) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(cwd = %p.cwd, error = %e, "skipping project row: serialization failed");
+                    return None;
+                }
+            };
             v["session_id"] = serde_json::json!(cwd_hash(&p.cwd));
             v["active_teams"] = serde_json::json!(active_teams);
             // Surface the step that gates creation before it refuses (#868).
             // "none" is not "enabled: false": it means no registry entry, which
             // matters because the gate is what `/projects new` checks.
-            v["trust_scope"] = serde_json::json!(trust_scope_label(&trust_gate, &p.cwd, &remotes));
+            v["trust_scope"] = serde_json::json!(trust_scope_label_for_entry(&trust_gate, entry, &remotes));
             if let Some(exists) = exists {
                 v["exists"] = serde_json::json!(exists);
             }
-            v
+            Some(v)
         })
         .collect();
 

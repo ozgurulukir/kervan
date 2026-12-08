@@ -50,11 +50,15 @@ import {
   runTrustCommand,
 } from "./cli/globalRunners.js";
 import {
+  formatDebugTimingReport,
   formatPermissionPromptLines,
   formatToolResult,
   formatToolUse,
 } from "./cli/toolFormatting.js";
-import { renderMarkdownWithSmartui } from "./markdownSmartui.js";
+import {
+  createThinkingStream,
+  renderMarkdownWithSmartui,
+} from "./markdownSmartui.js";
 import { sanitizeTerminalText } from "./sanitize.js";
 import { IpcClient } from "./client.js";
 import { attachControlChannel } from "./controlChannel.js";
@@ -468,6 +472,15 @@ async function main() {
   // ── Stream event handling ──
   let isStreaming = false;
   let currentText = "";
+  const thinkingStream = createThinkingStream(
+    (s) => process.stdout.write(s),
+    FG_GRAY,
+    RESET,
+  );
+  const stopTurnStream = () => {
+    stopSpinner();
+    thinkingStream.flush();
+  };
   let toolCount = 0;
   let queryStartTime = 0;
   // Track tool_use_id → tool_name for smart result formatting
@@ -495,11 +508,6 @@ async function main() {
     debugThinkingStartTime = 0;
     debugThinkingEndTime = 0;
     debugToolTimes.clear();
-  }
-
-  function fmtMs(ms: number): string {
-    if (ms < 1000) return `${ms}ms`;
-    return `${(ms / 1000).toFixed(2)}s`;
   }
 
   // ── Turn stack for nested rendering ──
@@ -586,6 +594,8 @@ async function main() {
   client.onNotification("stream/event", (params: unknown) => {
     const event = params as Record<string, unknown>;
     if (!event || typeof event !== "object") return;
+    if (event.type !== "thinking_chunk" && event.type !== "progress")
+      thinkingStream.flush();
 
     switch (event.type) {
       case "assistant_chunk": {
@@ -619,9 +629,7 @@ async function main() {
           if (!debugFirstEventTime) debugFirstEventTime = now;
           if (!debugThinkingStartTime) debugThinkingStartTime = now;
         }
-        process.stdout.write(
-          `${FG_GRAY}${sanitizeTerminalText(content)}${RESET}`,
-        );
+        thinkingStream.push(content);
         break;
       }
 
@@ -888,53 +896,16 @@ async function main() {
         // ── Debug timing report (first query only) ──
         if (debugMode && !firstQueryDone && debugSubmitTime > 0) {
           firstQueryDone = true;
-          const now = Date.now();
-          const totalWall = now - debugSubmitTime;
-          const ttfb = debugFirstEventTime
-            ? fmtMs(debugFirstEventTime - debugSubmitTime)
-            : "n/a";
-          const thinkingDur =
-            debugThinkingStartTime > 0 && debugThinkingEndTime > 0
-              ? fmtMs(debugThinkingEndTime - debugThinkingStartTime)
-              : "n/a";
-          let toolBreakdown = "";
-          let toolTotal = 0;
-          for (const [, t] of debugToolTimes) {
-            if (t.end > 0) {
-              const dur = t.end - t.start;
-              toolTotal += dur;
-              toolBreakdown += `\n    ${FG_WHITE}${t.name}${RESET}  ${FG_CYAN}${fmtMs(dur)}${RESET}`;
-            }
-          }
-
           console.log(
-            `\n  ${FG_YELLOW}${BOLD}⏱ Debug Timing (first query)${RESET}`,
+            formatDebugTimingReport({
+              now: Date.now(),
+              submitTime: debugSubmitTime,
+              firstEventTime: debugFirstEventTime,
+              thinkingStartTime: debugThinkingStartTime,
+              thinkingEndTime: debugThinkingEndTime,
+              toolTimes: debugToolTimes,
+            }),
           );
-          console.log(
-            `    ${FG_WHITE}Total wall time:${RESET}    ${FG_CYAN}${fmtMs(totalWall)}${RESET}`,
-          );
-          console.log(
-            `    ${FG_WHITE}TTFB (first byte):${RESET}  ${FG_CYAN}${ttfb}${RESET}`,
-          );
-          if (debugThinkingStartTime > 0) {
-            console.log(
-              `    ${FG_WHITE}Thinking:${RESET}           ${FG_CYAN}${thinkingDur}${RESET}`,
-            );
-          }
-          if (debugThinkingEndTime > 0) {
-            const genStart = debugThinkingEndTime;
-            const genDur = now - genStart;
-            console.log(
-              `    ${FG_WHITE}Generation:${RESET}         ${FG_CYAN}${fmtMs(genDur)}${RESET}`,
-            );
-          }
-          if (toolBreakdown) {
-            console.log(
-              `    ${FG_WHITE}Tools total:${RESET}        ${FG_CYAN}${fmtMs(toolTotal)}${RESET}`,
-            );
-            console.log(toolBreakdown);
-          }
-          console.log("");
           resetDebugTimers();
         }
         // Always reset state
@@ -1050,7 +1021,7 @@ async function main() {
   rl.on("SIGINT", async () => {
     if (queryStartTime > 0) {
       // Task in progress — reset ALL state immediately, fire-and-forget abort
-      stopSpinner();
+      stopTurnStream();
       // Clear any partial streaming output on the current line
       readline.clearLine(process.stdout, 0);
       process.stdout.write("\r");
@@ -1415,14 +1386,14 @@ async function main() {
         ONE_SHOT_TURN_TIMEOUT_MS,
       );
     } catch (err) {
-      stopSpinner();
+      stopTurnStream();
       console.error(`${FG_RED}Request failed: ${err}${RESET}`);
     }
     rl.prompt();
   }
 
   rl.on("close", async () => {
-    stopSpinner();
+    stopTurnStream();
     console.log(`\n${DIM}Disconnected (daemon stays running).${RESET}`);
     await control.close().catch(() => {});
     await client.disconnect();
