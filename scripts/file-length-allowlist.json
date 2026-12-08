@@ -764,8 +764,8 @@
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
   "ts-ipc/client.ts": {
-    "max": 437,
-    "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
+    "max": 452,
+    "reason": "IpcRpcError class replaces the cast-bolted code/data fields; named error-code constants swept through send sites (#956)"
   },
   "ts-ipc/config.ts": {
     "max": 698,

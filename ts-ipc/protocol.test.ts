@@ -5,9 +5,26 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as net from "node:net";
 import { fileURLToPath } from "node:url";
-import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
+import {
+  ALL_IPC_METHODS,
+  isIpcMethod,
+  IpcClient,
+  JSONRPC_APP_ERROR,
+  JSONRPC_PROJECT_ERROR,
+  JSONRPC_SESSION_BUSY,
+  JSONRPC_SESSION_MUTATION_BUSY,
+} from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
+  it("application error-code constants hold their wire values (mirror of ipc/protocol.rs)", () => {
+    // The Rust side pins these in session_tests.rs; this is the TS-side half
+    // of the pin so the two SSOTs cannot drift apart silently.
+    assert.strictEqual(JSONRPC_APP_ERROR, -32000);
+    assert.strictEqual(JSONRPC_SESSION_BUSY, -32001);
+    assert.strictEqual(JSONRPC_SESSION_MUTATION_BUSY, -32002);
+    assert.strictEqual(JSONRPC_PROJECT_ERROR, -32003);
+  });
+
   it("ALL_IPC_METHODS holds distinct RPC methods above a parser-sanity floor", () => {
     const unique = new Set(ALL_IPC_METHODS);
     assert.strictEqual(
