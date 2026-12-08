@@ -84,14 +84,18 @@ inferred per prompt.
   all arrive holding instruction files, skills, build scripts and env files
   the operator did not write, and the first turn follows that content before
   anyone has read it.
-- **The default install runs in shadow mode.** With `trust_gate.enabled=false`
-  every gate point still runs and an untrusted workspace emits a
-  `workspace.untrusted` audit record on the fleet event feed, but nothing is
-  refused. A non-enforcing default is still never silent: `projectsList`
-  reports the effective `trust_scope` per row, so the sidebar shows one neutral
-  `Trust gate off — every workspace runs without a trust check.` note for the
-  list, while `none` — gate on, entry required and missing — stays a per-row
-  warning, and create/switch will be refused (#887, #891).
+- **Fresh installs fail closed; existing configs stay untouched (#890).**
+  When no `~/.kervan/config.json` exists yet, initial creation (`kervan-core`
+  config creation and `kervan init`) seeds `trust_gate.enabled: true`. Existing
+  installs whose config omits `trust_gate` or sets `enabled: false` stay in
+  **shadow mode** across upgrades (every gate point still runs and an untrusted
+  workspace emits a `workspace.untrusted` audit record on the fleet event feed,
+  but nothing is refused). A non-enforcing config is still never silent:
+  `projectsList` reports the effective `trust_scope` per row, `kervan doctor`
+  reports the `Trust Gate` state, and the sidebar shows one neutral `Trust gate
+off — every workspace runs without a trust check.` note, while `none` — gate
+  on, entry required and missing — stays a per-row warning, and create/switch
+  will be refused (#887, #891).
 - **Shadow mode governs admission, not reading.** Whether the gate is on or
   off, the workspace's `AGENTS.md`, `.kervan/KERVAN.md`, `.kervan/skills/`
   and build scripts are loaded and followed from whichever directory the

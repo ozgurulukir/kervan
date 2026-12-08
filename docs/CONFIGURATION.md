@@ -114,7 +114,7 @@ own API key, base URL, and context window:
 }
 ```
 
-**A section you never wrote is not a decision.** Every save rewrites the whole file (`save_config_to_unlocked` serializes the entire `KervanConfig`), and any section absent from disk deserializes to its `#[serde(default)]` value and is written back — so `"trust_gate": { "enabled": false, "trusted_workspaces": [], ... }` can appear in a config you never edited, and its presence says nothing about intent. Only an explicit grant or revoke (`kervan trust add|revoke`, the web trust card, the `trust.*` RPCs) or an explicit `config.set` changes those values, and no code path writes `enabled: true` on the operator's behalf. Check the live value with `kervan trust list`, which prints `gate enabled: <bool>` on every run, and see `SECURITY.md` for what shadow mode does and does not cover.
+**A section you never wrote is not a decision — fresh installs vs. existing configs.** When `~/.kervan/config.json` does not exist yet, initial creation (`kervan-core` and `kervan init`) seeds `"trust_gate": { "enabled": true }` so fresh installs fail closed (#890). On any existing file that omits `trust_gate`, `#[serde(default)]` deserializes `enabled: false` (shadow mode) and preserves `false` across saves so upgrades never break existing automation. `trust_gate.enabled` is registered as a privileged global-only key (`config.set` requires `confirm: true`), while `trust_gate.trusted_workspaces` is managed via `kervan trust add|revoke` or the web trust card. `kervan trust list|add|revoke` prints `config: <path>` on every run, and `kervan doctor` reports the live `Trust Gate` state; see `SECURITY.md` for what shadow mode does and does not cover.
 
 ### Provider Onboarding (`kervan init`)
 

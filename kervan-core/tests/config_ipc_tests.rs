@@ -434,3 +434,17 @@ fn test_config_set_non_gateway_snake_keys_are_not_rewritten() {
     );
     assert_eq!(disk_cfg.gateways.web.allowed_roots, vec!["/srv/disk"]);
 }
+
+#[test]
+fn test_config_set_trust_gate_enabled_requires_confirm_and_persists() {
+    let mut cfg = KervanConfig::default();
+    assert!(!cfg.trust_gate.enabled);
+    assert_eq!(
+        apply_config_mutation(&mut cfg, "trust_gate.enabled", json!(true), false),
+        Err(ConfigMutationError::ConfirmationRequired(
+            "trust_gate.enabled".to_string()
+        ))
+    );
+    assert!(apply_config_mutation(&mut cfg, "trust_gate.enabled", json!(true), true).is_ok());
+    assert!(cfg.trust_gate.enabled);
+}

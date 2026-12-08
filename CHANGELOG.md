@@ -10,6 +10,11 @@ encoding the break).
 
 ## [Unreleased]
 
+### Changed
+
+- trust: **fresh installs now fail closed (`trust_gate.enabled: true`), while existing configs stay untouched** (#890). Creating a missing `config.json` (in `kervan-core` and on first-run `kervan init`) seeds `trust_gate.enabled: true`, while `TrustGateConfig::default()` stays `false` so existing configs omitting `trust_gate` are never silently flipped on upgrade. `kervan doctor` now displays the `Trust Gate` state.
+- trust/config: **registered `trust_gate.enabled` as a privileged global-only config key and surfaced config paths across CLI and gateway** (#938). `kervan trust list|add|revoke` now prints `config: <path>`, daemon startup logs `trust_gate.enabled` + config path, and `initialize` returns `config_path` / `kervan_home` so `kervan-web` logs the daemon config path and warns on split `KERVAN_HOME`.
+
 ### Fixed
 
 - projects/web: **a default install painted a red `no trust` on every sidebar row of a workspace that plainly runs** (#887). `TrustGateConfig` ships `enabled: false` — "phase 1 ships the engine in shadow mode" — where `gate()` returns `ShadowPass` before the registry and `PermissionBridge` is seeded `Unchecked`, so no entry is consulted, none is needed, and nothing is refused. `trust_scope` nonetheless reported only the registry state, so every row read `none` and `public/projectsPanel.js` drew that as `no trust` in `--red`. The field now carries the **effective** scope: `off` while the gate enforces nothing, `none` only when an entry is genuinely required and missing. Reporting the composed fact in the daemon, instead of adding an "is it enforced" flag for every surface to combine correctly, is the point — a surface that has to reason across two fields is one wiring slip away from the same false alarm. `off` also skips the hashing and `canonicalize` that the registry match would cost once per row, and `kervan trust list` stays the place the registry itself is read.

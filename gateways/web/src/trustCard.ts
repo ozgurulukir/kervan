@@ -13,6 +13,7 @@
  *   `parse_trust_choice`, where Enter/EOF/unknown all exit).
  */
 
+import * as path from "node:path";
 import { isWorkspaceUntrustedError } from "kervan-ipc/trust";
 
 export { isWorkspaceUntrustedError };
@@ -52,6 +53,46 @@ export function trustCardFrame(
       session,
     } satisfies TrustCardData,
   });
+}
+
+export function logDaemonConfigAlignment(
+  init: { config_path?: string; kervan_home?: string | null },
+  gatewayHome: string | null,
+  log: { info(m: string): void; warn(m: string): void },
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (!init.config_path && init.kervan_home === undefined) return;
+  if (init.config_path) log.info(`[web] daemon config: ${init.config_path}`);
+  const daemonHome =
+    init.kervan_home ??
+    (init.config_path ? path.dirname(init.config_path) : null);
+  if (!daemonHome || !gatewayHome) return;
+  const norm = (p: string) => {
+    const clean = path.resolve(p).replace(/[\\/]+$/, "");
+    return platform === "win32" ? clean.toLowerCase() : clean;
+  };
+  if (norm(daemonHome) !== norm(gatewayHome)) {
+    log.warn(
+      `[web] split KERVAN_HOME detected: gateway uses ${gatewayHome}, daemon uses ${daemonHome} (config: ${init.config_path ?? "unknown"}); trust/config edits in the user shell will not affect the daemon`,
+    );
+  }
+}
+
+export function createDaemonConfigLogger(
+  platform: NodeJS.Platform = process.platform,
+): (
+  init: { config_path?: string; kervan_home?: string | null },
+  gatewayHome: string | null,
+  log: { info(m: string): void; warn(m: string): void },
+) => void {
+  let lastKey: string | null = null;
+  return (init, gatewayHome, log) => {
+    if (!init.config_path && init.kervan_home === undefined) return;
+    const key = `${init.config_path ?? ""}|${init.kervan_home ?? ""}|${gatewayHome ?? ""}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    logDaemonConfigAlignment(init, gatewayHome, log, platform);
+  };
 }
 
 /** Operator choice on the trust card. */

@@ -30,7 +30,7 @@ import {
   selectNewestDaemon,
 } from "kervan-ipc";
 import type { GatewaySessionState } from "kervan-ipc/gateway";
-import { loadConfig } from "kervan-ipc/config";
+import { kervanHomeOpt, loadConfig } from "kervan-ipc/config";
 import { isOwnStreamEvent } from "kervan-ipc/gateway";
 import {
   createPendingTurnTracker,
@@ -48,6 +48,7 @@ import { armDetachedCap } from "./detachedObserver.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import {
+  createDaemonConfigLogger,
   isWorkspaceUntrustedError,
   parseTrustDecision,
   trustCardFrame,
@@ -85,18 +86,15 @@ import {
   resolveGatewayRoots,
 } from "./workspaceRoots.js";
 
-/**
- * initialize response. The additive `client_id` is this connection's
- * shared-session id (absent on legacy daemons — see the shared
- * kervan-ipc/gateway ownership gate); same field the telegram gateway
- * consumes since PR #70.
- */
+/** initialize response (`client_id` from shared ownership gate). */
 interface WebInitializeResult {
   session_id?: string;
   resumed?: boolean;
   message_count?: number;
   shared?: boolean;
   client_id?: number;
+  config_path?: string;
+  kervan_home?: string | null;
 }
 
 // ── SmartUI live data channel ─────────────────────────────────────
@@ -485,7 +483,7 @@ export function createConnectionHandler(
   deps: ConnectionHandlerDeps,
 ): (ws: WebSocket, req: http.IncomingMessage) => Promise<void> {
   const { log, rejectionLog, cwd, allowedRoots, daemon, sessionTurns } = deps;
-
+  const logConfigAlignment = createDaemonConfigLogger();
   /**
    * Trust-card wait loop (Phase 2). The daemon refused `initialize` with a
    * structured `workspace_untrusted` deny, which only happens when the gate
@@ -504,13 +502,13 @@ export function createConnectionHandler(
    * no grant-by-timeout: the click is always the operator's, and an idle
    * expiry simply closes the socket (the safe default).
    */
-  const TRUST_CARD_IDLE_MS = 15 * 60_000;
   async function runTrustCardFlow(
     ws: WebSocket,
     daemonSocket: string,
     grantPath: string,
     session: string,
   ): Promise<void> {
+    const TRUST_CARD_IDLE_MS = 15 * 60_000;
     await new Promise<void>((resolve) => {
       let idleTimer: NodeJS.Timeout | null = null;
       const finish = () => {
@@ -596,7 +594,6 @@ export function createConnectionHandler(
     ws.on("error", (err: Error) =>
       log.warn(`[web] client websocket error: ${err.message}`),
     );
-
     // Extract cwd from query parameter: ws://host/?cwd=/path/to/project
     const reqUrl = parseRequestUrl(req.url, req.headers.host);
     if (!reqUrl) {
@@ -708,6 +705,7 @@ export function createConnectionHandler(
     // filed under the truth rather than a cwd guess `/projects` invalidates
     // (#741 review) — adopted before the message handler is wired below.
     if (initResult.session_id) turnKey = initResult.session_id;
+    logConfigAlignment(initResult, kervanHomeOpt(), log);
     // `busy` for the init frame is bounded, and a daemon too old to name itself
     // in initialize still gets one chance to name it here.
     const probe = await daemonTurnState(ipc, TURN_PROBE_TIMEOUT_MS);

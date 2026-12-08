@@ -73,6 +73,7 @@ fn privileged_keys_require_confirmation() {
         "wake.webhook_bind",
         "web.allowed_roots",
         "gateways.web.allowed_roots",
+        "trust_gate.enabled",
         "Permissions",
         "Network.Allow_Private",
     ] {
@@ -122,7 +123,11 @@ fn descriptor_table_drives_classification_and_tiers() {
         assert_eq!(class_of(key), ConfigKeyClass::Normal);
         assert!(is_allowed_config_key(key));
     }
-    for key in ["mcp_allow_project_scope", "trust_gate.allow_skill_scripts"] {
+    for key in [
+        "mcp_allow_project_scope",
+        "trust_gate.allow_skill_scripts",
+        "trust_gate.trusted_workspaces",
+    ] {
         let d = descriptor_for(key).unwrap_or_else(|| panic!("missing descriptor for {key}"));
         assert_eq!(d.tiers & TIER_PROJECT, 0, "{key} must be global-only");
         assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&key));
@@ -186,7 +191,11 @@ fn secret_classification_precedes_descriptor_rows() {
 #[test]
 fn known_global_only_keys_report_their_tier_instead_of_unknown() {
     let mut cfg = KervanConfig::default();
-    for key in ["mcp_allow_project_scope", "trust_gate.allow_skill_scripts"] {
+    for key in [
+        "mcp_allow_project_scope",
+        "trust_gate.allow_skill_scripts",
+        "trust_gate.trusted_workspaces",
+    ] {
         assert!(is_known_config_key(key), "registry must know {key}");
         assert_eq!(
             apply_config_mutation(&mut cfg, key, serde_json::json!(true), true),

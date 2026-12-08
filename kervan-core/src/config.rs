@@ -1314,16 +1314,17 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Create default config file (skipped under the config mutex).
+            // Fresh install fails closed (#890), including unlocked read-modify-write creation.
+            let fresh = fresh_install_default_config();
             if create_default_if_missing {
-                if let Err(write_err) = save_default_config_to(path) {
+                if let Err(write_err) = save_config_to(&fresh, path) {
                     warn!(
                         "Warning: could not create default config at {}: {write_err}",
                         path.display()
                     );
                 }
             }
-            KervanConfig::default()
+            fresh
         }
         Err(e) => {
             warn!(
@@ -1442,6 +1443,14 @@ pub fn finalize_config(config: &mut KervanConfig) {
     sync_gateways(config);
 }
 
+/// Default configuration seeded on a brand-new install (#890): workspace
+/// trust enforcement starts enabled; existing configs keep their value.
+pub fn fresh_install_default_config() -> KervanConfig {
+    let mut cfg = KervanConfig::default();
+    cfg.trust_gate.enabled = true;
+    cfg
+}
+
 /// Save the default configuration to ~/.kervan/config.json.
 pub fn save_default_config() -> Result<(), std::io::Error> {
     save_default_config_to(&config_path())
@@ -1449,7 +1458,7 @@ pub fn save_default_config() -> Result<(), std::io::Error> {
 
 /// Save the default configuration to a specific path (for testing).
 pub fn save_default_config_to(path: &std::path::Path) -> Result<(), std::io::Error> {
-    save_config_to(&KervanConfig::default(), path)
+    save_config_to(&fresh_install_default_config(), path)
 }
 
 static CONFIG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1518,41 +1527,10 @@ fn warn_project_key_ignored(key: &str) {
     }
 }
 
-impl KervanConfig {
-    /// The daemon's secret values, in a stable order. The single source of
-    /// truth for what counts as a secret: the wire scrubber (#643) and the
-    /// telemetry store (#886) must both scrub the exact same list, so neither
-    /// surface keeps its own copy that can drift.
-    pub fn wire_secret_values(&self) -> Vec<String> {
-        let mut secrets: Vec<String> = Vec::new();
-        for profile in self.model_profiles.values() {
-            if let Some(key) = profile
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-            {
-                secrets.push(key.to_string());
-            }
-        }
-        for secret in [
-            self.search.brave_api_key.as_deref(),
-            self.image.api_key.as_deref(),
-            self.telegram.as_ref().and_then(|t| t.token.as_deref()),
-            self.feishu.as_ref().and_then(|f| f.app_secret.as_deref()),
-            self.web.as_ref().and_then(|w| w.token.as_deref()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let secret = secret.trim();
-            if !secret.is_empty() {
-                secrets.push(secret.to_string());
-            }
-        }
-        secrets
-    }
+#[path = "config_secrets.rs"]
+mod config_secrets;
 
+impl KervanConfig {
     /// Save this configuration to ~/.kervan/config.json.
     pub fn save(&self) -> Result<(), std::io::Error> {
         save_config_to(self, &config_path())

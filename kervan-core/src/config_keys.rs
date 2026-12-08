@@ -129,6 +129,8 @@ descriptors! {
     // max_tokens: legacy "token" substring quirk — runtime class Secret (#601)
     "max_tokens", Secret, 1, U32;
     "mcp_allow_project_scope", Normal, 1, Bool;
+    "trust_gate.enabled", Privileged, 9, Bool;
+    "trust_gate.trusted_workspaces", Privileged, 1, Opaque;
     "trust_gate.allow_skill_scripts", Privileged, 1, Bool;
     // wildcard sections (exact entries above win)
     "catalog.*", Normal, 9, Opaque;

@@ -31,6 +31,10 @@ import { isLoopbackBaseUrl, probeProvider } from "../providerProbe.js";
 import { daemonSocketStatus } from "../daemonStatus.js";
 import { probeDaemonSocket } from "../daemon.js";
 
+export function formatTrustGateSummary(enabled: boolean): string {
+  return `${enabled ? FG_GREEN + "✓" : FG_YELLOW + "○"}${RESET} Trust Gate: ${enabled ? `${FG_GREEN}enabled` : `${FG_YELLOW}disabled (shadow mode)`}${RESET}`;
+}
+
 export async function runDoctor(withProbe = false): Promise<boolean> {
   console.log(
     `\n${FG_ORANGE}${BOLD}Kervan System Diagnostics (doctor)${RESET}\n`,
@@ -64,12 +68,15 @@ export async function runDoctor(withProbe = false): Promise<boolean> {
   if (fs.existsSync(cfgPath)) {
     console.log(`  ${FG_GREEN}✓${RESET} Config File: ${DIM}${cfgPath}${RESET}`);
     try {
-      const cfg = loadConfig(cfgPath);
+      const cfg = loadConfig(cfgPath, { strict: true });
       const profile = cfg.primary_profile ?? "primary";
       const model =
         cfg.model_profiles?.[profile]?.model ?? cfg.model ?? "default";
       console.log(
         `  ${FG_GREEN}✓${RESET} Primary Profile: ${FG_CYAN}${profile}${RESET} ${DIM}(${model})${RESET}`,
+      );
+      console.log(
+        `  ${formatTrustGateSummary(cfg.trust_gate?.enabled === true)}`,
       );
     } catch {
       console.log(

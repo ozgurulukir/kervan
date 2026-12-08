@@ -138,6 +138,13 @@ export interface MemoryDecayConfig {
   prompt_char_budget: number;
 }
 
+export interface TrustGateConfig {
+  enabled?: boolean;
+  trusted_workspaces?: unknown[];
+  allow_skill_scripts?: boolean;
+  trust_model_version?: number;
+}
+
 export interface KervanConfig {
   model: string;
   api_type: string;
@@ -170,6 +177,7 @@ export interface KervanConfig {
   image: ImageConfig;
   network: NetworkConfig;
   permissions?: Record<string, unknown> | null;
+  trust_gate?: TrustGateConfig;
   memory: MemoryDecayConfig;
   extra?: Record<string, unknown>;
   [key: string]: unknown;

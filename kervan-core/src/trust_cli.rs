@@ -22,8 +22,11 @@ pub fn handle(args: &[String]) -> i32 {
                 let feed = kervan_core::mesh::events_feed::init_global_default();
                 trust::emit_to(Some(feed), trust::granted_event(&entry, false));
                 println!(
-                    "Trusted '{}' (scope={:?}, sha={})",
-                    entry.canonical_path, entry.scope, entry.path_sha256
+                    "Trusted '{}' (scope={:?}, sha={})\nconfig: {}",
+                    entry.canonical_path,
+                    entry.scope,
+                    entry.path_sha256,
+                    config_path.display()
                 );
                 0
             }
@@ -40,7 +43,11 @@ pub fn handle(args: &[String]) -> i32 {
             Ok(Some(entry)) => {
                 let feed = kervan_core::mesh::events_feed::init_global_default();
                 trust::emit_to(Some(feed), trust::revoked_event(&entry));
-                println!("Revoked '{}'", entry.canonical_path);
+                println!(
+                    "Revoked '{}'\nconfig: {}",
+                    entry.canonical_path,
+                    config_path.display()
+                );
                 0
             }
             Ok(None) => {
@@ -112,38 +119,41 @@ pub fn run_add(config_path: &Path, args: &[String]) -> Result<trust::TrustedWork
     Ok(entry)
 }
 
-/// Print one line per registry entry (digest prefix first, so `revoke` can
-/// be copy-pasted from the output).
-pub fn run_list(config_path: &Path) {
+pub fn format_list_output(config_path: &Path) -> String {
     let cfg = config::load_config_from(config_path);
     let entries = &cfg.trust_gate.trusted_workspaces;
+    let mut lines = vec![format!("config: {}", config_path.display())];
     if entries.is_empty() {
-        println!(
+        lines.push(format!(
             "No trusted workspaces (gate enabled: {})",
             cfg.trust_gate.enabled
-        );
-        return;
+        ));
+        return lines.join("\n");
     }
-    println!(
+    lines.push(format!(
         "gate enabled: {} — {} entr{}:",
         cfg.trust_gate.enabled,
         entries.len(),
         if entries.len() == 1 { "y" } else { "ies" }
-    );
+    ));
     for e in entries {
-        // Display paths are sanitized: a crafted directory name must not be
-        // able to rewrite the operator's terminal. The digest prefix uses a
-        // checked slice — a hand-edited config could hold non-ASCII there.
         let sha_prefix = e.path_sha256.get(..12).unwrap_or(&e.path_sha256);
-        println!(
+        lines.push(format!(
             "  {}  {:?}  via={:?}  {}  {}",
             sha_prefix,
             e.scope,
             e.via,
             e.added_at,
             trust::sanitize_display(&e.canonical_path)
-        );
+        ));
     }
+    lines.join("\n")
+}
+
+/// Print one line per registry entry (digest prefix first, so `revoke` can
+/// be copy-pasted from the output).
+pub fn run_list(config_path: &Path) {
+    println!("{}", format_list_output(config_path));
 }
 
 /// Revoke by path or digest; `Ok(None)` = no matching entry.
@@ -246,7 +256,9 @@ mod tests {
     fn list_on_missing_config_is_empty() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("nested").join("config.json");
-        run_list(&cfg_path); // must not panic
+        let output = format_list_output(&cfg_path);
+        assert!(output.contains(&format!("config: {}", cfg_path.display())));
+        assert!(output.contains("gate enabled: true"));
         assert!(cfg_path.exists(), "load creates defaults");
     }
 }

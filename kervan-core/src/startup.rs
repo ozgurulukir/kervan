@@ -71,16 +71,14 @@ fn release_daemon_singleton() {
     drop(guard);
 }
 
-use kervan_core::{api, config, engine, ipc, permissions, state, tools};
-
-use api::client::ApiClientConfig;
-use api::unified::UnifiedClient;
+use api::{client::ApiClientConfig, unified::UnifiedClient};
 use config::KervanConfig;
 use engine::query_engine::{
     EngineEvent, QueryEngine, QueryEngineConfig, QueryStatus, ThinkingConfig, EMPTY_USAGE,
 };
 use engine::task_manager::TaskManager;
 use ipc::server::IpcServer;
+use kervan_core::{api, config, engine, ipc, permissions, state, tools};
 use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
 use tools::builtins::{
@@ -461,8 +459,13 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
         std::path::Path::new(&opts.cwd_str),
         Some(&cli_overrides),
     );
-    // The executor reads the tool-output cap through this process-wide
-    // accessor (it has no config handle at the truncation sites).
+    let effective_cfg = opts.config_path.clone().unwrap_or_else(config::config_path);
+    kervan_core::log_lifecycle!(
+        info,
+        "[trust] gate enabled={} config={}",
+        kervan_config.trust_gate.enabled,
+        effective_cfg.display()
+    );
     config::init_tool_output_threshold(kervan_config.tool_output_threshold_chars);
     // Instruction-injection caps are read by the loader (which has no config
     // handle), so seed the process-wide values from the loaded config too.
@@ -483,16 +486,10 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
         let ambient: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
         let gaps = tools::builtins::bash_tool::env_allowlist_gaps(&ambient);
         if !gaps.addable.is_empty() {
-            kervan_core::log_lifecycle!(warn,
-                "Warning: these environment variables are set for the daemon but are NOT passed to Bash tool children: {}. Add them to \"bash_env_allowlist\" in config.json if builds need them.",
-                gaps.addable.join(", ")
-            );
+            kervan_core::log_lifecycle!(warn, "Warning: these environment variables are set for the daemon but are NOT passed to Bash tool children: {}. Add them to \"bash_env_allowlist\" in config.json if builds need them.", gaps.addable.join(", "));
         }
         if !gaps.blocked.is_empty() {
-            kervan_core::log_lifecycle!(warn,
-                "Warning: these credential/loader variables are never passed to Bash tool children: {}. Point the tool at its own config instead (e.g. ~/.kube/config for kubectl).",
-                gaps.blocked.join(", ")
-            );
+            kervan_core::log_lifecycle!(warn, "Warning: these credential/loader variables are never passed to Bash tool children: {}. Point the tool at its own config instead (e.g. ~/.kube/config for kubectl).", gaps.blocked.join(", "));
         }
     }
     config::init_max_parallel_tools(kervan_config.max_parallel_tools);
@@ -1489,6 +1486,7 @@ pub(super) async fn assemble_shared_state(
     // and team kits inherit it from the headless kit.
     skill_script_dirs: tools::builtins::SkillScriptDirs,
     workspace_cwd: String,
+    config_path: PathBuf,
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
     tool_result_store: Option<Arc<engine::tool_result_store::ToolResultStore>>,
@@ -1531,9 +1529,7 @@ pub(super) async fn assemble_shared_state(
 
     let should_exit = Arc::new(AtomicBool::new(false));
 
-    // PermissionGate/Manager are created by the caller (build_permission_state)
-    // BEFORE the tool registry: TeamTool clones the headless kit at
-    // construction, so teams.tool_permissions resolution must happen first.
+    // Build the registry after permission_manager so teams.tool_permissions flows through.
 
     // Seed both allow-lists from the same home resolver the rest of the daemon
     // uses (#572). An empty environment resolves to None and seeds nothing —
@@ -1613,6 +1609,7 @@ pub(super) async fn assemble_shared_state(
         skill_trust_cell,
         skill_script_dirs,
         workspace_cwd,
+        config_path,
         memory_stores,
         client_tasks: crate::ClientTaskTracker::default(),
         pre_handshake_reload_limiter: crate::PreHandshakeReloadLimiter::new(),

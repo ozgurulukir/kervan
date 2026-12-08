@@ -84,6 +84,7 @@ struct SharedState {
     skill_script_dirs: tools::builtins::SkillScriptDirs,
     /// Workspace cwd the reseed path re-runs gated skill discovery against.
     workspace_cwd: String,
+    config_path: PathBuf,
     /// Per-project memory stores. Each cwd resolves to its own store, so one
     /// client's workspace switch never re-scopes another session's memory.
     memory_stores: Arc<engine::memory::MemoryStoreRegistry>,
@@ -879,8 +880,6 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 serde_json::json!({
                     "capabilities": { "tools": true, "streaming": true, "permissions": true },
                     "session_id": &session_id_clone,
-                    // Additive: lets the client attribute stream/event
-                    // notifications to runs (its own vs foreign vs background).
                     "client_id": client_id,
                     "shared": true,
                     "reconnected": msg_count > 0,
@@ -888,6 +887,8 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                     "archived": archived,
                     "message_count": msg_count,
                     "model": session.engine_read().await.get_model(),
+                    "config_path": shared.config_path.display().to_string(),
+                    "kervan_home": kervan_core::brand::home_opt().map(|p| p.display().to_string()),
                 }),
             )
             .await;
@@ -1182,10 +1183,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         startup::CliAction::Run(opts) => opts,
     };
 
-    // Workspace trust gate (Phase 1: shadow mode) — runs BEFORE the socket
-    // binds so a refused workspace never announces availability, and before
-    // any session, prompt load or scheduler exists. Shadow mode
-    // (trust_gate.enabled=false, the default) records an audit event only.
+    // Workspace trust gate — runs before socket bind so a refused workspace never announces availability.
     {
         let early_config = config::load_hierarchical_config(
             opts.config_path.as_deref(),
@@ -1848,6 +1846,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         skill_trust_cell,
         skill_script_dirs,
         opts.cwd_str.clone(),
+        opts.config_path.clone().unwrap_or_else(config::config_path),
         telemetry_collector,
         file_cache,
         tool_result_store,
