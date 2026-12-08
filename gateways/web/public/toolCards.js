@@ -39,13 +39,17 @@
   function renderWebSearchResults(el, output, esc) {
     const results = output.results || [];
     if (!results.length) return false;
+    // Result URLs are third-party content: esc() neutralizes HTML but not
+    // URL schemes, so the href is restricted to http(s) like the smart UI's
+    // escHref guard — "javascript:" collapses to "#".
+    const safeHref = (u) => (/^https?:\/\//i.test(String(u)) ? String(u) : "#");
     el.className = "tool-body tool-result-ok";
     el.innerHTML = results
       .slice(0, 8)
       .map(
         (x) =>
           '<div style="margin-bottom:6px"><a href="' +
-          esc(x.url) +
+          safeHref(x.url) +
           '" target="_blank" style="color:var(--blue)">' +
           esc(x.title) +
           '</a><br><span style="font-size:11px;color:var(--text-dim)">' +

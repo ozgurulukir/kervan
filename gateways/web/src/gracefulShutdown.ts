@@ -63,6 +63,12 @@ export interface ShutdownDeps {
   /** Timer seams, so the forced-exit path is exercised without waiting. */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /**
+   * Runs at shutdown entry, before any socket is touched — e.g. stopping a
+   * periodic heartbeat sweep whose `terminate()` (close 1006) would race
+   * the deliberate 1012 drain below.
+   */
+  beforeDrain?: () => void;
 }
 
 export interface Shutdown {
@@ -84,6 +90,7 @@ export function createShutdownHandler(deps: ShutdownDeps): Shutdown {
     if (onSignal.shuttingDown) return;
     onSignal.shuttingDown = true;
     deps.log.info(`[web] graceful shutdown (${signal})`);
+    deps.beforeDrain?.();
 
     let exited = false;
     let forceHandle: unknown;
