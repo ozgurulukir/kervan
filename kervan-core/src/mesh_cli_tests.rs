@@ -1,7 +1,14 @@
 //! Unit tests for `mesh_cli` (#412, #898), sibling-split via `#[path]`
 //! to keep `mesh_cli.rs` under its line-length allowlist.
 
-use super::{classify_rpc_fallback, has_yes_flag, parse_tier_flag, RpcCallError, RpcOutcome};
+use super::{
+    classify_rpc_fallback, classify_rpc_message, has_yes_flag, parse_tier_flag, RpcCallError,
+    RpcMessageVerdict, RpcOutcome,
+};
+use kervan_core::ipc::protocol::{
+    JsonRpcErrorResponse, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+    RequestId,
+};
 
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
@@ -87,4 +94,58 @@ fn yes_flag_is_detected_in_all_forms() {
     assert!(has_yes_flag(&args(&["pair", "h:1", "--force"])));
     assert!(!has_yes_flag(&args(&["pair", "h:1"])));
     assert!(!has_yes_flag(&args(&[])));
+}
+
+/// #946: the shared IPC connection can deliver cron/wake/stream broadcasts
+/// before the reply to our request. Those frames are skipped, so a live
+/// daemon's reply is never misread as a dead transport. `Unreachable` comes
+/// only from `recv_message`'s I/O errors/EOF, not from frame classification.
+#[test]
+fn notification_before_matching_response_is_skipped_not_unreachable() {
+    let id = RequestId::Number(2);
+    let noise = [
+        JsonRpcMessage::Notification(JsonRpcNotification::new(
+            "cron_result",
+            serde_json::json!({ "ok": true }),
+        )),
+        JsonRpcMessage::Request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            method: "meta_tool".to_string(),
+            params: serde_json::json!({}),
+            id: RequestId::Number(9),
+        }),
+        JsonRpcMessage::Response(JsonRpcResponse::success(
+            RequestId::Number(99),
+            serde_json::json!("another request's reply"),
+        )),
+    ];
+    for frame in noise {
+        assert_eq!(
+            classify_rpc_message(frame, &id),
+            RpcMessageVerdict::Skip,
+            "unrelated frames must be skipped instead of failing the call"
+        );
+    }
+
+    let reply = JsonRpcMessage::Response(JsonRpcResponse::success(
+        RequestId::Number(2),
+        serde_json::json!({ "discovered": [] }),
+    ));
+    match classify_rpc_message(reply, &id) {
+        RpcMessageVerdict::Result(value) => {
+            assert_eq!(value, serde_json::json!({ "discovered": [] }))
+        }
+        other => panic!("matching response must be a Result, got {other:?}"),
+    }
+
+    // A rejection with our id stays loud; it is never an offline fallback.
+    let rejection = JsonRpcMessage::ErrorResponse(JsonRpcErrorResponse::new(
+        Some(RequestId::Number(2)),
+        -32602,
+        "bad params".to_string(),
+    ));
+    assert_eq!(
+        classify_rpc_message(rejection, &id),
+        RpcMessageVerdict::Rejected("bad params".to_string())
+    );
 }

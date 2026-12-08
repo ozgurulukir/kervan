@@ -2083,7 +2083,16 @@ function handleTabRpcResult(tab, msg, cwd, s, isActive) {
     updateSessionInfo(tab, cwd);
   } else if (msg.method === "projectsList" && isActive()) {
     if (Array.isArray(msg.data?.projects)) {
-      projectsPanel.render(msg.data.projects);
+      // #946: render() clears the sidebar before dereferencing each row, so a
+      // `[null]` payload wiped it and then threw. Drop malformed rows first.
+      const projects = msg.data.projects.filter(
+        (p) =>
+          p !== null &&
+          typeof p === "object" &&
+          typeof p.id === "string" &&
+          typeof p.cwd === "string",
+      );
+      projectsPanel.render(projects);
     } else {
       console.warn(
         "[projectsList] malformed payload; keeping sidebar",

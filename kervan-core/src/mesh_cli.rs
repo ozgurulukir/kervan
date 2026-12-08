@@ -28,16 +28,8 @@ async fn try_connect_daemon() -> Result<IpcConnection, RpcCallError> {
     conn.send_request("initialize", init_params, RequestId::Number(1))
         .await
         .map_err(|e| RpcCallError::Unreachable(format!("Failed to initialize IPC session: {e}")))?;
-    match conn.recv_message().await {
-        Ok(JsonRpcMessage::Response(_)) => Ok(conn),
-        Ok(JsonRpcMessage::ErrorResponse(err)) => Err(RpcCallError::Rejected(err.error.message)),
-        Ok(_) => Err(RpcCallError::Unreachable(
-            "Unexpected initialize response from daemon".to_string(),
-        )),
-        Err(e) => Err(RpcCallError::Unreachable(format!(
-            "Failed to read initialize response: {e}"
-        ))),
-    }
+    recv_rpc_reply(&mut conn, RequestId::Number(1), "initialize").await?;
+    Ok(conn)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +46,48 @@ impl std::fmt::Display for RpcCallError {
     }
 }
 
+/// Pure per-frame verdict (#946); I/O/EOF `Unreachable` stays in the read loop.
+#[derive(Debug, PartialEq)]
+enum RpcMessageVerdict {
+    Skip,
+    Result(serde_json::Value),
+    Rejected(String),
+}
+
+fn classify_rpc_message(msg: JsonRpcMessage, expected_id: &RequestId) -> RpcMessageVerdict {
+    match msg {
+        JsonRpcMessage::Notification(_) | JsonRpcMessage::Request(_) => RpcMessageVerdict::Skip,
+        JsonRpcMessage::Response(resp) if resp.id == *expected_id => {
+            RpcMessageVerdict::Result(resp.result)
+        }
+        JsonRpcMessage::ErrorResponse(err)
+            if err.id.as_ref().is_none_or(|id| *id == *expected_id) =>
+        {
+            RpcMessageVerdict::Rejected(err.error.message)
+        }
+        _ => RpcMessageVerdict::Skip,
+    }
+}
+
+/// Read past shared-connection broadcasts until the reply for `expected_id`
+/// arrives (#946); only I/O errors/EOF mean `Unreachable` (offline fallback).
+async fn recv_rpc_reply(
+    conn: &mut IpcConnection,
+    expected_id: RequestId,
+    context: &str,
+) -> Result<serde_json::Value, RpcCallError> {
+    loop {
+        let msg = conn.recv_message().await.map_err(|e| {
+            RpcCallError::Unreachable(format!("Failed to read {context} response: {e}"))
+        })?;
+        match classify_rpc_message(msg, &expected_id) {
+            RpcMessageVerdict::Skip => continue,
+            RpcMessageVerdict::Result(value) => return Ok(value),
+            RpcMessageVerdict::Rejected(msg) => return Err(RpcCallError::Rejected(msg)),
+        }
+    }
+}
+
 /// Calls a daemon JSON-RPC method, keeping transport reachability distinct
 /// from explicit daemon-side JSON-RPC rejections (#898).
 async fn call_daemon_rpc(
@@ -64,14 +98,7 @@ async fn call_daemon_rpc(
     conn.send_request(method, params, RequestId::Number(2))
         .await
         .map_err(|e| RpcCallError::Unreachable(format!("Failed to send {method} request: {e}")))?;
-    match conn.recv_message().await {
-        Ok(JsonRpcMessage::Response(resp)) => Ok(resp.result),
-        Ok(JsonRpcMessage::ErrorResponse(err)) => Err(RpcCallError::Rejected(err.error.message)),
-        Ok(_) => Err(RpcCallError::Unreachable(
-            "Unexpected response type from daemon".to_string(),
-        )),
-        Err(e) => Err(RpcCallError::Unreachable(format!("IPC receive error: {e}"))),
-    }
+    recv_rpc_reply(&mut conn, RequestId::Number(2), method).await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -685,26 +712,29 @@ async fn cmd_pair(
 
     // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
     let endpoint = if !target.contains(':') {
-        if let Ok(resp) = call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await {
-            let items: Vec<kervan_core::mesh::DiscoveredPeer> =
-                serde_json::from_value(resp["discovered"].clone())
-                    .or_else(|_| serde_json::from_value(resp))
-                    .unwrap_or_default();
-            if let Some(p) = items.iter().find(|p| {
-                p.alias.eq_ignore_ascii_case(target)
-                    || p.node_urn == *target
-                    || p.node_id.starts_with(target)
-            }) {
-                if let Some(ep) = p.endpoints.first() {
-                    ep.clone()
+        let scan = call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await;
+        // #946: rpc_or_offline fails loud on Rejected; only transport failure falls back.
+        match rpc_or_offline(scan, "pair alias resolution") {
+            Some(resp) => {
+                let items: Vec<kervan_core::mesh::DiscoveredPeer> =
+                    serde_json::from_value(resp["discovered"].clone())
+                        .or_else(|_| serde_json::from_value(resp))
+                        .unwrap_or_default();
+                if let Some(p) = items.iter().find(|p| {
+                    p.alias.eq_ignore_ascii_case(target)
+                        || p.node_urn == *target
+                        || p.node_id.starts_with(target)
+                }) {
+                    if let Some(ep) = p.endpoints.first() {
+                        ep.clone()
+                    } else {
+                        target.clone()
+                    }
                 } else {
                     target.clone()
                 }
-            } else {
-                target.clone()
             }
-        } else {
-            target.clone()
+            None => target.clone(),
         }
     } else {
         target.clone()

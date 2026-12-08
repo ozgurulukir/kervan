@@ -127,6 +127,40 @@ describe("web UI hardening (#898)", () => {
         1,
         "sidebar project rows must not be wiped on malformed projectsList payload",
       );
+
+      // #946: `projects: [null]` is an array, so the old guard let it reach
+      // `projectsPanel.render`, which cleared the sidebar and threw on `p.id`.
+      page.deliver(ALPHA, {
+        type: "rpcResult",
+        method: "projectsList",
+        data: { projects: [null] },
+      });
+      assert.deepEqual(page.errors, [], "a null project row must not throw");
+
+      page.deliver(ALPHA, {
+        type: "rpcResult",
+        method: "projectsList",
+        data: {
+          projects: [
+            null,
+            {
+              id: "alpha",
+              cwd: "/projects/alpha",
+              description: "alpha",
+              trust_scope: "full",
+            },
+          ],
+        },
+      });
+      const countFiltered = page.window.eval(
+        "document.querySelectorAll(\"#project-list .project-item[data-cwd='/projects/alpha']\").length",
+      ) as number;
+      assert.equal(
+        countFiltered,
+        1,
+        "valid rows survive alongside malformed ones",
+      );
+      assert.deepEqual(page.errors, [], "malformed rows must not throw");
     } finally {
       page.close();
     }
