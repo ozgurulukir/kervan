@@ -189,16 +189,15 @@ fi
 
 # 8. Launcher functions
 make_launcher() {
-  local name="$1" target_subpath="$2" help="$3"
+  local name="$1" target_subpath="$2" help="$3" extra_env=""
+  [ "$name" = "kervan-web" ] && extra_env=$'\nexport KERVAN_WEB_DEFAULT_ROOTS="${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}"'
   cat > "$BIN_DIR/$name" << EOF
 #!/bin/bash
 # Kervan $name — $help
 export KERVAN_HOME="\${KERVAN_HOME:-$INSTALL_DIR}"
 export KERVAN_CORE_BIN="\$KERVAN_HOME/bin/kervan-core"
 export KERVAN_TEAM_BIN="\$KERVAN_HOME/bin/kervan-team"
-export PATH="\$KERVAN_HOME/bin:\$PATH"
-# Exec the hoisted tsx bin directly: deterministic, no npx resolution or
-# registry fallback.
+export PATH="\$KERVAN_HOME/bin:\$PATH"$extra_env
 exec "\$KERVAN_HOME/node_modules/.bin/tsx" "\$KERVAN_HOME/$target_subpath" "\$@"
 EOF
   chmod 0755 "$BIN_DIR/$name"

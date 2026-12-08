@@ -71,6 +71,8 @@ fn privileged_keys_require_confirmation() {
         "mesh.trust_tiers",
         "bash_env_allowlist",
         "wake.webhook_bind",
+        "web.allowed_roots",
+        "gateways.web.allowed_roots",
         "Permissions",
         "Network.Allow_Private",
     ] {

@@ -237,6 +237,12 @@ describe("install.sh launchers and systemd guard", () => {
         `${name} still hardcodes $HOME/.kervan`,
       );
     }
+    assert.ok(
+      fs
+        .readFileSync(path.join(fixture.binDir, "kervan-web"), "utf8")
+        .includes("KERVAN_WEB_DEFAULT_ROOTS"),
+      "kervan-web launcher must pin KERVAN_WEB_DEFAULT_ROOTS (#936)",
+    );
 
     assert.deepEqual(
       snapshot(fixture.home),

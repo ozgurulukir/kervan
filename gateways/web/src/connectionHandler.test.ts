@@ -199,7 +199,7 @@ describe("post-handshake refusal routing over a real socket (#786)", () => {
         query: `cwd=${encodeURIComponent(gone)}`,
       });
       assert.equal(result.close?.code, 4403);
-      assert.equal(result.close?.reason, "workspace-not-allowed");
+      assert.equal(result.close?.reason, "workspace-not-allowed:missing");
       assert.match(errorFrame(result.frames)?.message ?? "", /does not exist/);
       assert.ok(
         result.warnings.some((w) =>
@@ -226,7 +226,7 @@ describe("post-handshake refusal routing over a real socket (#786)", () => {
         query: `cwd=${encodeURIComponent(roots.outside)}`,
       });
       assert.equal(result.close?.code, 4403);
-      assert.equal(result.close?.reason, "workspace-not-allowed");
+      assert.equal(result.close?.reason, "workspace-not-allowed:outside-roots");
       assert.match(
         errorFrame(result.frames)?.message ?? "",
         /not in the gateway's allowed roots/,
@@ -343,6 +343,28 @@ describe("post-handshake refusal routing over a real socket (#786)", () => {
         ),
         `journal: ${result.warnings.join(" | ")}`,
       );
+    } finally {
+      roots.cleanup();
+    }
+  });
+
+  test("an unvalidated trust card outside allowedRoots closes 4403 with trust-card reason (#937)", async () => {
+    const roots = makeRoots();
+    try {
+      const initError = Object.assign(new Error("workspace_untrusted"), {
+        data: {
+          code: "workspace_untrusted",
+          canonical_path: roots.outside,
+        },
+      });
+      const result = await handshake({
+        cwd: roots.root,
+        allowedRoots: [roots.root],
+        initError,
+      });
+      assert.equal(result.close?.code, 4403);
+      assert.equal(result.close?.reason, "workspace-not-allowed:trust-card");
+      assert.match(errorFrame(result.frames)?.message ?? "", /not validated/);
     } finally {
       roots.cleanup();
     }

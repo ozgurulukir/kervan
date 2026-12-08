@@ -110,6 +110,7 @@ async fn test_schema_typing_full_roundtrip() {
             token: Some("secret-token".to_string()),
             host: Some("127.0.0.1".to_string()),
             port: Some(8080),
+            allowed_roots: vec!["/srv/work".to_string()],
         },
     };
 

@@ -12,6 +12,9 @@ import {
   CLOSE_TRUST_DENIED,
   CLOSE_WORKSPACE_NOT_ALLOWED,
   QUIT_REASON,
+  WORKSPACE_MISSING_REASON,
+  WORKSPACE_OUTSIDE_ROOTS_REASON,
+  WORKSPACE_TRUST_CARD_REASON,
 } from "./wsReject.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -441,6 +444,64 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     env.clickRetry();
     assert.equal((tab as Record<string, unknown>).terminal, false);
     assert.equal(o.retries, 1);
+  });
+
+  test("4403 outside-roots park does not tell the operator to recreate an existing folder (#937)", async () => {
+    const env = loadReconnect({ withStatusBar: true });
+    const outTab = refusedTab();
+    const outOpts = opts(env);
+    await env.rc.handleClose(
+      outTab,
+      {
+        code: CLOSE_WORKSPACE_NOT_ALLOWED,
+        reason: WORKSPACE_OUTSIDE_ROOTS_REASON,
+      },
+      outOpts.value,
+    );
+    assert.equal(outOpts.told.length, 1);
+    assert.doesNotMatch(outOpts.told[0], /recreate/i);
+    assert.match(
+      outOpts.told[0],
+      /KERVAN_WEB_ALLOWED_ROOTS|web\.allowed_roots/,
+    );
+
+    const missTab = refusedTab();
+    const missOpts = opts(env);
+    await env.rc.handleClose(
+      missTab,
+      {
+        code: CLOSE_WORKSPACE_NOT_ALLOWED,
+        reason: WORKSPACE_MISSING_REASON,
+      },
+      missOpts.value,
+    );
+    assert.equal(missOpts.told.length, 1);
+    assert.match(missOpts.told[0], /Recreate/);
+
+    const cardTab = refusedTab();
+    const cardOpts = opts(env);
+    await env.rc.handleClose(
+      cardTab,
+      {
+        code: CLOSE_WORKSPACE_NOT_ALLOWED,
+        reason: WORKSPACE_TRUST_CARD_REASON,
+      },
+      cardOpts.value,
+    );
+    assert.equal(cardOpts.told.length, 1);
+    assert.match(cardOpts.told[0], /Workspace not validated/);
+
+    for (const legacyReason of [undefined, "", "workspace-not-allowed"]) {
+      const legacyTab = refusedTab();
+      const legacyOpts = opts(env);
+      await env.rc.handleClose(
+        legacyTab,
+        { code: CLOSE_WORKSPACE_NOT_ALLOWED, reason: legacyReason },
+        legacyOpts.value,
+      );
+      assert.equal(legacyOpts.told.length, 1);
+      assert.match(legacyOpts.told[0], /Workspace not allowed/);
+    }
   });
 
   test("a `/quit` close parks the tab instead of reconnecting (#783)", async () => {

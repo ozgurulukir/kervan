@@ -41,6 +41,20 @@
     4403: {
       label: "Workspace not allowed",
       hint: "Recreate the folder, or allow its root on the host. Close the tab if the workspace is gone for good.",
+      byReason: {
+        "workspace-not-allowed:outside-roots": {
+          label: "Workspace outside allowed roots",
+          hint: "Allow its root via KERVAN_WEB_ALLOWED_ROOTS or web.allowed_roots and restart the web gateway, then click Retry.",
+        },
+        "workspace-not-allowed:missing": {
+          label: "Workspace folder missing",
+          hint: "Recreate or restore the folder on the host and click Retry, or close the tab if the workspace is gone for good.",
+        },
+        "workspace-not-allowed:trust-card": {
+          label: "Workspace not validated",
+          hint: "Allow its root on the host (or recreate the folder if deleted), then click Retry.",
+        },
+      },
     },
     4404: {
       label: "Workspace trust denied",
@@ -63,6 +77,12 @@
     if (!entry) return null;
     if (entry.reasons && entry.reasons.indexOf(reason || "") === -1)
       return null;
+    if (
+      entry.byReason &&
+      reason &&
+      Object.prototype.hasOwnProperty.call(entry.byReason, reason)
+    )
+      return entry.byReason[reason];
     return entry;
   }
 

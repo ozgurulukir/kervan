@@ -306,13 +306,13 @@ if exist "%KERVAN_HOME%\ts-ipc\dist\kervan.mjs" (
 
 $launchers = @(
     @{ Name = 'kervan-tui';      Entry = 'ts-ipc\tui\index.tsx' },
-    @{ Name = 'kervan-web';      Entry = 'gateways\web\src\server.ts' },
+    @{ Name = 'kervan-web';      Entry = 'gateways\web\src\server.ts'; Extra = "`nif not defined KERVAN_WEB_DEFAULT_ROOTS if defined USERPROFILE set `"KERVAN_WEB_DEFAULT_ROOTS=%USERPROFILE%`"" },
     @{ Name = 'kervan-telegram'; Entry = 'gateways\telegram\src\gateway.ts' },
     @{ Name = 'kervan-feishu';   Entry = 'gateways\feishu\src\gateway.ts' },
     @{ Name = 'kervan-whatsapp'; Entry = 'gateways\whatsapp\src\gateway.ts' }
 )
 foreach ($l in $launchers) {
-    Write-CmdLauncher $l.Name ($envHeader + "`ncall `"%KERVAN_HOME%\node_modules\.bin\tsx.cmd`" `"%KERVAN_HOME%\$($l.Entry)`" %*")
+    Write-CmdLauncher $l.Name ($envHeader + $l.Extra + "`ncall `"%KERVAN_HOME%\node_modules\.bin\tsx.cmd`" `"%KERVAN_HOME%\$($l.Entry)`" %*")
 }
 
 # 8. Add $binDir to User PATH (idempotent)
