@@ -1,4 +1,4 @@
-# Kervan Windows installer - machine-root hardening helpers (#831)
+﻿# Kervan Windows installer - machine-root hardening helpers (#831)
 #
 # Functions only, imported by install.ps1 and verify-install.ps1 via
 # `. (Join-Path $PSScriptRoot 'install-hardening.ps1')`. Deliberately has NO
@@ -188,4 +188,125 @@ function Assert-OrCreateHardenedMachineRoot([string]$Path) {
     # inside Set-HardenedMachineAcl catches that rather than trusting the
     # window to stay closed.)
     Set-HardenedMachineAcl -Path $Path
+}
+
+$script:ReadExecMask = [int][System.Security.AccessControl.FileSystemRights]::ReadData `
+    -bor [int][System.Security.AccessControl.FileSystemRights]::ExecuteFile
+
+function Get-PathAcl([string]$Path, [System.Security.AccessControl.AccessControlSections]$Sections) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item -is [System.IO.DirectoryInfo]) {
+        return Get-DirectoryAcl -Path $Path -Sections $Sections
+    }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        return $item.GetAccessControl($Sections)
+    }
+    return [System.IO.FileSystemAclExtensions]::GetAccessControl($item, $Sections)
+}
+
+function Test-SidHasReadAccess {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Sid,
+        [switch]$RequireInherit
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { return $false }
+        $acl = Get-PathAcl -Path $Path -Sections ([System.Security.AccessControl.AccessControlSections]'Access')
+    } catch {
+        return $false
+    }
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    $matchSids = @($Sid, $script:UsersSid, $script:EveryoneSid, $script:AuthenticatedUsersSid)
+    $inheritOnly = [int][System.Security.AccessControl.PropagationFlags]::InheritOnly
+    $noProp      = [int][System.Security.AccessControl.PropagationFlags]::NoPropagateInherit
+    # Explicit or inherited Deny covering read/traverse wins over any Allow ACE.
+    foreach ($rule in $rules) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Deny) { continue }
+        if (([int]$rule.PropagationFlags -band $inheritOnly) -ne 0) { continue }
+        $ruleSid = $rule.IdentityReference.Value
+        if ($matchSids -contains $ruleSid -and (([int]$rule.FileSystemRights) -band $script:ReadExecMask) -ne 0) {
+            return $false
+        }
+    }
+    $neededInherit = [int]([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit)
+    foreach ($rule in $rules) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+        if (([int]$rule.PropagationFlags -band $inheritOnly) -ne 0) { continue }
+        $ruleSid = $rule.IdentityReference.Value
+        if ($matchSids -notcontains $ruleSid) { continue }
+        if ((([int]$rule.FileSystemRights) -band $script:ReadExecMask) -ne $script:ReadExecMask) { continue }
+        if ($RequireInherit) {
+            if (([int]$rule.PropagationFlags -band $noProp) -ne 0) { continue }
+            if (([int]$rule.InheritanceFlags -band $neededInherit) -ne $neededInherit) { continue }
+        }
+        return $true
+    }
+    return $false
+}
+
+function Ensure-SafeDirectory([string]$Dir) {
+    if (Test-Path -LiteralPath $Dir) {
+        if (Test-ReparsePoint -Path $Dir) {
+            throw "refusing service directory <$Dir>: it is a reparse point."
+        }
+    } else {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    }
+}
+
+function Repair-OperatorWorkspaceAcl {
+    param(
+        [Parameter(Mandatory)][string]$ServiceHome,
+        [Parameter(Mandatory)][string]$ServiceKervanDir,
+        [Parameter(Mandatory)][string]$WorkspaceDir,
+        [Parameter(Mandatory)][string]$OperatorSid
+    )
+    $repaired = New-Object System.Collections.Generic.List[string]
+    # Walk top-down so repairing parent traverse unlocks inspection/creation
+    # of child directories on legacy locked installs (#939).
+    Ensure-SafeDirectory $ServiceHome
+    $homeProtected = $false
+    try {
+        $homeAcl = Get-DirectoryAcl -Path $ServiceHome -Sections ([System.Security.AccessControl.AccessControlSections]'Access')
+        $homeProtected = [bool]$homeAcl.AreAccessRulesProtected
+    } catch {
+        $homeProtected = $false
+    }
+    $homeHasOp = Test-SidHasReadAccess -Path $ServiceHome -Sid $OperatorSid
+    if (-not $homeProtected -or -not $homeHasOp) {
+        Invoke-Icacls $ServiceHome @('/inheritance:r')
+        Invoke-Icacls $ServiceHome @('/grant:r', "*${script:SystemSid}:(OI)(CI)F", "*${script:AdminsSid}:(OI)(CI)F")
+        Invoke-Icacls $ServiceHome @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid")
+        Invoke-Icacls $ServiceHome @('/grant', "*${OperatorSid}:RX")
+        [void]$repaired.Add($ServiceHome)
+    }
+
+    Ensure-SafeDirectory $ServiceKervanDir
+    if (-not (Test-SidHasReadAccess -Path $ServiceKervanDir -Sid $OperatorSid)) {
+        Invoke-Icacls $ServiceKervanDir @('/grant', "*${OperatorSid}:RX")
+        [void]$repaired.Add($ServiceKervanDir)
+    }
+
+    $cfgFile = Join-Path $ServiceKervanDir 'config.json'
+    if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
+        if (Test-SidHasReadAccess -Path $cfgFile -Sid $OperatorSid) {
+            Invoke-Icacls $cfgFile @('/inheritance:r', '/grant:r', "*${script:SystemSid}:F", "*${script:AdminsSid}:F")
+            [void]$repaired.Add($cfgFile)
+        }
+    }
+
+    Ensure-SafeDirectory $WorkspaceDir
+    if (-not (Test-SidHasReadAccess -Path $WorkspaceDir -Sid $OperatorSid -RequireInherit)) {
+        Invoke-Icacls $WorkspaceDir @('/grant', "*${OperatorSid}:(OI)(CI)RX")
+        [void]$repaired.Add($WorkspaceDir)
+    }
+    $readable = (Test-SidHasReadAccess -Path $ServiceHome -Sid $OperatorSid) `
+        -and (Test-SidHasReadAccess -Path $ServiceKervanDir -Sid $OperatorSid) `
+        -and (Test-SidHasReadAccess -Path $WorkspaceDir -Sid $OperatorSid -RequireInherit)
+    return [pscustomobject]@{
+        RepairedPaths    = @($repaired)
+        OperatorReadable = [bool]$readable
+        WorkspaceDir     = $WorkspaceDir
+    }
 }

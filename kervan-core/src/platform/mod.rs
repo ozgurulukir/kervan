@@ -15,6 +15,7 @@
 //! - [`process`] — subprocess constructors that suppress console window
 //!   allocation (`CREATE_NO_WINDOW`) on Windows.
 
+pub mod identity;
 pub mod ipc;
 #[cfg(windows)]
 pub mod ipc_windows;

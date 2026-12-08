@@ -219,10 +219,12 @@ function makeFixture() {
     path.join(repo, "install.ps1"),
   );
   fs.mkdirSync(path.join(repo, "deploy", "windows"), { recursive: true });
-  fs.copyFileSync(
-    path.join(REAL_ROOT, "deploy", "windows", "install-common.ps1"),
-    path.join(repo, "deploy", "windows", "install-common.ps1"),
-  );
+  for (const psHelper of ["install-common.ps1", "scheduled-task.ps1"]) {
+    fs.copyFileSync(
+      path.join(REAL_ROOT, "deploy", "windows", psHelper),
+      path.join(repo, "deploy", "windows", psHelper),
+    );
+  }
   fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
   for (const helper of [
     "install-workspace-pkg.mjs",

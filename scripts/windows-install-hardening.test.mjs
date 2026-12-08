@@ -262,3 +262,51 @@ test("a junction child under an already-hardened root refuses the install", (t) 
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("Repair-OperatorWorkspaceAcl repairs legacy locked home/.kervan while keeping config.json off Users (#939)", (t) => {
+  if (!HOST) return t.skip(NON_WINDOWS_REASON);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-acl-repair-"));
+  const svcHome = path.join(base, "home");
+  const svcKervan = path.join(svcHome, ".kervan");
+  const svcWorkspace = path.join(svcKervan, "workspace");
+  const cfgPath = path.join(svcKervan, "config.json");
+  const artifact = path.join(svcWorkspace, "deliverable.txt");
+  try {
+    fs.mkdirSync(svcWorkspace, { recursive: true });
+    fs.writeFileSync(cfgPath, '{"api_key":"secret"}\n');
+    fs.writeFileSync(artifact, "operator deliverable\n");
+    const body = [
+      `$opSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value`,
+      // Rehearse a legacy locked home/.kervan subtree (#939): inheritance disabled,
+      // only SYSTEM + Admins (missing Users and missing operator SID).
+      `Invoke-Icacls ${psQuote(svcHome)} @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')`,
+      `$beforeWs = Test-SidHasReadAccess -Path ${psQuote(svcWorkspace)} -Sid $opSid -RequireInherit`,
+      `$report = Repair-OperatorWorkspaceAcl -ServiceHome ${psQuote(svcHome)} -ServiceKervanDir ${psQuote(svcKervan)} -WorkspaceDir ${psQuote(svcWorkspace)} -OperatorSid $opSid`,
+      `$afterWs = Test-SidHasReadAccess -Path ${psQuote(svcWorkspace)} -Sid $opSid -RequireInherit`,
+      `$afterArt = Test-SidHasReadAccess -Path ${psQuote(artifact)} -Sid $opSid`,
+      `$cfgUsers = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid 'S-1-5-32-545'`,
+      `$cfgOp = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid $opSid`,
+      `Write-Output ("BEFORE={0};OPREAD={1};AFTERWS={2};AFTERART={3};CFGUSERS={4};CFGOP={5};COUNT={6}" -f $beforeWs, $report.OperatorReadable, $afterWs, $afterArt, $cfgUsers, $cfgOp, $report.RepairedPaths.Count)`,
+    ].join("\n");
+    const res = runScript(body);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const out = res.stdout.toLowerCase();
+    assert.match(out, /before=false/);
+    assert.match(out, /opread=true/);
+    assert.match(out, /afterws=true/);
+    assert.match(out, /afterart=true/);
+    assert.match(out, /cfgusers=false/);
+    assert.match(out, /cfgop=false/);
+    assert.match(out, /count=[1-9]/);
+  } finally {
+    // Restore current user FullControl before rmdir if SYSTEM/Admins lock removed owner ACE.
+    spawnSync("icacls.exe", [
+      base,
+      "/grant",
+      `${process.env.USERNAME}:(OI)(CI)F`,
+      "/t",
+      "/q",
+    ]);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

@@ -466,22 +466,20 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
         kervan_config.trust_gate.enabled,
         effective_cfg.display()
     );
+    kervan_core::log_lifecycle!(
+        info,
+        "{}",
+        kervan_core::platform::identity::startup_identity_summary()
+    );
+    // Process-wide accessors for truncation, instruction caps, and shell limits.
     config::init_tool_output_threshold(kervan_config.tool_output_threshold_chars);
-    // Instruction-injection caps are read by the loader (which has no config
-    // handle), so seed the process-wide values from the loaded config too.
     config::init_project_instruction_caps(
         kervan_config.project_instructions_max_total_bytes,
         kervan_config.project_instructions_max_file_bytes,
     );
-    // Same pattern for the Bash timeout ceiling and the parallel-tool cap:
-    // both are enforced deep inside tools that carry no config handle.
     config::init_bash_max_timeout_ms(kervan_config.bash_max_timeout_ms);
     config::init_bash_env_allowlist(kervan_config.bash_env_allowlist.clone());
-
-    // One-time warning: the Bash tool rebuilds child environments from an
-    // allowlist (#443), so a build variable the daemon has but the allowlist
-    // does not name will be missing inside Bash calls. Say it at boot instead of
-    // letting it surface later as an unexplained build failure.
+    // Warn once at boot if ambient build env vars are omitted by the Shell allowlist (#443).
     {
         let ambient: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
         let gaps = tools::builtins::bash_tool::env_allowlist_gaps(&ambient);

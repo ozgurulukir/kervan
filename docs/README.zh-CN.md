@@ -697,13 +697,12 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 # 1. 以你自己的身份、在仓库根目录配置 provider，写入 %USERPROFILE%\.kervan\config.json
 node ts-ipc\dist\kervan.mjs init
 
-# 2. 管理员：播种服务的状态根。仅 LocalSystem 需要；-RunAs CurrentUser 与 CLI 共享配置
+# 2. 管理员（仅 MachineService -RunAs LocalSystem 需要；默认 ScheduledTask 与 -RunAs CurrentUser 直接共享用户配置）
 $svcHome = 'C:\ProgramData\kervan\home\.kervan'
 New-Item -ItemType Directory -Force $svcHome | Out-Null
 Copy-Item "$env:USERPROFILE\.kervan\config.json" "$svcHome\config.json"
-#    Copy-Item 不保留源 ACL；父目录根已由 install.ps1 自动加固（#831），但仍把
-#    含明文 api_key/telegram token 的配置文件收紧到只有 SYSTEM + Administrators 可访问
-icacls $svcHome /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+#    只收紧 config.json 本身的 ACL（勿对整个 .kervan 目录 /inheritance:r 以免锁死 workspace，#939）
+icacls "$svcHome\config.json" /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' | Out-Null
 
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
 Restart-Service KervanDaemon
