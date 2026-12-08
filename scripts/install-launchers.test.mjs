@@ -209,6 +209,34 @@ function resolvedHome(launcher, override = null) {
   });
 }
 
+/**
+ * Execute a launcher with a stub `tsx` that echoes the root variables it
+ * inherited. A `.includes("KERVAN_WEB_DEFAULT_ROOTS")` check cannot tell a
+ * wired default from a mention in a comment (#941 round-2).
+ */
+function launcherRoots(fixture, name, env = {}) {
+  const stub = path.join(fixture.installDir, "node_modules", ".bin", "tsx");
+  fs.mkdirSync(path.dirname(stub), { recursive: true });
+  fs.writeFileSync(
+    stub,
+    '#!/bin/sh\nprintf "DEFAULT=%s\\nALLOWED=%s\\n" "$KERVAN_WEB_DEFAULT_ROOTS" "$KERVAN_WEB_ALLOWED_ROOTS"\n',
+    { mode: 0o755 },
+  );
+  const clean = { ...makeEnv(fixture) };
+  delete clean.KERVAN_WEB_DEFAULT_ROOTS;
+  delete clean.KERVAN_WEB_ALLOWED_ROOTS;
+  const out = execFileSync(path.join(fixture.binDir, name), [], {
+    encoding: "utf8",
+    env: { ...clean, ...env },
+  });
+  return Object.fromEntries(
+    out
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.split("=")),
+  );
+}
+
 describe("install.sh launchers and systemd guard", () => {
   test("launchers default to the resolved install directory, not $HOME/.kervan", () => {
     const fixture = makeFixture();
@@ -237,11 +265,26 @@ describe("install.sh launchers and systemd guard", () => {
         `${name} still hardcodes $HOME/.kervan`,
       );
     }
-    assert.ok(
-      fs
-        .readFileSync(path.join(fixture.binDir, "kervan-web"), "utf8")
-        .includes("KERVAN_WEB_DEFAULT_ROOTS"),
-      "kervan-web launcher must pin KERVAN_WEB_DEFAULT_ROOTS (#936)",
+    // Execute the launcher, not just read it: the default must resolve to the
+    // stubbed $HOME, an operator override must win, and the explicit knob must
+    // be left to the gateway's own precedence (#936, #941).
+    assert.deepEqual(launcherRoots(fixture, "kervan-web"), {
+      DEFAULT: fixture.home,
+      ALLOWED: "",
+    });
+    assert.equal(
+      launcherRoots(fixture, "kervan-web", {
+        KERVAN_WEB_DEFAULT_ROOTS: "/operator/roots",
+      }).DEFAULT,
+      "/operator/roots",
+      "a preset KERVAN_WEB_DEFAULT_ROOTS must survive the launcher",
+    );
+    assert.deepEqual(
+      launcherRoots(fixture, "kervan-web", {
+        KERVAN_WEB_ALLOWED_ROOTS: "/explicit/project",
+      }),
+      { DEFAULT: fixture.home, ALLOWED: "/explicit/project" },
+      "the launcher must not overwrite KERVAN_WEB_ALLOWED_ROOTS",
     );
 
     assert.deepEqual(
