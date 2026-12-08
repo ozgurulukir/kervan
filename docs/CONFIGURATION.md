@@ -344,7 +344,7 @@ Environment variables:
 - `WHISPER_CLI` — binary path for voice input transcription (default `whisper-cli`); `WHISPER_MODEL` overrides the model path (see `/voice`)
 - `KERVAN_FEISHU_BOT_OPEN_ID` — Feishu gateway: bot identity used to ignore message echoes (per-deployment override)
 - `CUDA_PATH` — mesh capability probe: if set (or `/dev/nvidia0` / `/usr/local/cuda` exists), the daemon advertises a `cuda` hardware capability to fleet peers during pairing
-- `KERVAN_WATCHDOG_PID` / `KERVAN_WATCHDOG_USEC` — set by systemd when the unit configures `WatchdogSec=`; the daemon honours the sd_watchdog protocol when present (nothing for an operator to configure)
+- `WATCHDOG_PID` / `WATCHDOG_USEC` — set by systemd itself when the unit configures `WatchdogSec=`; the daemon honours the sd_watchdog protocol when present (nothing for an operator to configure)
 - `KERVAN_WAKE_WEBHOOK_TOKEN` — bearer token for the optional wake webhook listener (`wake.webhook_bind`); requests are rejected unless the header matches. Setup in [EVENT-WAKEUPS.md](EVENT-WAKEUPS.md)
 - `TELEGRAM_BOT_TOKEN` — fallback for `telegram.token`
 - `KERVAN_TELEGRAM_CWD` — Telegram gateway: project directory override
