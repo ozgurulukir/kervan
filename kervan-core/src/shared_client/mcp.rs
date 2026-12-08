@@ -23,7 +23,7 @@ pub(super) async fn scm_list_mcp_servers(
             let runtime = match statuses.get(&info.name) {
                 Some(st) => serde_json::to_value(st).unwrap_or(serde_json::Value::Null),
                 None => serde_json::json!({
-                    "state": if shared.kervan_config.read().unwrap().mcp_enabled { "requires_restart" } else { "disabled_by_config" }
+                    "state": if shared.kervan_config.read().unwrap_or_else(|e| e.into_inner()).mcp_enabled { "requires_restart" } else { "disabled_by_config" }
                 }),
             };
             if let Some(obj) = v.as_object_mut() {

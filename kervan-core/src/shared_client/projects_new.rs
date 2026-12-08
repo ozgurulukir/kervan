@@ -115,7 +115,12 @@ pub(crate) async fn scm_projects_new(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| expanded.clone())
         });
-        let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+        let trust_gate = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .trust_gate
+            .clone();
         let is_home = abs_path == crate::startup::home_directory();
         match create_project_workspace(
             &shared.project_registry,

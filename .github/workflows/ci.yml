@@ -354,6 +354,12 @@ jobs:
       - name: Function length ratchet
         run: node scripts/check-function-length.mjs
 
+      # Policy: AGENTS.md §4 lock poisoning. Bare unwraps on std sync lock
+      # guards cascade a single panic through every later reader; the
+      # convention is `unwrap_or_else(|e| e.into_inner())` for state locks.
+      - name: Lock-poisoning convention
+        run: node scripts/check-lock-poisoning.mjs
+
       - name: Tooling self-tests
         # The *.sh suites skip when bash is absent (Windows-native hosts). CI
         # always has bash, so a skip here means the gate proved nothing: the

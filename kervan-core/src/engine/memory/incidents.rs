@@ -117,7 +117,7 @@ impl IncidentFlapFilter {
 
     /// Check if an incident should be recorded, updating the timestamp if allowed.
     pub fn should_record(&self, dedup_key: &str) -> bool {
-        let mut map = self.recent.lock().unwrap();
+        let mut map = self.recent.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
 
         // Evict expired entries older than 2x cooldown to bound memory

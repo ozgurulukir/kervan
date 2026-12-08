@@ -441,34 +441,46 @@ impl CatalogStore {
 
     /// Attach a federated catalog coordinator to this store.
     pub fn with_federation(self, federation: Arc<super::federation::FederatedCatalog>) -> Self {
-        *self.federation.write().unwrap() = Some(federation);
+        *self.federation.write().unwrap_or_else(|e| e.into_inner()) = Some(federation);
         self
     }
 
     /// Set a federated catalog coordinator asynchronously.
     pub async fn set_federation(&self, federation: Arc<super::federation::FederatedCatalog>) {
-        *self.federation.write().unwrap() = Some(federation);
+        *self.federation.write().unwrap_or_else(|e| e.into_inner()) = Some(federation);
     }
 
     /// Retrieve the attached federated catalog coordinator, if any.
     pub async fn federation(&self) -> Option<Arc<super::federation::FederatedCatalog>> {
-        self.federation.read().unwrap().clone()
+        self.federation
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Attach a hybrid search engine to this store.
     pub fn with_search_engine(self, engine: Arc<super::search::CatalogSearchEngine>) -> Self {
-        *self.search_engine.write().unwrap() = Some(engine);
+        *self
+            .search_engine
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(engine);
         self
     }
 
     /// Set a hybrid search engine asynchronously.
     pub async fn set_search_engine(&self, engine: Arc<super::search::CatalogSearchEngine>) {
-        *self.search_engine.write().unwrap() = Some(engine);
+        *self
+            .search_engine
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(engine);
     }
 
     /// Retrieve the attached hybrid search engine, if any.
     pub fn search_engine(&self) -> Option<Arc<super::search::CatalogSearchEngine>> {
-        self.search_engine.read().unwrap().clone()
+        self.search_engine
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Attach an in-memory fleet event bus and project slug to this store.
@@ -477,8 +489,8 @@ impl CatalogStore {
         project_slug: impl Into<String>,
         bus: Arc<super::event_bus::FleetEventBus>,
     ) -> Self {
-        *self.project_slug.write().unwrap() = Some(project_slug.into());
-        *self.fleet_bus.write().unwrap() = Some(bus);
+        *self.project_slug.write().unwrap_or_else(|e| e.into_inner()) = Some(project_slug.into());
+        *self.fleet_bus.write().unwrap_or_else(|e| e.into_inner()) = Some(bus);
         self
     }
 
@@ -488,8 +500,8 @@ impl CatalogStore {
         project_slug: impl Into<String>,
         bus: Arc<super::event_bus::FleetEventBus>,
     ) {
-        *self.project_slug.write().unwrap() = Some(project_slug.into());
-        *self.fleet_bus.write().unwrap() = Some(bus);
+        *self.project_slug.write().unwrap_or_else(|e| e.into_inner()) = Some(project_slug.into());
+        *self.fleet_bus.write().unwrap_or_else(|e| e.into_inner()) = Some(bus);
     }
 
     /// Stamp the project slug this store publishes fleet events under.
@@ -498,7 +510,7 @@ impl CatalogStore {
     /// cwd-based detection alone can diverge from it (git toplevel basename
     /// vs. registered subdirectory).
     pub async fn set_project_slug(&self, project_slug: impl Into<String>) {
-        *self.project_slug.write().unwrap() = Some(project_slug.into());
+        *self.project_slug.write().unwrap_or_else(|e| e.into_inner()) = Some(project_slug.into());
     }
 
     /// Set this workspace's fleet exposure (#208 W7). `LocalOnly` stops the
@@ -506,38 +518,53 @@ impl CatalogStore {
     /// the mesh bridge) and excludes its entries from federation fan-out;
     /// local broadcast subscribers are unaffected.
     pub fn set_fleet_visibility(&self, visibility: FleetVisibility) {
-        *self.fleet_visibility.write().unwrap() = visibility;
+        *self
+            .fleet_visibility
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = visibility;
     }
 
     /// Current fleet exposure of this workspace's entries.
     pub fn fleet_visibility(&self) -> FleetVisibility {
-        *self.fleet_visibility.read().unwrap()
+        *self
+            .fleet_visibility
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Access the attached fleet event bus, if any.
     pub async fn fleet_bus(&self) -> Option<Arc<super::event_bus::FleetEventBus>> {
-        self.fleet_bus.read().unwrap().clone()
+        self.fleet_bus
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Access the attached project slug, if any.
     pub async fn project_slug(&self) -> Option<String> {
-        self.project_slug.read().unwrap().clone()
+        self.project_slug
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Attach a memory store to this catalog store (builder pattern).
     pub fn with_memory_store(self, store: Arc<crate::engine::memory::MemoryStore>) -> Self {
-        *self.memory_store.write().unwrap() = Some(store);
+        *self.memory_store.write().unwrap_or_else(|e| e.into_inner()) = Some(store);
         self
     }
 
     /// Set the attached memory store for episodic incident recording.
     pub fn set_memory_store(&self, store: Arc<crate::engine::memory::MemoryStore>) {
-        *self.memory_store.write().unwrap() = Some(store);
+        *self.memory_store.write().unwrap_or_else(|e| e.into_inner()) = Some(store);
     }
 
     /// Access the attached memory store, if any.
     pub fn memory_store(&self) -> Option<Arc<crate::engine::memory::MemoryStore>> {
-        self.memory_store.read().unwrap().clone()
+        self.memory_store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Attach an incident synthesizer to this catalog store (builder pattern).
@@ -562,7 +589,12 @@ impl CatalogStore {
         reason: &str,
         severity: crate::engine::memory::IncidentSeverity,
     ) {
-        let mem_store = match self.memory_store.read().unwrap().clone() {
+        let mem_store = match self
+            .memory_store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             Some(m) => m,
             None => return,
         };
@@ -603,12 +635,16 @@ impl CatalogStore {
         if self.fleet_visibility() == FleetVisibility::LocalOnly {
             return;
         }
-        let bus_opt = self.fleet_bus.read().unwrap().clone();
+        let bus_opt = self
+            .fleet_bus
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(bus) = bus_opt {
             let slug = self
                 .project_slug
                 .read()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .unwrap_or_else(|| "default".to_string());
             bus.publish(slug, event);
@@ -863,7 +899,11 @@ impl CatalogStore {
         }
 
         // Delegate to federated catalog if URN belongs to another project
-        let fed_opt = self.federation.read().unwrap().clone();
+        let fed_opt = self
+            .federation
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(fed) = fed_opt {
             if let Ok(project) = super::federation::extract_project_from_urn(urn) {
                 if let Ok(store) = fed.get_store_for_project(&project).await {
@@ -891,7 +931,11 @@ impl CatalogStore {
         }
 
         // Check if path is prefixed with a project slug ("project_slug/path")
-        let fed_opt = self.federation.read().unwrap().clone();
+        let fed_opt = self
+            .federation
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(fed) = fed_opt {
             let path_str = clean_path.to_string_lossy();
             let mut parts = path_str.splitn(2, '/');
@@ -1255,7 +1299,11 @@ impl CatalogStore {
         let entry = self.get(urn).await?;
 
         // 1. If entry belongs to an external project, check it via federation
-        let fed_opt = self.federation.read().unwrap().clone();
+        let fed_opt = self
+            .federation
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(ref fed) = fed_opt {
             if let Ok(_project) = super::federation::extract_project_from_urn(urn) {
                 let is_external = {
@@ -1441,7 +1489,11 @@ impl CatalogStore {
         at: Option<&str>,
     ) -> Result<super::history::WhyExplanation, CatalogError> {
         let local_why = self.why_local(urn, at).await?;
-        let fed_opt = self.federation.read().unwrap().clone();
+        let fed_opt = self
+            .federation
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(ref fed) = fed_opt {
             super::federation::cross_lineage::stitch_cross_project_why(fed, urn, local_why, at)
                 .await
@@ -1591,7 +1643,10 @@ impl CatalogStore {
 
     /// Retention window for the event log (#454). 0 disables pruning.
     pub fn set_event_retention_days(&self, days: u32) {
-        *self.event_retention_days.write().unwrap() = days;
+        *self
+            .event_retention_days
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = days;
     }
 
     /// Compact the JSONL catalog file by rewriting unique active entries atomically,
@@ -1624,7 +1679,10 @@ impl CatalogStore {
         if let Err(e) = self.compact().await {
             crate::log_lifecycle!(warn, "[catalog] compaction failed: {}", e);
         }
-        let days = *self.event_retention_days.read().unwrap();
+        let days = *self
+            .event_retention_days
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         self.log.prune_retention_logged(days).await;
     }
 }

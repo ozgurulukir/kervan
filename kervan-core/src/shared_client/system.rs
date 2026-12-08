@@ -146,7 +146,10 @@ pub(super) async fn scm_config_model(shared: &SharedState, writer: WriterRef<'_>
 pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     // Serialize config with secret values masked
     let mut config_json = {
-        let cfg = shared.kervan_config.read().unwrap();
+        let cfg = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         serde_json::to_value(&*cfg).unwrap_or(serde_json::json!({}))
     };
     mask_secret_values(&mut config_json);
@@ -182,7 +185,10 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
     let config_path = shared.config_path.clone();
     let workspace_cwd = shared.workspace_cwd.clone();
     let mut candidate_cfg = {
-        let cfg_guard = shared.kervan_config.read().unwrap();
+        let cfg_guard = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         cfg_guard.clone()
     };
 
@@ -205,7 +211,10 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
     .map_err(|e| format!("Config reload task failed: {}", e))?;
 
     if let Some(ref new_cfg) = updated_cfg {
-        let mut cfg_guard = shared.kervan_config.write().unwrap();
+        let mut cfg_guard = shared
+            .kervan_config
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         *cfg_guard = new_cfg.clone();
     }
 
@@ -743,6 +752,11 @@ mod config_path_authority_tests {
             kervan_core::config::KervanConfig::default().tool_output_threshold_chars,
             "env/default config must not be written",
         );
-        assert_eq!(live.read().unwrap().tool_output_threshold_chars, 123_456);
+        assert_eq!(
+            live.read()
+                .unwrap_or_else(|e| e.into_inner())
+                .tool_output_threshold_chars,
+            123_456
+        );
     }
 }

@@ -104,12 +104,20 @@ fn refresh_live_trust_gate(
 ) -> kervan_core::engine::trust::TrustGateConfig {
     let fresh = kervan_core::config::load_config_from(config_path);
     let gate = fresh.trust_gate;
-    shared.kervan_config.write().unwrap().trust_gate = gate.clone();
+    shared
+        .kervan_config
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .trust_gate = gate.clone();
     gate
 }
 
 pub(super) async fn scm_trust_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let cfg = shared.kervan_config.read().unwrap().clone();
+    let cfg = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(
@@ -154,7 +162,12 @@ pub(super) async fn scm_trust_add(
             // that was hidden by the fail-closed gate becomes visible without
             // a restart.
             crate::startup::reseed_skill_catalog(shared, &fresh_gate).await;
-            let enabled = shared.kervan_config.read().unwrap().trust_gate.enabled;
+            let enabled = shared
+                .kervan_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .trust_gate
+                .enabled;
             trust::emit_to(None, trust::granted_event(&entry, false));
             // Canonicalization falls back to the deepest existing ancestor,
             // so a typo'd path yields a well-formed entry that can never
@@ -214,7 +227,12 @@ pub(super) async fn scm_trust_revoke(
                 crate::startup::reseed_skill_catalog(shared, &fresh_gate).await;
                 trust::emit_to(None, trust::revoked_event(entry));
             }
-            let enabled = shared.kervan_config.read().unwrap().trust_gate.enabled;
+            let enabled = shared
+                .kervan_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .trust_gate
+                .enabled;
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
                 .send_response(

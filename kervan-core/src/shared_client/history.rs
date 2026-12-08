@@ -287,7 +287,10 @@ pub(super) async fn scm_session_tokens(
     let usage = engine.get_usage();
     let model = engine.get_model().to_string();
     let (context_window, threshold_ratio) = {
-        let cfg = shared.kervan_config.read().unwrap();
+        let cfg = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         (cfg.context_window, cfg.auto_compact_threshold_ratio)
     };
     let compact_threshold = (context_window as f64 * threshold_ratio) as u64;

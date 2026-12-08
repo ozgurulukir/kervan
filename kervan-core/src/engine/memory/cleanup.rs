@@ -121,12 +121,15 @@ impl MemoryCleanupScheduler {
 
     /// Update decay configuration dynamically on config reload (#517).
     pub fn update_config(&self, config: DecayConfig) {
-        *self.config.write().unwrap() = config;
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = config;
     }
 
     /// Read active decay configuration.
     pub fn decay_config(&self) -> DecayConfig {
-        self.config.read().unwrap().clone()
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Run a single cleanup cycle.

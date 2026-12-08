@@ -21,7 +21,7 @@ static GLOBAL_PRICING: RwLock<Option<HashMap<String, ModelPricing>>> = RwLock::n
 
 /// (Re)initialize the process-global pricing snapshot from a pricing map.
 pub fn init_global_pricing_from_map(map: HashMap<String, ModelPricing>) {
-    *GLOBAL_PRICING.write().unwrap() = Some(map);
+    *GLOBAL_PRICING.write().unwrap_or_else(|e| e.into_inner()) = Some(map);
 }
 
 /// (Re)initialize the process-global pricing snapshot from the loaded config.
@@ -56,7 +56,7 @@ fn resolve_pricing(local: &HashMap<String, ModelPricing>, model: &str) -> Option
     if let Some(p) = local.get(model) {
         return Some(p.clone());
     }
-    let global = GLOBAL_PRICING.read().unwrap();
+    let global = GLOBAL_PRICING.read().unwrap_or_else(|e| e.into_inner());
     global.as_ref().and_then(|g| g.get(model)).cloned()
 }
 
@@ -269,9 +269,9 @@ mod tests {
 
     #[test]
     fn test_global_snapshot_fallback_and_overlay_precedence() {
-        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Fresh global state for the test, restored at the end.
-        *GLOBAL_PRICING.write().unwrap() = None;
+        *GLOBAL_PRICING.write().unwrap_or_else(|e| e.into_inner()) = None;
 
         init_global_pricing_from_map(pricing_from_profiles([&profile(
             "global-only",
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(t.calculate_cost(&usage, "absent-everywhere"), 0.0);
 
         // Restore clean global state for other tests.
-        *GLOBAL_PRICING.write().unwrap() = None;
+        *GLOBAL_PRICING.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Regression (issue #439): saturating behaviour near `u64::MAX`.

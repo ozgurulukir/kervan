@@ -142,7 +142,10 @@ struct SharedState {
 
 impl SharedState {
     pub fn config(&self) -> KervanConfig {
-        self.kervan_config.read().unwrap().clone()
+        self.kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -452,7 +455,12 @@ async fn switch_shared_client(
     // records and proceeds; enforced mode refuses untrusted cwds
     // fail-closed. The daemon-owned home workspace is exempt.
     let is_target_home = target_cwd == startup::home_directory();
-    let tg = shared.kervan_config.read().unwrap().trust_gate.clone();
+    let tg = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .trust_gate
+        .clone();
     let checked = trust_gate::check_client_workspace(&tg, &target_cwd, is_target_home)?;
     let target_cwd = checked.path;
     let target_trust_scope = checked.scope;
@@ -686,7 +694,11 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             break (req, method);
         }
     };
-    let cfg_snapshot = shared.kervan_config.read().unwrap().clone();
+    let cfg_snapshot = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let (init_id, init_cwd, init_model, init_shared_session_id, init_settings) =
         match ipc::lifecycle::lc_validate_initialize(
             &mut conn,
@@ -726,7 +738,12 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     let session_trust_scope = if init_shared_session_id.as_deref() == Some("home") {
         engine::trust::TrustScopeStatus::Unchecked
     } else {
-        let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+        let trust_gate = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .trust_gate
+            .clone();
         let verdict = trust_gate::gate_client_workspace(&trust_gate, &work_cwd);
         if let Some(ref message) = verdict.blocked {
             // Structured deny: the `data` envelope lets gateway surfaces
@@ -1877,7 +1894,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let shared_for_home = shared.clone();
         let home_cwd = startup::home_directory();
-        let home_model = shared.kervan_config.read().unwrap().model.clone();
+        let home_model = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .clone();
         let (home_session, is_new, resumed, _archived) = shared
             .session_registry
             .get_or_create_with_restore(
