@@ -1,3 +1,4 @@
+use super::{JSONRPC_APP_ERROR, JSONRPC_PROJECT_ERROR};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -183,7 +184,9 @@ pub(super) async fn scm_projects_status(
         }
         Err(err) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, err).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_APP_ERROR, err)
+                .await;
         }
     }
 }
@@ -242,7 +245,9 @@ pub(super) async fn scm_projects_switch(
             }
             Err(error) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard.send_error(Some(id), -32003, error).await;
+                let _ = conn_guard
+                    .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                    .await;
             }
         }
         return;
@@ -290,7 +295,7 @@ pub(super) async fn scm_projects_switch(
                 let _ = conn_guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Directory does not exist: {}", project.cwd),
                     )
                     .await;
@@ -324,13 +329,15 @@ pub(super) async fn scm_projects_switch(
                     }
                     Err(error) => {
                         let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard.send_error(Some(id), -32003, error).await;
+                        let _ = conn_guard
+                            .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                            .await;
                     }
                 }
             }
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
         }
     }
 }
@@ -354,7 +361,7 @@ pub(super) async fn scm_projects_update_desc(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
         }
     }
 }

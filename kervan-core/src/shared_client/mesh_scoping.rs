@@ -1,5 +1,6 @@
 // Peer scoping & consent-gate RPC handlers (#918).
 
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::RequestId;
 use kervan_core::ipc::router::ClientMethod;
 use kervan_core::mesh::{
@@ -72,7 +73,7 @@ pub(super) async fn scm_mesh_approve_consent(
             Ok(t) => t,
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard.send_error(Some(id), -32000, e).await;
+                let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
                 return;
             }
         },
@@ -93,7 +94,7 @@ pub(super) async fn scm_mesh_approve_consent(
                 }
                 Err(msg) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard.send_error(Some(id), -32000, msg).await;
+                    let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await;
                     return;
                 }
                 Ok(None) => {}
@@ -118,7 +119,9 @@ pub(super) async fn scm_mesh_approve_consent(
             }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                 let mut guard = writer.lock().await;
-                let _ = guard.send_error(Some(id), -32000, e.to_string()).await;
+                let _ = guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                    .await;
                 return;
             }
             Err(_) => {}
@@ -136,7 +139,11 @@ pub(super) async fn scm_mesh_approve_consent(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -156,7 +163,7 @@ pub(super) async fn scm_mesh_approve_consent(
         let _ = guard
             .send_error(
                 Some(id),
-                -32000,
+                JSONRPC_APP_ERROR,
                 format!("Peer or pending consent matching '{node_id}' not found"),
             )
             .await;
@@ -202,7 +209,11 @@ pub(super) async fn scm_mesh_set_projects(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Failed to set projects: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to set projects: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -223,7 +234,7 @@ pub(super) async fn scm_mesh_set_projects(
                 let _ = guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Peer matching '{identifier}' not found in registry"),
                     )
                     .await;
@@ -231,14 +242,22 @@ pub(super) async fn scm_mesh_set_projects(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Disk write error: {e}"),
+                    )
                     .await;
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
             let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Peer registry error: {e}"),
+                )
                 .await;
         }
     }

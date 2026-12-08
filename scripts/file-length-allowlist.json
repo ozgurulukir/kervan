@@ -440,8 +440,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/ipc/protocol.rs": {
-    "max": 598,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 614,
+    "reason": "named JSON-RPC application error-code constants and swept raw send sites to them (#956)"
   },
   "kervan-core/src/ipc/router.rs": {
     "max": 631,
@@ -453,7 +453,7 @@
   },
   "kervan-core/src/main.rs": {
     "max": 1989,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955) plus error-code constant import and swept send sites (#956)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -572,24 +572,24 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/history.rs": {
-    "max": 357,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 359,
+    "reason": "error-code constants replace raw send-site numbers (#956)"
   },
   "kervan-core/src/shared_client/mesh.rs": {
     "max": 1357,
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1023,
-    "reason": "compile-time guard keeping config mutations on SharedState.config_path (#942)"
+    "max": 1028,
+    "reason": "crate re-export of the application error-code constants for child modules (#956)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 318,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 319,
+    "reason": "error-code constants replace raw send-site numbers (#956)"
   },
   "kervan-core/src/shared_client/projects.rs": {
-    "max": 360,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 367,
+    "reason": "error-code constants replace raw send-site numbers (#956)"
   },
   "kervan-core/src/shared_client/session.rs": {
     "max": 420,
@@ -597,11 +597,15 @@
   },
   "kervan-core/src/shared_client/system.rs": {
     "max": 762,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955) plus error-code constants replacing raw send-site numbers (#956)"
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 1002,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955) plus error-code constants replacing raw send-site numbers (#956)"
+  },
+  "kervan-core/src/shared_client/telemetry.rs": {
+    "max": 306,
+    "reason": "error-code constants replace raw send-site numbers; longer identifier names wrapped lines (#956)"
   },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 313,

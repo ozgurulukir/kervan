@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -135,7 +136,7 @@ pub(super) async fn scm_team_spawn(
                     let _ = conn_guard
                         .send_error(
                             Some(id),
-                            -32000,
+                            JSONRPC_APP_ERROR,
                             format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
                         )
                         .await;
@@ -154,7 +155,7 @@ pub(super) async fn scm_team_spawn(
         Err((message, data)) => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error_with_data(Some(id), -32000, message, data)
+                .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
                 .await;
             return ScmFlow::Continue;
         }
@@ -220,7 +221,7 @@ pub(super) async fn scm_team_spawn(
                     let _ = conn_guard
                         .send_error(
                             Some(id),
-                            -32000,
+                            JSONRPC_APP_ERROR,
                             format!("Failed to add agents: {}", e.message),
                         )
                         .await;
@@ -248,7 +249,9 @@ pub(super) async fn scm_team_spawn(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
+                .await;
         }
     }
     ScmFlow::Continue
@@ -292,7 +295,11 @@ pub(super) async fn scm_team_status(
         None => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Team not found: {}", team_id))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Team not found: {}", team_id),
+                )
                 .await;
         }
     }
@@ -339,7 +346,11 @@ pub(super) async fn scm_team_results(
         None => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Team not found: {}", team_id))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Team not found: {}", team_id),
+                )
                 .await;
         }
     }
@@ -368,7 +379,11 @@ pub(super) async fn scm_team_abort(
         None => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Team not found: {}", team_id))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Team not found: {}", team_id),
+                )
                 .await;
         }
     }
@@ -397,7 +412,7 @@ pub(super) async fn scm_team_execute(
                 Err((message, data)) => {
                     let mut conn_guard = writer.lock().await;
                     let _ = conn_guard
-                        .send_error_with_data(Some(id), -32000, message, data)
+                        .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
                         .await;
                     return;
                 }
@@ -484,7 +499,11 @@ pub(super) async fn scm_team_execute(
         None => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Team not found: {}", team_id))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Team not found: {}", team_id),
+                )
                 .await;
         }
     }
@@ -569,7 +588,7 @@ pub(super) async fn scm_team_spawn_and_run(
                     let _ = conn_guard
                         .send_error(
                             Some(id),
-                            -32000,
+                            JSONRPC_APP_ERROR,
                             format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
                         )
                         .await;
@@ -588,7 +607,7 @@ pub(super) async fn scm_team_spawn_and_run(
         Err((message, data)) => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error_with_data(Some(id), -32000, message, data)
+                .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
                 .await;
             return ScmFlow::Continue;
         }
@@ -712,7 +731,9 @@ pub(super) async fn scm_team_spawn_and_run(
                     Ok(t) => (t, false),
                     Err(e) => {
                         let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+                        let _ = conn_guard
+                            .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
+                            .await;
                         return ScmFlow::Continue;
                     }
                 }
@@ -736,7 +757,7 @@ pub(super) async fn scm_team_spawn_and_run(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Failed to add agents: {}", e.message),
                 )
                 .await;
@@ -814,7 +835,7 @@ pub(super) async fn scm_team_pause(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Team {} is not actively running", team_id),
                 )
                 .await;
@@ -852,7 +873,7 @@ pub(super) async fn scm_team_resume(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Team {} is not actively running", team_id),
                 )
                 .await;
@@ -887,7 +908,7 @@ pub(super) async fn scm_team_inject_state(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Team {} is not actively running", team_id),
                 )
                 .await;
@@ -929,7 +950,7 @@ pub(super) async fn scm_team_subscribe(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Team {} is not actively running", team_id),
                 )
                 .await;

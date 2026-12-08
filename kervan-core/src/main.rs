@@ -4,6 +4,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub(crate) use ipc::protocol::IPC_PROTOCOL_VERSION;
+use kervan_core::ipc::protocol::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::{JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -754,7 +755,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 .error_data()
                 .unwrap_or_else(|| serde_json::json!({}));
             let _ = conn
-                .send_error_with_data(Some(init_id), -32000, message.to_string(), data)
+                .send_error_with_data(Some(init_id), JSONRPC_APP_ERROR, message.to_string(), data)
                 .await;
             return;
         }

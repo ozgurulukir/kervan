@@ -192,6 +192,25 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "mailboxHealth",
 ] as const;
 
+/**
+ * JSON-RPC server-defined application error codes (the -32000..-32099
+ * range is reserved for server errors by JSON-RPC 2.0). Mirrors the
+ * `JSONRPC_*` constants in kervan-core/src/ipc/protocol.rs — the values
+ * are wire contract, so both sides must change together.
+ */
+export const JSONRPC_APP_ERROR = -32000;
+/**
+ * Submit-path session-busy refusal. Historically overloaded: the
+ * spec-engine failure path and the init protocol-version mismatch send
+ * the same value, and the chat gateways key on it as "session busy" only
+ * on the submit path — never mint a second constant with this value.
+ */
+export const JSONRPC_SESSION_BUSY = -32001;
+/** Session mutation (compact, clear) refused because a turn is active. */
+export const JSONRPC_SESSION_MUTATION_BUSY = -32002;
+/** Project/workspace operation refused (registry, trust gate, scaffolding). */
+export const JSONRPC_PROJECT_ERROR = -32003;
+
 const METHOD_SET: ReadonlySet<string> = new Set(ALL_IPC_METHODS);
 
 /**

@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
@@ -280,7 +281,7 @@ pub(super) async fn scm_permissions_set_ask_timeout(
         let _ = conn_guard
             .send_error(
                 Some(id),
-                -32000,
+                JSONRPC_APP_ERROR,
                 format!("ask timeout must be 5-3600 seconds, got {}", seconds),
             )
             .await;

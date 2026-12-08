@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use std::path::PathBuf;
 
 use kervan_core::ipc::protocol::RequestId;
@@ -81,7 +82,11 @@ pub(super) async fn scm_doc_upload(writer: WriterRef<'_>, id: RequestId, file_pa
         }
         Err(e) => {
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Document upload failed: {}", e))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Document upload failed: {}", e),
+                )
                 .await;
         }
     }

@@ -25,6 +25,24 @@ export type { IpcClientOptions };
  */
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
+/**
+ * RPC error response from the daemon. `code` and `data` are optional
+ * because timeout and disconnect rejections are plain `Error`s — callers
+ * must treat them as absent, never assume a numeric code. Application
+ * codes arrive as the `JSONRPC_*` constants from `protocol.ts`.
+ */
+export class IpcRpcError extends Error {
+  readonly code?: number;
+  readonly data?: unknown;
+
+  constructor(message: string, code?: number, data?: unknown) {
+    super(message);
+    this.name = "IpcRpcError";
+    this.code = code;
+    this.data = data;
+  }
+}
+
 export class IpcClient {
   private socket: net.Socket | null = null;
   private disconnectHandled = true;
@@ -374,10 +392,7 @@ export class IpcClient {
             message: string;
             data?: unknown;
           };
-          const error = new Error(err.message);
-          (error as Error & { code: number; data?: unknown }).code = err.code;
-          (error as Error & { code: number; data?: unknown }).data = err.data;
-          pending.reject(error);
+          pending.reject(new IpcRpcError(err.message, err.code, err.data));
         } else {
           pending.resolve(parsed.result);
         }

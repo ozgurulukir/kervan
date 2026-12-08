@@ -15,6 +15,7 @@
 //! leaves a `trust.granted` / `trust.revoked` audit record on the fleet feed
 //! carrying the surface label (`via="web"|"gateway"`).
 
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 use std::path::Path;
 
@@ -201,7 +202,7 @@ pub(super) async fn scm_trust_add(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
         }
     }
     ScmFlow::Continue
@@ -247,7 +248,7 @@ pub(super) async fn scm_trust_revoke(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
         }
     }
     ScmFlow::Continue

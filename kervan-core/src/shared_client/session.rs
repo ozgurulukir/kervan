@@ -1,3 +1,4 @@
+use super::{JSONRPC_APP_ERROR, JSONRPC_SESSION_BUSY, JSONRPC_SESSION_MUTATION_BUSY};
 use kervan_core::engine::shared_session::ClearConversationError;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_REQUEST;
 use std::sync::atomic::Ordering;
@@ -28,7 +29,7 @@ pub(super) async fn scm_submit_message(
         let _ = conn_guard
             .send_error(
                 Some(id),
-                -32001,
+                JSONRPC_SESSION_BUSY,
                 "session busy: another client is currently submitting a message".into(),
             )
             .await;
@@ -300,7 +301,7 @@ pub(super) async fn scm_compact(
         let _ = conn_guard
             .send_error(
                 Some(id),
-                -32002,
+                JSONRPC_SESSION_MUTATION_BUSY,
                 "session busy: cannot compact while a message is being processed".into(),
             )
             .await;
@@ -324,7 +325,9 @@ pub(super) async fn scm_compact(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
+                .await;
         }
     }
     ScmFlow::Continue
@@ -344,7 +347,7 @@ pub(super) async fn scm_clear_session(
         let _ = conn_guard
             .send_error(
                 Some(id),
-                -32002,
+                JSONRPC_SESSION_MUTATION_BUSY,
                 "session busy: cannot clear while a message is being processed".into(),
             )
             .await;
@@ -371,7 +374,7 @@ pub(super) async fn scm_clear_session(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32002,
+                    JSONRPC_SESSION_MUTATION_BUSY,
                     "session busy: cannot clear while a message is being processed".into(),
                 )
                 .await;
@@ -379,7 +382,7 @@ pub(super) async fn scm_clear_session(
         Err(other) => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, other.to_string())
+                .send_error(Some(id), JSONRPC_APP_ERROR, other.to_string())
                 .await;
         }
     }

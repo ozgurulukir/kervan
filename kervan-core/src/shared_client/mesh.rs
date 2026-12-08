@@ -1,5 +1,6 @@
 // Mesh IPC request handlers (Plan 23A)
 
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::RequestId;
 use kervan_core::mesh::{
     refresh_registry, HandshakeOutcome, MeshClient, MeshPeer, MeshStatus, NodeIdentity,
@@ -216,7 +217,7 @@ pub(super) async fn scm_mesh_pair(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Identity error: {e}"))
+                    .send_error(Some(id), JSONRPC_APP_ERROR, format!("Identity error: {e}"))
                     .await;
                 return;
             }
@@ -227,7 +228,11 @@ pub(super) async fn scm_mesh_pair(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -293,7 +298,11 @@ pub(super) async fn scm_mesh_pair(
         Err(e) => {
             let mut guard = writer.lock().await;
             let _ = guard
-                .send_error(Some(id), -32000, format!("Pairing connection failed: {e}"))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Pairing connection failed: {e}"),
+                )
                 .await;
         }
     }
@@ -322,7 +331,7 @@ pub(super) async fn scm_mesh_reject_consent(
                 }
                 Err(msg) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard.send_error(Some(id), -32000, msg).await;
+                    let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await;
                     return;
                 }
                 Ok(None) => {}
@@ -335,7 +344,9 @@ pub(super) async fn scm_mesh_reject_consent(
             Ok(d) => dropped = d,
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard.send_error(Some(id), -32000, e.to_string()).await;
+                let _ = guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                    .await;
                 return;
             }
         }
@@ -384,7 +395,11 @@ pub(super) async fn scm_mesh_block(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Failed to block peer: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to block peer: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -405,7 +420,7 @@ pub(super) async fn scm_mesh_block(
                 let _ = guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Peer matching '{identifier}' not found in registry"),
                     )
                     .await;
@@ -413,14 +428,22 @@ pub(super) async fn scm_mesh_block(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Disk write error: {e}"),
+                    )
                     .await;
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
             let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Peer registry error: {e}"),
+                )
                 .await;
         }
     }
@@ -451,7 +474,11 @@ pub(super) async fn scm_mesh_unblock(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Failed to unblock peer: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to unblock peer: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -472,7 +499,7 @@ pub(super) async fn scm_mesh_unblock(
                 let _ = guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Peer matching '{identifier}' not found in registry"),
                     )
                     .await;
@@ -480,14 +507,22 @@ pub(super) async fn scm_mesh_unblock(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Disk write error: {e}"),
+                    )
                     .await;
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
             let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Peer registry error: {e}"),
+                )
                 .await;
         }
     }
@@ -512,7 +547,11 @@ pub(super) async fn scm_mesh_remove_peer(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Failed to remove peer: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to remove peer: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -534,7 +573,7 @@ pub(super) async fn scm_mesh_remove_peer(
                 let _ = guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Peer matching '{identifier}' not found in registry"),
                     )
                     .await;
@@ -543,7 +582,11 @@ pub(super) async fn scm_mesh_remove_peer(
         Err(e) => {
             let mut guard = writer.lock().await;
             let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Peer registry error: {e}"),
+                )
                 .await;
         }
     }
@@ -560,7 +603,7 @@ pub(super) async fn scm_mesh_set_tier(
         Ok(t) => t,
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard.send_error(Some(id), -32000, e).await;
+            let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
             return;
         }
     };
@@ -578,7 +621,11 @@ pub(super) async fn scm_mesh_set_tier(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Failed to set tier: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to set tier: {e}"),
+                    )
                     .await;
                 return;
             }
@@ -599,7 +646,7 @@ pub(super) async fn scm_mesh_set_tier(
                 let _ = guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Peer matching '{identifier}' not found in registry"),
                     )
                     .await;
@@ -607,14 +654,22 @@ pub(super) async fn scm_mesh_set_tier(
             Err(e) => {
                 let mut guard = writer.lock().await;
                 let _ = guard
-                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Disk write error: {e}"),
+                    )
                     .await;
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
             let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Peer registry error: {e}"),
+                )
                 .await;
         }
     }

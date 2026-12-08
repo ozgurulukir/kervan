@@ -4,6 +4,7 @@
  */
 import * as fs from "node:fs";
 import { IpcClient } from "../client.js";
+import { JSONRPC_SESSION_MUTATION_BUSY } from "../protocol.js";
 import {
   connectUntilClosed,
   fsProbeSupported,
@@ -16,7 +17,7 @@ export const modelHelp =
   `  kervan model list [--json]\n` +
   `  kervan model set <session_id> <model>\n\n` +
   `Target any live session from \`kervan sessions\` without attaching a TUI.\n` +
-  `Busy sessions refuse the switch (-32002) and report their active model.\n`;
+  `Busy sessions refuse the switch (JSONRPC_SESSION_MUTATION_BUSY, -32002) and report their active model.\n`;
 
 export type ModelCliAction =
   | { kind: "list"; json: boolean }
@@ -125,7 +126,11 @@ export async function runModelCommand(args: string[]): Promise<number> {
       message?: unknown;
       data?: { current_model?: string | null };
     } | null;
-    if (rpcErr && typeof rpcErr === "object" && rpcErr.code === -32002) {
+    if (
+      rpcErr &&
+      typeof rpcErr === "object" &&
+      rpcErr.code === JSONRPC_SESSION_MUTATION_BUSY
+    ) {
       const msg =
         err instanceof Error ? err.message : String(rpcErr.message ?? err);
       const cur =
