@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1351,
-    "reason": "connection body extracted as an injected seam (#786) and SIGTERM/SIGINT transport shutdown wired (#787)"
+    "max": 1352,
+    "reason": "heartbeat stop handle captured and wired into the shutdown beforeDrain hook (#808)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1047,
