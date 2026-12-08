@@ -275,8 +275,8 @@ function Repair-OperatorWorkspaceAcl {
     }
     $homeHasOp = Test-SidHasReadAccess -Path $ServiceHome -Sid $OperatorSid
     if (-not $homeProtected -or -not $homeHasOp) {
-        Invoke-Icacls $ServiceHome @('/inheritance:r')
         Invoke-Icacls $ServiceHome @('/grant:r', "*${script:SystemSid}:(OI)(CI)F", "*${script:AdminsSid}:(OI)(CI)F")
+        Invoke-Icacls $ServiceHome @('/inheritance:r')
         Invoke-Icacls $ServiceHome @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid")
         Invoke-Icacls $ServiceHome @('/grant', "*${OperatorSid}:RX")
         [void]$repaired.Add($ServiceHome)
@@ -291,7 +291,11 @@ function Repair-OperatorWorkspaceAcl {
     $cfgFile = Join-Path $ServiceKervanDir 'config.json'
     if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
         if (Test-SidHasReadAccess -Path $cfgFile -Sid $OperatorSid) {
-            Invoke-Icacls $cfgFile @('/inheritance:r', '/grant:r', "*${script:SystemSid}:F", "*${script:AdminsSid}:F")
+            # Grant explicit SYSTEM/Admins before stripping inheritance so a
+            # non-caller-owned file never hits a protected empty-DACL window.
+            Invoke-Icacls $cfgFile @('/grant:r', "*${script:SystemSid}:F", "*${script:AdminsSid}:F")
+            Invoke-Icacls $cfgFile @('/inheritance:r')
+            Invoke-Icacls $cfgFile @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid", "*${OperatorSid}")
             [void]$repaired.Add($cfgFile)
         }
     }

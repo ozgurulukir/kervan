@@ -278,8 +278,15 @@ test("Repair-OperatorWorkspaceAcl repairs legacy locked home/.kervan while keepi
     const body = [
       `$opSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value`,
       // Rehearse a legacy locked home/.kervan subtree (#939): inheritance disabled,
-      // only SYSTEM + Admins (missing Users and missing operator SID).
-      `Invoke-Icacls ${psQuote(svcHome)} @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')`,
+      // only SYSTEM + Admins (missing Users and missing operator SID). Keep
+      // $opSid on $svcHome briefly to reset any explicit TEMP/CREATOR OWNER ACEs
+      // down the subtree, then remove $opSid from $svcHome.
+      `Invoke-Icacls ${psQuote(svcHome)} @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*\${opSid}:(OI)(CI)F", '/remove:g', '*S-1-5-32-545', '*S-1-5-11', '*S-1-1-0')`,
+      `Invoke-Icacls ${psQuote(svcKervan)} @('/reset', '/t', '/q')`,
+      // Ensure config.json starts readable by Users and $opSid so Repair-OperatorWorkspaceAcl
+      // exercises its lock-down path cleanly without leaving an unlocked config.json.
+      `Invoke-Icacls ${psQuote(cfgPath)} @('/grant', '*S-1-5-32-545:R', "*\${opSid}:R")`,
+      `Invoke-Icacls ${psQuote(svcHome)} @('/remove:g', "*$opSid")`,
       `$beforeWs = Test-SidHasReadAccess -Path ${psQuote(svcWorkspace)} -Sid $opSid -RequireInherit`,
       `$report = Repair-OperatorWorkspaceAcl -ServiceHome ${psQuote(svcHome)} -ServiceKervanDir ${psQuote(svcKervan)} -WorkspaceDir ${psQuote(svcWorkspace)} -OperatorSid $opSid`,
       `$afterWs = Test-SidHasReadAccess -Path ${psQuote(svcWorkspace)} -Sid $opSid -RequireInherit`,
@@ -299,11 +306,19 @@ test("Repair-OperatorWorkspaceAcl repairs legacy locked home/.kervan while keepi
     assert.match(out, /cfgop=false/);
     assert.match(out, /count=[1-9]/);
   } finally {
-    // Restore current user FullControl before rmdir if SYSTEM/Admins lock removed owner ACE.
+    // Restore current user FullControl on both directories (inheritable) and
+    // inheritance-protected leaf files (e.g. locked config.json) before rmdir.
     spawnSync("icacls.exe", [
       base,
       "/grant",
       `${process.env.USERNAME}:(OI)(CI)F`,
+      "/t",
+      "/q",
+    ]);
+    spawnSync("icacls.exe", [
+      base,
+      "/grant",
+      `${process.env.USERNAME}:F`,
       "/t",
       "/q",
     ]);
