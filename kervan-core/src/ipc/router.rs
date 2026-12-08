@@ -5,18 +5,14 @@ use std::path::PathBuf;
 
 use super::protocol::JsonRpcRequest;
 
-/// Errors that can occur during request routing
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
     #[error("Unknown method: {0}")]
     UnknownMethod(String),
-    // The detail is kept for the daemon log only. `Display` is what reaches the
-    // peer, and it deliberately omits the text: serde's message names internal
-    // Rust types and field names (#457 finding 3).
+    // Detail kept for daemon log only (`Display` omits serde Rust types/field names, #457).
     #[error("Invalid params")]
     InvalidParams(String),
 }
-
 /// Client → Server RPC methods
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "method", content = "params")]
@@ -59,7 +55,6 @@ pub enum ClientMethod {
     ListMcpServers,
     #[serde(rename = "mcpRefresh")]
     McpRefresh {
-        /// Refresh one server; None = every configured server.
         #[serde(default)]
         server: Option<String>,
     },
@@ -72,7 +67,11 @@ pub enum ClientMethod {
     #[serde(rename = "clearSession")]
     ClearSession,
     #[serde(rename = "switchModel")]
-    SwitchModel { model: String },
+    SwitchModel {
+        model: String,
+        #[serde(default)]
+        session_id: Option<String>,
+    },
     #[serde(rename = "gitDiff")]
     GitDiff,
     #[serde(rename = "gitCommit")]

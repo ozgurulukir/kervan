@@ -465,9 +465,9 @@ pub async fn run_query_loop(
         .await
         {
             ApiCallOutcome::Stream(s) => {
-                // A healthy provider response is progress: clear the
-                // consecutive-retry streak so unrelated transient errors
-                // spread across a long query never accumulate into a stop.
+                // Record actual model that served the turn (including fallbacks) (#925).
+                config.model = fallback_controller.current_model().to_string();
+                // Healthy response resets retry streak so unrelated transients don't compound.
                 state.observe(StreamOutcome::ApiStream);
                 s
             }

@@ -250,7 +250,7 @@ API key precedence: `model_profiles.*.api_key` > environment variables (`ANTHROP
 Configuration can be dynamically reloaded or modified at runtime without restarting the daemon:
 
 - `/config` — View current running configuration (credentials automatically masked).
-- `/config reload` — Re-read `~/.kervan/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects. The CLI form `kervan config reload` sends the same IPC without opening a session, so it also works in an untrusted or moved workspace (see [Workspace Trust](#workspace-trust-kervan-trust)).
+- `/config reload` — Re-read `~/.kervan/config.json` from disk, syncing defaults for **new** sessions, concurrency limits, and operational knobs without gateway disconnects (already-live sessions keep their own active model until switched with `/model` or `kervan model set`). The CLI form `kervan config reload` sends the same IPC without opening a session, so it also works in an untrusted or moved workspace (see [Workspace Trust](#workspace-trust-kervan-trust)).
 - `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`, `bash_env_allowlist`) require `--confirm`. **CLI-only** — gateway chat surfaces (Telegram/WhatsApp/Feishu/Web) expose `/config` `reload`/`show` only, never mutation.
 - **Shell tool environment** — On Unix the `Shell` tool (aliases `Bash`/`sh`/`pwsh`) spawns `/bin/bash -c`; on Windows it spawns `pwsh -NoProfile -NonInteractive -Command`. Children start with an environment rebuilt from an allowlist (`PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_*`, `XDG_*`, toolchain homes, plus Windows system/profile variables such as `SYSTEMROOT`, `USERPROFILE`, `TEMP`, `TMP`, `PATHEXT`, `COMSPEC`, `APPDATA`, `LOCALAPPDATA`, and `PSMODULEPATH` on Windows; matching is case-insensitive on Windows). A variable Kervan has never heard of is **not** inherited, so a `CFLAGS`/`RUSTFLAGS`-driven build that worked before can fail inside the Shell tool. Add the names you need, effective immediately and without a restart:
 
@@ -510,6 +510,7 @@ kervan doctor [--probe]             # local diagnostics; --probe is a free metad
 kervan diag [--json] [--timeout N]  # pre-handshake daemon & process diagnostic probe
 kervan health [all] [--json]        # daemon tool health (exit 1 if a tool is Disabled)
 kervan sessions [--json]            # live daemon sessions (read-only snapshot)
+kervan model <list|set <sid> <m>>   # list models or switch any live session's model
 kervan status [--json]              # daemon uptime + last crash (pre-handshake health)
 kervan telemetry [command]          # stats [--since] | trends | events | export | on | off
 kervan mesh [command]               # fleet mesh: status|peers|scan|pending|pair|approve|…

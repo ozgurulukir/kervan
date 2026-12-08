@@ -562,14 +562,15 @@ impl SessionRegistry {
         }
     }
 
-    /// Check whether a session exists in the registry.
+    /// Check whether a session exists in the registry, or fetch its handle.
     pub async fn contains(&self, session_id: &str) -> bool {
         self.sessions.lock().await.contains_key(session_id)
     }
+    pub async fn get(&self, session_id: &str) -> Option<Arc<SharedSession>> {
+        self.sessions.lock().await.get(session_id).cloned()
+    }
 
-    /// Snapshot the live session handles under one short lock. Callers must
-    /// drop the registry lock before touching a session's engine or client
-    /// locks, so a slow read cannot block session creation (#776).
+    /// Snapshot live sessions under a short lock before reading session state (#776).
     pub async fn live_sessions(&self) -> Vec<(String, Arc<SharedSession>)> {
         let sessions = self.sessions.lock().await;
         sessions
@@ -578,10 +579,7 @@ impl SessionRegistry {
             .collect()
     }
 
-    /// Session ids this process holds in memory — idle, with attached clients,
-    /// or mid-turn alike. The retention pass takes this set as `keep`: a row on
-    /// disk that shares an id with a live session is a live session's row, and
-    /// age alone must never archive it (#805).
+    /// Session ids held in memory — retention preserves these from archival (#805).
     pub async fn live_session_ids(&self) -> HashSet<String> {
         self.sessions.lock().await.keys().cloned().collect()
     }

@@ -995,3 +995,36 @@ test("kervan init preserves absent trust_gate on an existing config (#890)", asy
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("probeProvider checks untruncated catalog past index 25 while capping returned display models (#924)", async () => {
+  const catalog = Array.from({ length: 40 }, (_, i) => ({
+    id: i === 31 ? "hy4-flash" : `model-${i}`,
+  }));
+  const hit = await probeProvider(
+    { apiType: "openai", apiKey: "sk-test-1234", model: "hy4-flash" },
+    { fetchImpl: fakeFetch(200, { data: catalog }) },
+  );
+  assert.equal(hit.status, "ok");
+  assert.equal(hit.models.length, 25);
+  assert.equal(hit.modelFound, true);
+
+  const miss = await probeProvider(
+    { apiType: "openai", apiKey: "sk-test-1234", model: "missing-model" },
+    { fetchImpl: fakeFetch(200, { data: catalog }) },
+  );
+  assert.equal(miss.models.length, 25);
+  assert.equal(miss.modelFound, false);
+
+  const prefixedCatalog = [{ id: "vendor/hy4-flash" }];
+  const prefixedHit = await probeProvider(
+    { apiType: "openai", apiKey: "sk-test-1234", model: "hy4-flash" },
+    { fetchImpl: fakeFetch(200, { data: prefixedCatalog }) },
+  );
+  assert.equal(prefixedHit.modelFound, true);
+
+  const unparsable = await probeProvider(
+    { apiType: "openai", apiKey: "sk-test-1234", model: "hy4-flash" },
+    { fetchImpl: fakeFetch(200, { unexpected: true }) },
+  );
+  assert.equal(unparsable.modelFound, null);
+});

@@ -41,6 +41,7 @@ import { runSessionsCommand } from "./cli/sessions.js";
 import { runStatusCommand } from "./cli/status.js";
 import { runTelemetryCommand } from "./cli/telemetryRunner.js";
 import { runDiagCommand } from "./cli/diag.js";
+import { runModelCommand } from "./cli/modelCmd.js";
 import {
   runConfigCommand,
   runEvolutionCommand,
@@ -158,13 +159,10 @@ async function main() {
     process.exit(await runHealthCommand(args.slice(1)));
   }
 
-  if (args[0] === "sessions") {
+  if (args[0] === "sessions")
     process.exit(await runSessionsCommand(args.slice(1)));
-  }
-
-  if (args[0] === "status") {
-    process.exit(await runStatusCommand(args.slice(1)));
-  }
+  if (args[0] === "model") process.exit(await runModelCommand(args.slice(1)));
+  if (args[0] === "status") process.exit(await runStatusCommand(args.slice(1)));
 
   if (args[0] === "evolution") {
     process.exit(await runEvolutionCommand(args.slice(1)));
@@ -177,15 +175,9 @@ async function main() {
     process.exit(runSkillsCommand(args.slice(1), requireCoreBinary(core)));
   }
 
-  // #392: `completion` prints a shell completion script derived from
-  // ONE_SHOT_COMMANDS — pure text, no session, no daemon, so it is exempt from
-  // the workspace gate (#370) like the other global commands. It sits before
-  // the generic help fallback so `kervan completion --help` answers with its
-  // own usage (#390) and `kervan completion powershell` exits 2 with usage on
-  // stderr instead of being read as a prompt.
-  if (args[0] === "completion") {
+  // `completion` derives from ONE_SHOT_COMMANDS (#392) and stays before the help fallback (#390).
+  if (args[0] === "completion")
     process.exit(runCompletionCommand(args.slice(1)));
-  }
 
   // #390: the generic top-level help is the FALLBACK — asked only after every
   // one-shot dispatch above has had the chance to answer its own `--help`.

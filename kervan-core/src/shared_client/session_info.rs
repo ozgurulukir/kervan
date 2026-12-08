@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kervan_core::ipc::protocol::RequestId;
+use kervan_core::ipc::protocol::{RequestId, JSONRPC_INVALID_PARAMS};
 
 use super::WriterRef;
 use crate::{SharedSession, SharedState};
@@ -18,11 +18,11 @@ pub(super) async fn scm_session_info(
 ) {
     let engine = session.engine_read().await;
     let msg_count = engine.get_messages().len();
+    let model = engine.get_model().to_string();
     drop(engine);
     let client_count = session.client_count().await;
     let created_at = session.created_at().to_string();
     let last_active = session.last_active().await;
-    let model = shared.kervan_config.read().unwrap().model.clone();
     // Sampled LAST, immediately before the reply is built: `engine_read` can park
     // behind a compaction, and a flag taken before that wait describes a moment
     // the client is no longer in. This is the same submitter lock the `-32001`
@@ -51,6 +51,138 @@ pub(super) async fn scm_session_info(
     );
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;
+}
+
+/// Switch a session's active model (#925). Targets `target_session_id` when
+/// provided, or the caller's session otherwise. Keeps `-32002` refusal when the
+/// target has an in-flight submitter and reports `current_model` honestly.
+pub(super) async fn scm_switch_model_for(
+    caller: (&Arc<SharedSession>, &str),
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    new_model: String,
+    target_session_id: Option<String>,
+) {
+    switch_model_in_registry(
+        caller,
+        &shared.session_registry,
+        Some(&shared.state_manager),
+        writer,
+        id,
+        new_model,
+        target_session_id,
+    )
+    .await;
+}
+
+pub(super) async fn switch_model_in_registry(
+    caller: (&Arc<SharedSession>, &str),
+    registry: &kervan_core::engine::shared_session::SessionRegistry,
+    state_manager: Option<&crate::state::manager::StateManager>,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    new_model: String,
+    target_session_id: Option<String>,
+) {
+    let new_model = new_model.trim().to_string();
+    if new_model.is_empty() {
+        let mut conn_guard = writer.lock().await;
+        let _ = conn_guard
+            .send_error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                "model must not be empty".into(),
+            )
+            .await;
+        return;
+    }
+    let (caller_session, caller_session_id) = caller;
+    let target_id = target_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (target, resolved_id): (Arc<SharedSession>, String) = match target_id {
+        Some(tid) if tid != caller_session_id => match registry.get(tid).await {
+            Some(found) => (found, tid.to_string()),
+            None => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(Some(id), -32001, format!("session not found: {tid}"))
+                    .await;
+                return;
+            }
+        },
+        Some(tid) => (Arc::clone(caller_session), tid.to_string()),
+        None => (Arc::clone(caller_session), caller_session_id.to_string()),
+    };
+
+    // Fast path avoids waiting behind an active submitter; re-checked under
+    // `engine_write()` below so a concurrent `submitMessage` cannot race (#925).
+    if target.has_active_submitter().await {
+        let current_model = target.try_engine_read().map(|e| e.get_model().to_string());
+        send_busy_model_error(writer, id, &resolved_id, &new_model, current_model).await;
+        return;
+    }
+
+    let mut engine = target.engine_write().await;
+    if target.has_active_submitter().await {
+        let current_model = engine.get_model().to_string();
+        drop(engine);
+        send_busy_model_error(writer, id, &resolved_id, &new_model, Some(current_model)).await;
+        return;
+    }
+    engine.update_model(new_model.clone());
+    drop(engine);
+    let _ = registry.persist_session(&resolved_id).await;
+    if resolved_id == caller_session_id {
+        if let Some(sm) = state_manager {
+            sm.update(|s| {
+                s.model = new_model.clone();
+            });
+        }
+    }
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard
+        .send_response(
+            id,
+            serde_json::json!({
+                "switched": true,
+                "model": new_model,
+                "session_id": resolved_id,
+            }),
+        )
+        .await;
+}
+
+async fn send_busy_model_error(
+    writer: WriterRef<'_>,
+    id: RequestId,
+    resolved_id: &str,
+    requested_model: &str,
+    current_model: Option<String>,
+) {
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard
+        .send_error_with_data(
+            Some(id),
+            -32002,
+            format!(
+                "session busy: cannot switch model while a message is being processed{}",
+                current_model
+                    .as_deref()
+                    .map(|m| format!(" (current_model={m})"))
+                    .unwrap_or_default()
+            ),
+            serde_json::json!({
+                "code": "session_busy",
+                "session_id": resolved_id,
+                "current_model": current_model,
+                "requested_model": requested_model,
+                "deferred": false,
+            }),
+        )
+        .await;
 }
 
 /// The reply body. Split out so the wire shape — in particular `turn_busy`,

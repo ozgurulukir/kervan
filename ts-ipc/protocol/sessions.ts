@@ -105,4 +105,10 @@ export interface HealthResult {
   log_path?: string | null;
   log_bytes?: number | null;
   log_rotated_at?: string | null;
+  session_models?: Array<{
+    session_id: string;
+    kind: string;
+    model: string;
+    turn_busy: boolean;
+  }>;
 }

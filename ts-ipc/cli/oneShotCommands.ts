@@ -28,6 +28,7 @@
  */
 
 import { evolutionHelp } from "./commands/evolution.js";
+import { modelHelp } from "./modelCmd.js";
 import { telemetryHelp } from "./telemetryRunner.js";
 
 export interface OneShotCommand {
@@ -74,6 +75,11 @@ export const ONE_SHOT_COMMANDS: readonly OneShotCommand[] = [
     name: "sessions",
     usage: "sessions [--json]",
     summary: "List live daemon sessions (read-only snapshot)",
+  },
+  {
+    name: "model",
+    usage: "model <list|set <session> <model>>",
+    summary: "List models or switch any live session's active model",
   },
   {
     name: "status",
@@ -166,6 +172,8 @@ export function oneShotHelpText(command: string | undefined): string | null {
       return healthHelp;
     case "sessions":
       return sessionsHelp;
+    case "model":
+      return modelHelp;
     case "status":
       return statusHelp;
     case "evolution":
@@ -187,11 +195,12 @@ export function oneShotHelpText(command: string | undefined): string | null {
 export const configHelp =
   `\nkervan config — re-read the global config in a running daemon\n\n` +
   `USAGE: kervan config reload\n\n` +
-  `reload asks the running daemon to re-read ~/.kervan/config.json — models,\n` +
-  `concurrency limits and operational knobs — without disconnecting clients and\n` +
-  `without opening a session, so it also works in an untrusted or moved\n` +
-  `workspace. A stopped daemon needs no reload: its next start reads the config\n` +
-  `from disk.\n`;
+  `reload asks the running daemon to re-read ~/.kervan/config.json — new-session\n` +
+  `model defaults, concurrency limits and operational knobs — without disconnecting\n` +
+  `clients (live sessions keep their own active model until switched with\n` +
+  `/model or kervan model set) and without opening a session, so it also works in\n` +
+  `an untrusted or moved workspace. A stopped daemon needs no reload: its next\n` +
+  `start reads the config from disk.\n`;
 
 /** `kervan doctor --help`. */
 export const doctorHelp =

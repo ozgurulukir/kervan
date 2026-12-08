@@ -331,22 +331,22 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::ClearSession => {
                             scm_clear_session(&shared, &session, &session_id, &writer, id).await;
                         }
-                        ClientMethod::SwitchModel { model: new_model } => {
-                            match scm_switch_model(&session, &shared, &writer, id, new_model).await
-                            {
-                                ScmFlow::Break => break,
-                                ScmFlow::Continue => continue,
-                            }
+                        ClientMethod::SwitchModel {
+                            model,
+                            session_id: sid,
+                        } => {
+                            scm_switch_model(
+                                (&session, &session_id),
+                                &shared,
+                                &writer,
+                                id,
+                                model,
+                                sid,
+                            )
+                            .await;
                         }
-
                         ClientMethod::GitCommit { message } => {
-                            // #456 finding 2: a commit is a WRITE operation
-                            // (#456) — same guard as Compact: blocked while
-                            // an active submitter owns the session, so a
-                            // commit cannot race an in-flight turn. Full
-                            // permission-bridge scoping stays the documented
-                            // follow-up (needs the session-identity schema of
-                            // #442).
+                            // Commit is a WRITE operation (#456): blocked while an active submitter owns the session.
                             if session.has_active_submitter().await {
                                 let mut conn_guard = writer.lock().await;
                                 let _ = conn_guard

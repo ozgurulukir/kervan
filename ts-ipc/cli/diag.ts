@@ -75,9 +75,19 @@ export function formatDiagReport(report: DiagReport): string {
   if (proc) lines.push(`Process: ${proc}`);
   if (health.recent_stalls && health.recent_stalls.length > 0) {
     const latest = health.recent_stalls[0];
+    const modelPart = latest.model
+      ? ` · model ${sanitizeLine(latest.model)}`
+      : "";
     lines.push(
-      `Latest stall: ${sanitizeLine(latest.timestamp)} · ${sanitizeLine(latest.session_id)} (${latest.stalled_secs}s model silence)`,
+      `Latest stall: ${sanitizeLine(latest.timestamp)} · ${sanitizeLine(latest.session_id)} (${latest.stalled_secs}s model silence)${modelPart}`,
     );
+  }
+  if (health.session_models && health.session_models.length > 0) {
+    for (const s of health.session_models) {
+      lines.push(
+        `Session: ${sanitizeLine(s.session_id)} (${sanitizeLine(s.kind)}) · model ${sanitizeLine(s.model)}${s.turn_busy ? " · busy" : ""}`,
+      );
+    }
   }
   if (health.last_crash) {
     lines.push(

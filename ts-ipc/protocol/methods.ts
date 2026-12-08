@@ -135,8 +135,8 @@ export interface IpcMethodMap extends TelemetryMethodMap {
     result: { cleared: boolean; [key: string]: unknown };
   };
   switchModel: {
-    params: { model: string };
-    result: { switched: boolean; model: string };
+    params: { model: string; session_id?: string };
+    result: { switched?: boolean; model: string; session_id?: string };
   };
 
   // ── Read-Only Discoveries ──
