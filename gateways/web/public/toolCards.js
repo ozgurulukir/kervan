@@ -49,7 +49,10 @@
       .map(
         (x) =>
           '<div style="margin-bottom:6px"><a href="' +
-          safeHref(x.url) +
+          // esc() must still wrap safeHref(): the scheme allowlist picks the
+          // value but does not HTML-escape it, and quotes inside an http(s)
+          // URL would otherwise break out of the href attribute.
+          esc(safeHref(x.url)) +
           '" target="_blank" style="color:var(--blue)">' +
           esc(x.title) +
           '</a><br><span style="font-size:11px;color:var(--text-dim)">' +
