@@ -198,3 +198,42 @@ fn sessions_payload_is_not_truncated_when_only_live_duplicates_were_dropped() {
     assert_eq!(payload["truncated"], serde_json::json!(false));
     assert_eq!(payload["persisted_hidden"], serde_json::json!(0));
 }
+
+#[tokio::test]
+async fn health_sample_records_the_model_of_a_newly_stalled_session() {
+    use chrono::Utc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = SessionRegistry::with_persistence_dir(dir.path().join("sessions"));
+    registry.set_stall_threshold_secs(5);
+    let (session, _) = registry
+        .get_or_create("s-stalled", || {
+            crate::engine::shared_session::tests::make_engine(dir.path().to_path_buf(), "s-stalled")
+        })
+        .await;
+    {
+        let mut engine = session.engine_write().await;
+        engine.update_model("health-stall-model".to_string());
+    }
+    assert!(session.try_acquire_submitter(1).await);
+    {
+        // Seed a silence window in the past so the next sample crosses the
+        // threshold without waiting on wall-clock time.
+        let mut progress = session.progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress.begin_turn(Instant::now() - Duration::from_secs(30), Utc::now());
+    }
+
+    // `health` takes the include_sessions=false branch; `kervan diag` renders
+    // the stall ring from this payload, so the model must survive it.
+    let snapshot = sample(&registry, Instant::now(), false).await;
+    assert_eq!(snapshot.stalled_sessions, 1);
+    assert_eq!(snapshot.recent_stalls.len(), 1);
+    assert_eq!(snapshot.recent_stalls[0].session_id, "s-stalled");
+    assert_eq!(snapshot.recent_stalls[0].model, "health-stall-model");
+    let payload = health_payload(&snapshot);
+    assert_eq!(
+        payload["recent_stalls"][0]["model"],
+        serde_json::json!("health-stall-model")
+    );
+}

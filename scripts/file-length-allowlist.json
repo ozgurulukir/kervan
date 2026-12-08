@@ -304,8 +304,8 @@
     "reason": "archive moves stamp a fresh mtime on every platform and report a failed stamp (#861)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 314,
-    "reason": "shared live/health snapshot sampler plus its unit tests (#776, #777, #805 retention counters)"
+    "max": 320,
+    "reason": "record the model on newly-stalled sessions sampled by the health path so kervan diag can render it (#944)"
   },
   "kervan-core/src/engine/shared_session.rs": {
     "max": 1390,
