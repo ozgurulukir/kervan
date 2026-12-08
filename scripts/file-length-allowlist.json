@@ -308,8 +308,8 @@
     "reason": "record the model on newly-stalled sessions sampled by the health path so kervan diag can render it (#944)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1390,
-    "reason": "surface archived-load errors from explicit message restore (#810)"
+    "max": 1526,
+    "reason": "restore per-session persisted model with explicit initialize precedence after daemon restart (#944)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,
@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1956,
-    "reason": "SharedState GitRemoteCache field (#885)"
+    "max": 1967,
+    "reason": "preserve initialize model override for persisted-model restore (#944)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -520,12 +520,12 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/peers.rs": {
-    "max": 892,
-    "reason": "portable reload mtime in the peer-registry test (#829)"
+    "max": 899,
+    "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3549,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 3592,
+    "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {
     "max": 364,
@@ -548,8 +548,8 @@
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 916,
-    "reason": "correlated IPC reply reading skips shared-connection broadcasts, plus the follow-up CLI error discipline (#898, #946)"
+    "max": 950,
+    "reason": "flag-looking project/tier values and accurate pair fallback note (#945, #946)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 495,
@@ -580,8 +580,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1015,
-    "reason": "register the session_info module extracted from the capped history.rs (#741); projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); sessionsList and health RPC dispatch (#776, #777)"
+    "max": 1023,
+    "reason": "compile-time guard keeping config mutations on SharedState.config_path (#942)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 318,
@@ -596,8 +596,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 657,
-    "reason": "reload turn_stall_threshold_secs live on config reload/set (#803)"
+    "max": 746,
+    "reason": "config.set/reload mutate the daemon startup config path with regression tests (#942)"
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 976,
@@ -750,6 +750,10 @@
   "ts-ipc/cli/commands/team.ts": {
     "max": 342,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/doctor.ts": {
+    "max": 304,
+    "reason": "doctor config-file trust label, daemon config divergence warning and strict invalid-JSON verdict (#942)"
   },
   "ts-ipc/client.ts": {
     "max": 437,

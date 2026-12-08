@@ -28,8 +28,8 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/main.rs::handle_client": {
-    "max": 394,
-    "reason": "grandfathered at function-ratchet introduction; session-close deps pass-through (#605); split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); recovery RPC comment, reload-only limiter guard, sessionsList and health dispatch (#776, #777)"
+    "max": 402,
+    "reason": "pass initialize model override through to persisted-model restore (#944)"
   },
   "kervan-core/src/main.rs::main": {
     "max": 856,
