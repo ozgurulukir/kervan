@@ -327,3 +327,65 @@ async fn live_event_bridge_enforces_set_projects_revocation_and_grant_without_re
 
     bridge_a.shutdown();
 }
+
+/// The daemon path persists on a blocking worker after releasing the registry
+/// lock, then refreshes and revalidates the shared in-memory registry.
+#[tokio::test]
+async fn daemon_set_peer_projects_persists_and_revalidates() {
+    let dir = TempDir::new().expect("TempDir");
+    let path = dir.path().join("mesh_peers.json");
+    let mut reg = PeerRegistry::load_or_create(&path).expect("create registry");
+    let peer = MeshPeer {
+        node_id: "node_scope_daemon".to_string(),
+        node_urn: "urn:kervan:node:node_scope_daemon".to_string(),
+        alias: "scope-daemon".to_string(),
+        public_key_base64: "a2V5LXNjb3Bl".to_string(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: 100,
+        last_seen_at: 100,
+        pinned_at: 100,
+        allowed_projects: vec![],
+        last_seen_seq: 0,
+    };
+    reg.pin_peer(peer.clone()).expect("pin peer");
+    let config = kervan_core::config::MeshConfig {
+        bind_addr: "127.0.0.1".to_string(),
+        listen_port: 0,
+        ..Default::default()
+    };
+    let server = MeshTransportServer::start(
+        NodeIdentity::generate(Some("local".to_string())),
+        reg,
+        &config,
+        Arc::new(WireScrubber::new(&[])),
+    )
+    .await
+    .expect("start transport");
+
+    let updated = server
+        .set_peer_projects("scope-daemon", vec!["proj-a".to_string()])
+        .await
+        .expect("set projects")
+        .expect("peer found");
+    assert_eq!(updated.allowed_projects, vec!["proj-a"]);
+    let on_disk = PeerRegistry::load_or_create(&path).expect("reload registry");
+    assert_eq!(
+        on_disk
+            .get_peer(&peer.node_id)
+            .expect("persisted peer")
+            .allowed_projects,
+        vec!["proj-a"]
+    );
+    assert_eq!(
+        server
+            .state
+            .registry
+            .read()
+            .await
+            .get_peer(&peer.node_id)
+            .expect("shared peer"),
+        &updated
+    );
+    server.shutdown();
+}

@@ -35,6 +35,9 @@ pub(crate) async fn health_reply(shared: &SharedState) -> serde_json::Value {
     let snapshot =
         session_snapshot::sample(&shared.session_registry, shared.started_at, false).await;
     let mut payload = build_health_payload(&snapshot, &shared.crash_report).await;
+    // Global (not per-session) and pre-handshake safe: lets `doctor` compare
+    // the file it reads with the file the daemon actually uses (#942 follow-up).
+    payload["config_path"] = serde_json::Value::String(shared.config_path.display().to_string());
     let session_models = sample_session_models(shared).await;
     if !session_models.is_empty() {
         payload["session_models"] = serde_json::Value::Array(session_models);

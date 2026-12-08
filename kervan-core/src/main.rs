@@ -700,6 +700,10 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             None => return,
         };
 
+    // Keep the explicit signal separately: a persisted per-session model
+    // outranks the env/config default but never a client's explicit choice.
+    let explicit_model_override = init_model.clone().filter(|m| !m.trim().is_empty());
+
     // Model resolution precedence order (#502):
     // 1. Client-supplied initialize `model` parameter
     // 2. Environment variable `ANTHROPIC_MODEL`
@@ -812,15 +816,19 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
 
         let (session, is_new, resumed, archived) = shared
             .session_registry
-            .get_or_create_with_restore(&session_id_clone, || {
-                build_shared_engine(
-                    &shared_clone,
-                    work_cwd_clone,
-                    session_id_clone.clone(),
-                    model_clone,
-                    session_trust_scope,
-                )
-            })
+            .get_or_create_with_restore(
+                &session_id_clone,
+                || {
+                    build_shared_engine(
+                        &shared_clone,
+                        work_cwd_clone,
+                        session_id_clone.clone(),
+                        model_clone,
+                        session_trust_scope,
+                    )
+                },
+                explicit_model_override.as_deref(),
+            )
             .await;
 
         // Auto-register this project in the registry (skip home HQ)
@@ -1872,15 +1880,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let home_model = shared.kervan_config.read().unwrap().model.clone();
         let (home_session, is_new, resumed, _archived) = shared
             .session_registry
-            .get_or_create_with_restore("home", || {
-                build_shared_engine(
-                    &shared_for_home,
-                    home_cwd.clone(),
-                    "home".to_string(),
-                    home_model,
-                    engine::trust::TrustScopeStatus::Unchecked,
-                )
-            })
+            .get_or_create_with_restore(
+                "home",
+                || {
+                    build_shared_engine(
+                        &shared_for_home,
+                        home_cwd.clone(),
+                        "home".to_string(),
+                        home_model,
+                        engine::trust::TrustScopeStatus::Unchecked,
+                    )
+                },
+                None,
+            )
             .await;
         let _ = ipc::lifecycle::lc_restore_session_history(
             &home_session,

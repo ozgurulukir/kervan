@@ -994,3 +994,30 @@ pub(super) async fn handle_shared_client(
     }
     (session, client_id, session_id, work_cwd)
 }
+
+#[cfg(test)]
+mod config_path_wiring_tests {
+    /// Compile-time guard: every config-mutating shared-client handler must
+    /// derive its path from the daemon's `SharedState`, never from a fresh
+    /// env/default lookup that would ignore `--config` (#942 follow-up).
+    #[test]
+    fn mutation_handlers_use_shared_config_path() {
+        for (name, full_src) in [
+            ("system.rs", include_str!("system.rs")),
+            ("trust.rs", include_str!("trust.rs")),
+            ("telemetry.rs", include_str!("telemetry.rs")),
+        ] {
+            // Tests may deliberately exercise config_path(); only production
+            // code must never re-resolve it at mutation time.
+            let src = full_src.split("#[cfg(test)]").next().unwrap_or(full_src);
+            assert!(
+                !src.contains("config::config_path()"),
+                "{name} must not re-resolve the env/default config path at mutation time"
+            );
+            assert!(
+                src.contains("shared.config_path"),
+                "{name} must take the mutation path from SharedState"
+            );
+        }
+    }
+}

@@ -5,7 +5,9 @@ use std::path::Path;
 use crate::engine::team::types::{AgentTeam, SubAgent};
 use crate::ipc::protocol::RequestId;
 use crate::team_cli::catalog_cli::check_artifact_freshness;
-use crate::team_cli::client::{connect_to_daemon, connect_to_daemon_at, resolve_daemon_socket};
+use crate::team_cli::client::{
+    connect_to_daemon, connect_to_daemon_at, resolve_daemon_socket, DAEMON_INIT_REJECTION_PREFIX,
+};
 use crate::team_cli::cockpit::run_event_loop;
 use crate::team_cli::dag::{cmd_validate, load_dag, resolve_dag_path};
 use crate::team_cli::registry::cmd_match;
@@ -178,6 +180,14 @@ pub async fn cmd_run_in(
             run_event_loop(&mut conn, &mut renderer, "").await
         }
         Err(err) => {
+            if let Some(reason) = err.strip_prefix(DAEMON_INIT_REJECTION_PREFIX) {
+                // The daemon answered but refused the handshake: a local
+                // fallback would hide the real cause behind "not reachable".
+                return Err(format!(
+                    "Daemon rejected team initialization: {}",
+                    reason.trim()
+                ));
+            }
             println!("⚠️  Daemon is not reachable ({}).", err);
             println!("    Falling back to offline DAG validation:\n");
 

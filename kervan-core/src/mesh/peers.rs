@@ -451,23 +451,31 @@ impl PeerRegistry {
         &self.blocked_keys
     }
 
+    /// Applies a peer's allowed projects in memory only; the caller owns
+    /// persistence. Async callers use this to keep the registry write lock
+    /// free while disk I/O runs (AGENTS.md §3.D).
+    pub fn apply_projects_update(
+        &mut self,
+        query: &str,
+        projects: Vec<String>,
+    ) -> Option<MeshPeer> {
+        let node_id = self.find_peer_id(query)?;
+        let peer = self.peers.get_mut(&node_id)?;
+        peer.allowed_projects = normalize_allowed_projects(projects);
+        Some(peer.clone())
+    }
+
     /// Sets a peer's allowed project slugs (`[]` restores deny-all).
     pub fn set_projects(
         &mut self,
         query: &str,
         projects: Vec<String>,
     ) -> Result<Option<MeshPeer>, std::io::Error> {
-        let Some(node_id) = self.find_peer_id(query) else {
+        let Some(updated) = self.apply_projects_update(query, projects) else {
             return Ok(None);
         };
-        if let Some(peer) = self.peers.get_mut(&node_id) {
-            peer.allowed_projects = normalize_allowed_projects(projects);
-            let updated = peer.clone();
-            self.save_to_disk()?;
-            Ok(Some(updated))
-        } else {
-            Ok(None)
-        }
+        self.save_to_disk()?;
+        Ok(Some(updated))
     }
 
     /// Sets a peer's trust tier (admin, director, worker, observer, untrusted).
@@ -620,8 +628,9 @@ impl PeerRegistry {
         }
     }
 
-    /// Atomically persists registry to disk.
-    fn save_to_disk(&mut self) -> Result<(), std::io::Error> {
+    /// Atomically persists registry to disk. Callers must not hold a shared
+    /// registry lock across this synchronous file I/O.
+    pub fn save_to_disk(&mut self) -> Result<(), std::io::Error> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }

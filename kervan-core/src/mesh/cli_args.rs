@@ -2,10 +2,22 @@
 
 use super::peers::parse_projects_value;
 
+/// A value-taking flag must not swallow the next flag as its value: doing so
+/// would silently turn that flag's own value into a positional target.
+fn is_flag_like(token: &str) -> bool {
+    token.starts_with('-') && token != "-"
+}
+
+fn space_form_value(args: &[String], index: usize) -> Option<&str> {
+    args.get(index + 1)
+        .map(String::as_str)
+        .filter(|value| !is_flag_like(value))
+}
+
 pub fn parse_tier_flag(args: &[String]) -> Option<String> {
     for (i, arg) in args.iter().enumerate() {
         if arg == "--tier" {
-            return args.get(i + 1).cloned();
+            return space_form_value(args, i).map(str::to_string);
         } else if let Some(stripped) = arg.strip_prefix("--tier=") {
             return Some(stripped.to_string());
         }
@@ -16,7 +28,7 @@ pub fn parse_tier_flag(args: &[String]) -> Option<String> {
 pub fn parse_projects_flag(args: &[String]) -> Option<Vec<String>> {
     for (i, arg) in args.iter().enumerate() {
         if arg == "--projects" {
-            return args.get(i + 1).map(|v| parse_projects_value(v));
+            return space_form_value(args, i).map(parse_projects_value);
         } else if let Some(stripped) = arg.strip_prefix("--projects=") {
             return Some(parse_projects_value(stripped));
         }
@@ -34,16 +46,19 @@ pub fn has_yes_flag(args: &[String]) -> bool {
 pub fn mesh_positionals(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut skip_next = false;
-    for arg in args {
+    for (i, arg) in args.iter().enumerate() {
         if skip_next {
             skip_next = false;
             continue;
         }
         if arg == "--tier" || arg == "--projects" {
-            skip_next = true;
+            // A flag-looking next token is a missing value, not a value to
+            // skip — otherwise `--projects --tier worker laptop` would
+            // promote `worker` (the tier value) to the positional target.
+            skip_next = space_form_value(args, i).is_some();
             continue;
         }
-        if arg.starts_with("--") || arg == "-y" {
+        if is_flag_like(arg) || arg == "-y" {
             continue;
         }
         out.push(arg.clone());
@@ -107,6 +122,30 @@ mod tests {
                 "worker"
             ])),
             Some("observer".to_string())
+        );
+    }
+
+    #[test]
+    fn projects_flag_never_consumes_a_flag_as_its_value() {
+        let mixed = args(&["approve", "--projects", "--tier", "worker", "laptop"]);
+        assert_eq!(parse_projects_flag(&mixed), None);
+        assert_eq!(parse_tier_flag(&mixed), Some("worker".to_string()));
+        // `--tier`'s value must not be promoted to the positional target.
+        assert_eq!(mesh_positionals(&mixed[1..]), vec!["laptop".to_string()]);
+        assert_eq!(
+            parse_projects_flag(&args(&["approve", "--projects", "--clear", "laptop"])),
+            None
+        );
+        assert_eq!(parse_projects_flag(&args(&["approve", "--projects"])), None);
+    }
+
+    #[test]
+    fn tier_flag_never_consumes_a_flag_as_its_value() {
+        let mixed = args(&["approve", "laptop", "--tier", "--projects", "repo-a"]);
+        assert_eq!(parse_tier_flag(&mixed), None);
+        assert_eq!(
+            parse_projects_flag(&mixed),
+            Some(vec!["repo-a".to_string()])
         );
     }
 

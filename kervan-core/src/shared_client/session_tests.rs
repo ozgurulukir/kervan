@@ -92,9 +92,11 @@ async fn make_state(
         BudgetManager::new(10.0, 100.0).with_persist_path(dir.join("budget.json")),
     ));
     let (session, _, _, _) = registry
-        .get_or_create_with_restore(session_id, || {
-            QueryEngine::new(test_engine_config(dir, session_id))
-        })
+        .get_or_create_with_restore(
+            session_id,
+            || QueryEngine::new(test_engine_config(dir, session_id)),
+            None,
+        )
         .await;
     (budget, registry, session)
 }
@@ -237,9 +239,11 @@ async fn switch_model_targets_idle_session_and_refuses_busy_with_current_model()
     let (writer, client) = make_ipc_pair(&dir.path().join("t-switch.sock")).await;
     let (_budget, registry, caller) = make_state(dir.path(), "caller").await;
     let (target, _, _, _) = registry
-        .get_or_create_with_restore("target-s", || {
-            QueryEngine::new(test_engine_config(dir.path(), "target-s"))
-        })
+        .get_or_create_with_restore(
+            "target-s",
+            || QueryEngine::new(test_engine_config(dir.path(), "target-s")),
+            None,
+        )
         .await;
     let run = |id, model: &str, sid: &str| {
         crate::shared_client::session_info::switch_model_in_registry(

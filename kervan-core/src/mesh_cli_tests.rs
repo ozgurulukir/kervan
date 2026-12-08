@@ -2,8 +2,8 @@
 //! to keep `mesh_cli.rs` under its line-length allowlist.
 
 use super::{
-    classify_rpc_fallback, classify_rpc_message, has_yes_flag, parse_tier_flag, RpcCallError,
-    RpcMessageVerdict, RpcOutcome,
+    classify_rpc_fallback, classify_rpc_fallback_direct, classify_rpc_message, has_yes_flag,
+    parse_tier_flag, RpcCallError, RpcMessageVerdict, RpcOutcome,
 };
 use kervan_core::ipc::protocol::{
     JsonRpcErrorResponse, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
@@ -32,6 +32,24 @@ fn rpc_fallback_allows_unreachable_and_rejects_daemon_errors() {
     )
     .expect_err("daemon rejection must fail loud instead of falling back");
     assert!(rejected.contains("Daemon rejected mesh status: invalid peer id"));
+}
+
+/// #945 follow-up: `pair` falls back to a direct Noise XX handshake, not the
+/// local registry, so its offline note must not claim otherwise.
+#[test]
+fn pair_fallback_note_names_the_direct_handshake() {
+    let outcome = classify_rpc_fallback_direct(
+        Err(RpcCallError::Unreachable("connection refused".into())),
+        "pair",
+    )
+    .expect("unreachable should fall back");
+    match outcome {
+        RpcOutcome::OfflineNote(n) => {
+            assert!(n.contains("direct peer handshake"), "{n}");
+            assert!(!n.contains("local registry"), "{n}");
+        }
+        RpcOutcome::Online(_) => panic!("expected OfflineNote"),
+    }
 }
 
 #[test]

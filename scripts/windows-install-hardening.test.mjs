@@ -325,3 +325,78 @@ test("Repair-OperatorWorkspaceAcl repairs legacy locked home/.kervan while keepi
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("config.json readable only through a foreign group SID is still locked down (#943 follow-up)", (t) => {
+  if (!HOST) return t.skip(NON_WINDOWS_REASON);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-acl-foreign-"));
+  const svcHome = path.join(base, "home");
+  const svcKervan = path.join(svcHome, ".kervan");
+  const svcWorkspace = path.join(svcKervan, "workspace");
+  const cfgPath = path.join(svcKervan, "config.json");
+  // BUILTIN\Guests is a real group but deliberately outside the four SIDs the
+  // old Test-SidHasReadAccess predicate recognised (operator/Users/Everyone/
+  // AuthenticatedUsers). A secret reachable only via this SID was never locked.
+  const foreignSid = "S-1-5-32-546";
+  try {
+    fs.mkdirSync(svcWorkspace, { recursive: true });
+    fs.writeFileSync(cfgPath, '{"api_key":"foreign-readable-secret"}\n');
+    const body = [
+      `$opSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value`,
+      // Lock config to SYSTEM+Admins first, then expose it ONLY to the foreign
+      // group. This makes the old predicate return false for both the operator
+      // SID and the broad principals — exactly the missed case.
+      `Invoke-Icacls ${psQuote(cfgPath)} @('/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F')`,
+      `Invoke-Icacls ${psQuote(cfgPath)} @('/inheritance:r')`,
+      `Invoke-Icacls ${psQuote(cfgPath)} @('/grant', '*${foreignSid}:RX')`,
+      // The operator is usually inside Administrators, so an explicit deny is
+      // needed to make the OLD predicate (operator/Users/Everyone/AuthUsers)
+      // return false. Deny wins over the group grant; the rebuild below clears it.
+      `Invoke-Icacls ${psQuote(cfgPath)} @('/deny', ('*' + $opSid + ':RX'))`,
+      `$beforeForeign = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid '${foreignSid}'`,
+      `$beforeOp = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid $opSid`,
+      `$beforeUsers = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid 'S-1-5-32-545'`,
+      `$report = Repair-OperatorWorkspaceAcl -ServiceHome ${psQuote(svcHome)} -ServiceKervanDir ${psQuote(svcKervan)} -WorkspaceDir ${psQuote(svcWorkspace)} -OperatorSid $opSid`,
+      `$afterForeign = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid '${foreignSid}'`,
+      `$afterOp = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid $opSid`,
+      `$afterUsers = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid 'S-1-5-32-545'`,
+      `$afterSystem = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid 'S-1-5-18'`,
+      `$afterAdmins = Test-SidHasReadAccess -Path ${psQuote(cfgPath)} -Sid 'S-1-5-32-544'`,
+      `Write-Output ("BEFOREF={0};BEFOREO={1};BEFOREU={2};AFTERF={3};AFTERO={4};AFTERU={5};AFTERS={6};AFTERA={7};OPREAD={8};REPAIRED={9}" -f $beforeForeign, $beforeOp, $beforeUsers, $afterForeign, $afterOp, $afterUsers, $afterSystem, $afterAdmins, $report.OperatorReadable, $report.RepairedPaths.Count)`,
+    ].join("\n");
+    const res = runScript(body);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const out = res.stdout.toLowerCase();
+    // Preconditions: the secret is reachable through the foreign SID and through
+    // nobody the old predicate checked — so the old code would skip the repair.
+    assert.match(out, /beforef=true/);
+    assert.match(out, /beforeo=false/);
+    assert.match(out, /beforeu=false/);
+    // Postconditions: only SYSTEM+Admins remain, and the operator keeps the
+    // traverse/read the installer grants on home/.kervan/workspace.
+    assert.match(out, /afterf=false/);
+    assert.match(out, /aftero=false/);
+    assert.match(out, /afteru=false/);
+    assert.match(out, /afters=true/);
+    assert.match(out, /aftera=true/);
+    assert.match(out, /opread=true/);
+    assert.match(out, /repaired=[1-9]/);
+  } finally {
+    // The config DACL is now SYSTEM/Admins-only; restore owner access before
+    // removing the tree so DeleteFileW succeeds on the locked leaf.
+    spawnSync("icacls.exe", [
+      base,
+      "/grant",
+      `${process.env.USERNAME}:(OI)(CI)F`,
+      "/t",
+      "/q",
+    ]);
+    spawnSync("icacls.exe", [
+      base,
+      "/grant",
+      `${process.env.USERNAME}:F`,
+      "/t",
+      "/q",
+    ]);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

@@ -1,31 +1,30 @@
 // Refusing a WebSocket *after* the handshake, in a way the client can act on.
 //
-// A gateway refusal that happens inside `wss.on("connection")` looks, to the
-// browser, like a successful connection that then dies: `onopen` fires, the
-// error frame arrives, the socket closes. `onopen` is where the client zeroes
-// its reconnect budget, so a bare `close()` here made a permanent refusal
-// indistinguishable from a transient drop — and a tab with a workspace the
-// gateway will never accept retried at base delay forever (#779: 18,755
-// rejections in 16.7 h for one deleted directory).
+// Inside `wss.on("connection")` a refusal looks like a successful connection
+// that dies: `onopen` fires, the error frame arrives, the socket closes.
+// `onopen` zeroes the client's reconnect budget, so a bare `close()` made a
+// permanent refusal indistinguishable from a transient drop — a tab with a
+// workspace the gateway will never accept retried at base delay forever
+// (#779: 18,755 rejections in 16.7 h for one deleted directory).
 //
-// The close code is the only channel that survives that ordering, so every
-// refusal the client cannot retry away carries one, and `public/reconnect.js`
-// classifies on it. Both sides must agree: `wsReject.test.ts` parses the
-// client's table and compares it with these constants, because two halves
-// disagreeing is the entire bug. One close that is not a refusal belongs to the
-// same contract — `/quit`, whose `1000` only means "do not reconnect" when it
-// arrives with its reason (#783) — so it is registered here too.
+// The close code survives that ordering, so every non-retryable refusal carries
+// one and `public/reconnect.js` classifies on it. `wsReject.test.ts` parses the
+// client's table and compares it with these constants: two halves disagreeing
+// is the bug. `/quit` belongs to the same contract — its `1000` means "do not
+// reconnect" only with its reason (#783) — so it is registered here too.
 //
-// The rule for choosing a code is the one thing to get right here. A refusal
-// the OPERATOR can fix but the CLIENT cannot — a deleted workspace, a refused
-// trust card, a denied trust grant, a daemon too old to issue a client id — is
-// still terminal: the tab parks behind a click-to-retry control instead of
-// hammering the gateway. A refusal that outlasts its cause by itself (the
-// daemon restarting, a socket the heartbeat gave up on) stays bare and keeps
-// the bounded backoff.
+// OPERATOR-fixable refusals (deleted workspace, trust card, denied grant, old
+// daemon) are terminal: the tab parks behind click-to-retry rather than
+// hammering the gateway. Refusals that outlast their cause (daemon restart,
+// heartbeat timeout) stay bare and keep bounded backoff.
 
 import type { RejectionLog } from "./rejectionLog.js";
-import { canonicalizePath, isAllowedWorkspace } from "./workspaceRoots.js";
+import {
+  canonicalizePath,
+  isAllowedWorkspace,
+  isSensitiveWorkspace,
+  kervanStateRootOpt,
+} from "./workspaceRoots.js";
 
 /** Only the shared `home` session may be requested explicitly. */
 export const CLOSE_SESSION_NOT_ALLOWED = 4401;
@@ -44,6 +43,12 @@ export const WORKSPACE_OUTSIDE_ROOTS_REASON =
   "workspace-not-allowed:outside-roots";
 export const WORKSPACE_MISSING_REASON = "workspace-not-allowed:missing";
 export const WORKSPACE_TRUST_CARD_REASON = "workspace-not-allowed:trust-card";
+/**
+ * Inside a root but private by policy: a dot-directory or the state root
+ * (#941). Distinct from `outside-roots`, whose hint tells the operator to
+ * widen the roots — that would not help here.
+ */
+export const WORKSPACE_SENSITIVE_REASON = "workspace-not-allowed:sensitive";
 
 /** The operator answered the trust card with Deny: this tab stays closed. */
 export const CLOSE_TRUST_DENIED = 4404;
@@ -130,8 +135,19 @@ export function refuse(
 const WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
   reason: WORKSPACE_OUTSIDE_ROOTS_REASON,
-  message: "Workspace path is not in the gateway's allowed roots.",
+  // Config knobs only: the frame is browser-visible, host paths are not (#941).
+  message:
+    "Workspace path is not in the gateway's allowed roots. Set KERVAN_WEB_ALLOWED_ROOTS or web.allowed_roots on the host, then retry.",
   logMessage: "[web-auth] rejected workspace outside the allowed roots",
+};
+
+/** A private directory is refused even under a $HOME launcher default (#941). */
+const SENSITIVE_WORKSPACE_REFUSAL: Refusal = {
+  code: CLOSE_WORKSPACE_NOT_ALLOWED,
+  reason: WORKSPACE_SENSITIVE_REASON,
+  message:
+    "Workspace is a private directory; choose a normal project folder outside the Kervan state root.",
+  logMessage: "[web-auth] refused private or state directory as workspace",
 };
 
 /**
@@ -216,16 +232,8 @@ export function refuseWorkspace(
   ws: RefusableSocket,
   log: RejectionLog,
   requested: string,
-  allowedRoots?: readonly string[],
 ): void {
-  const refusal: Refusal =
-    allowedRoots && allowedRoots.length > 0
-      ? {
-          ...WORKSPACE_REFUSAL,
-          message: `Workspace path is not in the gateway's allowed roots (allowed: ${allowedRoots.join(", ")}).`,
-        }
-      : WORKSPACE_REFUSAL;
-  refuse(ws, refusal, log, `cwd:${requested}`);
+  refuse(ws, WORKSPACE_REFUSAL, log, `cwd:${requested}`);
 }
 
 /**
@@ -245,10 +253,11 @@ export function refuseMissingWorkspace(
  *
  * The single place that decides *which* workspace refusal applies: an
  * unresolvable path is gone, a resolvable one outside `allowedRoots` is
- * forbidden. They share a close code and differ only in the sentence the
- * operator reads — the one line #784 was filed about — so the choice is made
- * here, where a test can drive it through a fake socket, rather than inline in
- * the connection handler where nothing could.
+ * forbidden, and a private one is refused even inside them (#941). They share
+ * a close code and differ only in the reason and sentence the operator reads —
+ * the one line #784 was filed about — so the choice is made here, where a test
+ * can drive it through a fake socket, rather than inline in the connection
+ * handler where nothing could.
  */
 export function admitCwd(
   ws: RefusableSocket,
@@ -261,8 +270,13 @@ export function admitCwd(
     refuseMissingWorkspace(ws, log, requested);
     return null;
   }
-  if (!isAllowedWorkspace(canonical, allowedRoots)) {
-    refuseWorkspace(ws, log, requested, allowedRoots);
+  const stateRoot = kervanStateRootOpt();
+  if (isSensitiveWorkspace(canonical, stateRoot)) {
+    refuse(ws, SENSITIVE_WORKSPACE_REFUSAL, log, `cwd:${requested}`);
+    return null;
+  }
+  if (!isAllowedWorkspace(canonical, allowedRoots, stateRoot)) {
+    refuseWorkspace(ws, log, requested);
     return null;
   }
   return canonical;

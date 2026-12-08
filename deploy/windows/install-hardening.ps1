@@ -245,6 +245,38 @@ function Test-SidHasReadAccess {
     return $false
 }
 
+function Set-SystemAdminOnlyFileAcl([string]$File) {
+    # Rebuild the DACL from scratch with a single atomic write: SYSTEM and
+    # Administrators are the only principals left, and the file is never left
+    # in an empty/inherited-DACL window. Deliberately NO readability predicate —
+    # a config readable solely through a foreign group SID still exposes the
+    # plaintext api_key/telegram.token, so it must be locked down just as
+    # tightly as a Users-readable one.
+    try {
+        $acl = Get-PathAcl -Path $File -Sections ([System.Security.AccessControl.AccessControlSections]'Access')
+    } catch {
+        throw "cannot read ACL of <$File> to lock it down: $($_.Exception.Message)"
+    }
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) {
+        [void]$acl.RemoveAccessRuleSpecific($rule)
+    }
+    foreach ($sid in @($script:SystemSid, $script:AdminsSid)) {
+        $identity = [System.Security.Principal.SecurityIdentifier]::new($sid)
+        [void]$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+            $identity,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        ))
+    }
+    $item = Get-Item -LiteralPath $File -Force
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $item.SetAccessControl($acl)
+    } else {
+        [System.IO.FileSystemAclExtensions]::SetAccessControl($item, $acl)
+    }
+}
+
 function Ensure-SafeDirectory([string]$Dir) {
     if (Test-Path -LiteralPath $Dir) {
         if (Test-ReparsePoint -Path $Dir) {
@@ -290,14 +322,12 @@ function Repair-OperatorWorkspaceAcl {
 
     $cfgFile = Join-Path $ServiceKervanDir 'config.json'
     if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
-        if (Test-SidHasReadAccess -Path $cfgFile -Sid $OperatorSid) {
-            # Grant explicit SYSTEM/Admins before stripping inheritance so a
-            # non-caller-owned file never hits a protected empty-DACL window.
-            Invoke-Icacls $cfgFile @('/grant:r', "*${script:SystemSid}:F", "*${script:AdminsSid}:F")
-            Invoke-Icacls $cfgFile @('/inheritance:r')
-            Invoke-Icacls $cfgFile @('/remove:g', "*$script:UsersSid", "*$script:EveryoneSid", "*$script:AuthenticatedUsersSid", "*${OperatorSid}")
-            [void]$repaired.Add($cfgFile)
-        }
+        # Unconditional: the old Test-SidHasReadAccess gate only recognised the
+        # operator/Users/Everyone/AuthenticatedUsers SIDs, so a config readable
+        # through any other group SID was never locked down. Secrets belong to
+        # SYSTEM+Administrators regardless of who can currently read them.
+        Set-SystemAdminOnlyFileAcl -File $cfgFile
+        [void]$repaired.Add($cfgFile)
     }
 
     Ensure-SafeDirectory $WorkspaceDir

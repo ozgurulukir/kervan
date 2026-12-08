@@ -300,6 +300,40 @@ function readLauncher(fixture, name) {
   return fs.readFileSync(path.join(fixture.bin, `${name}.cmd`), "utf8");
 }
 
+/**
+ * Execute kervan-web.cmd with a stub `tsx.cmd` that echoes the root variables
+ * the launcher handed it — a text search cannot prove the default is wired
+ * (#941 round-2).
+ */
+function runWebLauncher(fixture, overrides = {}) {
+  fs.writeFileSync(
+    path.join(fixture.home, "node_modules", ".bin", "tsx.cmd"),
+    [
+      "@echo off",
+      "echo DEFAULT=%KERVAN_WEB_DEFAULT_ROOTS%",
+      "echo ALLOWED=%KERVAN_WEB_ALLOWED_ROOTS%",
+      "",
+    ].join("\r\n"),
+  );
+  const env = { ...fixtureEnv(fixture) };
+  delete env.KERVAN_WEB_DEFAULT_ROOTS;
+  delete env.KERVAN_WEB_ALLOWED_ROOTS;
+  const run = spawnSync(path.join(fixture.bin, "kervan-web.cmd"), {
+    cwd: fixture.root,
+    env: { ...env, ...overrides },
+    encoding: "utf8",
+    shell: true,
+    timeout: 60_000,
+  });
+  assert.equal(run.status, 0, `launcher failed:\n${run.stdout}\n${run.stderr}`);
+  return Object.fromEntries(
+    run.stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.split("=")),
+  );
+}
+
 describe("install.ps1 self-contained destination (#930)", () => {
   const fixture = makeFixture();
 
@@ -405,6 +439,38 @@ describe("install.ps1 self-contained destination (#930)", () => {
         `kervan.cmd failed:\n${run.stdout}\n${run.stderr}`,
       );
       assert.ok(run.stdout.includes("ok-dest-bundle"), run.stdout);
+    },
+  );
+
+  winTest(
+    "kervan-web pins the user profile as its root default, but honors overrides (#936, #941)",
+    () => {
+      // A fresh fixture keeps the stub tsx.cmd from changing the shared fixture
+      // the self-containment test below relies on.
+      const fresh = makeFixture();
+      const install = runInstaller(fresh);
+      assert.equal(install.status, 0, install.stderr);
+      const profile = path.join(fresh.root, "stub-userprofile");
+      assert.deepEqual(runWebLauncher(fresh, { USERPROFILE: profile }), {
+        DEFAULT: profile,
+        ALLOWED: "",
+      });
+      assert.equal(
+        runWebLauncher(fresh, {
+          USERPROFILE: profile,
+          KERVAN_WEB_DEFAULT_ROOTS: "C:\\operator\\roots",
+        }).DEFAULT,
+        "C:\\operator\\roots",
+        "a preset KERVAN_WEB_DEFAULT_ROOTS must survive the launcher",
+      );
+      assert.deepEqual(
+        runWebLauncher(fresh, {
+          USERPROFILE: profile,
+          KERVAN_WEB_ALLOWED_ROOTS: "C:\\explicit\\project",
+        }),
+        { DEFAULT: profile, ALLOWED: "C:\\explicit\\project" },
+        "the launcher must not overwrite KERVAN_WEB_ALLOWED_ROOTS",
+      );
     },
   );
 
