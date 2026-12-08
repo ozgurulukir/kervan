@@ -681,7 +681,7 @@ cd kervan
 
 Windows 原生支持：守护进程以 `KervanDaemon` 服务运行，CLI 通过命名管道 IPC 连接，双方在固定的会合目录（`KERVAN_SOCKET_DIR`）上相遇，因此不需要 WSL2。
 
-前置条件：Windows 10/11（或 Server 2016+）、PowerShell 5.1+（注册服务需管理员）、Rust（版本见 [`rust-toolchain.toml`](../rust-toolchain.toml)）、Node.js 22.19+ 与 git。
+前置条件：Windows 10/11（或 Server 2016+）、PowerShell 5.1+（仅 `-Mode MachineService` 安装需要管理员权限；默认的每用户 ScheduledTask 无需提升）、Rust（版本见 [`rust-toolchain.toml`](../rust-toolchain.toml)）、Node.js 22.19+ 与 git。
 
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
@@ -689,9 +689,9 @@ cd kervan
 PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
-`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、把 TS 表面及其依赖树部署成**自包含目的地**（#930）、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务（支持 `-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs CurrentUser`、`-NonInteractive`）。工作区依赖在 `package-lock.json` 相比上次安装发生变化时会自动重装（其哈希记录于 `node_modules\.kervan-deps-stamp`），因此 `git pull` 后重跑同一条命令通常即是完整升级（daemon 从构建输出运行时的镜像锁注意事项见下文）；非管理员交互 shell 遇到运行中的服务锁住二进制时，会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示），`-NonInteractive` 保持手动路径。已注册 `KervanDaemon` 服务时 `-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改用每用户计划任务，先以管理员权限运行 `deploy\windows\uninstall.ps1` 移除服务。
+`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、把 TS 表面及其依赖树部署成**自包含目的地**（#930）、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务/计划任务（支持 `-Mode Auto|ScheduledTask|MachineService`、`-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs LocalSystem|CurrentUser`、`-NonInteractive`；交互桌面默认 `-Mode Auto` 注册**无需管理员权限**的每用户 `ScheduledTask`，与 CLI 共享 `%USERPROFILE%\.kervan` 及 Windows Credential Manager，#940；`MachineService` 适合无头/开机常驻）。工作区依赖在 `package-lock.json` 相比上次安装发生变化时会自动重装（其哈希记录于 `node_modules\.kervan-deps-stamp`），因此 `git pull` 后重跑同一条命令通常即是完整升级（daemon 从构建输出运行时的镜像锁注意事项见下文）；非管理员交互 shell 遇到运行中的服务锁住二进制时，会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示），`-NonInteractive` 保持手动路径。已注册 `KervanDaemon` 服务时 `-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改用每用户计划任务，先以管理员权限运行 `deploy\windows\uninstall.ps1` 移除服务。
 
-安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。TS 侧（交互式 CLI、各网关）的元数据扫描发现用零信号 `process.kill(pid, 0)` 探测注册存活：格式良好的探测只回答 `ESRCH`（进程已不存在）或 `EPERM`（存活但无权发信号）两种 —— `EPERM` 视为存活（非提升客户端探测 SYSTEM 服务进程正得此码），其余失败一律视为死亡（#915），因此服务的注册会被采纳，而不是触发一个注定失败的第二个守护进程。spawn 的引擎在打印 socket 行之前退出时，CLI 立即以捕获的 stderr 报错，而不再挂在 60 秒启动计时器的转轮上。默认 `LocalSystem` 账户下它还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
+安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。TS 侧（交互式 CLI、各网关）的元数据扫描发现用零信号 `process.kill(pid, 0)` 探测注册存活：格式良好的探测只回答 `ESRCH`（进程已不存在）或 `EPERM`（存活但无权发信号）两种 —— `EPERM` 视为存活（非提升客户端探测 SYSTEM 服务进程正得此码），其余失败一律视为死亡（#915），因此服务的注册会被采纳，而不是触发一个注定失败的第二个守护进程。spawn 的引擎在打印 socket 行之前退出时，CLI 立即以捕获的 stderr 报错，而不再挂在 60 秒启动计时器的转轮上。本段及下文的播种/ACL 说明仅适用于**提升的 `-Mode MachineService -RunAs LocalSystem` 安装** —— 默认的 ScheduledTask 与 `-RunAs CurrentUser` 共享用户 profile，均无需播种。`LocalSystem` 账户下安装器还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
 ```powershell
 # 1. 以你自己的身份、在仓库根目录配置 provider，写入 %USERPROFILE%\.kervan\config.json
@@ -707,8 +707,9 @@ icacls "$svcHome\config.json" /inheritance:r /grant:r 'SYSTEM:F' 'Administrators
 # 3. 守护进程只在启动时读取配置、不监听文件变更，所以要重启服务
 Restart-Service KervanDaemon
 
-# 4. 开新的**管理员**终端（钉住的环境变量与 PATH 只对新 shell 生效；且默认
-#    LocalSystem 服务的命名管道 DACL 只放行 SYSTEM/Administrators token —— #906）
+# 4. 开一个新的普通终端即可（钉住的环境变量与 PATH 只对新 shell 生效；
+#    新装的 LocalSystem 服务会把安装用户 SID 钉进管道 DACL —— #906；
+#    未钉 SID 的旧安装则需要**管理员**终端）
 kervan health
 ```
 

@@ -126,7 +126,7 @@ kervan init        # set up your LLM provider (interactive wizard)
 kervan             # start chatting
 ```
 
-The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in `~/.local/bin/`.
+The installer builds the Rust core, installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in `~/.local/bin/`.
 
 `kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
@@ -136,8 +136,9 @@ Windows is supported natively: the daemon runs as the `KervanDaemon` service
 over named-pipe IPC, and the CLI/gateways meet it on a pinned rendezvous
 directory (`KERVAN_SOCKET_DIR`) — no WSL2 needed.
 
-Prerequisites: Windows 10/11 (or Server 2016+), PowerShell 5.1+ (elevated for
-the service step), Rust (the version pinned in
+Prerequisites: Windows 10/11 (or Server 2016+), PowerShell 5.1+ (elevation is
+needed only for a `-Mode MachineService` install — the default per-user
+Scheduled Task needs none), Rust (the version pinned in
 [`rust-toolchain.toml`](rust-toolchain.toml)), Node.js 22.19+ and git.
 
 ```powershell
@@ -176,15 +177,22 @@ For manual step-by-step builds or service-only registration, you can still run
 `cargo build --release`, `npm install`, `npm run build:cli`, and
 `deploy\windows\install.ps1` directly.
 
-`-ExecutionPolicy Bypass` waives the execution policy for that one elevated
-invocation only. Run it on the clone you just made; for a downloaded release,
+`-ExecutionPolicy Bypass` waives the execution policy for that one invocation
+only; the default invocation is not elevated — elevation happens only when a
+`MachineService` install or a binary-lock self-elevation re-run requests it. Run it on the clone you just made; for a downloaded release,
 `Unblock-File` the script first rather than pasting a Bypass command from
 anywhere else.
 
-The installer registers the service for auto-start with crash restart and pins
+The installer registers the service (or, by default on interactive desktops,
+the per-user Scheduled Task) for auto-start with crash restart and pins
 `KERVAN_SOCKET_DIR`, so the service and your user session resolve the same pipe
 and discovery metadata; it then prints the pipe name, the config location and
-the next steps. Under the default `LocalSystem` account it also pins `HOME` to
+the next steps. The seeding, HOME-pinning and pipe-DACL material below applies
+to the elevated `MachineService` install only (the seeding recipe is
+`LocalSystem`-specific; `-RunAs CurrentUser` shares your profile) — the
+default Scheduled Task shares `%USERPROFILE%\.kervan` and needs none of it.
+Under the
+`LocalSystem` account the installer also pins `HOME` to
 `C:\ProgramData\kervan\home` and `KERVAN_HOME` to its `.kervan` child — the
 service gets its own state root, which the user CLI therefore cannot see, so
 seed it before the first use (`-RunAs CurrentUser` shares your profile config
@@ -216,8 +224,8 @@ Restart-Service KervanDaemon
 kervan health
 ```
 
-The named pipe is created with the daemon token's kernel DACL — under the
-default `LocalSystem` service that admits only `SYSTEM` and `Administrators`
+The named pipe is created with the daemon token's kernel DACL — under a
+`LocalSystem` MachineService that admits only `SYSTEM` and `Administrators`
 tokens, so a client from a standard (non-elevated) session fails with
 `connect EPERM` (#906). Fresh installs therefore pin the installing user's
 SID into the pipe DACL (`KERVAN_PIPE_CLIENT_SID` in the service
@@ -230,8 +238,10 @@ The service copy is a snapshot: after changing providers or rotating a key in
 `%USERPROFILE%\.kervan\config.json`, repeat step 2 and `Restart-Service
 KervanDaemon` — editing the user file alone does not update the daemon.
 
-Manage it with `Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service
-KervanDaemon`;
+Manage a MachineService install with
+`Get-Service`/`Start-Service`/`Stop-Service`/`Restart-Service KervanDaemon`;
+a per-user Scheduled Task install uses
+`Get-ScheduledTask`/`Start-ScheduledTask`/`Stop-ScheduledTask KervanDaemon`;
 re-running `install.ps1` is the upgrade path — but the image lock bites
 before the installer: a running `KervanDaemon` holds a kernel image lock on
 `kervan-core.exe`, and when the daemon runs from the build output
@@ -240,7 +250,9 @@ a direct `deploy\windows\install.ps1` run — an `-InstallService` install
 copies the exe to `%USERPROFILE%\.kervan\bin` instead), the rebuild itself
 fails first with `error: failed to remove file ... (os error 5)` — so
 `Stop-Service KervanDaemon`, rebuild, then re-run the same
-`install.ps1 -InstallService` (its final step starts the service again).
+`install.ps1 -InstallService` (its final step starts the service again) —
+a per-user Scheduled Task install whose daemon runs from the build output
+does the same with `Stop-ScheduledTask KervanDaemon`.
 The installer's copy step stays lock-aware for the extracted-asset path
 (daemon running from a non-build location): elevated shells stop the
 service to release the lock and restart the daemon afterwards, and from a

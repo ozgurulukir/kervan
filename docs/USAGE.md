@@ -38,7 +38,8 @@ doomed second daemon. When a spawned engine exits before printing its socket
 line, the CLI fails immediately with the captured stderr instead of hanging on
 the spinner for the 60-second startup timer.
 
-Prerequisites (elevated PowerShell for the service step):
+Prerequisites (elevated PowerShell only for a `-Mode MachineService` install;
+the default per-user ScheduledTask install is non-elevated):
 
 - Rust — the version pinned in [`rust-toolchain.toml`](https://github.com/ozgurulukir/kervan/blob/master/rust-toolchain.toml); rustup installs it on the first `cargo` call ([rustup](https://rustup.rs))
 - Node.js 22.19+ and npm (the floor declared in the root `package.json` `engines`)
@@ -97,7 +98,9 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1 -DaemonPath ..\..\kervan-co
 PowerShell -ExecutionPolicy Bypass -File install.ps1 -RunAs CurrentUser
 ```
 
-Under the default `LocalSystem` account the service keeps its own state root
+Under a `LocalSystem` MachineService (`-Mode MachineService`, the elevated
+install — not the default ScheduledTask, which shares your profile) the
+service keeps its own state root
 (`C:\ProgramData\kervan\home`), so seed it from your profile before the
 first use — `-RunAs CurrentUser` shares your config and needs no copy
 (note: `CurrentUser` requires your real account password, not a Windows Hello
@@ -318,13 +321,19 @@ launchctl unload ~/Library/LaunchAgents/com.kervan.daemon.plist  # uninstall
 
 ```powershell
 cd deploy\windows
-PowerShell -ExecutionPolicy Bypass -File install.ps1
+# Elevated: a real Windows service (the default flag-less run on an
+# interactive desktop installs a per-user Scheduled Task instead).
+PowerShell -ExecutionPolicy Bypass -File install.ps1 -Mode MachineService
 
-# Management
+# Management (MachineService)
 Get-Service KervanDaemon
 Start-Service KervanDaemon
 Stop-Service KervanDaemon
 Restart-Service KervanDaemon
+# Management (per-user ScheduledTask install)
+Get-ScheduledTask KervanDaemon
+Start-ScheduledTask KervanDaemon
+Stop-ScheduledTask KervanDaemon
 
 # Uninstall
 PowerShell -ExecutionPolicy Bypass -File uninstall.ps1

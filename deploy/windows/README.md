@@ -1,11 +1,11 @@
 # Kervan Windows Service
 
-Kervan 可以作为 Windows Service 运行，实现开机自启、后台常驻、统一管理。`install.ps1` 是 Windows onboarding 的主入口：注册服务的同时固定一个**共享的会合目录**（`KERVAN_SOCKET_DIR`），保证服务（可能以 LocalSystem 运行）与用户会话中的 CLI/网关解析到**同一个命名管道与发现元数据**。
+Kervan 可以作为 Windows Service（或交互桌面上的每用户计划任务）运行，实现开机自启、后台常驻、统一管理。`install.ps1` 是 Windows onboarding 的主入口：注册服务/计划任务的同时固定一个**共享的会合目录**（`KERVAN_SOCKET_DIR`），保证服务（可能以 LocalSystem 运行）与用户会话中的 CLI/网关解析到**同一个命名管道与发现元数据**。交互桌面默认（`-Mode Auto`）注册**无需管理员权限**的每用户 `ScheduledTask`（#940）；`MachineService` 仅用于无头/开机常驻场景。
 
 ## 前置条件
 
 - Windows 10 / 11 或 Windows Server 2016+
-- PowerShell 5.1+（管理员权限：安装/卸载服务需要）
+- PowerShell 5.1+（管理员权限仅在 `-Mode MachineService` 或卸载已注册服务时需要；默认 `ScheduledTask` 无需提升）
 - `kervan-core.exe`：仓库构建产物 **或** release asset 解压产物（见下）
 - Node.js 22.19+（仅客户端 CLI/网关需要；见根 `package.json` 的 `engines`）
 
@@ -30,11 +30,18 @@ cargo build --release
 
 ## 一键安装（推荐）
 
-以**管理员身份**打开 PowerShell：
+普通（非提升）PowerShell 即可 —— 交互桌面默认注册每用户 `ScheduledTask`，无需管理员权限：
 
 ```powershell
 cd C:\path\to\Kervan
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
+```
+
+只有显式选择无头 Windows 服务（`-Mode MachineService`）或卸载已注册服务时才需要**管理员身份**：
+
+```powershell
+cd C:\path\to\Kervan
+PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Mode MachineService
 ```
 
 ### 参数
@@ -80,7 +87,7 @@ Get-Service KervanDaemon
 Get-Content "C:\ProgramData\kervan\sockets\kervan.json"   # LocalSystem 模式
 ```
 
-然后**开一个新管理员终端**（环境变量只对新 shell 生效；且默认 LocalSystem 服务的命名管道 DACL 只放行 SYSTEM/Administrators token —— #906），做一次 round-trip：
+然后**开一个新终端**（环境变量只对新 shell 生效；新装 LocalSystem 服务会把安装用户 SID 钉进管道 DACL，普通终端即可直连 —— #906；未钉 SID 的旧安装需管理员终端），做一次 round-trip：
 
 ```powershell
 # 若已构建 ts-ipc
