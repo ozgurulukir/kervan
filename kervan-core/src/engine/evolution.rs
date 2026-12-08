@@ -352,6 +352,11 @@ pub struct EvolutionEngine {
     task_count: Mutex<usize>,
     skills_dir: PathBuf,
     skill_stats: tokio::sync::Mutex<std::collections::HashMap<String, SkillStats>>,
+    /// Serializes serialize+write as one unit in `save_stats`: the stats
+    /// guard itself must not cross blocking I/O (§3.D), but without this
+    /// exclusion two concurrent updaters could land writes out of order and
+    /// let an older snapshot win on disk.
+    stats_write_lock: tokio::sync::Mutex<()>,
 }
 
 impl EvolutionEngine {
@@ -375,6 +380,7 @@ impl EvolutionEngine {
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
+            stats_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -394,6 +400,7 @@ impl EvolutionEngine {
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
+            stats_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -690,7 +697,10 @@ impl EvolutionEngine {
             }
         })
         .await
-        .unwrap_or(None)
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(warn, "[evolution] WARNING: nudge check task failed: {}", e);
+            None
+        })
     }
 
     /// Build a system prompt fragment for the evolution system.
@@ -716,7 +726,10 @@ impl EvolutionEngine {
             }
         })
         .await
-        .unwrap_or(None);
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(warn, "[evolution] WARNING: review check task failed: {}", e);
+            None
+        });
         if let Some(review) = review {
             {
                 let session_id = review
@@ -1072,7 +1085,15 @@ impl EvolutionEngine {
             match tokio::task::spawn_blocking(move || std::fs::read_to_string(&traj_path)).await {
                 Ok(Ok(c)) => c,
                 // A missing store is not an error: there is simply nothing to export.
-                _ => return (training_rows, summary),
+                Ok(Err(_)) => return (training_rows, summary),
+                Err(e) => {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: training export task failed: {}",
+                        e
+                    );
+                    return (training_rows, summary);
+                }
             };
 
         let trajectories: Vec<Trajectory> = content
@@ -1185,7 +1206,14 @@ impl EvolutionEngine {
             (bytes_on_disk, std::fs::read_to_string(&traj_path).ok())
         })
         .await
-        .unwrap_or((0, None));
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: trajectory stats task failed: {}",
+                e
+            );
+            (0, None)
+        });
 
         let mut stats = TrajectoryStats {
             bytes_on_disk,
@@ -1475,7 +1503,7 @@ impl EvolutionEngine {
             chrono::Utc::now().format("%Y-%m-%d"),
             reason,
         );
-        let _ = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if !skill_path.exists() {
                 return;
             }
@@ -1490,7 +1518,14 @@ impl EvolutionEngine {
                 }
             }
         })
-        .await;
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: retirement notice task failed: {}",
+                e
+            );
+        });
 
         // Save updated stats
         let _ = self.save_stats().await;
@@ -1609,9 +1644,14 @@ impl EvolutionEngine {
 
     /// Persist skill stats to disk.
     ///
-    /// Serialize under the lock, drop the guard, then write off the async
-    /// runtime — a lock must never be held across blocking file I/O (§3.D).
+    /// The stats-map guard never crosses blocking file I/O (§3.D), but
+    /// serialize+write still runs as one exclusion unit under
+    /// `stats_write_lock` (a tokio Mutex, so the await-spanned blocking
+    /// write is fine): holding only the map guard while writing would let
+    /// two concurrent updaters land writes out of order and quietly commit
+    /// an older snapshot over a newer one.
     async fn save_stats(&self) -> Result<(), String> {
+        let _write = self.stats_write_lock.lock().await;
         let json = {
             let stats = self.skill_stats.lock().await;
             serde_json::to_string_pretty(&*stats)

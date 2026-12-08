@@ -184,8 +184,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2793,
-    "reason": "wrap evolution async fns' blocking file I/O in spawn_blocking and log silent write failures (#953)"
+    "max": 2835,
+    "reason": "spawn_blocking wraps with JoinError warnings, save_stats write-ordering lock, and ratchet re-measure after formatting (#953)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
