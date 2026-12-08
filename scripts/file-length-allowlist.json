@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2717,
-    "reason": "projects/trust truthfulness: workspace-scoped submit, trust badge wiring and reload rules (#895)"
+    "max": 2726,
+    "reason": "projects/trust truthfulness: workspace-scoped submit, trust badge wiring and reload rules (#895); filter malformed projectsList rows before rendering (#946)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
@@ -24,8 +24,8 @@
     "reason": "self-contained mailbox oversight panel moved verbatim out of app.js (#770)"
   },
   "gateways/web/public/smartui.js": {
-    "max": 2441,
-    "reason": "teleRunCount helper so the runs-chip claim is assertable, plus the fold it counts (#708)"
+    "max": 2458,
+    "reason": "cycle, depth, node-budget, and null-spec guards in flatToTree plus null-tree guard in renderSpec (#898)"
   },
   "gateways/web/src/mailboxApi.ts": {
     "max": 428,
@@ -548,8 +548,8 @@
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 830,
-    "reason": "split handle_mesh_cli into per-subcommand handlers (#608)"
+    "max": 916,
+    "reason": "correlated IPC reply reading skips shared-connection broadcasts, plus the follow-up CLI error discipline (#898, #946)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 495,

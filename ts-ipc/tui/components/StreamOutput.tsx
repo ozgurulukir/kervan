@@ -41,14 +41,15 @@ export const StreamOutput: React.FC<StreamOutputProps> = ({
   tools = [],
 }) => {
   const rendered = renderTuiText(content);
+  const renderedThinking = thinking ? renderTuiText(thinking) : "";
   return (
     <Box flexDirection="column" marginY={1}>
       {/* Thinking block */}
-      {sanitizeTerminalText(thinking).trim() && (
+      {renderedThinking.trim() && (
         <Box borderStyle="round" borderColor={colors.thinking} paddingX={1}>
           <Text color={colors.thinking} dimColor>
-            {zen.arrow} Thinking: {sanitizeTerminalText(thinking).slice(-200)}
-            {sanitizeTerminalText(thinking).length > 200 ? "..." : ""}
+            {zen.arrow} Thinking: {renderedThinking.slice(-200)}
+            {renderedThinking.length > 200 ? "..." : ""}
           </Text>
         </Box>
       )}

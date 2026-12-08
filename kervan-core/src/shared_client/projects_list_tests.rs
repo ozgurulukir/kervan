@@ -7,6 +7,14 @@
 use super::*;
 use kervan_core::engine::trust::{build_entry, TrustGrantVia, TrustScope};
 
+fn trust_scope_label(
+    gate: &TrustGateConfig,
+    cwd: &str,
+    remotes: &HashMap<String, Option<String>>,
+) -> &'static str {
+    trust_scope_label_for_entry(gate, matched_entry(gate, cwd), remotes)
+}
+
 #[test]
 fn trust_scope_label_names_the_step_that_gates_creation() {
     let dir = tempfile::tempdir().unwrap();
@@ -139,4 +147,34 @@ fn a_moved_repo_matches_no_entry_and_reports_none() {
     gate.trusted_workspaces.push(entry);
     let cwd = moved_to.path().to_string_lossy().to_string();
     assert_eq!(trust_scope_label(&gate, &cwd, &HashMap::new()), "none");
+}
+
+/// #898: cached matched entry produces the exact same trust label without
+/// rescanning `trusted_workspaces` twice per project row.
+#[test]
+fn trust_scope_label_for_entry_matches_pre_resolved_entry_and_shadow_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut entry = build_entry(dir.path(), TrustScope::ReadOnly, TrustGrantVia::Config);
+    entry.git_remote = Some("git@host:repo".into());
+    let cwd = entry.canonical_path.clone();
+
+    let mut shadow = TrustGateConfig::default();
+    assert_eq!(
+        trust_scope_label_for_entry(&shadow, Some(&entry), &HashMap::new()),
+        "off"
+    );
+
+    shadow.enabled = true;
+    let mut remotes = HashMap::new();
+    remotes.insert(cwd.clone(), Some("git@host:repo".to_string()));
+    assert_eq!(
+        trust_scope_label_for_entry(&shadow, Some(&entry), &remotes),
+        "read-only"
+    );
+    remotes.insert(cwd.clone(), Some("git@host:other".to_string()));
+    assert_eq!(
+        trust_scope_label_for_entry(&shadow, Some(&entry), &remotes),
+        "none"
+    );
+    assert_eq!(trust_scope_label_for_entry(&shadow, None, &remotes), "none");
 }

@@ -31,6 +31,19 @@ function makeHarness(mode: ThinkingPreviewMode) {
 }
 
 describe("createThinkingPreviewFlusher", () => {
+  test("degrades smartui fences before emitting Telegram thinking previews (#898)", async () => {
+    const { flusher, sent, resolvers } = makeHarness("capped");
+    resolvers.set(1, () => {});
+    const thinking =
+      'A & B <tag>:\n```smartui\n{"root":"a","elements":{"a":{"type":"Card","props":{"title":"Status"}}}}\n```\nDone.';
+
+    await flusher.flush(1, thinking);
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(sent[0].text, /```smartui/);
+    assert.doesNotMatch(sent[0].text, /"elements"/);
+    assert.match(sent[0].text, /A &amp; B &lt;tag&gt;:/);
+  });
+
   test("capped (default): one preview per turn, fresh budget next turn", async () => {
     const { flusher, sent, accs, resolvers } = makeHarness("capped");
     resolvers.set(1, () => {});

@@ -15,6 +15,15 @@ import {
 } from "kervan-ipc";
 import { createLogger } from "kervan-ipc/logger";
 import { isOwnStreamEvent, sanitizeTelegramHtml } from "kervan-ipc/gateway";
+export {
+  createThinkingPreviewFlusher,
+  resolveThinkingPreviewMode,
+  type ThinkingPreviewMode,
+} from "./thinkingPreview.js";
+import {
+  createThinkingPreviewFlusher,
+  resolveThinkingPreviewMode,
+} from "./thinkingPreview.js";
 import { Bot, InputFile, type Context, type User } from "node-telegram-bot-api";
 import { fromPath, run } from "node-telegram-bot-api/node";
 import {
@@ -170,96 +179,10 @@ export async function downloadTelegramFile(
   return buffer;
 }
 
-/** How 💭 Thought previews are emitted across thinking→assistant transitions. */
-export type ThinkingPreviewMode = "off" | "capped" | "all";
-
-/**
- * Map the KERVAN_TG_THINKING env value onto a preview policy:
- * "off" → never send; "all" → old behavior (every transition);
- * anything else (unset, "first", garbage) → capped at one per turn.
- */
-export function resolveThinkingPreviewMode(
-  raw: string | undefined,
-): ThinkingPreviewMode {
-  if (raw === "off") return "off";
-  if (raw === "all") return "all";
-  return "capped";
-}
-
 /** Read once at gateway startup — per-process policy, not per-turn. */
 const THINKING_PREVIEW_MODE = resolveThinkingPreviewMode(
   process.env.KERVAN_TG_THINKING,
 );
-
-/**
- * Owns the 💭 Thought flush policy for thinking→assistant transitions.
- *
- * Encapsulates everything the `assistant_chunk` flush path needs so the
- * decision logic is unit-testable without a live Telegram connection:
- * the per-turn cap (one preview per telegram turn), the resolver guard
- * (defense in depth against foreign events accepted by the legacy-daemon
- * fallback), and the KERVAN_TG_THINKING knob. The accumulator is always
- * dropped on flush, even when nothing is sent.
- */
-export function createThinkingPreviewFlusher(deps: {
-  mode: ThinkingPreviewMode;
-  sendMessage: (
-    chatId: number,
-    text: string,
-    options?: Record<string, unknown>,
-  ) => Promise<unknown>;
-  /** True while a turn is pending for the chat (resultResolvers). */
-  hasPendingResolver: (chatId: number) => boolean;
-  /** Drops the chat's thinking accumulator. */
-  clearAccumulator: (chatId: number) => void;
-}) {
-  const sentThisTurn = new Set<number>();
-  return {
-    /** Turn start: hand the chat a fresh one-preview budget. */
-    beginTurn(chatId: number): void {
-      sentThisTurn.delete(chatId);
-    },
-    /** Turn end / cleanup: drop the budget so the next turn starts fresh. */
-    endTurn(chatId: number): void {
-      sentThisTurn.delete(chatId);
-    },
-    /** Test/observability hook: has this chat spent its preview budget? */
-    isSent(chatId: number): boolean {
-      return sentThisTurn.has(chatId);
-    },
-    /**
-     * Flush accumulated thinking text (or discard it) per policy.
-     * Always clears the accumulator, even when no preview is sent.
-     */
-    async flush(chatId: number, acc: string | undefined): Promise<void> {
-      if (!acc || acc.length === 0) return;
-      if (!deps.hasPendingResolver(chatId)) {
-        deps.clearAccumulator(chatId);
-        return;
-      }
-      if (deps.mode === "off") {
-        deps.clearAccumulator(chatId);
-        return;
-      }
-      if (deps.mode === "capped" && sentThisTurn.has(chatId)) {
-        deps.clearAccumulator(chatId);
-        return;
-      }
-      const thinkLen = Math.round(acc.length / 4);
-      const preview =
-        acc.length > PREVIEW_CHARS ? acc.slice(0, PREVIEW_CHARS) + "…" : acc;
-      if (deps.mode === "capped") sentThisTurn.add(chatId);
-      deps.clearAccumulator(chatId); // Claim budget before network I/O (#677).
-      try {
-        await deps.sendMessage(
-          chatId,
-          `💭 <i>Thought (${thinkLen}tok)</i>\n<blockquote>${preview.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</blockquote>`,
-          { parse_mode: "HTML" },
-        );
-      } catch {}
-    },
-  };
-}
 
 async function main() {
   const config = loadConfig();

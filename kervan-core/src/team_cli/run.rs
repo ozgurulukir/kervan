@@ -178,7 +178,7 @@ pub async fn cmd_run_in(
             run_event_loop(&mut conn, &mut renderer, "").await
         }
         Err(err) => {
-            println!("⚠️  Daemon is not running ({}).", err);
+            println!("⚠️  Daemon is not reachable ({}).", err);
             println!("    Falling back to offline DAG validation:\n");
 
             if is_file {

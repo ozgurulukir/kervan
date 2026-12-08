@@ -11,10 +11,13 @@ use kervan_core::ipc::server::IpcConnection;
 use std::path::Path;
 
 /// Helper: try connecting to running daemon over IPC socket
-async fn try_connect_daemon() -> Result<IpcConnection, String> {
-    let socket_path = crate::fixed_socket_path()
-        .ok_or_else(|| "Could not resolve the daemon socket path".to_string())?;
-    let stream = kervan_core::team_cli::open_daemon_transport(&socket_path).await?;
+async fn try_connect_daemon() -> Result<IpcConnection, RpcCallError> {
+    let socket_path = crate::fixed_socket_path().ok_or_else(|| {
+        RpcCallError::Unreachable("Could not resolve the daemon socket path".to_string())
+    })?;
+    let stream = kervan_core::team_cli::open_daemon_transport(&socket_path)
+        .await
+        .map_err(RpcCallError::Unreachable)?;
     let mut conn = IpcConnection::from_stream(stream);
     let init_params = serde_json::json!({
         "cwd": ".",
@@ -24,29 +27,123 @@ async fn try_connect_daemon() -> Result<IpcConnection, String> {
     });
     conn.send_request("initialize", init_params, RequestId::Number(1))
         .await
-        .map_err(|e| format!("Failed to initialize IPC session: {e}"))?;
-    let received = conn.recv_message().await;
-    match received {
-        Ok(JsonRpcMessage::Response(_)) => Ok(conn),
-        Ok(_) => Err("Unexpected initialize response from daemon".to_string()),
-        Err(e) => Err(format!("Failed to read initialize response: {e}")),
+        .map_err(|e| RpcCallError::Unreachable(format!("Failed to initialize IPC session: {e}")))?;
+    recv_rpc_reply(&mut conn, RequestId::Number(1), "initialize").await?;
+    Ok(conn)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RpcCallError {
+    Unreachable(String),
+    Rejected(String),
+}
+
+impl std::fmt::Display for RpcCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(m) | Self::Rejected(m) => f.write_str(m),
+        }
     }
 }
 
-/// Helper: call JSON-RPC method on running daemon
+/// Pure per-frame verdict (#946); I/O/EOF `Unreachable` stays in the read loop.
+#[derive(Debug, PartialEq)]
+enum RpcMessageVerdict {
+    Skip,
+    Result(serde_json::Value),
+    Rejected(String),
+}
+
+fn classify_rpc_message(msg: JsonRpcMessage, expected_id: &RequestId) -> RpcMessageVerdict {
+    match msg {
+        JsonRpcMessage::Notification(_) | JsonRpcMessage::Request(_) => RpcMessageVerdict::Skip,
+        JsonRpcMessage::Response(resp) if resp.id == *expected_id => {
+            RpcMessageVerdict::Result(resp.result)
+        }
+        JsonRpcMessage::ErrorResponse(err)
+            if err.id.as_ref().is_none_or(|id| *id == *expected_id) =>
+        {
+            RpcMessageVerdict::Rejected(err.error.message)
+        }
+        _ => RpcMessageVerdict::Skip,
+    }
+}
+
+/// Read past shared-connection broadcasts until the reply for `expected_id`
+/// arrives (#946); only I/O errors/EOF mean `Unreachable` (offline fallback).
+async fn recv_rpc_reply(
+    conn: &mut IpcConnection,
+    expected_id: RequestId,
+    context: &str,
+) -> Result<serde_json::Value, RpcCallError> {
+    loop {
+        let msg = conn.recv_message().await.map_err(|e| {
+            RpcCallError::Unreachable(format!("Failed to read {context} response: {e}"))
+        })?;
+        match classify_rpc_message(msg, &expected_id) {
+            RpcMessageVerdict::Skip => continue,
+            RpcMessageVerdict::Result(value) => return Ok(value),
+            RpcMessageVerdict::Rejected(msg) => return Err(RpcCallError::Rejected(msg)),
+        }
+    }
+}
+
+/// Calls a daemon JSON-RPC method, keeping transport reachability distinct
+/// from explicit daemon-side JSON-RPC rejections (#898).
 async fn call_daemon_rpc(
     method: &str,
     params: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, RpcCallError> {
     let mut conn = try_connect_daemon().await?;
     conn.send_request(method, params, RequestId::Number(2))
         .await
-        .map_err(|e| format!("Failed to send {method} request: {e}"))?;
-    match conn.recv_message().await {
-        Ok(JsonRpcMessage::Response(resp)) => Ok(resp.result),
-        Ok(JsonRpcMessage::ErrorResponse(err)) => Err(err.error.message),
-        Ok(_) => Err("Unexpected response type from daemon".to_string()),
-        Err(e) => Err(format!("IPC receive error: {e}")),
+        .map_err(|e| RpcCallError::Unreachable(format!("Failed to send {method} request: {e}")))?;
+    recv_rpc_reply(&mut conn, RequestId::Number(2), method).await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RpcOutcome {
+    Online(serde_json::Value),
+    OfflineNote(String),
+}
+
+fn classify_rpc_fallback(
+    res: Result<serde_json::Value, RpcCallError>,
+    context: &str,
+) -> Result<RpcOutcome, String> {
+    match res {
+        Ok(val) => Ok(RpcOutcome::Online(val)),
+        Err(RpcCallError::Unreachable(e)) => Ok(RpcOutcome::OfflineNote(format!(
+            "Note: daemon not reachable ({e}); falling back to local registry for {context}."
+        ))),
+        Err(RpcCallError::Rejected(msg)) => Err(format!("Daemon rejected {context}: {msg}")),
+    }
+}
+
+fn unreachable_or_exit(err: RpcCallError, context: &str) -> String {
+    match err {
+        RpcCallError::Unreachable(e) => e,
+        RpcCallError::Rejected(msg) => {
+            eprintln!("Daemon rejected {context}: {msg}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn rpc_or_offline(
+    res: Result<serde_json::Value, RpcCallError>,
+    context: &str,
+) -> Option<serde_json::Value> {
+    match classify_rpc_fallback(res, context) {
+        Ok(RpcOutcome::Online(val)) => Some(val),
+        Ok(RpcOutcome::OfflineNote(note)) => {
+            eprintln!("{note}");
+            None
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -107,39 +204,44 @@ fn print_peer_record(p: &kervan_core::mesh::MeshPeer) {
 }
 
 async fn cmd_id(id_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    if let Ok(resp) = call_daemon_rpc("meshStatus", serde_json::json!({})).await {
-        let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
-        println!("Kervan Sovereign Node Identity (Live Daemon):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}", s.node_urn, s.node_id, s.alias);
-    } else {
-        let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
-        println!("Kervan Sovereign Node Identity (Daemon Offline):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}\n  Public Key: {}\n  Created At: {}", id.node_urn, id.node_id, id.alias, id.public_key_base64, id.created_at);
+    match call_daemon_rpc("meshStatus", serde_json::json!({})).await {
+        Ok(resp) => {
+            let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
+            println!("Kervan Sovereign Node Identity (Live Daemon):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}", s.node_urn, s.node_id, s.alias);
+        }
+        Err(err) => {
+            let _ = unreachable_or_exit(err, "mesh id");
+            let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
+            println!("Kervan Sovereign Node Identity (Daemon Offline):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}\n  Public Key: {}\n  Created At: {}", id.node_urn, id.node_id, id.alias, id.public_key_base64, id.created_at);
+        }
     }
     Ok(())
 }
 
 async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mesh_status = call_daemon_rpc("meshStatus", serde_json::json!({})).await;
-    if let Ok(resp) = &mesh_status {
-        let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp.clone())?;
-        let disc = if s.discovery_enabled {
-            "Enabled (mDNS/UDP)"
-        } else {
-            "Disabled"
-        };
-        println!(
-            "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          {}\n  Local Node:       {} ({})\n  Listener:         {}:{}\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}\n  Bridge Active:    {}\n  Bridge Events:    {} fwd / {} recv",
-            s.enabled, s.alias, s.node_urn, s.bind_addr, s.listen_port, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
-        );
-        print_rejections(&s.beacon_rejections, "  Beacon Rejections");
-    } else {
-        let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
-        let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
-        let reason = mesh_status.err();
-        let note = reason.as_deref().unwrap_or("unknown");
-        println!(
-            "Kervan Distributed Fleet Mesh Status (Daemon Offline):\n  Local Node:   {} ({})\n  Pinned Peers: {}\n  Identity:     {}\n  Registry:     {}\n  Note:         daemon not reachable ({}); start with 'kervan --daemon'",
-            id.alias, id.node_urn, reg.list_peers().len(), id_path.display(), peers_path.display(), note
-        );
+    match call_daemon_rpc("meshStatus", serde_json::json!({})).await {
+        Ok(resp) => {
+            let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
+            let disc = if s.discovery_enabled {
+                "Enabled (mDNS/UDP)"
+            } else {
+                "Disabled"
+            };
+            println!(
+                "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          {}\n  Local Node:       {} ({})\n  Listener:         {}:{}\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}\n  Bridge Active:    {}\n  Bridge Events:    {} fwd / {} recv",
+                s.enabled, s.alias, s.node_urn, s.bind_addr, s.listen_port, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
+            );
+            print_rejections(&s.beacon_rejections, "  Beacon Rejections");
+        }
+        Err(err) => {
+            let note = unreachable_or_exit(err, "mesh status");
+            let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
+            let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
+            println!(
+                "Kervan Distributed Fleet Mesh Status (Daemon Offline):\n  Local Node:   {} ({})\n  Pinned Peers: {}\n  Identity:     {}\n  Registry:     {}\n  Note:         daemon not reachable ({note}); start with 'kervan --daemon'",
+                id.alias, id.node_urn, reg.list_peers().len(), id_path.display(), peers_path.display()
+            );
+        }
     }
     Ok(())
 }
@@ -215,7 +317,8 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
             print_rejections(&rejections, "Rejected Discovery Beacons");
         }
-        Err(e) => {
+        Err(err) => {
+            let e = unreachable_or_exit(err, "mesh scan");
             println!("Kervan daemon is not reachable: {e}");
             println!("Active zero-conf discovery runs as a background service inside the daemon.");
             println!("Start daemon with mesh enabled: kervan --daemon");
@@ -246,14 +349,12 @@ async fn cmd_pending() -> Result<(), Box<dyn std::error::Error>> {
                     println!("    From:     {}", item.remote_addr);
                     println!("    Waiting:  {}s ago", elapsed);
                 }
-                println!("\nApprove with: kervan mesh approve <pin|urn|alias> [--tier <tier>]");
-                println!("Reject with:  kervan mesh reject <pin|urn|alias>");
+                println!("\nApprove with: kervan mesh approve <pin|urn|alias> [--tier <tier>]\nReject with:  kervan mesh reject <pin|urn|alias>");
             }
         }
-        Err(e) => {
-            println!("Kervan daemon is not reachable: {e}");
-            println!("Pending handshakes are held in memory by the running daemon.");
-            println!("Start daemon with mesh enabled: kervan --daemon");
+        Err(err) => {
+            let e = unreachable_or_exit(err, "mesh pending");
+            println!("Kervan daemon is not reachable: {e}\nPending handshakes are held in memory by the running daemon.\nStart daemon with mesh enabled: kervan --daemon");
         }
     }
     Ok(())
@@ -266,47 +367,44 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
     )?;
     let tier = parse_tier_flag(args);
     let projects = parse_projects_flag(args);
-    match call_daemon_rpc(
+    let res = call_daemon_rpc(
         "meshApproveConsent",
         serde_json::json!({ "node_id": target, "tier": tier, "projects": projects }),
     )
-    .await
-    {
-        Ok(resp) => {
-            println!("✓ Candidate peer approved and pinned! Zero-touch reconnection active.");
-            if let Ok(peer) =
-                serde_json::from_value::<kervan_core::mesh::MeshPeer>(resp["peer"].clone())
-            {
-                println!("  Alias:      {}", peer.alias);
-                println!("  URN:        {}", peer.node_urn);
-                println!("  Trust Tier: {:?}", peer.trust_tier);
-                println!(
-                    "  Projects:   {}",
-                    kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
-                );
-            }
+    .await;
+    if let Some(resp) = rpc_or_offline(res, "approve") {
+        println!("✓ Candidate peer approved and pinned! Zero-touch reconnection active.");
+        if let Ok(peer) =
+            serde_json::from_value::<kervan_core::mesh::MeshPeer>(resp["peer"].clone())
+        {
+            println!("  Alias:      {}", peer.alias);
+            println!("  URN:        {}", peer.node_urn);
+            println!("  Trust Tier: {:?}", peer.trust_tier);
+            println!(
+                "  Projects:   {}",
+                kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
+            );
         }
-        Err(e) => {
-            let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
-            if let Some(mut peer) = reg.find_peer(target).cloned() {
-                if let Some(t_str) = tier {
-                    if let Ok(t) = t_str.parse::<kervan_core::mesh::TrustTier>() {
-                        peer.trust_tier = t;
-                    }
-                }
-                if let Some(projs) = projects {
-                    peer.allowed_projects = kervan_core::mesh::normalize_allowed_projects(projs);
-                }
-                reg.pin_peer(peer.clone())?;
-                println!(
-                    "✓ Peer '{}' updated in registry (projects: {}).",
-                    peer.alias,
-                    kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
-                );
-            } else {
-                eprintln!("Approval failed: {e}");
-                std::process::exit(1);
+    } else {
+        let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
+        if let Some(mut peer) = reg.find_peer(target).cloned() {
+            if let Some(t_str) = tier {
+                peer.trust_tier = t_str
+                    .parse::<kervan_core::mesh::TrustTier>()
+                    .map_err(|e| format!("Invalid tier: {e}"))?;
             }
+            if let Some(projs) = projects {
+                peer.allowed_projects = kervan_core::mesh::normalize_allowed_projects(projs);
+            }
+            reg.pin_peer(peer.clone())?;
+            println!(
+                "✓ Peer '{}' updated in registry (projects: {}).",
+                peer.alias,
+                kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
+            );
+        } else {
+            eprintln!("Approval failed: peer '{target}' not found in registry.");
+            std::process::exit(1);
         }
     }
     Ok(())
@@ -316,27 +414,24 @@ async fn cmd_reject(args: &[String], peers_path: &Path) -> Result<(), Box<dyn st
     let target = args
         .get(1)
         .ok_or("Usage: kervan mesh reject <pin|urn|alias>")?;
-    match call_daemon_rpc(
+    let res = call_daemon_rpc(
         "meshRejectConsent",
         serde_json::json!({ "node_id": target }),
     )
-    .await
-    {
-        Ok(_) => {
-            println!(
-                "✓ Pending candidate peer '{}' rejected and connection dropped.",
-                target
-            );
-        }
-        Err(e) => {
-            let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
-            if let Some(id_found) = reg.find_peer_id(target) {
-                let _ = reg.unpin_peer(&id_found);
-                println!("✓ Removed peer from registry.");
-            } else {
-                eprintln!("Rejection failed: {e}");
-                std::process::exit(1);
-            }
+    .await;
+    if rpc_or_offline(res, "reject").is_some() {
+        println!(
+            "✓ Pending candidate peer '{}' rejected and connection dropped.",
+            target
+        );
+    } else {
+        let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
+        if let Some(id_found) = reg.find_peer_id(target) {
+            reg.unpin_peer(&id_found)?;
+            println!("✓ Removed peer from registry.");
+        } else {
+            eprintln!("Rejection failed: peer '{target}' not found in registry.");
+            std::process::exit(1);
         }
     }
     Ok(())
@@ -359,37 +454,35 @@ async fn cmd_list(
         None
     };
 
-    let peers: Vec<kervan_core::mesh::MeshPeer> = if let Ok(resp) = call_daemon_rpc(
+    let res = call_daemon_rpc(
         "meshPeers",
-        serde_json::json!({
-            "filter": filter_str,
-            "tier": tier_filter,
-        }),
+        serde_json::json!({ "filter": filter_str, "tier": tier_filter }),
     )
-    .await
-    {
-        let val = if resp.is_array() {
-            resp
+    .await;
+    let peers: Vec<kervan_core::mesh::MeshPeer> =
+        if let Some(resp) = rpc_or_offline(res, "list peers") {
+            let val = if resp.is_array() {
+                resp
+            } else {
+                resp.get("peers").cloned().unwrap_or(resp)
+            };
+            serde_json::from_value(val)?
         } else {
-            resp.get("peers").cloned().unwrap_or(resp)
-        };
-        serde_json::from_value(val)?
-    } else {
-        let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
-        let mut list = if is_approved_only {
-            reg.list_approved()
-        } else if is_blocked_only {
-            reg.list_blocked()
-        } else {
-            reg.list_peers()
-        };
-        if let Some(ref t_str) = tier_filter {
-            if let Ok(target_tier) = t_str.parse::<kervan_core::mesh::TrustTier>() {
-                list.retain(|p| p.trust_tier == target_tier);
+            let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
+            let mut list = if is_approved_only {
+                reg.list_approved()
+            } else if is_blocked_only {
+                reg.list_blocked()
+            } else {
+                reg.list_peers()
+            };
+            if let Some(ref t_str) = tier_filter {
+                if let Ok(target_tier) = t_str.parse::<kervan_core::mesh::TrustTier>() {
+                    list.retain(|p| p.trust_tier == target_tier);
+                }
             }
-        }
-        list
-    };
+            list
+        };
 
     if peers.is_empty() {
         println!("No mesh peers found matching criteria.");
@@ -413,9 +506,8 @@ async fn cmd_block(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std
     let target = args
         .get(1)
         .ok_or("Usage: kervan mesh block <alias|urn|node_id>")?;
-    if let Ok(resp) =
-        call_daemon_rpc("meshBlock", serde_json::json!({ "identifier": target })).await
-    {
+    let res = call_daemon_rpc("meshBlock", serde_json::json!({ "identifier": target })).await;
+    if let Some(resp) = rpc_or_offline(res, "block") {
         if let Ok(peer) =
             serde_json::from_value::<kervan_core::mesh::MeshPeer>(resp["peer"].clone())
         {
@@ -451,12 +543,12 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
         "Usage: kervan mesh unblock <alias|urn|node_id> [--tier admin|director|worker|observer]",
     )?;
     let tier = parse_tier_flag(args);
-    if let Ok(resp) = call_daemon_rpc(
+    let res = call_daemon_rpc(
         "meshUnblock",
         serde_json::json!({ "identifier": target, "tier": tier }),
     )
-    .await
-    {
+    .await;
+    if let Some(resp) = rpc_or_offline(res, "unblock") {
         if let Ok(peer) =
             serde_json::from_value::<kervan_core::mesh::MeshPeer>(resp["peer"].clone())
         {
@@ -469,10 +561,12 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
         }
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
-        let target_tier = tier
-            .as_deref()
-            .and_then(|s| s.parse::<kervan_core::mesh::TrustTier>().ok())
-            .unwrap_or(kervan_core::mesh::TrustTier::Worker);
+        let target_tier = match tier.as_deref() {
+            Some(s) => s
+                .parse::<kervan_core::mesh::TrustTier>()
+                .map_err(|e| format!("Invalid tier: {e}"))?,
+            None => kervan_core::mesh::TrustTier::Worker,
+        };
         match reg.unblock_peer(target, target_tier)? {
             Some(peer) => {
                 println!(
@@ -499,12 +593,12 @@ async fn cmd_set_tier(
     let tier_str = args
         .get(2)
         .ok_or("Usage: kervan mesh set-tier <alias|urn|node_id> <tier>")?;
-    if let Ok(resp) = call_daemon_rpc(
+    let res = call_daemon_rpc(
         "meshSetTier",
         serde_json::json!({ "identifier": target, "tier": tier_str }),
     )
-    .await
-    {
+    .await;
+    if let Some(resp) = rpc_or_offline(res, "set-tier") {
         if let Ok(peer) =
             serde_json::from_value::<kervan_core::mesh::MeshPeer>(resp["peer"].clone())
         {
@@ -586,18 +680,17 @@ async fn cmd_remove(args: &[String], peers_path: &Path) -> Result<(), Box<dyn st
     let target = args
         .get(1)
         .ok_or("Usage: kervan mesh remove <alias|urn|node_id>")?;
-    if call_daemon_rpc(
+    let res = call_daemon_rpc(
         "meshRemovePeer",
         serde_json::json!({ "identifier": target }),
     )
-    .await
-    .is_ok()
-    {
+    .await;
+    if rpc_or_offline(res, "remove").is_some() {
         println!("✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.", target);
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
         if let Some(id_found) = reg.find_peer_id(target) {
-            let _ = reg.unpin_peer(&id_found)?;
+            reg.unpin_peer(&id_found)?;
             println!("✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.", target);
         } else {
             eprintln!("Error: Peer '{}' not found in registry.", target);
@@ -619,26 +712,29 @@ async fn cmd_pair(
 
     // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
     let endpoint = if !target.contains(':') {
-        if let Ok(resp) = call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await {
-            let items: Vec<kervan_core::mesh::DiscoveredPeer> =
-                serde_json::from_value(resp["discovered"].clone())
-                    .or_else(|_| serde_json::from_value(resp))
-                    .unwrap_or_default();
-            if let Some(p) = items.iter().find(|p| {
-                p.alias.eq_ignore_ascii_case(target)
-                    || p.node_urn == *target
-                    || p.node_id.starts_with(target)
-            }) {
-                if let Some(ep) = p.endpoints.first() {
-                    ep.clone()
+        let scan = call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await;
+        // #946: rpc_or_offline fails loud on Rejected; only transport failure falls back.
+        match rpc_or_offline(scan, "pair alias resolution") {
+            Some(resp) => {
+                let items: Vec<kervan_core::mesh::DiscoveredPeer> =
+                    serde_json::from_value(resp["discovered"].clone())
+                        .or_else(|_| serde_json::from_value(resp))
+                        .unwrap_or_default();
+                if let Some(p) = items.iter().find(|p| {
+                    p.alias.eq_ignore_ascii_case(target)
+                        || p.node_urn == *target
+                        || p.node_id.starts_with(target)
+                }) {
+                    if let Some(ep) = p.endpoints.first() {
+                        ep.clone()
+                    } else {
+                        target.clone()
+                    }
                 } else {
                     target.clone()
                 }
-            } else {
-                target.clone()
             }
-        } else {
-            target.clone()
+            None => target.clone(),
         }
     } else {
         target.clone()
@@ -646,10 +742,10 @@ async fn cmd_pair(
 
     println!("Initiating Noise XX handshake to {}...", endpoint);
 
-    // Attempt to pair via running daemon RPC first
-    let daemon_paired = if let Ok(resp) =
-        call_daemon_rpc("meshPair", serde_json::json!({ "endpoint": endpoint })).await
-    {
+    let daemon_paired = if let Some(resp) = rpc_or_offline(
+        call_daemon_rpc("meshPair", serde_json::json!({ "endpoint": endpoint })).await,
+        "pair",
+    ) {
         let status = resp["status"].as_str().unwrap_or("");
         if status == "established" {
             let alias = resp["peer"]["alias"].as_str().unwrap_or("unknown");
@@ -767,17 +863,17 @@ id                           Show local sovereign node identity and public key\n
 status                       Show mesh transport listener status and peer stats\n    \
 scan [opts]                  Scan LAN for peers (--no-probe, --timeout <ms>)\n    \
 pending                      List requests awaiting Consent Gate approval\n    \
-approve <id> [opts]          Approve peer (--tier <tier>, --projects p1,p2|*)\n    \
-reject <id>                  Reject and disconnect pending candidate peer\n    \
-peers [opts]                 List peers (--approved, --blocked, --tier <tier>)\n    \
+approve <pin|urn|alias>      Approve pending peer (--tier admin|director|worker|observer, --projects p1,p2|*)\n    \
+reject <pin|urn|alias>       Reject and disconnect pending candidate peer\n    \
+peers [options]              List pinned peers (--approved, --blocked, --tier <tier>)\n    \
 approved                     List approved peers only\n    \
 blocked                      List blocked/untrusted peers only\n    \
-block <id>                   Revoke trust, sever active session, block peer\n    \
-unblock <id> [--tier <t>]    Restore trust for peer\n    \
-set-tier <id> <tier>         Change peer trust tier\n    \
+block <alias|urn|id>         Revoke trust, sever session, block peer\n    \
+unblock <alias|urn|id>       Restore trust (--tier admin|director|worker|observer)\n    \
+set-tier <alias|urn|id> <t>  Change peer trust tier\n    \
 set-projects <id> <projs>    Scope peer allowed projects (p1,p2, *, none/--clear)\n    \
-remove <id>                  Unpin peer from registry\n    \
-pair <host:port|alias>       Outbound Noise XX pairing (--yes, --tier, --projects)\n    \
+remove <alias|urn|id>        Unpin peer from registry\n    \
+pair <host:port|alias>       Outbound Noise XX pairing (--yes skips confirmation; --tier, --projects)\n    \
 help                         Show this help menu"
     );
 }
@@ -815,3 +911,6 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
     }
     Ok(())
 }
+#[cfg(test)]
+#[path = "mesh_cli_tests.rs"]
+mod tests;
