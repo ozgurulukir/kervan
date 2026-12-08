@@ -197,6 +197,26 @@ test("loadConfig maps flat and nested gateway configurations consistently", () =
   }
 });
 
+test("loadConfig preserves gateways.web.allowed_roots even when top-level web exists (#936)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-roots-"));
+  try {
+    const testFile = path.join(tmpDir, "config.json");
+    fs.writeFileSync(
+      testFile,
+      JSON.stringify({
+        web: { token: "tok" },
+        gateways: { web: { allowed_roots: ["/srv/work"] } },
+      }),
+    );
+    const cfg = loadConfig(testFile);
+    assert.strictEqual(cfg.web?.token, "tok");
+    assert.deepStrictEqual(cfg.web?.allowed_roots, ["/srv/work"]);
+    assert.deepStrictEqual(cfg.gateways.web?.allowed_roots, ["/srv/work"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("resolveApiKey resolves profile key > legacy config key > provider env vars", () => {
   const origAnthropic = process.env.ANTHROPIC_API_KEY;
   const origOpenAI = process.env.OPENAI_API_KEY;

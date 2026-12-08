@@ -16,6 +16,7 @@ import {
   CLOSE_TRUST_DENIED,
   CLOSE_WORKSPACE_NOT_ALLOWED,
   QUIT_REASON,
+  WORKSPACE_OUTSIDE_ROOTS_REASON,
 } from "./wsReject.js";
 
 // The #779 fix, exercised against the PAGE rather than against source text. The
@@ -169,6 +170,26 @@ describe("a refused workspace parks its tab (#779, real page)", () => {
       assert.equal(page.socketCount(ALPHA), 2, "one click, one reconnect");
       assert.equal(rowRetryBtn(page, ALPHA), null, "row control is spent");
       assert.equal(retryBtn(page), null, "status control is spent too");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("4403 outside-roots reason renders allowed-roots hint without recreate-folder (#937)", async () => {
+    const page = bootPage({ autoTail: false });
+    try {
+      await ready(page, ALPHA);
+      page.drop(
+        ALPHA,
+        CLOSE_WORKSPACE_NOT_ALLOWED,
+        WORKSPACE_OUTSIDE_ROOTS_REASON,
+      );
+      await tick(120);
+      assert.doesNotMatch(rowText(page, ALPHA), /recreate/i);
+      assert.match(
+        rowText(page, ALPHA),
+        /KERVAN_WEB_ALLOWED_ROOTS|web\.allowed_roots/,
+      );
     } finally {
       page.close();
     }

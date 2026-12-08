@@ -406,4 +406,31 @@ fn test_config_set_non_gateway_snake_keys_are_not_rewritten() {
     let res = apply_config_mutation(&mut cfg, "gateways.web.port", json!(9091), false);
     assert!(res.is_ok());
     assert_eq!(cfg.gateways.web.port, Some(9091));
+
+    // Mutating gateways.web.allowed_roots when cfg.web is already Some(...)
+    // must persist on BOTH cfg.web and cfg.gateways.web (#936).
+    let res = apply_config_mutation(
+        &mut cfg,
+        "gateways.web.allowed_roots",
+        json!(["/srv/work"]),
+        true,
+    );
+    assert!(res.is_ok(), "unexpected error: {res:?}");
+    assert_eq!(cfg.gateways.web.allowed_roots, vec!["/srv/work"]);
+    assert_eq!(cfg.web.as_ref().unwrap().allowed_roots, vec!["/srv/work"]);
+
+    // Disk load with top-level web.token + nested gateways.web.allowed_roots
+    // preserves both after finalize_config.
+    let mut disk_cfg: KervanConfig = serde_json::from_value(json!({
+        "web": { "token": "t" },
+        "gateways": { "web": { "allowed_roots": ["/srv/disk"] } }
+    }))
+    .unwrap();
+    kervan_core::config::finalize_config(&mut disk_cfg);
+    assert_eq!(disk_cfg.web.as_ref().unwrap().token.as_deref(), Some("t"));
+    assert_eq!(
+        disk_cfg.web.as_ref().unwrap().allowed_roots,
+        vec!["/srv/disk"]
+    );
+    assert_eq!(disk_cfg.gateways.web.allowed_roots, vec!["/srv/disk"]);
 }

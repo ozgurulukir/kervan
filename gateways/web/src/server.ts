@@ -80,10 +80,9 @@ export { createUpgradeHandler } from "./wsUpgrade.js";
 import { createShutdownHandler } from "./gracefulShutdown.js";
 import { sanitizeAttachments } from "./attachments.js";
 import {
-  ALLOWED_ROOTS_ENV,
   canonicalizePath,
   isAllowedWorkspace,
-  loadAllowedRoots,
+  resolveGatewayRoots,
 } from "./workspaceRoots.js";
 
 /**
@@ -1202,8 +1201,9 @@ async function main() {
       : (cfg.web?.port ?? DEFAULT_WEB_PORT);
   const cwd = process.cwd();
   const expectedToken = loadExpectedToken();
-  const allowedRoots = loadAllowedRoots(
-    process.env[ALLOWED_ROOTS_ENV],
+  const allowedRoots = resolveGatewayRoots(
+    args,
+    cfg.web?.allowed_roots,
     cwd,
     (message) => logger.warn(`[web] ${message}`),
   );

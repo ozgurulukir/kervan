@@ -383,6 +383,12 @@ describe("install.ps1 self-contained destination (#930)", () => {
           `${name}.cmd must not embed the clone path:\n${body}`,
         );
       }
+      assert.ok(
+        readLauncher(fixture, "kervan-web").includes(
+          "KERVAN_WEB_DEFAULT_ROOTS",
+        ),
+        "kervan-web.cmd must pin KERVAN_WEB_DEFAULT_ROOTS (#936)",
+      );
       // The CLI launcher prefers the destination bundle and that bundle runs.
       const run = spawnSync(path.join(fixture.bin, "kervan.cmd"), {
         cwd: fixture.root,

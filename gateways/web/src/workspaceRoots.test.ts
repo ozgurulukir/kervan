@@ -5,10 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import {
   ALLOWED_ROOTS_ENV,
+  DEFAULT_ROOTS_ENV,
   canonicalizePath,
   isAllowedWorkspace,
   isWithinRoot,
   loadAllowedRoots,
+  parseAllowedRootsFlag,
+  resolveAllowedRoots,
 } from "./workspaceRoots.js";
 
 describe("workspace root containment", () => {
@@ -61,5 +64,78 @@ describe("workspace root containment", () => {
     assert.deepEqual(roots, [fs.realpathSync(root)]);
     assert.equal(warnings.length, 2);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("resolveAllowedRoots prioritizes CLI flag > env > config > launcher default > cwd (#936)", () => {
+    const cliDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cli-")),
+    );
+    const envDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-env-")),
+    );
+    const cfgDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-")),
+    );
+    const launcherDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-lnch-")),
+    );
+    const cwdDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cwd-")),
+    );
+    try {
+      assert.equal(ALLOWED_ROOTS_ENV, "KERVAN_WEB_ALLOWED_ROOTS");
+      assert.equal(DEFAULT_ROOTS_ENV, "KERVAN_WEB_DEFAULT_ROOTS");
+      assert.equal(
+        parseAllowedRootsFlag(["--port", "8080", "--allowed-roots", cliDir]),
+        cliDir,
+      );
+      assert.equal(
+        parseAllowedRootsFlag([`--allowed-roots=${cliDir}`]),
+        cliDir,
+      );
+      assert.equal(
+        parseAllowedRootsFlag(["--allowed-roots", "--port", "8080"]),
+        undefined,
+      );
+      assert.deepEqual(
+        resolveAllowedRoots({
+          cliRoots: cliDir,
+          envRaw: envDir,
+          configRoots: [cfgDir],
+          launcherDefaultRaw: launcherDir,
+          fallbackCwd: cwdDir,
+        }),
+        [cliDir],
+      );
+      assert.deepEqual(
+        resolveAllowedRoots({
+          envRaw: envDir,
+          configRoots: [cfgDir],
+          launcherDefaultRaw: launcherDir,
+          fallbackCwd: cwdDir,
+        }),
+        [envDir],
+      );
+      assert.deepEqual(
+        resolveAllowedRoots({
+          configRoots: [cfgDir],
+          launcherDefaultRaw: launcherDir,
+          fallbackCwd: cwdDir,
+        }),
+        [cfgDir],
+      );
+      assert.deepEqual(
+        resolveAllowedRoots({
+          launcherDefaultRaw: launcherDir,
+          fallbackCwd: cwdDir,
+        }),
+        [launcherDir],
+      );
+      assert.deepEqual(resolveAllowedRoots({ fallbackCwd: cwdDir }), [cwdDir]);
+    } finally {
+      for (const d of [cliDir, envDir, cfgDir, launcherDir, cwdDir]) {
+        fs.rmSync(d, { recursive: true, force: true });
+      }
+    }
   });
 });

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 use tracing::warn;
 
-struct RedactedSecret<'a>(&'a Option<String>);
+pub(crate) struct RedactedSecret<'a>(pub(crate) &'a Option<String>);
 
 impl fmt::Debug for RedactedSecret<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -361,7 +361,7 @@ pub struct KervanConfig {
     pub extra: HashMap<String, Value>,
 }
 
-fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
@@ -712,246 +712,9 @@ impl Default for WakeConfig {
     }
 }
 
-/// Gateway configurations for external chat platforms.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct GatewaysConfig {
-    #[serde(default)]
-    pub telegram: TelegramConfig,
-    #[serde(default)]
-    pub feishu: FeishuConfig,
-    #[serde(default)]
-    pub whatsapp: WhatsAppConfig,
-    #[serde(default)]
-    pub web: WebConfig,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TelegramConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
-    /// Renamed to the camelCase spelling the TS gateway loader reads
-    /// (ts-ipc/config.ts); the snake_case spelling stays as an alias so
-    /// older config files still load, while daemon-side load->mutate->save
-    /// rewrites keep the key in the gateway-consumed form.
-    #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
-    pub allowed_chat_ids: Vec<i64>,
-    #[serde(
-        default,
-        alias = "thinkingPreviewChars",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub thinking_preview_chars: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    #[serde(default, alias = "sessionId", skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Optional egress proxy URL (http/https/socks5) for the Telegram gateway.
-    /// Mirrors `WhatsAppConfig::proxy`; the daemon itself never dials Telegram,
-    /// but config round-trips must preserve the field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy: Option<String>,
-    /// Operator chat for the gateway's mailbox-escalation pushes (issue #159).
-    /// The TS gateway reads the camelCase key, so the field renames to it —
-    /// not merely aliases — keeping the load→mutate→save rewrites (permission
-    /// persist, telemetry toggle, system config set) preserving the knob in
-    /// the spelling the gateway consumes (same preservation contract as
-    /// `proxy`, which needs no rename because its name is case-neutral).
-    #[serde(
-        default,
-        rename = "escalationChatId",
-        alias = "escalation_chat_id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub escalation_chat_id: Option<i64>,
-}
-
-impl fmt::Debug for TelegramConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TelegramConfig")
-            .field("token", &RedactedSecret(&self.token))
-            .field("allowed_chat_ids", &self.allowed_chat_ids)
-            .field("thinking_preview_chars", &self.thinking_preview_chars)
-            .field("cwd", &self.cwd)
-            .field("session_id", &self.session_id)
-            .field("proxy", &self.proxy)
-            .field("escalation_chat_id", &self.escalation_chat_id)
-            .finish()
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FeishuConfig {
-    /// Gateway-facing fields rename to the camelCase spellings the TS
-    /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
-    /// alias so older config files still load, while daemon-side
-    /// load->mutate->save rewrites keep the keys gateway-consumed.
-    #[serde(
-        default,
-        rename = "appId",
-        alias = "app_id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub app_id: Option<String>,
-    #[serde(
-        default,
-        rename = "appSecret",
-        alias = "app_secret",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub app_secret: Option<String>,
-    #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
-    pub allowed_chat_ids: Vec<String>,
-    /// Operator sender allowlist. Empty/None keeps the legacy "allow all"
-    /// behavior; a configured non-empty list is enforced by the gateway.
-    #[serde(
-        default,
-        rename = "allowedUserIds",
-        alias = "allowed_user_ids",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_user_ids: Option<Vec<String>>,
-    #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
-    pub bot_open_id: Option<String>,
-}
-
-impl fmt::Debug for FeishuConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FeishuConfig")
-            .field("app_id", &self.app_id)
-            .field("app_secret", &RedactedSecret(&self.app_secret))
-            .field("allowed_chat_ids", &self.allowed_chat_ids)
-            .field("allowed_user_ids", &self.allowed_user_ids)
-            .field("bot_open_id", &self.bot_open_id)
-            .finish()
-    }
-}
-
-/// The TS gateway loader and docs accept only `allow`/`ignore`; any other spelling falls back,
-/// so the serialized default stays in that vocabulary and a save cannot write an inert value.
-fn default_whatsapp_dm_policy() -> String {
-    "allow".to_string()
-}
-
-fn default_whatsapp_group_policy() -> String {
-    "ignore".to_string()
-}
-
-fn default_whatsapp_max_queue_size() -> usize {
-    100
-}
-
-fn default_whatsapp_reconnect_max_ms() -> u64 {
-    300_000
-}
-
-fn default_whatsapp_shared_session_id() -> String {
-    "whatsapp".to_string()
-}
-
-fn default_whatsapp_media_max_size_mb() -> usize {
-    50
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WhatsAppConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    /// Gateway-facing fields rename to the camelCase spellings the TS
-    /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
-    /// alias so older config files still load, while daemon-side
-    /// load->mutate->save rewrites keep the keys gateway-consumed.
-    #[serde(
-        default,
-        rename = "phoneNumber",
-        alias = "phone_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub phone_number: Option<String>,
-    #[serde(default, rename = "allowFrom", alias = "allow_from")]
-    pub allow_from: Vec<String>,
-    #[serde(
-        default = "default_whatsapp_dm_policy",
-        rename = "dmPolicy",
-        alias = "dm_policy"
-    )]
-    pub dm_policy: String,
-    #[serde(
-        default = "default_whatsapp_group_policy",
-        rename = "groupPolicy",
-        alias = "group_policy"
-    )]
-    pub group_policy: String,
-    #[serde(
-        default = "default_whatsapp_max_queue_size",
-        rename = "maxQueueSize",
-        alias = "max_queue_size"
-    )]
-    pub max_queue_size: usize,
-    #[serde(
-        default = "default_whatsapp_reconnect_max_ms",
-        rename = "reconnectMaxMs",
-        alias = "reconnect_max_ms"
-    )]
-    pub reconnect_max_ms: u64,
-    #[serde(
-        default = "default_whatsapp_shared_session_id",
-        rename = "sharedSessionId",
-        alias = "shared_session_id"
-    )]
-    pub shared_session_id: String,
-    #[serde(
-        default = "default_true",
-        rename = "mediaEnabled",
-        alias = "media_enabled"
-    )]
-    pub media_enabled: bool,
-    #[serde(
-        default = "default_whatsapp_media_max_size_mb",
-        rename = "mediaMaxSizeMb",
-        alias = "media_max_size_mb"
-    )]
-    pub media_max_size_mb: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy: Option<String>,
-}
-
-impl Default for WhatsAppConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            phone_number: None,
-            allow_from: Vec::new(),
-            dm_policy: default_whatsapp_dm_policy(),
-            group_policy: default_whatsapp_group_policy(),
-            max_queue_size: default_whatsapp_max_queue_size(),
-            reconnect_max_ms: default_whatsapp_reconnect_max_ms(),
-            shared_session_id: default_whatsapp_shared_session_id(),
-            media_enabled: true,
-            media_max_size_mb: default_whatsapp_media_max_size_mb(),
-            proxy: None,
-        }
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WebConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-}
-
-impl fmt::Debug for WebConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WebConfig")
-            .field("token", &RedactedSecret(&self.token))
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .finish()
-    }
-}
+#[path = "config_gateways.rs"]
+mod config_gateways;
+pub use config_gateways::*;
 
 /// Brave search and web retrieval configuration.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1209,31 +972,14 @@ pub fn is_http1_only_env() -> bool {
     }
 }
 
-/// Sync gateway configs between top-level flat fields and the nested `gateways` struct.
-pub fn sync_gateways(config: &mut KervanConfig) {
-    if let Some(ref tg) = config.telegram {
-        config.gateways.telegram = tg.clone();
-    } else if config.gateways.telegram != TelegramConfig::default() {
-        config.telegram = Some(config.gateways.telegram.clone());
+fn mirrored_gateway_path(path: &str) -> Option<String> {
+    if let Some(rest) = path.strip_prefix("gateways.") {
+        return Some(rest.to_string());
     }
-
-    if let Some(ref fs) = config.feishu {
-        config.gateways.feishu = fs.clone();
-    } else if config.gateways.feishu != FeishuConfig::default() {
-        config.feishu = Some(config.gateways.feishu.clone());
-    }
-
-    if let Some(ref wa) = config.whatsapp {
-        config.gateways.whatsapp = wa.clone();
-    } else if config.gateways.whatsapp != WhatsAppConfig::default() {
-        config.whatsapp = Some(config.gateways.whatsapp.clone());
-    }
-
-    if let Some(ref wb) = config.web {
-        config.gateways.web = wb.clone();
-    } else if config.gateways.web != WebConfig::default() {
-        config.web = Some(config.gateways.web.clone());
-    }
+    ["telegram.", "feishu.", "whatsapp.", "web."]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+        .then(|| format!("gateways.{path}"))
 }
 
 fn default_api_type() -> String {
@@ -1561,9 +1307,8 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             }
             Err(e) => {
                 warn!(
-                    "Warning: invalid config JSON at {}: {}, using defaults",
-                    path.display(),
-                    e
+                    "Warning: invalid config JSON at {}: {e}, using defaults",
+                    path.display()
                 );
                 KervanConfig::default()
             }
@@ -1573,9 +1318,8 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             if create_default_if_missing {
                 if let Err(write_err) = save_default_config_to(path) {
                     warn!(
-                        "Warning: could not create default config at {}: {}",
-                        path.display(),
-                        write_err
+                        "Warning: could not create default config at {}: {write_err}",
+                        path.display()
                     );
                 }
             }
@@ -1583,9 +1327,8 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
         }
         Err(e) => {
             warn!(
-                "Warning: could not read config at {}: {}, using defaults",
-                path.display(),
-                e
+                "Warning: could not read config at {}: {e}, using defaults",
+                path.display()
             );
             KervanConfig::default()
         }
@@ -2396,6 +2139,9 @@ pub fn apply_config_mutation(
             detail: e,
         }
     })?;
+    if let Some(mirror) = mirrored_gateway_path(&path_key) {
+        let _ = apply_json_path(&mut root, &mirror, value.clone());
+    }
 
     // Try deserializing. If it fails and value was a string, attempt string-to-number/bool coercion.
     let mut parsed: Result<KervanConfig, serde_json::Error> = serde_json::from_value(root.clone());
@@ -2413,7 +2159,10 @@ pub fn apply_config_mutation(
             }
 
             if let Some(coerced_val) = coerced {
-                let _ = apply_json_path(&mut root, &path_key, coerced_val);
+                let _ = apply_json_path(&mut root, &path_key, coerced_val.clone());
+                if let Some(mirror) = mirrored_gateway_path(&path_key) {
+                    let _ = apply_json_path(&mut root, &mirror, coerced_val);
+                }
                 parsed = serde_json::from_value(root.clone());
             }
         }

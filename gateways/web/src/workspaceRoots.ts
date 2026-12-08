@@ -13,6 +13,82 @@ import * as path from "path";
 /** Env knob holding comma-separated absolute workspace roots. */
 export const ALLOWED_ROOTS_ENV = "KERVAN_WEB_ALLOWED_ROOTS";
 
+/** Env knob set by installed launchers when KERVAN_WEB_ALLOWED_ROOTS and config are unset. */
+export const DEFAULT_ROOTS_ENV = "KERVAN_WEB_DEFAULT_ROOTS";
+
+/** Parse `--allowed-roots <csv>` (or `--allowed-roots=<csv>`) from CLI args. */
+export function parseAllowedRootsFlag(
+  args: readonly string[],
+): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--allowed-roots") {
+      const next = args[i + 1];
+      return next !== undefined && !next.startsWith("--") ? next : undefined;
+    }
+    if (args[i]?.startsWith("--allowed-roots=")) {
+      return args[i].slice("--allowed-roots=".length);
+    }
+  }
+  return undefined;
+}
+
+export interface ResolveAllowedRootsInput {
+  cliRoots?: string | undefined;
+  envRaw?: string | undefined;
+  configRoots?: readonly string[] | undefined;
+  launcherDefaultRaw?: string | undefined;
+  fallbackCwd: string;
+  warn?: (message: string) => void;
+}
+
+function canonicalizeEntries(
+  entries: readonly string[],
+  warn: (message: string) => void,
+): string[] {
+  const roots: string[] = [];
+  for (const entry of entries) {
+    if (!path.isAbsolute(entry)) {
+      warn(`ignoring non-absolute allowed root: ${entry}`);
+      continue;
+    }
+    const canonical = canonicalizePath(entry);
+    if (canonical === null) {
+      warn(`ignoring non-existent allowed root: ${entry}`);
+      continue;
+    }
+    if (!roots.includes(canonical)) roots.push(canonical);
+  }
+  return roots;
+}
+
+function splitCsv(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Resolve allowed roots in precedence order:
+ * `--allowed-roots` CLI flag > `KERVAN_WEB_ALLOWED_ROOTS` env > `web.allowed_roots` config
+ * > `KERVAN_WEB_DEFAULT_ROOTS` (launcher default) > `[fallbackCwd]`.
+ */
+export function resolveAllowedRoots(input: ResolveAllowedRootsInput): string[] {
+  const warn = input.warn ?? (() => {});
+  const rawCandidate =
+    input.cliRoots !== undefined && input.cliRoots.trim() !== ""
+      ? splitCsv(input.cliRoots)
+      : input.envRaw !== undefined && input.envRaw.trim() !== ""
+        ? splitCsv(input.envRaw)
+        : input.configRoots && input.configRoots.length > 0
+          ? input.configRoots.map((r) => r.trim()).filter(Boolean)
+          : input.launcherDefaultRaw !== undefined &&
+              input.launcherDefaultRaw.trim() !== ""
+            ? splitCsv(input.launcherDefaultRaw)
+            : [input.fallbackCwd];
+  return canonicalizeEntries(rawCandidate, warn);
+}
+
 /** Resolve symlinks; null means the path does not exist — callers fail closed. */
 export function canonicalizePath(candidate: string): string | null {
   try {
@@ -31,6 +107,22 @@ export function isWithinRoot(candidate: string, root: string): boolean {
   );
 }
 
+export function resolveGatewayRoots(
+  args: readonly string[],
+  configRoots: readonly string[] | undefined,
+  fallbackCwd: string,
+  warn: (message: string) => void = () => {},
+): string[] {
+  return resolveAllowedRoots({
+    cliRoots: parseAllowedRootsFlag(args),
+    envRaw: process.env[ALLOWED_ROOTS_ENV],
+    configRoots,
+    launcherDefaultRaw: process.env[DEFAULT_ROOTS_ENV],
+    fallbackCwd,
+    warn,
+  });
+}
+
 /**
  * Parse the configured roots, falling back to the gateway's own cwd. Entries
  * that are not absolute or cannot be canonicalized are dropped: a path that
@@ -41,27 +133,7 @@ export function loadAllowedRoots(
   fallbackCwd: string,
   warn: (message: string) => void = () => {},
 ): string[] {
-  const entries =
-    raw === undefined || raw.trim() === ""
-      ? [fallbackCwd]
-      : raw
-          .split(",")
-          .map((entry) => entry.trim())
-          .filter(Boolean);
-  const roots: string[] = [];
-  for (const entry of entries) {
-    if (!path.isAbsolute(entry)) {
-      warn(`ignoring non-absolute allowed root: ${entry}`);
-      continue;
-    }
-    const canonical = canonicalizePath(entry);
-    if (canonical === null) {
-      warn(`ignoring non-existent allowed root: ${entry}`);
-      continue;
-    }
-    if (!roots.includes(canonical)) roots.push(canonical);
-  }
-  return roots;
+  return resolveAllowedRoots({ envRaw: raw, fallbackCwd, warn });
 }
 
 /** True when a canonical candidate is inside at least one allowed root. */

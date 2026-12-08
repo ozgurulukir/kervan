@@ -120,6 +120,8 @@ descriptors! {
     "teams.tool_permissions", Privileged, 9, Opaque;
     "wake.webhook_bind", Privileged, 9, String;
     "permissions", Privileged, 9, Opaque;
+    "web.allowed_roots", Privileged, 9, Opaque;
+    "gateways.web.allowed_roots", Privileged, 9, Opaque;
     // global-file-only rows: the bare `network` / `mesh` heads are replaced
     // only by editing the global file — config.set keeps rejecting them.
     "network", Privileged, 1, Opaque;

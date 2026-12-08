@@ -14,6 +14,9 @@ import {
   CLOSE_TRUST_DENIED,
   CLOSE_WORKSPACE_NOT_ALLOWED,
   QUIT_REASON,
+  WORKSPACE_MISSING_REASON,
+  WORKSPACE_OUTSIDE_ROOTS_REASON,
+  WORKSPACE_TRUST_CARD_REASON,
   refuseDaemonIncompatible,
   refuseMissingWorkspace,
   refuseSession,
@@ -131,11 +134,12 @@ describe("refusing a websocket after the handshake (#779)", () => {
       frame: RegExp | null;
     }> = [
       {
-        run: (ws, log) => refuseWorkspace(ws, log, "/tmp/outside-root"),
+        run: (ws, log) =>
+          refuseWorkspace(ws, log, "/tmp/outside-root", ["/srv/allowed"]),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "cwd:/tmp/outside-root",
         says: /allowed roots/,
-        frame: /allowed roots/,
+        frame: /allowed roots.*\/srv\/allowed/,
       },
       {
         // Same code, different sentence — in the log AND in the frame: the
@@ -268,6 +272,8 @@ describe("which workspace refusal applies (#784)", () => {
       assert.match(outLines[0], /allowed roots/, outLines[0]);
       assert.doesNotMatch(outLines[0], /does not exist/);
       assert.equal(closedWith(outWs)!.code, CLOSE_WORKSPACE_NOT_ALLOWED);
+      assert.equal(closedWith(outWs)!.reason, WORKSPACE_OUTSIDE_ROOTS_REASON);
+      assert.equal(closedWith(goneWs)!.reason, WORKSPACE_MISSING_REASON);
 
       // Admitted: the canonical path comes back and nothing is sent or logged.
       const okWs = fakeSocket();
@@ -443,5 +449,19 @@ describe("client/server close-code agreement (#779)", () => {
     // with a code the client called transient and the tab came straight back
     // (#783) — a mismatch no code-only assertion can see.
     assert.deepEqual(why, [QUIT_REASON]);
+  });
+
+  test("4403 carries cause-specific byReason entries matching wsReject.ts (#937)", () => {
+    const src = fs.readFileSync(path.join(publicDir, "closeCodes.js"), "utf-8");
+    for (const reason of [
+      WORKSPACE_OUTSIDE_ROOTS_REASON,
+      WORKSPACE_MISSING_REASON,
+      WORKSPACE_TRUST_CARD_REASON,
+    ]) {
+      assert.ok(
+        src.includes(JSON.stringify(reason)),
+        `closeCodes.js missing 4403 byReason entry for ${reason}`,
+      );
+    }
   });
 });

@@ -57,6 +57,7 @@ export interface WebConfig {
   token?: string;
   host?: string;
   port?: number;
+  allowed_roots?: string[];
 }
 
 export interface GatewaysConfig {
@@ -570,17 +571,34 @@ export function loadConfig(
         : DEFAULT_WHATSAPP_CONFIG.proxy,
   };
 
-  const web = raw.web ?? raw.gateways?.web ?? raw.extra?.web ?? {};
+  const webTop = raw.web ?? raw.extra?.web ?? {};
+  const webNested = raw.gateways?.web ?? {};
+  const allowedRootsRaw = Array.isArray(webTop.allowed_roots)
+    ? webTop.allowed_roots
+    : Array.isArray(webNested.allowed_roots)
+      ? webNested.allowed_roots
+      : undefined;
+  const webToken = webTop.token ?? webNested.token;
+  const webHost = webTop.host ?? webNested.host;
+  const webPort =
+    typeof webTop.port === "number" ? webTop.port : webNested.port;
   cfg.web = {
     token:
-      typeof web.token === "string"
-        ? web.token
+      typeof webToken === "string"
+        ? webToken
         : (process.env.KERVAN_WEB_TOKEN ?? ""),
     host:
-      typeof web.host === "string"
-        ? web.host
+      typeof webHost === "string"
+        ? webHost
         : (process.env.KERVAN_WEB_HOST ?? "127.0.0.1"),
-    port: typeof web.port === "number" ? web.port : 8080,
+    port: typeof webPort === "number" ? webPort : 8080,
+    ...(allowedRootsRaw !== undefined
+      ? {
+          allowed_roots: allowedRootsRaw.filter(
+            (r: unknown): r is string => typeof r === "string",
+          ),
+        }
+      : {}),
   };
 
   cfg.gateways = {
@@ -632,6 +650,10 @@ export function saveConfig(config: KervanConfig, customPath?: string): void {
   }
 }
 
+function nonEmpty(v: unknown): string | null {
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+}
+
 export function resolveApiKey(
   config: KervanConfig,
   profileName?: string,
@@ -640,59 +662,23 @@ export function resolveApiKey(
     profileName ??
     config.primary_profile ??
     Object.keys(config.model_profiles ?? {})[0];
-
   const profile = targetProfile
     ? config.model_profiles?.[targetProfile]
     : undefined;
-
-  // 1. Check profile.api_key
-  if (
-    profile?.api_key &&
-    typeof profile.api_key === "string" &&
-    profile.api_key.trim() !== ""
-  ) {
-    return profile.api_key.trim();
-  }
-
-  // 2. Check top-level config.api_key (legacy fallback)
-  if (
-    config.api_key &&
-    typeof config.api_key === "string" &&
-    config.api_key.trim() !== ""
-  ) {
-    return config.api_key.trim();
-  }
-
-  // 3. Check environment variables by api_type
   const apiType = (
     profile?.api_type ||
     config.api_type ||
     "anthropic"
   ).toLowerCase();
-  if (apiType === "openai") {
-    if (
-      process.env.OPENAI_API_KEY &&
-      process.env.OPENAI_API_KEY.trim() !== ""
-    ) {
-      return process.env.OPENAI_API_KEY.trim();
-    }
-  } else if (
-    process.env.ANTHROPIC_API_KEY &&
-    process.env.ANTHROPIC_API_KEY.trim() !== ""
-  ) {
-    return process.env.ANTHROPIC_API_KEY.trim();
-  }
-
-  // Cross-provider fallback
-  if (
-    process.env.ANTHROPIC_API_KEY &&
-    process.env.ANTHROPIC_API_KEY.trim() !== ""
-  ) {
-    return process.env.ANTHROPIC_API_KEY.trim();
-  }
-  if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim() !== "") {
-    return process.env.OPENAI_API_KEY.trim();
-  }
-
-  return null;
+  const primaryEnv =
+    apiType === "openai"
+      ? process.env.OPENAI_API_KEY
+      : process.env.ANTHROPIC_API_KEY;
+  return (
+    nonEmpty(profile?.api_key) ??
+    nonEmpty(config.api_key) ??
+    nonEmpty(primaryEnv) ??
+    nonEmpty(process.env.ANTHROPIC_API_KEY) ??
+    nonEmpty(process.env.OPENAI_API_KEY)
+  );
 }

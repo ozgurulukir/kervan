@@ -39,6 +39,12 @@ export const CLOSE_SESSION_NOT_ALLOWED = 4401;
  */
 export const CLOSE_WORKSPACE_NOT_ALLOWED = 4403;
 
+/** Cause-specific close reasons for 4403 so the browser renders an accurate hint. */
+export const WORKSPACE_OUTSIDE_ROOTS_REASON =
+  "workspace-not-allowed:outside-roots";
+export const WORKSPACE_MISSING_REASON = "workspace-not-allowed:missing";
+export const WORKSPACE_TRUST_CARD_REASON = "workspace-not-allowed:trust-card";
+
 /** The operator answered the trust card with Deny: this tab stays closed. */
 export const CLOSE_TRUST_DENIED = 4404;
 
@@ -123,7 +129,7 @@ export function refuse(
 
 const WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
-  reason: "workspace-not-allowed",
+  reason: WORKSPACE_OUTSIDE_ROOTS_REASON,
   message: "Workspace path is not in the gateway's allowed roots.",
   logMessage: "[web-auth] rejected workspace outside the allowed roots",
 };
@@ -141,7 +147,7 @@ const WORKSPACE_REFUSAL: Refusal = {
  */
 const MISSING_WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
-  reason: "workspace-not-allowed",
+  reason: WORKSPACE_MISSING_REASON,
   message: "Workspace path does not exist or cannot be resolved on the host.",
   logMessage:
     "[web-auth] rejected workspace that does not exist or cannot be resolved",
@@ -149,7 +155,7 @@ const MISSING_WORKSPACE_REFUSAL: Refusal = {
 
 const TRUST_CARD_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
-  reason: "workspace-not-allowed",
+  reason: WORKSPACE_TRUST_CARD_REASON,
   // Not "outside the allowed roots": this refusal also covers a card path that
   // no longer resolves, and naming one cause sends the operator to fix the
   // other (#784). "Validated" is true of both.
@@ -210,8 +216,16 @@ export function refuseWorkspace(
   ws: RefusableSocket,
   log: RejectionLog,
   requested: string,
+  allowedRoots?: readonly string[],
 ): void {
-  refuse(ws, WORKSPACE_REFUSAL, log, `cwd:${requested}`);
+  const refusal: Refusal =
+    allowedRoots && allowedRoots.length > 0
+      ? {
+          ...WORKSPACE_REFUSAL,
+          message: `Workspace path is not in the gateway's allowed roots (allowed: ${allowedRoots.join(", ")}).`,
+        }
+      : WORKSPACE_REFUSAL;
+  refuse(ws, refusal, log, `cwd:${requested}`);
 }
 
 /**
@@ -248,7 +262,7 @@ export function admitCwd(
     return null;
   }
   if (!isAllowedWorkspace(canonical, allowedRoots)) {
-    refuseWorkspace(ws, log, requested);
+    refuseWorkspace(ws, log, requested, allowedRoots);
     return null;
   }
   return canonical;
