@@ -184,6 +184,8 @@ export interface InitializeResult {
   archived?: boolean;
   message_count?: number;
   capabilities?: Record<string, boolean>;
+  config_path?: string;
+  kervan_home?: string | null;
   [key: string]: unknown;
 }
 
@@ -191,19 +193,15 @@ export interface TaskCreateParams {
   description: string;
   prompt: string;
 }
-
 export interface TaskCreateResult {
   task_id: string;
 }
-
 export interface TaskStatusParams {
   task_id: string;
 }
-
 export interface TaskStopParams {
   task_id: string;
 }
-
 export interface TaskStopResult {
   stopped: boolean;
 }

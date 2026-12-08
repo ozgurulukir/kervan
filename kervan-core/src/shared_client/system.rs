@@ -357,12 +357,12 @@ pub(super) async fn scm_config_set(
                     .session_registry
                     .set_stall_threshold_secs(new_cfg.turn_stall_threshold_secs);
                 {
-                    // #420: apply permissions block live (both set and removal).
                     let pm = shared.permission_manager.write().await;
-                    let ctx = new_cfg.permissions.clone().unwrap_or_else(
-                        kervan_core::permissions::manager::ToolPermissionContext::default,
-                    );
+                    let ctx = new_cfg.permissions.clone().unwrap_or_default();
                     pm.set_context(ctx);
+                }
+                if key.starts_with("trust_gate.") {
+                    crate::startup::reseed_skill_catalog(shared, &new_cfg.trust_gate).await;
                 }
             }
             let mut val_for_resp = ret_val;

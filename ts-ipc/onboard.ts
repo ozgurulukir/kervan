@@ -7,6 +7,7 @@
  * and an atomic 0600 write through the shared config SDK. Non-interactive
  * flags make the same flow scriptable (CI / dotfiles).
  */
+import * as fs from "node:fs";
 import * as readline from "node:readline";
 import {
   configPath,
@@ -485,34 +486,8 @@ async function confirm(prompt: string, fallbackYes: boolean): Promise<boolean> {
 
 function printInitHelp(): void {
   console.log(
-    `\n${BOLD}kervan init${RESET} — Interactive LLM provider setup\n`,
+    `\n${BOLD}kervan init${RESET} — Interactive LLM provider setup\n\n${BOLD}USAGE:${RESET} kervan init [FLAGS]\n\nPick a provider preset, enter your API key (hidden input), verify the\nkey with a free metadata call, and write the config atomically.\n\n${BOLD}FLAGS:${RESET}\n  --preset <id>         anthropic | openai | openrouter | glm | deepseek | opencode-go | ollama | custom-openai | custom-anthropic\n  --profile <name>      Profile name to create or update\n  --api-type <type>     Protocol: anthropic | openai\n  --base-url <url>      Custom base URL (empty = protocol default)\n  --model <model>       Model id\n  --api-key <key>       API key (visible to other local users — prefer env/stdin)\n  --context-window <n>  Context window in tokens\n  --no-probe            Skip the key verification call\n  --strict-probe        Abort without saving when verification fails\n  --allow-insecure      Allow plaintext loopback / private probe targets\n  -h, --help            Show this help\n`,
   );
-  console.log(`${BOLD}USAGE:${RESET} kervan init [FLAGS]\n`);
-  console.log(
-    `Pick a provider preset, enter your API key (hidden input), verify the\nkey with a free metadata call, and write the config atomically.\n`,
-  );
-  console.log(`${BOLD}FLAGS:${RESET}`);
-  console.log(
-    `  --preset <id>         anthropic | openai | openrouter | glm | deepseek | opencode-go | ollama | custom-openai | custom-anthropic`,
-  );
-  console.log(`  --profile <name>      Profile name to create or update`);
-  console.log(`  --api-type <type>     Protocol: anthropic | openai`);
-  console.log(
-    `  --base-url <url>      Custom base URL (empty = protocol default)`,
-  );
-  console.log(`  --model <model>       Model id`);
-  console.log(
-    `  --api-key <key>       API key (visible to other local users — prefer env/stdin)`,
-  );
-  console.log(`  --context-window <n>  Context window in tokens`);
-  console.log(`  --no-probe            Skip the key verification call`);
-  console.log(
-    `  --strict-probe        Abort without saving when verification fails`,
-  );
-  console.log(
-    `  --allow-insecure      Allow plaintext loopback / private probe targets`,
-  );
-  console.log(`  -h, --help            Show this help\n`);
 }
 
 function probeLine(result: ProbeResult, model: string): string {
@@ -545,8 +520,12 @@ async function saveAndSummarize(
   cfg: KervanConfig,
   draft: ProfileDraft,
   setPrimary: boolean,
+  isFreshConfig = false,
 ): Promise<number> {
   applyProfileToConfig(cfg, draft, setPrimary);
+  if (isFreshConfig && cfg.trust_gate === undefined) {
+    cfg.trust_gate = { enabled: true };
+  }
   const generatedWebToken = ensureWebToken(cfg);
   saveConfig(cfg);
   console.log(
@@ -560,9 +539,9 @@ async function saveAndSummarize(
       `  ${DIM}Web UI token generated and stored in ${configPath()} (not shown).${RESET}`,
     );
   }
-  console.log(`\n${BOLD}Next steps:${RESET}`);
-  console.log(`  kervan doctor        # verify the setup`);
-  console.log(`  kervan               # start chatting\n`);
+  console.log(
+    `\n${BOLD}Next steps:${RESET}\n  kervan doctor        # verify the setup\n  kervan               # start chatting\n`,
+  );
   return 0;
 }
 
@@ -584,6 +563,7 @@ export async function runOnboard(args: string[]): Promise<number> {
     console.error(`${FG_YELLOW}${API_KEY_FLAG_WARNING}${RESET}`);
   }
 
+  let isFreshConfig = !fs.existsSync(configPath());
   let cfg: KervanConfig;
   try {
     cfg = loadConfig(configPath(), { strict: true });
@@ -595,6 +575,7 @@ export async function runOnboard(args: string[]): Promise<number> {
       return 1;
     }
     cfg = createDefaultConfig();
+    isFreshConfig = true;
   }
   console.log(
     `\n${BOLD}Kervan Provider Setup${RESET} ${DIM}(config: ${configPath()})${RESET}`,
@@ -649,7 +630,7 @@ export async function runOnboard(args: string[]): Promise<number> {
         `  ${FG_YELLOW}Verification failed — keeping the existing primary profile; "${draft.profileName}" is saved without promotion.${RESET}`,
       );
     }
-    await saveAndSummarize(cfg, draft, promote);
+    await saveAndSummarize(cfg, draft, promote, isFreshConfig);
     return probe && !probe.ok && probe.status !== "unsupported" ? 1 : 0;
   }
 
@@ -808,5 +789,5 @@ export async function runOnboard(args: string[]): Promise<number> {
     }
   }
 
-  return saveAndSummarize(cfg, draft, setPrimary);
+  return saveAndSummarize(cfg, draft, setPrimary, isFreshConfig);
 }

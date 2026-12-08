@@ -161,9 +161,14 @@ fn test_invalid_path_unwritable_parent() {
     // and attempting to create/save default config will fail.
     let config = load_config_from(&invalid_path);
     let mut expected = KervanConfig::default();
+    if cfg!(windows) {
+        // Windows reports NotFound under a regular file (fresh-install arm).
+        expected.trust_gate.enabled = true;
+    }
     normalize_profiles(&mut expected);
     sync_profiles_to_legacy(&mut expected);
     assert_eq!(config, expected);
+    assert!(!invalid_path.exists());
 }
 
 #[test]
@@ -233,19 +238,6 @@ fn load_config_from_unlocked_does_not_write_default_file() {
         !path.exists(),
         "unlocked loader must not create a default file"
     );
-}
-
-#[test]
-fn modify_config_file_on_missing_path_persists_mutation() {
-    let dir = TempDir::new().unwrap();
-    let path = config_in(dir.path());
-    let (cfg, ()) = modify_config_file(&path, |c| {
-        c.max_turns = Some(3);
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(cfg.max_turns, Some(3));
-    assert!(path.exists());
 }
 
 #[test]

@@ -103,12 +103,33 @@ fn test_file_not_exist_creates_default() {
 
     let config = load_config_from(&path);
     assert_eq!(config.model, "claude-sonnet-4-20250514");
+    assert!(
+        config.trust_gate.enabled,
+        "fresh install must fail closed (#890)"
+    );
     assert!(path.exists(), "config file should be created");
 
     // Verify the created file is valid JSON with correct defaults
     let content = std::fs::read_to_string(&path).unwrap();
     let parsed: KervanConfig = serde_json::from_str(&content).unwrap();
     assert_eq!(parsed.model, "claude-sonnet-4-20250514");
+    assert!(parsed.trust_gate.enabled);
+}
+
+#[test]
+fn existing_config_omitting_trust_gate_stays_false_across_save_roundtrip() {
+    let dir = TempDir::new().unwrap();
+    let path = config_in(dir.path());
+    std::fs::write(&path, r#"{"model": "claude-opus-4-20250514"}"#).unwrap();
+
+    let loaded = load_config_from(&path);
+    assert!(
+        !loaded.trust_gate.enabled,
+        "upgrades omitting trust_gate must stay shadow mode (#890)"
+    );
+    save_config_to(&loaded, &path).unwrap();
+    let reloaded = load_config_from(&path);
+    assert!(!reloaded.trust_gate.enabled);
 }
 
 #[test]
@@ -187,4 +208,25 @@ fn test_env_override_not_set() {
         Some(v) => std::env::set_var("ANTHROPIC_MODEL", v),
         None => std::env::remove_var("ANTHROPIC_MODEL"),
     }
+}
+
+#[test]
+fn modify_config_file_and_save_default_seed_trust_gate_enabled() {
+    let dir = TempDir::new().unwrap();
+    let path = config_in(dir.path());
+    let (cfg, ()) = modify_config_file(&path, |c| {
+        c.max_turns = Some(3);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(cfg.max_turns, Some(3));
+    assert!(
+        cfg.trust_gate.enabled,
+        "fresh modify_config_file must fail closed (#890)"
+    );
+    assert!(path.exists());
+
+    let default_path = dir.path().join("default.json");
+    save_default_config_to(&default_path).unwrap();
+    assert!(load_config_from(&default_path).trust_gate.enabled);
 }

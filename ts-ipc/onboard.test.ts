@@ -912,6 +912,11 @@ test("kervan init generates and persists a web token once (#864)", async () => {
     assert.equal(await runOnboard(args), 0);
 
     const first = loadConfig(configFile, { strict: true });
+    assert.equal(
+      first.trust_gate?.enabled,
+      true,
+      "fresh init must seed trust_gate.enabled: true (#890)",
+    );
     assert.match(
       first.web?.token ?? "",
       /^[0-9a-f]{32}$/,
@@ -928,6 +933,59 @@ test("kervan init generates and persists a web token once (#864)", async () => {
       const mode = fs.statSync(configFile).mode & 0o777;
       assert.equal(mode, 0o600, "the token lives in an owner-only file");
     }
+  } finally {
+    console.log = savedLog;
+    console.error = savedErr;
+    if (savedConfigPath !== undefined)
+      process.env.KERVAN_CONFIG_PATH = savedConfigPath;
+    else delete process.env.KERVAN_CONFIG_PATH;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("kervan init preserves absent trust_gate on an existing config (#890)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-init-upgrade-"));
+  const configFile = path.join(tmpDir, "config.json");
+  const savedConfigPath = process.env.KERVAN_CONFIG_PATH;
+  const savedLog = console.log;
+  const savedErr = console.error;
+  try {
+    fs.writeFileSync(configFile, JSON.stringify({ model: "claude-old" }));
+    process.env.KERVAN_CONFIG_PATH = configFile;
+    console.log = () => {};
+    console.error = () => {};
+    assert.equal(
+      await runOnboard([
+        "--preset",
+        "anthropic",
+        "--model",
+        "claude-x",
+        "--api-key",
+        testKey,
+        "--no-probe",
+      ]),
+      0,
+    );
+    const updated = loadConfig(configFile, { strict: true });
+    assert.equal(updated.trust_gate?.enabled, undefined);
+
+    // --force over corrupt JSON rebuilds fresh with trust_gate.enabled: true
+    fs.writeFileSync(configFile, "{corrupt");
+    assert.equal(
+      await runOnboard([
+        "--force",
+        "--preset",
+        "anthropic",
+        "--model",
+        "claude-x",
+        "--api-key",
+        testKey,
+        "--no-probe",
+      ]),
+      0,
+    );
+    const rebuilt = loadConfig(configFile, { strict: true });
+    assert.equal(rebuilt.trust_gate?.enabled, true);
   } finally {
     console.log = savedLog;
     console.error = savedErr;

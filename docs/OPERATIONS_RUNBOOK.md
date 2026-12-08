@@ -147,7 +147,9 @@ credentials. Detached logs rotate at 8 MiB across three generations (`.1`..`.3`)
 
 ## Enabling the Trust Gate
 
-The workspace trust gate ships in **shadow mode** (`trust_gate.enabled=false`):
+Fresh installs seed `trust_gate.enabled=true` when `config.json` is first
+created (#890). Existing installs whose config omits `trust_gate` or sets
+`enabled: false` stay in **shadow mode** (`trust_gate.enabled=false`):
 nothing blocks, and every untrusted workspace the daemon sees only leaves a
 `workspace.untrusted` audit record on the fleet event feed. This procedure
 turns enforcement on for an existing fleet (the trust model itself is

@@ -358,10 +358,10 @@ kervan trust list                                 # show the registry
 kervan trust revoke /path/to/project              # revoke by path or SHA-256
 ```
 
-Behavior depends on `trust_gate.enabled` (default `false`):
+Behavior depends on `trust_gate.enabled` (`true` on fresh installs, `false` preserved on existing configs that omitted it):
 
-- **Shadow mode (default)**: the gate never blocks — an untrusted workspace only leaves a `workspace.untrusted` audit record on the fleet event feed. Behavior is otherwise unchanged.
-- **Enabled**: the daemon refuses untrusted workspaces at startup and when a client connects with an untrusted cwd (fail-closed, with remediation). An interactive foreground launch shows a trust card whose default is _Exit_; headless runs refuse with remediation instead of auto-trusting.
+- **Enabled (fresh-install default)**: the daemon refuses untrusted workspaces at startup and when a client connects with an untrusted cwd (fail-closed, with remediation). An interactive foreground launch shows a trust card whose default is _Exit_; headless runs refuse with remediation instead of auto-trusting.
+- **Shadow mode (`false`)**: the gate never blocks — an untrusted workspace only leaves a `workspace.untrusted` audit record on the fleet event feed. Behavior is otherwise unchanged.
 - **`KERVAN_TRUST_WORKSPACE=1`**: one-shot full trust for that daemon invocation only — never persisted, never applied to client-supplied cwds.
 
 A running daemon picks up registry changes made by `kervan trust` on `kervan config reload` — no restart needed (the IPC `trust.add`/`trust.list`/`trust.revoke` calls — used by the web trust card — refresh the daemon's live view without a reload; only CLI edits need the reload).

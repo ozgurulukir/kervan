@@ -27,7 +27,7 @@ Kervan 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久
 - 实时流式输出 — 所有客户端同步看到工具调用和响应
 - 无冲突 — 两个终端在不同目录工作，使用不同会话，互不干扰
 - 会话持久化 — 对话在守护进程重启后自动恢复，按项目目录绑定
-- 工作区信任门 — 可信工作区注册表 + 启动门控，默认影子模式（不拦截，仅留审计记录）；`kervan trust add|list|revoke` 管理（详见 [USAGE.md](USAGE.md) "Workspace Trust" 一节）
+- 工作区信任门 — 可信工作区注册表 + 启动门控，全新安装默认启用（`trust_gate.enabled: true`），既有配置升级保持原值（影子模式不拦截，仅留审计记录）；`kervan trust add|list|revoke` 管理（详见 [USAGE.md](USAGE.md) "Workspace Trust" 一节）
 
 ### 🔄 自我进化引擎（实验性）
 
