@@ -16,6 +16,7 @@ import {
   QUIT_REASON,
   WORKSPACE_MISSING_REASON,
   WORKSPACE_OUTSIDE_ROOTS_REASON,
+  WORKSPACE_SENSITIVE_REASON,
   WORKSPACE_TRUST_CARD_REASON,
   refuseDaemonIncompatible,
   refuseMissingWorkspace,
@@ -134,12 +135,12 @@ describe("refusing a websocket after the handshake (#779)", () => {
       frame: RegExp | null;
     }> = [
       {
-        run: (ws, log) =>
-          refuseWorkspace(ws, log, "/tmp/outside-root", ["/srv/allowed"]),
+        run: (ws, log) => refuseWorkspace(ws, log, "/tmp/outside-root"),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "cwd:/tmp/outside-root",
         says: /allowed roots/,
-        frame: /allowed roots.*\/srv\/allowed/,
+        // The browser may learn the config knobs, never the host paths (#941).
+        frame: /allowed roots.*KERVAN_WEB_ALLOWED_ROOTS/,
       },
       {
         // Same code, different sentence — in the log AND in the frame: the
@@ -287,6 +288,84 @@ describe("which workspace refusal applies (#784)", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("private directories are refused at admission (#941)", () => {
+  const log = (lines: string[]) => ({
+    log: (_key: string, message: string) => void lines.push(message),
+  });
+
+  test("a refused frame names config knobs, never host paths", () => {
+    const ws = fakeSocket();
+    refuseWorkspace(ws, capturingLog(), "/home/op/.ssh");
+    const frame = JSON.parse(
+      (ws.events.find((e) => e.kind === "send") as { data: string }).data,
+    ) as { message: string };
+    assert.match(frame.message, /allowed roots/);
+    assert.match(frame.message, /KERVAN_WEB_ALLOWED_ROOTS/);
+    assert.match(frame.message, /web\.allowed_roots/);
+    for (const hostPath of ["/home/op/.ssh", "/home/op"]) {
+      assert.equal(frame.message.includes(hostPath), false, hostPath);
+    }
+  });
+
+  test("dot-dirs and a relocated state root are refused inside the roots", () => {
+    const home = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-admit-home-")),
+    );
+    const state = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kervan-admit-state-")),
+    );
+    const project = path.join(home, "Github", "kervan");
+    const dotDirs = [
+      path.join(home, ".ssh"),
+      path.join(home, ".aws"),
+      path.join(home, ".kervan"),
+    ];
+    const stateChild = path.join(state, "workspace");
+    fs.mkdirSync(project, { recursive: true });
+    for (const dir of [...dotDirs, stateChild]) fs.mkdirSync(dir);
+    const saved = process.env.KERVAN_HOME;
+    try {
+      // The non-dot state root is a real path here, as with a relocated
+      // KERVAN_HOME; both refusal arms must fire while inside `allowedRoots`.
+      process.env.KERVAN_HOME = state;
+      for (const secret of [...dotDirs, state, stateChild]) {
+        const ws = fakeSocket();
+        const lines: string[] = [];
+        assert.equal(
+          admitCwd(ws, log(lines), secret, [home, state]),
+          null,
+          secret,
+        );
+        assert.equal(
+          closedWith(ws)!.reason,
+          WORKSPACE_SENSITIVE_REASON,
+          secret,
+        );
+        assert.match(lines[0], /private|state/, secret);
+        const frame = JSON.parse(
+          (ws.events.find((e) => e.kind === "send") as { data: string }).data,
+        ) as { message: string };
+        assert.equal(frame.message.includes(home), false, secret);
+        assert.equal(frame.message.includes(state), false, secret);
+      }
+
+      const okWs = fakeSocket();
+      const okLines: string[] = [];
+      assert.equal(
+        admitCwd(okWs, log(okLines), project, [home, state]),
+        fs.realpathSync(project),
+      );
+      assert.deepEqual(okWs.events, []);
+      assert.deepEqual(okLines, []);
+    } finally {
+      if (saved === undefined) delete process.env.KERVAN_HOME;
+      else process.env.KERVAN_HOME = saved;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(state, { recursive: true, force: true });
     }
   });
 });
@@ -457,6 +536,7 @@ describe("client/server close-code agreement (#779)", () => {
       WORKSPACE_OUTSIDE_ROOTS_REASON,
       WORKSPACE_MISSING_REASON,
       WORKSPACE_TRUST_CARD_REASON,
+      WORKSPACE_SENSITIVE_REASON,
     ]) {
       assert.ok(
         src.includes(JSON.stringify(reason)),

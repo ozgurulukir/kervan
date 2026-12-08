@@ -6,9 +6,14 @@
  * ~/.ssh, and the trust card would then offer to enroll that path globally.
  * Roots are canonicalized (symlinks resolved) and compared by path segments —
  * a bare string prefix would accept `/work-evil` under root `/work`.
+ *
+ * Containment alone is not enough when a launcher defaults the roots to $HOME:
+ * ~/.ssh, ~/.aws and ~/.kervan are *inside* that root (#941). Private
+ * directories are therefore refused by policy, whatever the roots say.
  */
 import * as fs from "fs";
 import * as path from "path";
+import { kervanHomeOpt } from "kervan-ipc/config";
 
 /** Env knob holding comma-separated absolute workspace roots. */
 export const ALLOWED_ROOTS_ENV = "KERVAN_WEB_ALLOWED_ROOTS";
@@ -136,10 +141,41 @@ export function loadAllowedRoots(
   return resolveAllowedRoots({ envRaw: raw, fallbackCwd, warn });
 }
 
-/** True when a canonical candidate is inside at least one allowed root. */
+/**
+ * The Kervan state root, canonical when it exists. `kervanHomeOpt()` is the
+ * single source of truth (`KERVAN_HOME`, else `~/.kervan`), so a relocated
+ * state root without a dot in its name is protected too (#669, #941).
+ */
+export function kervanStateRootOpt(): string | null {
+  const raw = kervanHomeOpt();
+  if (!raw) return null;
+  const resolved = path.resolve(raw);
+  return canonicalizePath(resolved) ?? resolved;
+}
+
+/**
+ * A directory the gateway must never enroll as a workspace, even when it sits
+ * inside an allowed root (#941): any dot-prefixed path segment (the convention
+ * for credentials and tool state) or the Kervan state root itself (config,
+ * identity keys, memory, transcripts). Symlinks are already resolved by the
+ * caller, so a link named like a project cannot hide a private target.
+ */
+export function isSensitiveWorkspace(
+  canonicalCandidate: string,
+  stateRoot: string | null = kervanStateRootOpt(),
+): boolean {
+  const base = path.parse(canonicalCandidate).root;
+  const segments = path.relative(base, canonicalCandidate).split(path.sep);
+  if (segments.some((segment) => segment.startsWith("."))) return true;
+  return stateRoot !== null && isWithinRoot(canonicalCandidate, stateRoot);
+}
+
+/** True when a canonical candidate is admissible: private-free and rooted. */
 export function isAllowedWorkspace(
   canonicalCandidate: string,
   allowedRoots: readonly string[],
+  stateRoot: string | null = kervanStateRootOpt(),
 ): boolean {
+  if (isSensitiveWorkspace(canonicalCandidate, stateRoot)) return false;
   return allowedRoots.some((root) => isWithinRoot(canonicalCandidate, root));
 }

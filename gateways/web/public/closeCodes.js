@@ -18,9 +18,10 @@
    * gateway will keep rejecting, a daemon that cannot issue one — plus `/quit`,
    * which is the operator closing the tab themselves.
    *
-   * `reasons` narrows an entry to one reason on the wire. `1000` needs it: a
-   * clean close is also what a proxy sends when it hangs up or a page is put
-   * away, so the code alone is not a decision by anyone (#783).
+   * `reason` is consulted by both narrowing forms: `reasons` limits an entry
+   * to named wire reasons (`1000` needs it — a proxy hanging up also sends a
+   * clean close, #783), and `byReason` selects a cause-specific entry (`4403`
+   * has one per refusal cause). An entry with neither ignores the reason.
    *
    * The `hint` is the whole remediation — the row `reconnect.js` writes ends
    * there, so an entry that needs a caveat ("close the tab if it is gone for
@@ -53,6 +54,10 @@
         "workspace-not-allowed:trust-card": {
           label: "Workspace not validated",
           hint: "Allow its root on the host (or recreate the folder if deleted), then click Retry.",
+        },
+        "workspace-not-allowed:sensitive": {
+          label: "Private directory",
+          hint: "Hidden directories and the Kervan state root cannot be workspaces. Pick a normal project folder.",
         },
       },
     },
