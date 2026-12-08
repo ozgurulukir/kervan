@@ -608,3 +608,42 @@ async fn inbound_events_from_unauthorized_project_are_dropped() {
         .expect("authorized alpha event must be published");
     assert_eq!(received.source_project, "alpha");
 }
+
+#[test]
+fn test_subscription_filter_matching() {
+    let envelope = CatalogEventEnvelope {
+        seq: 1,
+        timestamp: 100,
+        source_project: "billing-service".to_string(),
+        urn: Some("urn:kervan:artifact:billing-service:invoice.proto".to_string()),
+        event: CatalogEvent::EntryInvalidated {
+            urn: "urn:kervan:artifact:billing-service:invoice.proto".to_string(),
+            reason: "Version bump".to_string(),
+        },
+        origin_node: Some("urn:kervan:node:origin-01".to_string()),
+        hop_count: 0,
+        correlation_id: None,
+    };
+
+    assert!(MeshSubscriptionFilter::all().matches(&envelope));
+    let p_filter = MeshSubscriptionFilter {
+        projects: vec!["billing-service".to_string()],
+        ..Default::default()
+    };
+    assert!(p_filter.matches(&envelope));
+    let p_wrong = MeshSubscriptionFilter {
+        projects: vec!["auth-service".to_string()],
+        ..Default::default()
+    };
+    assert!(!p_wrong.matches(&envelope));
+    let u_filter = MeshSubscriptionFilter {
+        urn_prefixes: vec!["urn:kervan:artifact:billing-service:".to_string()],
+        ..Default::default()
+    };
+    assert!(u_filter.matches(&envelope));
+    let c_filter = MeshSubscriptionFilter {
+        categories: vec!["artifact".to_string()],
+        ..Default::default()
+    };
+    assert!(c_filter.matches(&envelope));
+}
