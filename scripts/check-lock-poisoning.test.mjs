@@ -39,6 +39,19 @@ describe("scanSource", () => {
     assert.equal(hits.length, 1);
   });
 
+  test("flags bare .expect(...) on a lock guard like .unwrap()", () => {
+    const source = [
+      'fn a() { let g = m.lock().expect("hop tracker mutex poisoned"); }',
+      'fn b() { let g = r.read().expect("reader"); }',
+      'fn c() { let g = r.write().expect("writer"); }',
+    ].join("\n");
+    const { hits } = scanSource(source, "x.rs");
+    assert.deepEqual(
+      hits.map((h) => h.line),
+      [1, 2, 3],
+    );
+  });
+
   test("does not flag the convention form or other unwraps", () => {
     const source = [
       CLEAN,

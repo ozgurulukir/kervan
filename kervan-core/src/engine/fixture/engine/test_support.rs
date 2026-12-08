@@ -26,11 +26,17 @@ impl RecordingDispatcher {
         self.calls.load(Ordering::SeqCst)
     }
     pub(crate) fn run_ids(&self) -> Vec<String> {
-        self.run_ids.lock().expect("run ids").clone()
+        self.run_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The governance chain of every dispatch, in dispatch order.
     pub(crate) fn chains(&self) -> Vec<String> {
-        self.chains.lock().expect("chains").clone()
+        self.chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -45,9 +51,12 @@ impl FixtureDispatcher for RecordingDispatcher {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.run_ids
             .lock()
-            .expect("run ids")
+            .unwrap_or_else(|e| e.into_inner())
             .push(run_id.to_string());
-        self.chains.lock().expect("chains").push(chain.to_string());
+        self.chains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(chain.to_string());
         FixtureRunOutcome {
             ok: true,
             tokens_used: 11,

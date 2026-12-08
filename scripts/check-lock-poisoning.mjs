@@ -39,6 +39,11 @@ const BARE_PATTERNS = [
   /\.lock\(\)\.unwrap\(\)/,
   /\.read\(\)\.unwrap\(\)/,
   /\.write\(\)\.unwrap\(\)/,
+  // `.expect("...")` on a lock guard is the same bare acquire with a
+  // message - it panics on poison exactly like .unwrap() does.
+  /\.lock\(\)\.expect\(/,
+  /\.read\(\)\.expect\(/,
+  /\.write\(\)\.expect\(/,
 ];
 const CFG_TEST_MOD = /^\s*#\s*\[cfg\((?:all\()?test/;
 
@@ -84,12 +89,19 @@ export function scanSource(source, filePath) {
   const lines = source.split("\n");
   let prodEnd = lines.length;
   for (let i = 0; i < lines.length; i++) {
-    if (
-      CFG_TEST_MOD.test(lines[i]) &&
-      lines.slice(i + 1).some((l) => /^\s*(pub\s+)?mod\s/.test(l))
-    ) {
-      prodEnd = i;
-      break;
+    // Boundary = a cfg(test) attribute whose `mod` declaration follows
+    // immediately (the next non-empty line). A `#[cfg(test)]` on some other
+    // item (a helper fn, a field) is not a module boundary — cutting there
+    // would hide prod code that comes after it.
+    if (CFG_TEST_MOD.test(lines[i])) {
+      const next = lines.slice(i + 1).find((l) => l.trim() !== "");
+      if (
+        next !== undefined &&
+        /^\s*(pub(\s*\([^)]*\))?\s+)?mod\s/.test(next)
+      ) {
+        prodEnd = i;
+        break;
+      }
     }
   }
   const hits = [];

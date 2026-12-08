@@ -119,7 +119,7 @@ impl SkillTool {
         let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         self.script_dirs
             .write()
-            .expect("skill script dirs cell lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(canonical);
     }
 
@@ -127,7 +127,7 @@ impl SkillTool {
     /// skills are then hidden from `__list__` and refused on activation
     /// when the gate is enabled and the workspace has no trust entry.
     pub fn with_trust_gate(self, gate: TrustGateConfig) -> Self {
-        *self.trust.write().expect("skill trust cell lock poisoned") = Some(gate);
+        *self.trust.write().unwrap_or_else(|e| e.into_inner()) = Some(gate);
         self
     }
 
@@ -149,10 +149,7 @@ impl SkillTool {
     /// lock guard is ever held across an `await` — the discovery calls below
     /// are async and their futures must stay `Send`.
     fn trust_snapshot(&self) -> Option<TrustGateConfig> {
-        self.trust
-            .read()
-            .expect("skill trust cell lock poisoned")
-            .clone()
+        self.trust.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Constrain the `skill` parameter to `names` (#332). Callers pass the
@@ -233,7 +230,7 @@ impl SkillTool {
         !self
             .activated
             .lock()
-            .expect("skill activation set lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(name.to_string())
     }
 

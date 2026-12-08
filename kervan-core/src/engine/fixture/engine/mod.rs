@@ -257,7 +257,7 @@ impl FixtureEngine {
         // can trip the breaker.
         let max_hops = spec.budget.max_hops;
         let hop_rejected = {
-            let mut hop = self.hop.lock().expect("hop tracker mutex poisoned");
+            let mut hop = self.hop.lock().unwrap_or_else(|e| e.into_inner());
             !hop.allow(chain, max_hops, now)
         };
         if hop_rejected {

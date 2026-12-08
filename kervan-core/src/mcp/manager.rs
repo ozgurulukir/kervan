@@ -656,7 +656,11 @@ async fn refresh_catalog(
         info,
         "[mcp:{}] catalog refreshed ({} tools)",
         slot.spec.name,
-        slot.inner.lock().unwrap().tool_defs.len()
+        slot.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tool_defs
+            .len()
     );
 }
 

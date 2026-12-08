@@ -160,8 +160,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/store.rs": {
-    "max": 2370,
-    "reason": "await catalog exporter on graceful shutdown (#848)"
+    "max": 2428,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 401,
@@ -240,8 +240,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 416,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 419,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/engine/memory/decay.rs": {
     "max": 594,
@@ -252,8 +252,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1532,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 1535,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/engine/model_router/budget.rs": {
     "max": 394,
@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1967,
-    "reason": "preserve initialize model override for persisted-model restore (#944)"
+    "max": 1989,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -596,12 +596,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 748,
-    "reason": "hermetic bin test pins the injected config path without the lib-only env guard (#942)"
+    "max": 762,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/shared_client/team.rs": {
-    "max": 976,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 1002,
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 313,
