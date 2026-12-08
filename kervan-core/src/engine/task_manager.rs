@@ -370,7 +370,7 @@ impl TaskManager {
             BgTaskStatus::Aborted => "aborted".to_string(),
             BgTaskStatus::Running => "running".to_string(),
         };
-        let result_snippet: String = result_text.chars().take(2_000).collect();
+        let result_snippet = crate::engine::wake_terminal::cap_snippet(result_text);
         let event = crate::engine::wake::WakeEvent {
             kind: "task.completed".to_string(),
             source: description.to_string(),
@@ -383,24 +383,22 @@ impl TaskManager {
             }),
         };
 
-        if let Some(hook) = on_completion.map(str::trim).filter(|h| !h.is_empty()) {
-            let follow_up = format!(
+        let hook = on_completion.map(str::trim).filter(|h| !h.is_empty());
+        let follow_up = hook.map(|hook| {
+            format!(
                 "{}\n\n---\nBackground task \"{}\" ({}) finished with status: {}.\n\nTask output:\n{}",
                 hook, description, task_id, status_line, result_snippet
-            );
-            crate::engine::wake::dispatch_completion_hook(
-                wake,
+            )
+        });
+        Arc::clone(wake)
+            .publish_terminal(
                 event,
                 hook,
-                follow_up,
+                follow_up.unwrap_or_default(),
                 description.to_string(),
                 task_cwd.map(str::to_string),
             )
             .await;
-            return;
-        }
-
-        Arc::clone(wake).publish(event).await;
     }
 
     /// List all tasks.

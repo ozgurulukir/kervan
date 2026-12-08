@@ -1021,7 +1021,7 @@ impl TeamExecutor {
         // `wake_completion_hook` (stashed by TeamTool) redirects the wake:
         // an exact subscription name triggers only that subscription, any
         // other text runs as an inline follow-up — mirroring TaskTool's
-        // `on_completion` semantics.
+        // `on_completion` semantics through the shared publication helper.
         if let Some(ref wake) = self.kit.wake {
             let team_label = result
                 .team
@@ -1041,10 +1041,7 @@ impl TeamExecutor {
                         "team finished with failures".to_string()
                     }
                 });
-            let summary_text: String = raw_summary
-                .chars()
-                .take(crate::engine::wake::FOLLOWUP_SNIPPET_CHARS)
-                .collect();
+            let summary_text = crate::engine::wake_terminal::cap_snippet(&raw_summary);
             let event = crate::engine::wake::WakeEvent {
                 kind: "team.completed".to_string(),
                 source: team_label.clone(),
@@ -1071,23 +1068,21 @@ impl TeamExecutor {
                 .get(crate::engine::wake::WAKE_COMPLETION_HOOK_KEY)
                 .map(|h| h.trim())
                 .filter(|h| !h.is_empty());
-            if let Some(hook) = hook {
-                let follow_up = format!(
+            let follow_up = hook.map(|hook| {
+                format!(
                     "{}\n\n---\nTeam \"{}\" ({}) finished: {}.\n\nOutcome summary:\n{}",
                     hook, team_label, result.team.id, event.summary, summary_text
-                );
-                crate::engine::wake::dispatch_completion_hook(
-                    wake,
+                )
+            });
+            Arc::clone(wake)
+                .publish_terminal(
                     event,
                     hook,
-                    follow_up,
+                    follow_up.unwrap_or_default(),
                     team_label,
                     result.team.cwd.clone(),
                 )
                 .await;
-            } else {
-                Arc::clone(wake).publish(event).await;
-            }
         }
 
         TeamResult {
