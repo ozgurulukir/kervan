@@ -622,7 +622,13 @@ impl CatalogStore {
             reason,
             severity,
         ) {
-            let _ = mem_store.upsert_incident(&incident).await;
+            if let Err(e) = mem_store.upsert_incident(&incident).await {
+                crate::log_lifecycle!(
+                    warn,
+                    "[catalog] WARNING: incident upsert failed: {} — incident may be lost",
+                    e
+                );
+            }
         }
     }
 

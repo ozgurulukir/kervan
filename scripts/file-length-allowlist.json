@@ -161,7 +161,7 @@
   },
   "kervan-core/src/engine/catalog/store.rs": {
     "max": 2428,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
+    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); warn on failed incident upserts in the catalog invalidation path (#954)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 401,
@@ -184,8 +184,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2696,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 2793,
+    "reason": "wrap evolution async fns' blocking file I/O in spawn_blocking and log silent write failures (#953)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
@@ -328,8 +328,8 @@
     "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
-    "max": 1264,
-    "reason": "threads the read/write boundary mode through the deliverables pointer writer (#871)"
+    "max": 1270,
+    "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
     "max": 4863,
@@ -453,7 +453,7 @@
   },
   "kervan-core/src/main.rs": {
     "max": 1990,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971); warn when the reactive catalog watcher fails to start instead of discarding the error (#954)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -621,7 +621,7 @@
   },
   "kervan-core/src/startup.rs": {
     "max": 3393,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971); snapshot fixture config fields and drop the config read guard before the blocking registry load (#953)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,

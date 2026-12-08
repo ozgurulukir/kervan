@@ -1995,18 +1995,35 @@ pub(super) fn start_wake_system(shared: &SharedState) {
 /// engine, then drive it from a 60s tick loop. No-op (with a log line) when
 /// `fixtures.enabled` is false.
 fn start_fixture_engine(shared: &SharedState) {
-    let cfg = shared
-        .kervan_config
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
-    if !cfg.fixtures.enabled {
+    // Snapshot the config fields this loader needs and drop the guard before
+    // the blocking registry load: the read lock must never be held across
+    // disk I/O, or config writers stall on the runtime (§3.D).
+    let (
+        fixtures_enabled,
+        fixture_dir_opt,
+        model,
+        teams_budget,
+        max_upstream_chars,
+        telemetry_emit,
+    ) = {
+        let cfg = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        (
+            cfg.fixtures.enabled,
+            cfg.fixtures.dir.clone(),
+            cfg.model.clone(),
+            cfg.teams.max_total_budget_usd,
+            cfg.teams.max_upstream_chars,
+            cfg.teams.telemetry_emit,
+        )
+    };
+    if !fixtures_enabled {
         kervan_core::log_lifecycle!(info, "[fixture] disabled");
         return;
     }
-    let dir = cfg
-        .fixtures
-        .dir
-        .clone()
+    let dir = fixture_dir_opt
         .map(std::path::PathBuf::from)
         .or_else(crate::engine::fixture::default_fixture_dir);
     let Some(dir) = dir else {
@@ -2033,15 +2050,15 @@ fn start_fixture_engine(shared: &SharedState) {
             std::sync::Arc::clone(&shared.api_client),
             subagent_tools,
             home_directory(),
-            cfg.model.clone(),
+            model,
             shared.headless_kit.clone(),
         )
         // Fixture teams reach the executor without a budget; the configured
         // default cost cap becomes their team-level backstop.
-        .with_default_team_budget_usd(cfg.teams.max_total_budget_usd)
-        .with_max_upstream_chars(cfg.teams.max_upstream_chars)
+        .with_default_team_budget_usd(teams_budget)
+        .with_max_upstream_chars(max_upstream_chars)
         // Wrapper teams opt out anyway; this keeps the knob honest here too.
-        .with_telemetry_emit(cfg.teams.telemetry_emit),
+        .with_telemetry_emit(telemetry_emit),
     );
     let dispatcher = std::sync::Arc::new(
         crate::engine::fixture_dispatch::TeamDispatcher::new(executor)

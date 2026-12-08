@@ -45,8 +45,8 @@ pub(crate) async fn create_project_workspace(
     // Auto-scaffold. Failures are diagnostics, not refusals: the project is
     // already registered and the caller can open an empty workspace.
     let kervan_dir = target.join(".kervan");
-    if !kervan_dir.exists() {
-        if let Err(e) = std::fs::create_dir_all(&kervan_dir) {
+    if !tokio::fs::try_exists(&kervan_dir).await.unwrap_or(false) {
+        if let Err(e) = tokio::fs::create_dir_all(&kervan_dir).await {
             kervan_core::log_lifecycle!(
                 warn,
                 "[projects] WARNING: could not create {}: {}",
@@ -54,21 +54,24 @@ pub(crate) async fn create_project_workspace(
                 e
             );
         }
-        if let Err(e) = std::fs::write(kervan_dir.join("KERVAN.md"), "# Project Instructions\n\n") {
+        if let Err(e) =
+            tokio::fs::write(kervan_dir.join("KERVAN.md"), "# Project Instructions\n\n").await
+        {
             kervan_core::log_lifecycle!(
                 warn,
                 "[projects] WARNING: could not write KERVAN.md: {}",
                 e
             );
         }
-        if let Err(e) = std::fs::write(kervan_dir.join("mcp.json"), "{\"mcpServers\":{}}\n") {
+        if let Err(e) = tokio::fs::write(kervan_dir.join("mcp.json"), "{\"mcpServers\":{}}\n").await
+        {
             kervan_core::log_lifecycle!(
                 warn,
                 "[projects] WARNING: could not write mcp.json: {}",
                 e
             );
         }
-        if let Err(e) = std::fs::create_dir_all(kervan_dir.join("skills")) {
+        if let Err(e) = tokio::fs::create_dir_all(kervan_dir.join("skills")).await {
             kervan_core::log_lifecycle!(
                 warn,
                 "[projects] WARNING: could not create skills dir: {}",
