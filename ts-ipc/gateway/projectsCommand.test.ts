@@ -205,4 +205,43 @@ describe("/projects gateway bridge (#868, #869)", () => {
       [{ id_prefix: "gone1" }, { id_prefix: "gone2" }],
     );
   });
+
+  test("prune reports a refused removal and still removes the rest", async () => {
+    const calls: Array<{ method: string; params?: unknown }> = [];
+    const refusingClient = {
+      async request(method: string, params?: unknown) {
+        calls.push({ method, params });
+        if (method === "projectsList") {
+          return {
+            projects: [
+              { id: "gone1", cwd: "/gone1", exists: false },
+              { id: "busy", cwd: "/busy", exists: false },
+              { id: "gone2", cwd: "/gone2", exists: false },
+            ],
+          };
+        }
+        if ((params as { id_prefix?: string })?.id_prefix === "busy") {
+          throw new Error("project has a running team");
+        }
+        return { removed: true };
+      },
+    } as any;
+    const output = await handleGatewayProjects(
+      "prune",
+      refusingClient,
+      fmt,
+      formatError,
+      state,
+    );
+    // The refusal is isolated: both other rows are still removed, and the
+    // report names exactly the one that was kept.
+    assert.match(output, /Removed: 2/);
+    assert.match(output, /⚠ busy: project has a running team/);
+    assert.doesNotMatch(output, /gone1:/);
+    assert.doesNotMatch(output, /gone2:/);
+    assert.deepEqual(
+      calls.filter((c) => c.method === "projectsRemove").map((c) => c.params),
+      [{ id_prefix: "gone1" }, { id_prefix: "busy" }, { id_prefix: "gone2" }],
+    );
+  });
 });

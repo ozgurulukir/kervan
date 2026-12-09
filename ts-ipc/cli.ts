@@ -437,10 +437,8 @@ async function main() {
 
   // ── Auto-register project and prompt for description if new ──
   try {
-    const projCheck = await client.request<{ projects: any[] }>("projectsList");
-    const existing = projCheck.projects.find(
-      (p: any) => p.cwd === effectiveCwd,
-    );
+    const projCheck = await client.request("projectsList");
+    const existing = projCheck.projects.find((p) => p.cwd === effectiveCwd);
     if (!existing) {
       const defaultDesc = path.basename(effectiveCwd);
       const descRl = readline.createInterface({

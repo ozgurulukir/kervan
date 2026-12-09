@@ -175,6 +175,10 @@ export async function pruneProjects(
   // `exists === false` is the daemon's tested answer, not a client guess;
   // `undefined` is deliberately kept (never invent a dead row).
   const dead = projects.filter((p) => p.exists === false);
+  // Sequential on purpose: the daemon handles one request at a time per
+  // connection, so a fan-out buys no throughput while starting every
+  // request's timeout at once. One refusal (an active team) must not abort
+  // the rest of the prune.
   let removed = 0;
   const failed: string[] = [];
   for (const project of dead) {

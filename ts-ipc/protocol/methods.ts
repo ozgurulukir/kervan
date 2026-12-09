@@ -23,6 +23,8 @@ import type {
   ConfigSetResult,
   CronAddParams,
   CronParams,
+  DocUploadParams,
+  DocUploadResult,
   EvolutionExportParams,
   EvolutionExportResult,
   EvolutionStatsResult,
@@ -30,9 +32,12 @@ import type {
   ExportResult,
   HealthResult,
   FreshnessReport,
+  GitBranchListResult,
   GitCommitParams,
   GitCommitResult,
+  GitConflictCheckResult,
   GitDiffResult,
+  GitPrListResult,
   GitStatusResult,
   InitializeParams,
   InitializeResult,
@@ -47,11 +52,18 @@ import type {
   MailboxThreadResult,
   MemoryAddParams,
   MemoryAddResult,
+  MemoryArchiveListResult,
+  MemoryArchiveResult,
+  MemoryCleanupResult,
   MemoryClearResult,
   MemoryDeleteResult,
   MemoryListResult,
+  MemoryRestoreResult,
   MemoryStatsResult,
+  ModelListResult,
   PermissionResponseParams,
+  PermissionsInfoResult,
+  PermissionStatusResult,
   ProjectsNewParams,
   ProjectsStatusParams,
   ProjectsListResult,
@@ -79,12 +91,15 @@ import type {
   SubmitMessageParams,
   SubmitMessageResult,
   TalkTailParams,
+  TalkTailResult,
   TaskCreateParams,
   TaskCreateResult,
   TaskListResult,
   TaskStatusParams,
   TaskStopParams,
   TaskStopResult,
+  TemplateExportResult,
+  TemplateListResult,
   TrustAddParams,
   TrustListResult,
   TrustMutationResult,
@@ -151,9 +166,9 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
     params: { title: string; body: string; base: string; head: string };
     result: unknown;
   };
-  gitPrList: { params: void; result: unknown };
-  gitBranchList: { params: void; result: unknown };
-  gitConflictCheck: { params: void; result: unknown };
+  gitPrList: { params: void; result: GitPrListResult };
+  gitBranchList: { params: void; result: GitBranchListResult };
+  gitConflictCheck: { params: void; result: GitConflictCheckResult };
 
   // ── Task Management ──
   taskCreate: { params: TaskCreateParams; result: TaskCreateResult };
@@ -167,10 +182,10 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   memoryDelete: { params: { id: string }; result: MemoryDeleteResult };
   memoryClear: { params: void; result: MemoryClearResult };
   memoryStats: { params: void; result: MemoryStatsResult };
-  memoryArchive: { params: { id: string }; result: unknown };
-  memoryRestore: { params: { id: string }; result: unknown };
-  memoryArchiveList: { params: void; result: unknown };
-  memoryCleanup: { params: void; result: unknown };
+  memoryArchive: { params: { id: string }; result: MemoryArchiveResult };
+  memoryRestore: { params: { id: string }; result: MemoryRestoreResult };
+  memoryArchiveList: { params: void; result: MemoryArchiveListResult };
+  memoryCleanup: { params: void; result: MemoryCleanupResult };
 
   // ── Cron & Automation ──
   cronAdd: { params: CronAddParams; result: CronAddResult };
@@ -194,9 +209,9 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   projectsStatus: { params: ProjectsStatusParams; result: unknown };
 
   // ── Chat History & Search ──
-  talkTail: { params: TalkTailParams; result: { messages: unknown[] } };
+  talkTail: { params: TalkTailParams; result: TalkTailResult };
   searchHistory: { params: SearchHistoryParams; result: SearchHistoryResult };
-  docUpload: { params: { file_path: string }; result: unknown };
+  docUpload: { params: DocUploadParams; result: DocUploadResult };
   export: { params: ExportParams; result: ExportResult };
   // ── Spec Workflow ──
   specNew: { params: SpecNewParams; result: SpecNewResult };
@@ -221,19 +236,19 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   teamInjectState: { params: TeamInjectStateParams; result: unknown };
   teamSubscribe: { params: TeamParams; result: unknown };
   // ── Prompt & Flow Templates ──
-  templateList: { params: void; result: { templates: unknown[] } };
+  templateList: { params: void; result: TemplateListResult };
   templateCreate: { params: { json: string }; result: unknown };
   templateDelete: { params: { name: string }; result: unknown };
-  templateExport: { params: { name: string }; result: unknown };
+  templateExport: { params: { name: string }; result: TemplateExportResult };
   templateImport: { params: { url: string }; result: unknown };
 
   // ── Model & Routing ──
-  modelList: { params: void; result: { models: unknown[] } };
+  modelList: { params: void; result: ModelListResult };
   modelRoute: { params: { task: string }; result: unknown };
   modelBudget: { params: void; result: unknown };
 
   // ── Permission Gate & Rules ──
-  permissionStatus: { params: void; result: unknown };
+  permissionStatus: { params: void; result: PermissionStatusResult };
   permissionGrant: {
     params: {
       tool: string;
@@ -247,7 +262,7 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
     params: { tool: string; action: string; target: string };
     result: unknown;
   };
-  "permissions.info": { params: void; result: unknown };
+  "permissions.info": { params: void; result: PermissionsInfoResult };
   "permissions.addRule": {
     params: { category: string; tool_name: string; rule_content?: string };
     result: unknown;

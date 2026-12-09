@@ -34,14 +34,11 @@ export const wakeCommand: CliCommand = {
         return;
       }
       try {
-        const result = await ctx.client.request<{ subscription: any }>(
-          "wakeAdd",
-          {
-            name: addMatch[1],
-            event_pattern: addMatch[2],
-            prompt: addMatch[3],
-          },
-        );
+        const result = await ctx.client.request("wakeAdd", {
+          name: addMatch[1],
+          event_pattern: addMatch[2],
+          prompt: addMatch[3],
+        });
         console.log(
           `\n${FG_GREEN}\u2713 Wake subscription created${RESET} ${DIM}[${result.subscription.id}] ${result.subscription.name} on ${result.subscription.event_pattern}${RESET}\n`,
         );
@@ -50,10 +47,7 @@ export const wakeCommand: CliCommand = {
       }
     } else if (subCmd === "list" || subCmd === "") {
       try {
-        const result = await ctx.client.request<{
-          subscriptions: any[];
-          count: number;
-        }>("wakeList");
+        const result = await ctx.client.request("wakeList");
         if (result.count === 0) {
           console.log(
             `\n${DIM}No wake subscriptions. Use /wake add to create one.${RESET}\n`,
@@ -81,11 +75,7 @@ export const wakeCommand: CliCommand = {
       }
     } else if (subCmd === "history" || subCmd === "status") {
       try {
-        const result = await ctx.client.request<{
-          history: any[];
-          fired_total: number;
-          skipped_total: number;
-        }>("wakeStatus");
+        const result = await ctx.client.request("wakeStatus");
         console.log(
           `\n${FG_ORANGE}${BOLD}Wake History${RESET} ${DIM}(fired ${result.fired_total}, skipped ${result.skipped_total})${RESET}\n`,
         );

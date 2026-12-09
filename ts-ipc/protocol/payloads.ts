@@ -50,10 +50,13 @@ export interface MemoryEntry {
   content: string;
   category: string;
   created_at: string;
-  source?: string;
-  importance?: number;
-  pinned?: boolean;
-  score?: number;
+  source: string;
+  /** 0.0-1.0 decay weight; serde default 0.5, always serialized. */
+  importance: number;
+  recall_count: number;
+  /** ISO8601 of the last recall; Rust `Option<String>` serializes as null. */
+  last_recalled_at: string | null;
+  archived: boolean;
 }
 
 export interface MemoryAddParams {
@@ -81,9 +84,11 @@ export interface MemoryClearResult {
 
 export interface MemoryStatsResult {
   total: number;
-  by_category: Record<string, number>;
-  active: number;
+  facts: number;
+  preferences: number;
+  decisions: number;
   archived: number;
+  avg_importance: number;
 }
 
 export interface GitStatusResult {
@@ -385,9 +390,21 @@ export interface DocUploadParams {
   file_path: string;
 }
 
+/**
+ * Wire shape of the attachment block `doc_upload::build_attachment_from_file`
+ * builds: a base64 document block for PDFs, a provenance-wrapped text block
+ * for DOCX. Upload failures arrive as RPC errors, never as a success flag.
+ */
+export type DocUploadAttachment =
+  | {
+      type: "document";
+      source: { type: "base64"; media_type: string; data: string };
+    }
+  | { type: "text"; text: string };
+
 export interface DocUploadResult {
-  success: boolean;
-  [key: string]: unknown;
+  attachment: DocUploadAttachment;
+  file_path: string;
 }
 
 export interface SearchHistoryParams {
@@ -965,7 +982,10 @@ export interface MailboxHealthResult {
   journal_stats: MailboxJournalStats | null;
 }
 
-// Mesh, projects & telemetry payloads live in ./mesh.ts, ./projects.ts (#788) and ./telemetry.ts.
+// Mesh, projects & telemetry payloads live in ./mesh.ts, ./projects.ts (#788)
+// and ./telemetry.ts; the remaining call-site result payloads live in
+// ./results.ts.
 export * from "./mesh.js";
 export * from "./telemetry.js";
 export * from "./projects.js";
+export * from "./results.js";

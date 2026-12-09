@@ -2,7 +2,6 @@
  * Provider probe: validates an LLM endpoint + API key via GET /v1/models
  * (mirrors api/client.rs + api/openai_client.rs; injectable fetchImpl for tests).
  */
-import type { ModelProfile } from "./config.js";
 
 export type ProbeStatus =
   | "ok" // 2xx — endpoint + key accepted
@@ -377,17 +376,4 @@ export async function probeProvider(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Convenience: probe a config ModelProfile directly. */
-export function probeProfile(profile: ModelProfile): Promise<ProbeResult> {
-  return probeProvider(
-    {
-      apiType: profile.api_type,
-      baseUrl: profile.base_url ?? null,
-      apiKey: profile.api_key ?? null,
-      model: profile.model,
-    },
-    { allowInsecure: isLoopbackBaseUrl(profile.base_url) },
-  );
 }

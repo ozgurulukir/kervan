@@ -13,6 +13,7 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
+import type { PermissionRuleView } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const permissionCommand: CliCommand = {
@@ -26,10 +27,7 @@ export const permissionCommand: CliCommand = {
 
     if (subCmd === "status" || subCmd === "") {
       try {
-        const result = await ctx.client.request<{
-          rules: any[];
-          count: number;
-        }>("permissionStatus");
+        const result = await ctx.client.request("permissionStatus");
         console.log(
           `\n${FG_ORANGE}${BOLD}Permission Rules${RESET} ${DIM}(${result.count})${RESET}\n`,
         );
@@ -140,7 +138,7 @@ export const permissionsCommand: CliCommand = {
     // /permissions (no args) — show the current permission overview
     if (!args) {
       try {
-        const info = await ctx.client.request<any>("permissions.info", {});
+        const info = await ctx.client.request("permissions.info");
         console.log(
           `\n${FG_ORANGE}${BOLD}🔒 Permission Rules${RESET} ${DIM}(mode: ${info.mode ?? "default"})${RESET}\n`,
         );
@@ -152,17 +150,14 @@ export const permissionsCommand: CliCommand = {
         // The daemon serializes rule maps as objects keyed by source
         // ({user: [...]}) — flatten before rendering.
         const renderRules = (
-          rules: any,
+          rules: Record<string, PermissionRuleView[]>,
           symbol: string,
           color: string,
           label: string,
           hint: string,
         ) => {
-          const entries = Object.entries(rules ?? {}) as Array<[string, any[]]>;
-          const total = entries.reduce(
-            (n, [, rs]) => n + (rs as any[]).length,
-            0,
-          );
+          const entries = Object.entries(rules ?? {});
+          const total = entries.reduce((n, [, rs]) => n + rs.length, 0);
           console.log(
             `  ${color}${BOLD}${symbol} ${label} (${total})${RESET} ${DIM}— ${hint}${RESET}`,
           );

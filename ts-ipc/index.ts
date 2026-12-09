@@ -89,6 +89,8 @@ export {
   type GitStatusResult,
   type GitDiffResult,
   type GitCommitResult,
+  type ToolResultImageItem,
+  type ToolResultImageProbe,
   type CompactResult,
   type SessionTokensResult,
   type SessionCostResult,

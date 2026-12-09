@@ -25,10 +25,7 @@ export const memoryCommand: CliCommand = {
 
     if (subCmd === "list" || subCmd === "ls") {
       try {
-        const result = await ctx.client.request<{
-          memories: any[];
-          count: number;
-        }>("memoryList");
+        const result = await ctx.client.request("memoryList");
         if (result.count === 0) {
           console.log(`\n${DIM}No memories stored.${RESET}\n`);
         } else {
@@ -71,13 +68,10 @@ export const memoryCommand: CliCommand = {
         );
       } else {
         try {
-          const result = await ctx.client.request<{ memory: any }>(
-            "memoryAdd",
-            {
-              content,
-              category,
-            },
-          );
+          const result = await ctx.client.request("memoryAdd", {
+            content,
+            category,
+          });
           console.log(
             `\n${FG_GREEN}✓ Memory added${RESET} ${DIM}[${result.memory.id}] ${result.memory.content}${RESET}\n`,
           );
@@ -90,10 +84,9 @@ export const memoryCommand: CliCommand = {
         console.log(`\n${FG_YELLOW}Usage: /memory delete <id>${RESET}\n`);
       } else {
         try {
-          const result = await ctx.client.request<{ deleted: boolean }>(
-            "memoryDelete",
-            { id: rest },
-          );
+          const result = await ctx.client.request("memoryDelete", {
+            id: rest,
+          });
           if (result.deleted) {
             console.log(`\n${FG_GREEN}✓ Memory deleted${RESET}\n`);
           } else {
@@ -105,9 +98,7 @@ export const memoryCommand: CliCommand = {
       }
     } else if (subCmd === "clear") {
       try {
-        const result = await ctx.client.request<{ cleared: number }>(
-          "memoryClear",
-        );
+        const result = await ctx.client.request("memoryClear");
         console.log(
           `\n${FG_GREEN}✓ Cleared ${result.cleared} memories${RESET}\n`,
         );
@@ -116,7 +107,7 @@ export const memoryCommand: CliCommand = {
       }
     } else if (subCmd === "stats") {
       try {
-        const stats = await ctx.client.request<any>("memoryStats");
+        const stats = await ctx.client.request("memoryStats");
         console.log(`\n${FG_ORANGE}${BOLD}Memory Statistics${RESET}\n`);
         for (const [k, v] of Object.entries(stats)) {
           console.log(
@@ -132,10 +123,9 @@ export const memoryCommand: CliCommand = {
         console.log(`\n${FG_YELLOW}Usage: /memory archive <id>${RESET}\n`);
       } else {
         try {
-          const result = await ctx.client.request<{ archived: any }>(
-            "memoryArchive",
-            { id: rest },
-          );
+          const result = await ctx.client.request("memoryArchive", {
+            id: rest,
+          });
           console.log(
             `\n${FG_GREEN}✓ Archived${RESET} ${DIM}[${result.archived.id}] ${result.archived.content}${RESET}\n`,
           );
@@ -148,10 +138,9 @@ export const memoryCommand: CliCommand = {
         console.log(`\n${FG_YELLOW}Usage: /memory restore <id>${RESET}\n`);
       } else {
         try {
-          const result = await ctx.client.request<{ restored: any }>(
-            "memoryRestore",
-            { id: rest },
-          );
+          const result = await ctx.client.request("memoryRestore", {
+            id: rest,
+          });
           console.log(
             `\n${FG_GREEN}✓ Restored${RESET} ${DIM}[${result.restored.id}] ${result.restored.content}${RESET}\n`,
           );
@@ -161,10 +150,7 @@ export const memoryCommand: CliCommand = {
       }
     } else if (subCmd === "archives" || subCmd === "archived") {
       try {
-        const result = await ctx.client.request<{
-          archived: any[];
-          count: number;
-        }>("memoryArchiveList");
+        const result = await ctx.client.request("memoryArchiveList");
         if (!result.count) {
           console.log(`\n${DIM}No archived memories.${RESET}\n`);
         } else {
@@ -185,7 +171,7 @@ export const memoryCommand: CliCommand = {
       }
     } else if (subCmd === "cleanup") {
       try {
-        const result = await ctx.client.request<any>("memoryCleanup");
+        const result = await ctx.client.request("memoryCleanup");
         console.log(
           `\n${FG_GREEN}✓ Cleanup complete${RESET} ${DIM}archived=${result.archived_count ?? 0} deleted=${result.deleted_count ?? 0} (${result.duration_ms ?? 0}ms)${RESET}\n`,
         );
@@ -228,10 +214,7 @@ export const memoryCommand: CliCommand = {
       console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
       // Also try to call memory.list for current entries
       try {
-        const memResult = await ctx.client.request<{
-          memories: any[];
-          count: number;
-        }>("memoryList");
+        const memResult = await ctx.client.request("memoryList");
         if (memResult.count > 0) {
           console.log(
             `\n${FG_CYAN}memories${RESET} ${DIM}(${memResult.count})${RESET}`,

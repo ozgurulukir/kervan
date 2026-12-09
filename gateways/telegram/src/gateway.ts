@@ -12,6 +12,8 @@ import {
   type ControlChannel,
   type DaemonConnector,
   type DaemonInfo,
+  type ToolResultImageItem,
+  type ToolResultImageProbe,
 } from "kervan-ipc";
 import { createLogger } from "kervan-ipc/logger";
 import { isOwnStreamEvent, sanitizeTelegramHtml } from "kervan-ipc/gateway";
@@ -545,7 +547,7 @@ async function main() {
           //   Anthropic format: { type: "image", source: { type: "base64", media_type: "image/png", data: "base64..." } }
           //   Content array:   { content: [{ type: "image", ... }] }
           function extractImagesFromContent(
-            content: any[],
+            content: ToolResultImageItem[],
           ): { buffer: Buffer; mediaType: string }[] {
             const imgs: { buffer: Buffer; mediaType: string }[] = [];
             for (const item of content) {
@@ -614,8 +616,8 @@ async function main() {
           try {
             const parsed =
               typeof tr.output === "object" && tr.output !== null
-                ? (tr.output as any)
-                : JSON.parse(outputStr);
+                ? (tr.output as ToolResultImageProbe)
+                : (JSON.parse(outputStr) as ToolResultImageProbe);
 
             // Case 1: Top-level image object (ImageGenTool format)
             // { type: "image", source: { type: "base64", media_type: "...", data: "..." } }

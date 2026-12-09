@@ -215,9 +215,7 @@ async function modelExtended(args: string, ctx: CliContext): Promise<void> {
 
   if (subCmd === "list") {
     try {
-      const result = await ctx.client.request<{ models: any[]; count: number }>(
-        "modelList",
-      );
+      const result = await ctx.client.request("modelList");
       console.log(
         `\n${FG_ORANGE}${BOLD}Available Models${RESET} ${DIM}(${result.count})${RESET}\n`,
       );
@@ -419,10 +417,9 @@ export const modelCommand: CliCommand = {
     } else {
       // Switch model
       try {
-        const result = await ctx.client.request<{ model: string }>(
-          "switchModel",
-          { model: modelArg },
-        );
+        const result = await ctx.client.request("switchModel", {
+          model: modelArg,
+        });
         console.log(
           `\n${FG_GREEN}${BOLD}Switched to ${result.model}${RESET}\n`,
         );

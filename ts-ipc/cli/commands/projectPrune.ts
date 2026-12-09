@@ -1,25 +1,23 @@
 import { DIM, FG_GREEN, FG_RED, RESET } from "../../colors.js";
 import type { CliContext } from "../types.js";
-import type { ProjectListItem } from "./project.js";
 
 /** Unregister every workspace the daemon reports as unopenable (#869). */
 export async function pruneProjects(ctx: CliContext): Promise<void> {
   ctx.startSpinner("Pruning unopenable projects...");
   try {
-    const result = (await ctx.client.call("projectsList")) as {
-      projects: ProjectListItem[];
-    };
+    const result = await ctx.client.request("projectsList");
     const dead = result.projects.filter((p) => p.exists === false);
+    // Sequential on purpose: the daemon handles one request at a time per
+    // connection, so a fan-out buys no throughput while starting every
+    // request's timeout at once. One refusal (an active team) must not abort
+    // the rest of the prune.
     let removed = 0;
     const failed: string[] = [];
     for (const project of dead) {
       try {
-        await ctx.client.call("projectsRemove", {
-          id_prefix: project.id,
-        });
+        await ctx.client.call("projectsRemove", { id_prefix: project.id });
         removed += 1;
       } catch {
-        // One refusal (an active team) must not abort the rest of the prune.
         failed.push(project.id);
       }
     }

@@ -176,7 +176,9 @@ describe("tui/ipc", () => {
     client.emit("stream/event", { type: "assistant_chunk", content: "tail" });
     client.emit("stream/event", {
       type: "result",
-      usage: { input_tokens: 10, output_tokens: 5, cost: 0.01 },
+      // Wire shape per models/message.rs Usage: token counts only - the
+      // daemon never sends a cost field, the TUI derives totals itself.
+      usage: { input_tokens: 10, output_tokens: 5 },
     });
 
     assert.deepEqual(actions, [
@@ -188,7 +190,7 @@ describe("tui/ipc", () => {
           promptTokens: 10,
           completionTokens: 5,
           totalTokens: 15,
-          cost: 0.01,
+          cost: 0,
         },
       },
     ]);
