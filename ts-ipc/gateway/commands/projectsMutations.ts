@@ -175,24 +175,20 @@ export async function pruneProjects(
   // `exists === false` is the daemon's tested answer, not a client guess;
   // `undefined` is deliberately kept (never invent a dead row).
   const dead = projects.filter((p) => p.exists === false);
-  // Concurrent on purpose: one refusal (an active team) rejects only its own
-  // promise, so the rest of the prune still lands. allSettled keeps the
-  // dead-list order, so the per-item failure lines below are stable.
-  const results = await Promise.allSettled(
-    dead.map((project) =>
-      client.request("projectsRemove", { id_prefix: project.id }),
-    ),
-  );
+  // Sequential on purpose: the daemon handles one request at a time per
+  // connection, so a fan-out buys no throughput while starting every
+  // request's timeout at once. One refusal (an active team) must not abort
+  // the rest of the prune.
   let removed = 0;
   const failed: string[] = [];
-  results.forEach((r, i) => {
-    if (r.status === "fulfilled") {
+  for (const project of dead) {
+    try {
+      await client.request("projectsRemove", { id_prefix: project.id });
       removed += 1;
-    } else {
-      const err = r.reason;
-      failed.push(`${dead[i].id}: ${err?.message || String(err)}`);
+    } catch (err: any) {
+      failed.push(`${project.id}: ${err?.message || String(err)}`);
     }
-  });
+  }
   const lines = [
     `🗑 ${fmt.bold("Pruned workspaces")}`,
     "",

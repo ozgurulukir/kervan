@@ -250,7 +250,8 @@ export interface PermissionsInfoResult {
  * `Usage` struct (models/message.rs) on the `result` event, and the same
  * keys inside `state_update` patches. `prompt_tokens`, `completion_tokens`,
  * `total_tokens` and `cost` are legacy OpenAI-style names the daemon never
- * sends; they stay optional so defensive readers compile unchanged.
+ * sends; they are retracted rather than declared, so nothing here promises
+ * them (wire-or-remove).
  */
 export interface StreamUsagePayload {
   input_tokens?: number;

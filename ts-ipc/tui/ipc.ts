@@ -179,9 +179,12 @@ export function subscribeToEvents(
         if (usage && typeof usage === "object") {
           const promptTokens = Number(usage.input_tokens ?? 0);
           const completionTokens = Number(usage.output_tokens ?? 0);
-          // The daemon never sends total/cost fields; derive them.
           const totalTokens = Number(promptTokens + completionTokens);
-          const cost = 0;
+          // `usage` carries token counts only; cost is its sibling
+          // `total_cost_usd` on the result event, not part of `usage`.
+          const cost = Number(
+            (p as { total_cost_usd?: number }).total_cost_usd ?? 0,
+          );
           dispatch({
             type: "UPDATE_USAGE",
             payload: {

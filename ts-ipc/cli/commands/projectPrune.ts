@@ -7,23 +7,20 @@ export async function pruneProjects(ctx: CliContext): Promise<void> {
   try {
     const result = await ctx.client.request("projectsList");
     const dead = result.projects.filter((p) => p.exists === false);
-    // Concurrent on purpose: one refusal (an active team) rejects only its
-    // own promise, so the rest of the prune still lands. allSettled keeps
-    // the dead-list order, so the failure report below is stable.
-    const results = await Promise.allSettled(
-      dead.map((project) =>
-        ctx.client.call("projectsRemove", { id_prefix: project.id }),
-      ),
-    );
+    // Sequential on purpose: the daemon handles one request at a time per
+    // connection, so a fan-out buys no throughput while starting every
+    // request's timeout at once. One refusal (an active team) must not abort
+    // the rest of the prune.
     let removed = 0;
     const failed: string[] = [];
-    results.forEach((r, i) => {
-      if (r.status === "fulfilled") {
+    for (const project of dead) {
+      try {
+        await ctx.client.call("projectsRemove", { id_prefix: project.id });
         removed += 1;
-      } else {
-        failed.push(dead[i].id);
+      } catch {
+        failed.push(project.id);
       }
-    });
+    }
     ctx.stopSpinner();
     console.log(
       `\n${FG_GREEN}✓ Pruned ${removed} of ${dead.length} unopenable project(s)${RESET}`,
