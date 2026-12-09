@@ -43,7 +43,12 @@ pub(super) async fn scm_list_skills(
     // mode and merely audited in shadow mode. Operators audit untrusted
     // skills via `kervan trust list` + the filesystem instead of an ungated
     // listing shortcut.
-    let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+    let trust_gate = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .trust_gate
+        .clone();
     let s = discovery::skills::discover_skills_gated(work_cwd, Some(&trust_gate)).await;
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard

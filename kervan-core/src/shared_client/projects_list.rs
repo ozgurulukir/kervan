@@ -105,7 +105,12 @@ pub(in crate::shared_client) async fn scm_projects_list(
 ) {
     let projects = shared.project_registry.list().await;
     let all_teams = shared.team_executor.list_teams().await;
-    let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+    let trust_gate = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .trust_gate
+        .clone();
     let exists = shared
         .cwd_exists
         .cwd_exists_many(

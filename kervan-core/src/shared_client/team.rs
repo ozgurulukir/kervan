@@ -27,7 +27,12 @@ pub(super) fn gate_team_spawn_workspace(
     shared: &SharedState,
     target_cwd: &std::path::Path,
 ) -> Result<engine::trust::TrustScopeStatus, (String, serde_json::Value)> {
-    let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+    let trust_gate = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .trust_gate
+        .clone();
     gate_team_target(&trust_gate, target_cwd, &crate::startup::home_directory())
 }
 
@@ -178,12 +183,19 @@ pub(super) async fn scm_team_spawn(
         team_kit,
     )
     .with_trust_scope(team_trust_scope)
-    .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
+    .with_telemetry_emit(
+        shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .teams
+            .telemetry_emit,
+    )
     .with_max_upstream_chars(
         shared
             .kervan_config
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .teams
             .max_upstream_chars,
     )
@@ -191,7 +203,7 @@ pub(super) async fn scm_team_spawn(
         shared
             .kervan_config
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .teams
             .max_total_budget_usd,
     );
@@ -410,12 +422,19 @@ pub(super) async fn scm_team_execute(
                 shared.headless_kit.clone(),
             )
             .with_trust_scope(team_trust_scope)
-            .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
+            .with_telemetry_emit(
+                shared
+                    .kervan_config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .teams
+                    .telemetry_emit,
+            )
             .with_max_upstream_chars(
                 shared
                     .kervan_config
                     .read()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .teams
                     .max_upstream_chars,
             )
@@ -423,7 +442,7 @@ pub(super) async fn scm_team_execute(
                 shared
                     .kervan_config
                     .read()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .teams
                     .max_total_budget_usd,
             )
@@ -600,12 +619,19 @@ pub(super) async fn scm_team_spawn_and_run(
         team_kit,
     )
     .with_trust_scope(team_trust_scope)
-    .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
+    .with_telemetry_emit(
+        shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .teams
+            .telemetry_emit,
+    )
     .with_max_upstream_chars(
         shared
             .kervan_config
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .teams
             .max_upstream_chars,
     )
@@ -613,7 +639,7 @@ pub(super) async fn scm_team_spawn_and_run(
         shared
             .kervan_config
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .teams
             .max_total_budget_usd,
     )

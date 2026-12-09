@@ -1139,7 +1139,12 @@ pub(super) async fn reseed_skill_catalog(
     }
 
     // (2) Catalog prompt. Read the inputs first, then await the loaders.
-    let teams_enabled = shared.kervan_config.read().unwrap().teams.enabled;
+    let teams_enabled = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .teams
+        .enabled;
     let profile_prompt = shared.user_profile.build_prompt_fragment();
     let (combined, _lean) = build_skill_prompts(
         &shared.workspace_cwd,
@@ -1798,7 +1803,12 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
         let run_fn = build_headless_runner(
             Arc::clone(&shared.tool_registry),
             Arc::clone(&shared.api_client),
-            shared.kervan_config.read().unwrap().model.clone(),
+            shared
+                .kervan_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .model
+                .clone(),
             shared.cli_thinking_config.clone(),
             shared.headless_kit.clone(),
             PathBuf::from(&shared.workspace_cwd),
@@ -1821,7 +1831,10 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
 /// wakes run through the guardrails and broadcast results to clients.
 pub(super) fn start_wake_system(shared: &SharedState) {
     let (wake_enabled, model, max_turns, max_cost_usd) = {
-        let cfg = shared.kervan_config.read().unwrap();
+        let cfg = shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         (
             cfg.wake.enabled,
             cfg.model.clone(),
@@ -1945,7 +1958,7 @@ pub(super) fn start_wake_system(shared: &SharedState) {
     if let Some(bind) = shared
         .kervan_config
         .read()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .wake
         .webhook_bind
         .clone()
@@ -1981,7 +1994,10 @@ pub(super) fn start_wake_system(shared: &SharedState) {
 /// engine, then drive it from a 60s tick loop. No-op (with a log line) when
 /// `fixtures.enabled` is false.
 fn start_fixture_engine(shared: &SharedState) {
-    let cfg = shared.kervan_config.read().unwrap();
+    let cfg = shared
+        .kervan_config
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
     if !cfg.fixtures.enabled {
         kervan_core::log_lifecycle!(info, "[fixture] disabled");
         return;
@@ -3338,10 +3354,18 @@ mod daemon_lifecycle_tests {
         // HOME unset → brand::home_opt() is None → no home root is seeded,
         // and specifically no /tmp fallback (#572).
         seed_granted_dirs(None, &search, &write, &[], &[]);
-        assert!(search.read().unwrap().is_empty());
-        assert!(write.read().unwrap().is_empty());
-        assert!(!search.read().unwrap().iter().any(|p| p.starts_with("/tmp")));
-        assert!(!write.read().unwrap().iter().any(|p| p.starts_with("/tmp")));
+        assert!(search.read().unwrap_or_else(|e| e.into_inner()).is_empty());
+        assert!(write.read().unwrap_or_else(|e| e.into_inner()).is_empty());
+        assert!(!search
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.starts_with("/tmp")));
+        assert!(!write
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.starts_with("/tmp")));
     }
 
     #[test]
@@ -3357,11 +3381,11 @@ mod daemon_lifecycle_tests {
             &["/extra/write".into()],
         );
         assert_eq!(
-            search.read().unwrap().as_slice(),
+            search.read().unwrap_or_else(|e| e.into_inner()).as_slice(),
             &[home.clone(), PathBuf::from("/extra/search")]
         );
         assert_eq!(
-            write.read().unwrap().as_slice(),
+            write.read().unwrap_or_else(|e| e.into_inner()).as_slice(),
             &[home, PathBuf::from("/extra/write")]
         );
     }

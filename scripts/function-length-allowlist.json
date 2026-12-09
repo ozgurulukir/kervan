@@ -28,8 +28,8 @@
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/main.rs::handle_client": {
-    "max": 402,
-    "reason": "pass initialize model override through to persisted-model restore (#944)"
+    "max": 411,
+    "reason": "lock-poisoning convention sweep wrapped the guard lines inside handle_client; mechanical into_inner conversion (#955)"
   },
   "kervan-core/src/main.rs::main": {
     "max": 856,

@@ -269,12 +269,15 @@ impl MemoryStore {
 
     /// Returns the active decay configuration without disk I/O.
     pub fn decay_config(&self) -> DecayConfig {
-        self.decay_config.read().unwrap().clone()
+        self.decay_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Sets the active decay configuration without disk I/O.
     pub fn set_decay_config(&self, config: DecayConfig) {
-        *self.decay_config.write().unwrap() = config;
+        *self.decay_config.write().unwrap_or_else(|e| e.into_inner()) = config;
     }
 
     /// The memory file this store currently reads and writes. Inspection seam
