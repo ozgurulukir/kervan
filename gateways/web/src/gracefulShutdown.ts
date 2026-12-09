@@ -63,6 +63,12 @@ export interface ShutdownDeps {
   /** Timer seams, so the forced-exit path is exercised without waiting. */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /**
+   * Runs at shutdown entry, before any socket is touched — e.g. stopping a
+   * periodic heartbeat sweep whose `terminate()` (close 1006) would race
+   * the deliberate 1012 drain below.
+   */
+  beforeDrain?: () => void;
 }
 
 export interface Shutdown {
@@ -84,6 +90,16 @@ export function createShutdownHandler(deps: ShutdownDeps): Shutdown {
     if (onSignal.shuttingDown) return;
     onSignal.shuttingDown = true;
     deps.log.info(`[web] graceful shutdown (${signal})`);
+    try {
+      deps.beforeDrain?.();
+    } catch (err) {
+      // A failing hook must not wedge the drain: the throw would skip the hard
+      // timer and both closes, and `shuttingDown` would make a second signal a
+      // no-op, so the process would hang until systemd kills it.
+      deps.log.warn(
+        `[web] shutdown hook failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     let exited = false;
     let forceHandle: unknown;

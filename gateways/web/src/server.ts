@@ -1268,7 +1268,9 @@ async function main() {
   wss.on("error", (err: Error) => {
     logger.error(`[web] websocket server error: ${err.message}`);
   });
-  startHeartbeat(wss, { warn: (m) => logger.warn(m) });
+  // The sweep terminates unresponsive sockets (close 1006); it must stop
+  // before the shutdown drain so it cannot race the deliberate 1012 closes.
+  const stopHeartbeat = startHeartbeat(wss, { warn: (m) => logger.warn(m) });
 
   server.on(
     "upgrade",
@@ -1314,6 +1316,7 @@ async function main() {
     log: logger,
     exit: (code) => process.exit(code),
     register: (signal, handler) => process.on(signal, handler),
+    beforeDrain: stopHeartbeat,
   });
 
   server.listen(port, host, () => {

@@ -1013,6 +1013,10 @@ describe("transport and payload wiring (#715)", () => {
       "hardening must come before the first ws.send",
     );
     assert.match(server, /startHeartbeat\(wss/);
+    // The sweep's stop handle must reach the shutdown hook: a heartbeat still
+    // running during the drain terminates sockets with 1006, racing the
+    // deliberate 1012 close the shutdown sends.
+    assert.match(server, /beforeDrain: stopHeartbeat/);
   });
 
   test("every asset index.html references is served", () => {

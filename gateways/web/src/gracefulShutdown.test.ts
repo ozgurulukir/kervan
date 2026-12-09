@@ -47,31 +47,42 @@ interface Harness {
   infos: string[];
   timer: { fn: () => void; ms: number } | null;
   clears: number;
+  /** Ordered lifecycle events: before-drain, http-close, wss-close. */
+  events: string[];
   /** Simulate every socket draining, which fires wss.close's callback. */
   drain(): void;
   deps: ShutdownDeps & { wssCallback: (() => void) | null };
 }
 
-function makeHarness(opts: { forceExitMs?: number } = {}): Harness {
+function makeHarness(
+  opts: { forceExitMs?: number; beforeDrainThrows?: boolean } = {},
+): Harness {
   const sockets = [fakeSocket(), fakeSocket()];
   const exits: number[] = [];
   const warns: string[] = [];
   const infos: string[] = [];
   const signals = new Map<ShutdownSignal, () => void>();
+  const events: string[] = [];
   let httpCloses = 0;
   let wssCloses = 0;
   let timer: { fn: () => void; ms: number } | null = null;
   let clears = 0;
   const deps: ShutdownDeps & { wssCallback: (() => void) | null } = {
+    beforeDrain: () => {
+      events.push("before-drain");
+      if (opts.beforeDrainThrows) throw new Error("hook exploded");
+    },
     wss: {
       clients: new Set(sockets),
       close(callback?: (error?: Error) => void) {
+        events.push("wss-close");
         wssCloses += 1;
         deps.wssCallback = callback ?? null;
       },
     },
     httpServer: {
       close() {
+        events.push("http-close");
         httpCloses += 1;
       },
     },
@@ -113,6 +124,9 @@ function makeHarness(opts: { forceExitMs?: number } = {}): Harness {
     get clears() {
       return clears;
     },
+    get events() {
+      return events;
+    },
     drain: () => deps.wssCallback?.(),
     deps,
   };
@@ -150,6 +164,27 @@ describe("graceful gateway shutdown (#787)", () => {
     }
     assert.equal(h.httpCloses, 1);
     assert.equal(h.wssCloses, 1);
+    assert.deepEqual(h.exits, [0]);
+  });
+
+  test("beforeDrain runs at shutdown entry, before any socket is touched", () => {
+    const h = makeHarness();
+    h.signals.get("SIGTERM")!();
+    assert.deepEqual(h.events, ["before-drain", "http-close", "wss-close"]);
+    h.drain();
+    assert.deepEqual(h.exits, [0]);
+  });
+
+  test("a throwing beforeDrain hook is logged and does not wedge the shutdown", () => {
+    const h = makeHarness({ beforeDrainThrows: true });
+    h.signals.get("SIGTERM")!();
+    assert.deepEqual(h.events, ["before-drain", "http-close", "wss-close"]);
+    assert.ok(h.timer, "the hard timer is still armed after the throw");
+    assert.ok(
+      h.warns.some((m) => m.includes("shutdown hook failed: hook exploded")),
+      h.warns.join("\n"),
+    );
+    h.drain();
     assert.deepEqual(h.exits, [0]);
   });
 
