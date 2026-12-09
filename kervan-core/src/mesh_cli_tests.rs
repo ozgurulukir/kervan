@@ -7,7 +7,7 @@ use super::{
 };
 use kervan_core::ipc::protocol::{
     JsonRpcErrorResponse, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
-    RequestId,
+    RequestId, JSONRPC_INVALID_PARAMS,
 };
 
 fn args(words: &[&str]) -> Vec<String> {
@@ -159,7 +159,7 @@ fn notification_before_matching_response_is_skipped_not_unreachable() {
     // A rejection with our id stays loud; it is never an offline fallback.
     let rejection = JsonRpcMessage::ErrorResponse(JsonRpcErrorResponse::new(
         Some(RequestId::Number(2)),
-        -32602,
+        JSONRPC_INVALID_PARAMS,
         "bad params".to_string(),
     ));
     assert_eq!(

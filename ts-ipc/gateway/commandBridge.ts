@@ -102,12 +102,21 @@ import {
   formatMcpServers,
   formatSearchResults as formatSearchResultsShared,
   formatToolHealth,
+  type IpcMethodMap,
+  type IpcMethodName,
 } from "../index.js";
 
 export { CANONICAL_COMMAND_REGISTRY, isPrivilegedCommand };
 
 export interface IpcTarget {
   connected?: boolean;
+  /** Typed form: the method name and payloads check against `IpcMethodMap`. */
+  request<M extends IpcMethodName>(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<IpcMethodMap[M]["result"]>;
+  /** Escape hatch for string-typed method names (typed `any`). */
   request<T = any>(method: string, params?: unknown): Promise<T>;
 }
 
@@ -517,7 +526,17 @@ export class GatewayCommandBridge {
         "mcpRefresh",
         server ? { server } : {},
       );
-      return `🔄 ${this.formatter.bold("MCP Refreshed")}\n\nServers: ${res.refreshed?.join(", ") || "none"}\nErrors: ${res.error_count ?? 0}`;
+      // The wire carries the refreshed servers with their runtime states
+      // (shared_client/mcp.rs: `{servers, count}`) — never a phantom
+      // `refreshed`/`error_count` pair.
+      const failed = res.servers.filter((s) => s.runtime?.state === "failed");
+      const lines = [
+        `Servers: ${res.servers.map((s) => s.name).join(", ") || "none"}`,
+      ];
+      if (failed.length > 0) {
+        lines.push(`Failed: ${failed.map((s) => s.name).join(", ")}`);
+      }
+      return `🔄 ${this.formatter.bold("MCP Refreshed")}\n\n${lines.join("\n")}`;
     }
     const result = await this.client.request("listMcpServers");
     return formatMcpServers(result);

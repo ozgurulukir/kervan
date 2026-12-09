@@ -1331,7 +1331,8 @@ describe("/export argument forwarding (#471)", () => {
         seenMethod = method;
         seenParams = params;
         if (method === "mcpRefresh") {
-          return { refreshed: ["fs-server"], error_count: 0 };
+          // Wire shape (shared_client/mcp.rs): refreshed servers + count.
+          return { servers: [{ name: "fs-server" }], count: 1 };
         }
         return { servers: [] };
       },
