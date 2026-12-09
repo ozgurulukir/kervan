@@ -36,12 +36,12 @@
     "reason": "stale-gateway detection: build identity + newer-modules warning wired beside the allowed-roots log (#952)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1047,
-    "reason": "release a stale per-sender turn waiter before replacing it (#609)"
+    "max": 1065,
+    "reason": "release a stale per-sender turn waiter before replacing it (#609); document branch forwards the docUpload attachment block to submitMessage and answers attachment-budget refusals (#967)"
   },
   "gateways/whatsapp/src/media.ts": {
     "max": 411,
-    "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
+    "reason": "handleDocument consumes the docUpload {attachment, file_path} payload, phantom doc-id probes deleted, and the real document name wins over the echoed temp basename (#967)"
   },
   "gateways/whatsapp/src/session.ts": {
     "max": 442,

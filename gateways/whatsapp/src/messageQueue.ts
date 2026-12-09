@@ -8,14 +8,39 @@ export interface QueueEntry {
   sender: string;
   text: string;
   receivedAt: number;
+  /** Attachment blocks (e.g. a docUpload document) submitted with this entry. */
+  attachments?: unknown[];
+  /** Serialized size of {@link QueueEntry.attachments}, charged to the budget. */
+  attachmentBytes?: number;
 }
 
 const MSG_ID_CACHE_SIZE = 1000;
+
+/**
+ * Global cap on attachment bytes held across ALL queues at once. A 10 MB
+ * document arrives as ~13.3 MB of base64, and entries drain one turn at a
+ * time behind the single active-sender slot — without a budget, documents
+ * sent while one long turn runs would accumulate up to `maxQueueSize` blobs
+ * per sender (well over a gigabyte of RSS). 64 MiB gives ~4 documents of
+ * headroom; an enqueue past the cap is rejected and answered, never dropped
+ * silently.
+ */
+export const MAX_QUEUED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+
+/** Serialized byte cost of an attachment list, as charged to the budget. */
+export function attachmentBudgetCost(
+  attachments: unknown[] | undefined,
+): number {
+  if (!attachments?.length) return 0;
+  return JSON.stringify(attachments).length;
+}
 
 export class MessageQueue {
   private queues = new Map<string, QueueEntry[]>();
   private processing = new Set<string>();
   private seenMsgIds = new Map<string, number>(); // msgId → timestamp
+  /** Total attachment bytes currently held across all queues. */
+  private queuedAttachmentBytes = 0;
 
   /**
    * Check if a message ID has been seen before (deduplication).
@@ -36,16 +61,30 @@ export class MessageQueue {
   }
 
   /**
-   * Enqueue a message for a sender.
-   * Returns false if the queue has reached maxQueueSize.
+   * Enqueue a message for a sender, optionally carrying attachment blocks
+   * that `processQueue` forwards via `submitMessage`.
+   * Returns false if the queue has reached maxQueueSize, or if the entry's
+   * attachments would push the global attachment budget
+   * ({@link MAX_QUEUED_ATTACHMENT_BYTES}) over its cap.
    */
   enqueue(
     sender: string,
     message: string,
     maxQueueSize: number = 100,
+    attachments?: unknown[],
   ): boolean {
     if (this.queueLength(sender) >= maxQueueSize) return false;
-    const entry: QueueEntry = { sender, text: message, receivedAt: Date.now() };
+    const bytes = attachmentBudgetCost(attachments);
+    if (this.queuedAttachmentBytes + bytes > MAX_QUEUED_ATTACHMENT_BYTES) {
+      return false;
+    }
+    const entry: QueueEntry = {
+      sender,
+      text: message,
+      receivedAt: Date.now(),
+      ...(bytes > 0 ? { attachments, attachmentBytes: bytes } : {}),
+    };
+    this.queuedAttachmentBytes += bytes;
     const queue = this.queues.get(sender);
     if (queue) {
       queue.push(entry);
@@ -71,7 +110,14 @@ export class MessageQueue {
   dequeue(sender: string): QueueEntry | null {
     const queue = this.queues.get(sender);
     if (!queue || queue.length === 0) return null;
-    return queue.shift()!;
+    const entry = queue.shift()!;
+    this.queuedAttachmentBytes -= entry.attachmentBytes ?? 0;
+    return entry;
+  }
+
+  /** Attachment bytes currently held across all queues (budget accounting). */
+  currentAttachmentBytes(): number {
+    return this.queuedAttachmentBytes;
   }
 
   /**

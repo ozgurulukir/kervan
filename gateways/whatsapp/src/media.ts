@@ -7,6 +7,7 @@ const logger = createLogger("whatsapp");
 import * as os from "os";
 import * as crypto from "crypto";
 import { IpcClient, DEFAULT_WHATSAPP_CONFIG } from "kervan-ipc";
+import type { IpcMethodMap } from "kervan-ipc";
 
 export interface MediaFile {
   path: string;
@@ -14,6 +15,9 @@ export interface MediaFile {
   fileName: string;
   size: number;
 }
+
+/** docUpload 返回的附件块：base64 PDF 文档块或 DOCX 提取文本块（DocUploadResult）。 */
+type DocUploadAttachment = IpcMethodMap["docUpload"]["result"]["attachment"];
 
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
 
@@ -175,7 +179,7 @@ export class MediaHandler {
       fileName = "sticker";
     }
 
-    // 6. 写入临时文件 /tmp/kervan-whatsapp/{uuid}.{ext}
+    // 6. 写入临时文件 os.tmpdir()/kervan-wa-{random}/{uuid}.{ext}
     const uuid = crypto.randomUUID();
     const ext = fileName.includes(".")
       ? path.extname(fileName)
@@ -198,12 +202,12 @@ export class MediaHandler {
     };
   }
 
-  /** 处理文档消息（PDF/DOCX）：下载 → docUpload RPC → 返回文档 ID。 */
+  /** 处理文档消息（PDF/DOCX）：下载 → docUpload RPC → 返回附件块与文件名。 */
   async handleDocument(
     sock: any,
     msg: any,
     ipcClient: IpcClient,
-  ): Promise<string | null> {
+  ): Promise<{ attachment: DocUploadAttachment; fileName: string } | null> {
     // 1. 调用 downloadMedia 下载文件
     const mediaFile = await this.downloadMedia(sock, msg);
     if (!mediaFile) {
@@ -211,20 +215,16 @@ export class MediaHandler {
     }
 
     try {
-      // 2. 调用 ipcClient.request('docUpload', { file_path: mediaFile.path })
-      const result = await ipcClient.request<{
-        doc_id?: string;
-        document_id?: string;
-        id?: string;
-      }>("docUpload", { file_path: mediaFile.path });
+      // 2. 调用 docUpload RPC：daemon 返回 { attachment, file_path }，无文档 ID 字段
+      const result = await ipcClient.request("docUpload", {
+        file_path: mediaFile.path,
+      });
 
-      // 3. 返回文档 ID (result.doc_id 或类似字段)
-      const docId = result?.doc_id ?? result?.document_id ?? result?.id ?? null;
-      if (!docId) {
-        logger.error("docUpload returned no document ID");
-        return null;
-      }
-      return docId;
+      // 3. 返回附件块与文件名。daemon 原样回显请求的 file_path（临时路径，
+      //    基名是 uuid），所以文件名优先取 WhatsApp 原始文件名，
+      //    仅在缺失时才退回临时基名。
+      const fileName = mediaFile.fileName || path.basename(result.file_path);
+      return { attachment: result.attachment, fileName };
     } catch (err) {
       logger.error(`docUpload RPC error: ${err}`);
       return null;

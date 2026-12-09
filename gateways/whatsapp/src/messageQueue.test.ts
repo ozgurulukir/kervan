@@ -62,4 +62,84 @@ describe("MessageQueue", () => {
     assert.strictEqual(mq.dequeue("+2222")?.text, "for-2");
     assert.strictEqual(mq.dequeue("+1111"), null);
   });
+
+  test("entries carry attachment blocks to the submit path (#967)", () => {
+    const mq = new MessageQueue();
+    const attachment = {
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: "AAAA" },
+    };
+    mq.enqueue("+1111", "[Document uploaded: doc.pdf]", 100, [attachment]);
+    const entry = mq.dequeue("+1111");
+    assert.deepStrictEqual(entry?.attachments, [attachment]);
+
+    // Text-only entries carry no attachments key.
+    mq.enqueue("+1111", "plain text");
+    const plain = mq.dequeue("+1111");
+    assert.strictEqual(plain?.attachments, undefined);
+  });
+
+  test("an enqueue past the attachment byte budget is rejected (#967 review)", () => {
+    const mq = new MessageQueue();
+    const blob = (mb: number) => ({
+      type: "document",
+      source: {
+        type: "base64",
+        media_type: "application/pdf",
+        data: "A".repeat(mb * 1024 * 1024),
+      },
+    });
+    // 64 MiB budget: one 40 MiB blob fits, a second cannot (80 MiB total,
+    // serialized size slightly above the raw data — no boundary arithmetic).
+    const megaBlob = blob(40);
+    assert.strictEqual(
+      mq.enqueue("+1111", "[Document uploaded: a.pdf]", 100, [megaBlob]),
+      true,
+      "the first 40 MiB blob fits",
+    );
+    assert.strictEqual(
+      mq.enqueue("+2222", "[Document uploaded: b.pdf]", 100, [megaBlob]),
+      false,
+      "the enqueue that would exceed the budget is rejected",
+    );
+    // Rejected entries leave no residue: the budget holds exactly the one
+    // accepted blob and never exceeds the cap.
+    assert.ok(
+      mq.currentAttachmentBytes() > 0 &&
+        mq.currentAttachmentBytes() <= 64 * 1024 * 1024,
+      "the budget never goes over the cap",
+    );
+  });
+
+  test("drained entries release their budget back (#967 review)", () => {
+    const mq = new MessageQueue();
+    const attachment = {
+      type: "document",
+      source: {
+        type: "base64",
+        media_type: "application/pdf",
+        data: "A".repeat(40 * 1024 * 1024),
+      },
+    };
+    assert.strictEqual(
+      mq.enqueue("+1111", "[Document uploaded: a.pdf]", 100, [attachment]),
+      true,
+    );
+    assert.strictEqual(
+      mq.enqueue("+1111", "[Document uploaded: b.pdf]", 100, [attachment]),
+      false,
+      "two 40 MiB blobs exceed the budget while both are queued",
+    );
+    mq.dequeue("+1111");
+    assert.strictEqual(
+      mq.currentAttachmentBytes(),
+      0,
+      "draining releases the charged bytes",
+    );
+    assert.strictEqual(
+      mq.enqueue("+1111", "[Document uploaded: b.pdf]", 100, [attachment]),
+      true,
+      "after the drain the same blob fits again",
+    );
+  });
 });

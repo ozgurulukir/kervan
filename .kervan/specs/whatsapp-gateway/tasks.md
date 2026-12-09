@@ -34,7 +34,7 @@
 
 - [x] 新建 `media.ts`（10KB），实现媒体下载/上传处理
 - [x] `downloadMedia(sock, msg)` — 下载 WhatsApp 媒体到临时目录
-- [x] `handleDocument(sock, msg, ipcClient)` — 文档消息处理（下载 → docUpload RPC → 返回文档 ID）
+- [x] `handleDocument(sock, msg, ipcClient)` — 文档消息处理（下载 → docUpload RPC → 返回附件块 `{attachment, file_path}`）
 - [x] `handleImage(sock, msg)` — 图片消息处理（下载 → 保存为本地文件）
 - [x] `sendFile(sock, jid, filePath, caption?)` — 发送文件（自动判断图片/文档）
 - [x] 文件大小检查（上限 50MB）
