@@ -1994,7 +1994,13 @@ pub(super) fn start_wake_system(shared: &SharedState) {
 /// 24D D1c-ii: load the fixture registry and install the global fixture
 /// engine, then drive it from a 60s tick loop. No-op (with a log line) when
 /// `fixtures.enabled` is false.
-fn start_fixture_engine(shared: &SharedState) {
+///
+/// The registry load is blocking disk I/O on the async startup path, so it
+/// runs on the blocking pool (the defect class #969 fixed elsewhere): a
+/// runtime worker never stalls behind the directory walk. The registry is
+/// still fully loaded before the fixture executor is built — the await sits
+/// exactly where the synchronous load used to be.
+async fn start_fixture_engine(shared: &SharedState) {
     // Snapshot the config fields this loader needs and drop the guard before
     // the blocking registry load: the read lock must never be held across
     // disk I/O, or config writers stall on the runtime (§3.D).
@@ -2034,9 +2040,20 @@ fn start_fixture_engine(shared: &SharedState) {
         );
         return;
     };
-    let Ok(registry) = crate::engine::fixture::FixtureRegistry::load(&dir) else {
-        kervan_core::log_lifecycle!(warn, "[fixture] WARNING: registry load failed");
-        return;
+    let load_dir = dir.clone();
+    let registry = match tokio::task::spawn_blocking(move || {
+        crate::engine::fixture::FixtureRegistry::load(&load_dir)
+    })
+    .await
+    {
+        // A join error (blocking task panicked) and an io error degrade to
+        // the same warning as the synchronous load did — fixtures stay an
+        // optional loop, never a startup blocker.
+        Ok(Ok(registry)) => registry,
+        Ok(Err(_)) | Err(_) => {
+            kervan_core::log_lifecycle!(warn, "[fixture] WARNING: registry load failed");
+            return;
+        }
     };
     let fixture_count = registry.all().len();
     // Sub-agent toolbelt: exclude the team/agent tail tools so a fixture run
@@ -2180,9 +2197,11 @@ async fn graceful_stop_once(shared: &SharedState) {
 }
 
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
-/// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows).
-pub(super) fn start_background_tasks(shared: &SharedState, is_daemon: bool) {
-    start_fixture_engine(shared);
+/// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows). Async because
+/// it awaits the fixture engine startup, whose registry load runs on the
+/// blocking pool (#979).
+pub(super) async fn start_background_tasks(shared: &SharedState, is_daemon: bool) {
+    start_fixture_engine(shared).await;
 
     // Crash report (#807), session retention (#805), watchdog (#802), and signal dump (#806).
     engine::crash_report::report_previous_run(&shared.crash_report, is_daemon);

@@ -1713,6 +1713,16 @@ impl EvolutionEngine {
     /// write is fine): holding only the map guard while writing would let
     /// two concurrent updaters land writes out of order and quietly commit
     /// an older snapshot over a newer one.
+    ///
+    /// # Cancellation caveat
+    ///
+    /// Inherent to `spawn_blocking`: if this future is dropped while its
+    /// blocking write is in flight, the write guard is released but the
+    /// detached write is **not** cancelled — a later save can complete before
+    /// the orphaned one lands, and the older snapshot can then win on disk.
+    /// Callers that drop save futures accept the recovery contract "the next
+    /// successful save converges the file"; the ordering guarantee holds
+    /// only between saves that run to completion.
     async fn save_stats(&self) -> Result<(), String> {
         let _write = self.stats_write_lock.lock().await;
         let json = {
@@ -2893,6 +2903,69 @@ mod tests {
         assert_eq!(result.rows, 0);
         assert_eq!(result.rated_rows, 0);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    // ── #979: `stats_write_lock` serialize+write ordering ─────────────────
+
+    /// (#979) `save_stats` serializes the map *inside* `stats_write_lock`, so
+    /// among concurrent updaters the save that acquires the lock last always
+    /// serializes the current map, and the file converges to it — the "latest
+    /// map wins" guarantee. Two tasks interleave real mutations
+    /// (`record_skill_outcome`) with raw map writes and direct `save_stats`
+    /// calls; after every save completes the file must still parse (no torn
+    /// write), and once both tasks join the bytes on disk must be exactly the
+    /// serialization of the engine's live in-memory map.
+    #[tokio::test]
+    async fn concurrent_stats_savers_keep_the_latest_map_on_disk() {
+        let (engine, base) = test_engine();
+        std::fs::create_dir_all(base.join("skills")).unwrap();
+        let engine = std::sync::Arc::new(engine);
+        let stats_path = base.join("skills").join(SKILL_STATS_FILE);
+
+        let updater = |tag: &'static str| {
+            let engine = std::sync::Arc::clone(&engine);
+            let stats_path = stats_path.clone();
+            let raw_name = format!("{tag}-raw");
+            tokio::spawn(async move {
+                for round in 0..12u32 {
+                    // Real mutation path: bumps the counters, then saves.
+                    engine.record_skill_outcome(tag, round % 2 == 0).await;
+                    // Raw map mutation through the same guard the real paths
+                    // take, followed by a direct save — this keeps a save in
+                    // flight while the sibling task mutates the map.
+                    {
+                        let mut stats = engine.skill_stats.lock().await;
+                        let entry = stats
+                            .entry(raw_name.clone())
+                            .or_insert_with(|| SkillStats::new(&raw_name));
+                        entry.times_loaded += round + 1;
+                    }
+                    engine.save_stats().await.unwrap();
+                    // No torn write: the write lock spans serialize+write, so
+                    // while this task holds it no sibling write can be in
+                    // flight, and this synchronous read (before any yield)
+                    // sees a whole parseable document.
+                    let on_disk = std::fs::read_to_string(&stats_path).unwrap();
+                    let _: std::collections::HashMap<String, SkillStats> =
+                        serde_json::from_str(&on_disk)
+                            .expect("stats file must parse after every completed save");
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let (a, b) = tokio::join!(updater("alpha"), updater("beta"));
+        a.unwrap();
+        b.unwrap();
+
+        // Latest map wins: the disk bytes equal the serialization of the map
+        // exactly as the engine holds it right now.
+        let expected = {
+            let stats = engine.skill_stats.lock().await;
+            serde_json::to_string_pretty(&*stats).unwrap()
+        };
+        let on_disk = std::fs::read_to_string(&stats_path).unwrap();
+        assert_eq!(on_disk, expected, "the newest snapshot must win on disk");
         let _ = std::fs::remove_dir_all(base);
     }
 }
