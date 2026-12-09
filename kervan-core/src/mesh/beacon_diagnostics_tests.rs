@@ -97,7 +97,7 @@ fn legacy_v2_signature_is_classified_format_not_forgery() {
 }
 
 #[tokio::test]
-async fn tracker_accumulates_per_key_and_lists_newest_first() {
+async fn tracker_accumulates_per_key_and_lists_sorted_by_recency() {
     let tracker = BeaconRejectionTracker::new();
     tracker
         .record(
@@ -136,6 +136,11 @@ async fn tracker_accumulates_per_key_and_lists_newest_first() {
 
     let list = tracker.list().await;
     assert_eq!(list.len(), 3);
+    // `list` sorts by last_seen_at descending (ties broken by alias): the
+    // summary an operator reads is newest-rejection-first.
+    for pair in list.windows(2) {
+        assert!(pair[0].last_seen_at >= pair[1].last_seen_at);
+    }
     let skew = list
         .iter()
         .find(|s| s.reason == BeaconRejectionReason::Skew && s.fingerprint == "aaaa1111ffff")
