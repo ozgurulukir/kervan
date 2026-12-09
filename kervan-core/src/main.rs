@@ -1326,10 +1326,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if kervan_config.catalog.reactive {
         let cwd_path = std::path::Path::new(&opts.cwd_str);
         let debounce = std::time::Duration::from_millis(kervan_config.catalog.debounce_ms);
-        let _ = catalog_store
+        if let Err(e) = catalog_store
             .projection()
             .start_watcher_with_debounce(vec![cwd_path.to_path_buf()], debounce)
-            .await;
+            .await
+        {
+            // Without the watcher the catalog silently ages until restart, so
+            // a failed start must reach the operator.
+            kervan_core::log_lifecycle!(
+                warn,
+                "catalog reactive watcher failed to start (catalog stays passive): {}",
+                e
+            );
+        }
     }
 
     let cwd_path = std::path::Path::new(&opts.cwd_str);

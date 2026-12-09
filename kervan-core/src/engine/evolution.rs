@@ -352,6 +352,11 @@ pub struct EvolutionEngine {
     task_count: Mutex<usize>,
     skills_dir: PathBuf,
     skill_stats: tokio::sync::Mutex<std::collections::HashMap<String, SkillStats>>,
+    /// Serializes serialize+write as one unit in `save_stats`: the stats
+    /// guard itself must not cross blocking I/O (§3.D), but without this
+    /// exclusion two concurrent updaters could land writes out of order and
+    /// let an older snapshot win on disk.
+    stats_write_lock: tokio::sync::Mutex<()>,
 }
 
 impl EvolutionEngine {
@@ -375,6 +380,7 @@ impl EvolutionEngine {
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
+            stats_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -394,6 +400,7 @@ impl EvolutionEngine {
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
+            stats_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -415,15 +422,29 @@ impl EvolutionEngine {
             scrub_trajectory_secrets(&mut trajectory);
             if let Ok(line) = serde_json::to_string(&trajectory) {
                 let dir_clone = dir.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = std::fs::create_dir_all(&dir_clone);
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = std::fs::create_dir_all(&dir_clone) {
+                        crate::log_lifecycle!(
+                            warn,
+                            "[evolution] WARNING: could not create trajectories dir {}: {}",
+                            dir_clone.display(),
+                            e
+                        );
+                        return;
+                    }
                     use std::io::Write;
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                    let appended = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(&traj_path)
-                    {
-                        let _ = writeln!(f, "{}", line);
+                        .and_then(|mut f| writeln!(f, "{}", line));
+                    if let Err(e) = appended {
+                        crate::log_lifecycle!(
+                            warn,
+                            "[evolution] WARNING: could not append trajectory to {}: {}",
+                            traj_path.display(),
+                            e
+                        );
                     }
                     compact_trajectories_if_needed(
                         &traj_path,
@@ -431,7 +452,14 @@ impl EvolutionEngine {
                         TRAJECTORY_BYTE_BUDGET,
                     );
                 })
-                .await;
+                .await
+                .unwrap_or_else(|e| {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: trajectory append task failed: {}",
+                        e
+                    );
+                });
             }
         }
 
@@ -471,17 +499,21 @@ impl EvolutionEngine {
                 "task_count": count,
                 "timestamp": chrono::Utc::now().to_rfc3339(),
             });
-            if let Err(e) = std::fs::write(
-                &nudge_path,
-                serde_json::to_string_pretty(&nudge).unwrap_or_default(),
-            ) {
-                crate::log_lifecycle!(
-                    warn,
-                    "[evolution] WARNING: could not write nudge file {}: {}",
-                    nudge_path.display(),
-                    e
-                );
-            }
+            let nudge_json = serde_json::to_string_pretty(&nudge).unwrap_or_default();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = std::fs::write(&nudge_path, nudge_json) {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: could not write nudge file {}: {}",
+                        nudge_path.display(),
+                        e
+                    );
+                }
+            })
+            .await
+            .unwrap_or_else(|e| {
+                crate::log_lifecycle!(warn, "[evolution] WARNING: nudge write task failed: {}", e);
+            });
         }
     }
 
@@ -535,30 +567,40 @@ impl EvolutionEngine {
     /// way it did before (526 files, never promoted, never cleaned).
     async fn save_skill_candidate(&self, dir: &Path, candidate: &SkillCandidate) {
         let candidates_dir = dir.join("candidates");
-        if let Err(e) = std::fs::create_dir_all(&candidates_dir) {
-            crate::log_lifecycle!(
-                warn,
-                "[evolution] WARNING: could not create candidates dir {}: {}",
-                candidates_dir.display(),
-                e
-            );
-        }
-
         let filename = format!("{}.json", candidate.name);
-        let path = candidates_dir.join(&filename);
-
-        if let Ok(json) = serde_json::to_string_pretty(candidate) {
-            if let Err(e) = std::fs::write(&path, json) {
+        let json = serde_json::to_string_pretty(candidate);
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = std::fs::create_dir_all(&candidates_dir) {
                 crate::log_lifecycle!(
                     warn,
-                    "[evolution] WARNING: could not write candidate {}: {}",
-                    path.display(),
+                    "[evolution] WARNING: could not create candidates dir {}: {}",
+                    candidates_dir.display(),
                     e
                 );
             }
-        }
 
-        sweep_skill_candidates(&candidates_dir, SKILL_CANDIDATE_CAP);
+            if let Ok(json) = json {
+                let path = candidates_dir.join(&filename);
+                if let Err(e) = std::fs::write(&path, json) {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: could not write candidate {}: {}",
+                        path.display(),
+                        e
+                    );
+                }
+            }
+
+            sweep_skill_candidates(&candidates_dir, SKILL_CANDIDATE_CAP);
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: skill candidate save task failed: {}",
+                e
+            );
+        });
     }
 
     /// Promote a skill candidate to an actual skill file.
@@ -575,17 +617,26 @@ impl EvolutionEngine {
         }
         let skills_dir = crate::brand::state_dir("skills")
             .ok_or("Cannot promote skill: no state root (KERVAN_HOME / HOME) is set")?;
-        let _ = std::fs::create_dir_all(&skills_dir);
 
         let skill_path = skills_dir.join(format!("{}.md", candidate_name));
-        std::fs::write(&skill_path, skill_content)
-            .map_err(|e| format!("Failed to write skill: {}", e))?;
-
         let candidate_path = self
             .base_dir
             .join("candidates")
             .join(format!("{}.json", candidate_name));
-        let _ = std::fs::remove_file(&candidate_path);
+        let task_skill_path = skill_path.clone();
+        let skill_content = skill_content.to_string();
+        tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&skills_dir);
+            let result = std::fs::write(&task_skill_path, skill_content)
+                .map_err(|e| format!("Failed to write skill: {}", e));
+            // The candidate is only consumed once the skill file exists.
+            if result.is_ok() {
+                let _ = std::fs::remove_file(&candidate_path);
+            }
+            result
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("skill promotion task failed: {}", e)))?;
 
         crate::log_lifecycle!(
             info,
@@ -600,31 +651,42 @@ impl EvolutionEngine {
     pub async fn rate_last_trajectory(&self, rating: TrajectoryRating) {
         let traj_path = self.base_dir.join(TRAJECTORY_FILE);
 
-        // Read all trajectories, update the last one, rewrite
-        if let Ok(content) = std::fs::read_to_string(&traj_path) {
-            let mut lines: Vec<String> = content
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| l.to_string())
-                .collect();
+        // Read all trajectories, update the last one, rewrite — the rewrite
+        // touches the whole store, so run it off the async runtime (#953).
+        tokio::task::spawn_blocking(move || {
+            if let Ok(content) = std::fs::read_to_string(&traj_path) {
+                let mut lines: Vec<String> = content
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| l.to_string())
+                    .collect();
 
-            if let Some(last) = lines.last_mut() {
-                if let Ok(mut traj) = serde_json::from_str::<Trajectory>(last) {
-                    traj.user_rating = Some(rating);
-                    if let Ok(updated) = serde_json::to_string(&traj) {
-                        *last = updated;
-                        if let Err(e) = std::fs::write(&traj_path, lines.join("\n") + "\n") {
-                            crate::log_lifecycle!(
-                                warn,
-                                "[evolution] WARNING: could not update trajectory {}: {}",
-                                traj_path.display(),
-                                e
-                            );
+                if let Some(last) = lines.last_mut() {
+                    if let Ok(mut traj) = serde_json::from_str::<Trajectory>(last) {
+                        traj.user_rating = Some(rating);
+                        if let Ok(updated) = serde_json::to_string(&traj) {
+                            *last = updated;
+                            if let Err(e) = std::fs::write(&traj_path, lines.join("\n") + "\n") {
+                                crate::log_lifecycle!(
+                                    warn,
+                                    "[evolution] WARNING: could not update trajectory {}: {}",
+                                    traj_path.display(),
+                                    e
+                                );
+                            }
                         }
                     }
                 }
             }
-        }
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: trajectory rating task failed: {}",
+                e
+            );
+        });
     }
 
     /// List pending skill candidates, newest first.
@@ -634,10 +696,24 @@ impl EvolutionEngine {
     /// the top of the list the agent sees.
     pub async fn list_candidates(&self) -> Vec<SkillCandidate> {
         let candidates_dir = self.base_dir.join("candidates");
-        load_candidates_newest_first(&candidates_dir)
-            .into_iter()
-            .map(|(candidate, _)| candidate)
-            .collect()
+        // Directory scan plus one read per candidate: must not run on a
+        // runtime worker (the prompt builder calls this once per query).
+        match tokio::task::spawn_blocking(move || load_candidates_newest_first(&candidates_dir))
+            .await
+        {
+            Ok(candidates) => candidates
+                .into_iter()
+                .map(|(candidate, _)| candidate)
+                .collect(),
+            Err(e) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[evolution] WARNING: candidate listing task failed: {}",
+                    e
+                );
+                Vec::new()
+            }
+        }
     }
 
     /// Check if there's a pending self-evaluation nudge.
@@ -646,16 +722,23 @@ impl EvolutionEngine {
     /// reader, so parallel engine submissions can never double-consume (or
     /// both lose) the same nudge.
     pub async fn check_pending_eval(&self) -> Option<Value> {
-        let dir = &self.base_dir;
-        let nudge_path = dir.join("pending_eval.json");
-        let consumed_path = dir.join("pending_eval.json.consumed");
-        if std::fs::rename(&nudge_path, &consumed_path).is_ok() {
-            let content = std::fs::read_to_string(&consumed_path).ok()?;
-            let _ = std::fs::remove_file(&consumed_path);
-            serde_json::from_str(&content).ok()
-        } else {
+        let dir = self.base_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let nudge_path = dir.join("pending_eval.json");
+            let consumed_path = dir.join("pending_eval.json.consumed");
+            if std::fs::rename(&nudge_path, &consumed_path).is_ok() {
+                let content = std::fs::read_to_string(&consumed_path).ok()?;
+                let _ = std::fs::remove_file(&consumed_path);
+                serde_json::from_str(&content).ok()
+            } else {
+                None
+            }
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(warn, "[evolution] WARNING: nudge check task failed: {}", e);
             None
-        }
+        })
     }
 
     /// Build a system prompt fragment for the evolution system.
@@ -664,82 +747,96 @@ impl EvolutionEngine {
         let mut parts = Vec::new();
 
         // Check for pending session review (from previous session's close hook)
-        let dir = &self.base_dir;
-        let review_path = dir.join(PENDING_REVIEW_FILE);
+        let dir = self.base_dir.clone();
         // Atomic consumption: rename wins for exactly one concurrent reader.
-        let consumed_path = dir.join("pending_review.json.consumed");
-        if std::fs::rename(&review_path, &consumed_path).is_ok() {
-            if let Ok(content) = std::fs::read_to_string(&consumed_path) {
-                if let Ok(review) = serde_json::from_str::<Value>(&content) {
-                    let _ = std::fs::remove_file(&consumed_path);
-
-                    let session_id = review
-                        .get("session_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown");
-                    let turn_count = review
-                        .get("turn_count")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    let topics = review
-                        .get("user_topics")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str())
-                                .take(10)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let tools = review
-                        .get("tools_used")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str())
-                                .take(10)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let errors_count = review
-                        .get("errors_count")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    let skills = review
-                        .get("skills_used")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
-                        .unwrap_or_default();
-
-                    let topics_str = if topics.is_empty() {
-                        "  (none)".to_string()
-                    } else {
-                        topics
-                            .iter()
-                            .enumerate()
-                            .map(|(i, t)| {
-                                format!(
-                                    "  {}. {}{}",
-                                    i + 1,
-                                    t.chars().take(100).collect::<String>(),
-                                    if t.len() > 100 { "..." } else { "" }
-                                )
-                            })
+        let review = tokio::task::spawn_blocking(move || {
+            let review_path = dir.join(PENDING_REVIEW_FILE);
+            let consumed_path = dir.join("pending_review.json.consumed");
+            if std::fs::rename(&review_path, &consumed_path).is_ok() {
+                std::fs::read_to_string(&consumed_path)
+                    .ok()
+                    .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+                    .inspect(|_| {
+                        let _ = std::fs::remove_file(&consumed_path);
+                    })
+            } else {
+                None
+            }
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(warn, "[evolution] WARNING: review check task failed: {}", e);
+            None
+        });
+        if let Some(review) = review {
+            {
+                let session_id = review
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let turn_count = review
+                    .get("turn_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let topics = review
+                    .get("user_topics")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .take(10)
                             .collect::<Vec<_>>()
-                            .join("\n")
-                    };
-
-                    let tools_str = if tools.is_empty() {
-                        "  (none)".to_string()
-                    } else {
-                        tools
-                            .iter()
-                            .map(|t| format!("  - {}", t))
+                    })
+                    .unwrap_or_default();
+                let tools = review
+                    .get("tools_used")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .take(10)
                             .collect::<Vec<_>>()
-                            .join("\n")
-                    };
+                    })
+                    .unwrap_or_default();
+                let errors_count = review
+                    .get("errors_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let skills = review
+                    .get("skills_used")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default();
 
-                    parts.push(format!(
+                let topics_str = if topics.is_empty() {
+                    "  (none)".to_string()
+                } else {
+                    topics
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            format!(
+                                "  {}. {}{}",
+                                i + 1,
+                                t.chars().take(100).collect::<String>(),
+                                if t.len() > 100 { "..." } else { "" }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+
+                let tools_str = if tools.is_empty() {
+                    "  (none)".to_string()
+                } else {
+                    tools
+                        .iter()
+                        .map(|t| format!("  - {}", t))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+
+                parts.push(format!(
                         "# 🔁 Last Session Review (Auto-Generated)\n\
                         The previous session `{}` had {} turns. Here's what happened:\n\
                         \n\
@@ -765,7 +862,6 @@ impl EvolutionEngine {
                         errors_count,
                         if skills.is_empty() { "none".to_string() } else { skills.join(", ") },
                     ));
-                }
             }
         }
         // Check for pending self-evaluation
@@ -912,24 +1008,12 @@ impl EvolutionEngine {
         };
 
         // ── Persist to session_summaries.jsonl ──
-        let dir = &self.base_dir;
-        let _ = std::fs::create_dir_all(dir);
-        let summaries_path = dir.join(SESSION_SUMMARIES_FILE);
-
-        if let Ok(line) = serde_json::to_string(&summary) {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&summaries_path)
-            {
-                let _ = writeln!(f, "{}", line);
-            }
-        }
+        let dir = self.base_dir.clone();
+        let summary_line = serde_json::to_string(&summary);
 
         // ── Generate pending_review.json for next session ──
         // Only if the session had enough content to be worth reviewing
-        if summary.turn_count >= 2 {
+        let review_json = if summary.turn_count >= 2 {
             let review = serde_json::json!({
                 "type": "session_review",
                 "session_id": summary.session_id,
@@ -945,11 +1029,55 @@ impl EvolutionEngine {
                 "errors_count": summary.errors.len(),
                 "skills_used": summary.skills_used,
             });
-            let review_path = dir.join(PENDING_REVIEW_FILE);
-            if let Ok(json) = serde_json::to_string_pretty(&review) {
-                let _ = std::fs::write(&review_path, json);
+            serde_json::to_string_pretty(&review).ok()
+        } else {
+            None
+        };
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                crate::log_lifecycle!(
+                    warn,
+                    "[evolution] WARNING: could not create evolution dir {}: {}",
+                    dir.display(),
+                    e
+                );
+                return;
             }
-        }
+            use std::io::Write;
+            if let Ok(line) = summary_line {
+                let summaries_path = dir.join(SESSION_SUMMARIES_FILE);
+                let appended = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&summaries_path)
+                    .and_then(|mut f| writeln!(f, "{}", line));
+                if let Err(e) = appended {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: could not append session summary: {}",
+                        e
+                    );
+                }
+            }
+            if let Some(json) = review_json {
+                let review_path = dir.join(PENDING_REVIEW_FILE);
+                if let Err(e) = std::fs::write(&review_path, json) {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: could not write pending review: {}",
+                        e
+                    );
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: session close persistence task failed: {}",
+                e
+            );
+        });
 
         crate::log_lifecycle!(
             info,
@@ -998,11 +1126,20 @@ impl EvolutionEngine {
         let mut summary = TrainingExportSummary::default();
         let mut pair_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-        let content = match std::fs::read_to_string(&traj_path) {
-            Ok(c) => c,
-            // A missing store is not an error: there is simply nothing to export.
-            Err(_) => return (training_rows, summary),
-        };
+        let content =
+            match tokio::task::spawn_blocking(move || std::fs::read_to_string(&traj_path)).await {
+                Ok(Ok(c)) => c,
+                // A missing store is not an error: there is simply nothing to export.
+                Ok(Err(_)) => return (training_rows, summary),
+                Err(e) => {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: training export task failed: {}",
+                        e
+                    );
+                    return (training_rows, summary);
+                }
+            };
 
         let trajectories: Vec<Trajectory> = content
             .lines()
@@ -1107,14 +1244,30 @@ impl EvolutionEngine {
     /// and unparsable lines are counted instead of failing the whole read.
     pub async fn trajectory_stats(&self) -> TrajectoryStats {
         let traj_path = self.base_dir.join(TRAJECTORY_FILE);
+        // Advisory read, off the async runtime: this runs on the IPC health
+        // path, so a slow disk must not stall a runtime worker (#953).
+        let (bytes_on_disk, content) = tokio::task::spawn_blocking(move || {
+            let bytes_on_disk = std::fs::metadata(&traj_path).map(|m| m.len()).unwrap_or(0);
+            (bytes_on_disk, std::fs::read_to_string(&traj_path).ok())
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: trajectory stats task failed: {}",
+                e
+            );
+            (0, None)
+        });
+
         let mut stats = TrajectoryStats {
-            bytes_on_disk: std::fs::metadata(&traj_path).map(|m| m.len()).unwrap_or(0),
+            bytes_on_disk,
             ..TrajectoryStats::default()
         };
 
-        let content = match std::fs::read_to_string(&traj_path) {
-            Ok(c) => c,
-            Err(_) => return stats,
+        let content = match content {
+            Some(c) => c,
+            None => return stats,
         };
 
         for line in content.lines().filter(|l| !l.trim().is_empty()) {
@@ -1390,19 +1543,43 @@ impl EvolutionEngine {
         }
         // Persist retirement notice in skill file
         let skill_path = self.skills_dir.join(format!("{}.md", skill_name));
-        if skill_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&skill_path) {
-                let notice = format!(
-                    "\n\n---\n> ⚠️ **RETIRED** (auto-disabled on {})\n> Reason: {}\n> To re-enable: remove this notice and set `retired: false` in stats.\n",
-                    chrono::Utc::now().format("%Y-%m-%d"),
-                    reason,
-                );
-                let _ = std::fs::write(&skill_path, format!("{}{}", content, notice));
+        let notice = format!(
+            "\n\n---\n> ⚠️ **RETIRED** (auto-disabled on {})\n> Reason: {}\n> To re-enable: remove this notice and set `retired: false` in stats.\n",
+            chrono::Utc::now().format("%Y-%m-%d"),
+            reason,
+        );
+        tokio::task::spawn_blocking(move || {
+            if !skill_path.exists() {
+                return;
             }
-        }
+            if let Ok(content) = std::fs::read_to_string(&skill_path) {
+                if let Err(e) = std::fs::write(&skill_path, format!("{}{}", content, notice)) {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: could not write retirement notice to {}: {}",
+                        skill_path.display(),
+                        e
+                    );
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: retirement notice task failed: {}",
+                e
+            );
+        });
 
         // Save updated stats
-        let _ = self.save_stats().await;
+        if let Err(e) = self.save_stats().await {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: could not persist skill stats: {}",
+                e
+            );
+        }
 
         Ok(())
     }
@@ -1416,7 +1593,13 @@ impl EvolutionEngine {
                 stats.retired_reason = None;
             }
         }
-        let _ = self.save_stats().await;
+        if let Err(e) = self.save_stats().await {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: could not persist skill stats: {}",
+                e
+            );
+        }
         Ok(())
     }
 
@@ -1513,17 +1696,36 @@ impl EvolutionEngine {
         }
         entry.last_used = Some(chrono::Utc::now().to_rfc3339());
         drop(stats);
-        let _ = self.save_stats().await;
+        if let Err(e) = self.save_stats().await {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: could not persist skill stats: {}",
+                e
+            );
+        }
     }
 
     /// Persist skill stats to disk.
+    ///
+    /// The stats-map guard never crosses blocking file I/O (§3.D), but
+    /// serialize+write still runs as one exclusion unit under
+    /// `stats_write_lock` (a tokio Mutex, so the await-spanned blocking
+    /// write is fine): holding only the map guard while writing would let
+    /// two concurrent updaters land writes out of order and quietly commit
+    /// an older snapshot over a newer one.
     async fn save_stats(&self) -> Result<(), String> {
-        let stats = self.skill_stats.lock().await;
-        let json = serde_json::to_string_pretty(&*stats)
-            .map_err(|e| format!("Failed to serialize stats: {}", e))?;
+        let _write = self.stats_write_lock.lock().await;
+        let json = {
+            let stats = self.skill_stats.lock().await;
+            serde_json::to_string_pretty(&*stats)
+                .map_err(|e| format!("Failed to serialize stats: {}", e))?
+        };
         let stats_path = self.skills_dir.join(SKILL_STATS_FILE);
-        std::fs::write(&stats_path, json).map_err(|e| format!("Failed to write stats: {}", e))?;
-        Ok(())
+        tokio::task::spawn_blocking(move || {
+            std::fs::write(&stats_path, json).map_err(|e| format!("Failed to write stats: {}", e))
+        })
+        .await
+        .map_err(|e| format!("Failed to write stats: {}", e))?
     }
 }
 

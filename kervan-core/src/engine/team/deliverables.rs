@@ -214,7 +214,13 @@ pub async fn maybe_record_agent_failure_incident(
         if let Some(incident) =
             synth.synthesize_task_failure(&agent.id, &role_name, &stale_urns, error_msg)
         {
-            let _ = mem_store.upsert_incident(&incident).await;
+            if let Err(e) = mem_store.upsert_incident(&incident).await {
+                crate::log_lifecycle!(
+                    warn,
+                    "[deliverables] WARNING: incident upsert failed: {} — incident may be lost",
+                    e
+                );
+            }
         }
     }
 }
