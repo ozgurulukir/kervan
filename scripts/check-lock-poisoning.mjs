@@ -9,11 +9,11 @@
 // transport's crypto state, which documents its own exemption).
 //
 // What this scans: every tracked `kervan-core/src/**/*.rs` file, prod
-// region only — everything before the first `#[cfg(test)]` /
-// `#[cfg(all(test, ...))] mod` declaration. Repo convention keeps test
-// modules at the END of the file (AGENTS.md §4), so that first
-// declaration marks the boundary; a prod module placed after a test
-// module is outside this scan by construction.
+// code only. `#[cfg(test)]` / `#[cfg(all(test, ...))]` module bodies are
+// skipped by brace depth for inline `mod tests { ... }` declarations;
+// out-of-line `mod tests;` files are skipped by their `tests.rs` /
+// `*_tests.rs` naming. Prod code after an early test-module declaration
+// is still scanned.
 //
 // What is flagged: bare `.lock().unwrap()`, `.read().unwrap()`,
 // `.write().unwrap()` on no-argument calls — the sync primitives'
@@ -30,6 +30,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Files whose bare lock-unwraps are deliberate invariants (see §4). */
 export const EXEMPT_FILES = new Set(["kervan-core/src/mesh/noise.rs"]);
@@ -80,32 +81,56 @@ function collapseChains(lines) {
 }
 
 /**
- * Flag bare lock-unwraps in the prod region of one Rust source string.
- * The prod region ends at the first `#[cfg(test)]`-style `mod`
- * declaration (test modules live at the end of the file by convention).
+ * Line indices that belong to `#[cfg(test)]`-style module bodies.
+ * Only an attribute whose `mod` declaration follows immediately (the next
+ * non-empty line) is a module boundary; a `#[cfg(test)]` on some other
+ * item (a helper fn, a field) is not. A `mod tests;` declaration has no
+ * inline body to skip (the referenced file is classified by TEST_FILE);
+ * an inline `mod tests { ... }` is skipped by brace depth, so prod code
+ * that follows it is still scanned.
+ */
+function testModuleBodyLines(lines) {
+  const skip = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (!CFG_TEST_MOD.test(lines[i])) continue;
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === "") j++;
+    if (
+      j >= lines.length ||
+      !/^\s*(pub(\s*\([^)]*\))?\s+)?mod\s/.test(lines[j]) ||
+      /;\s*(\/\/.*)?$/.test(lines[j])
+    ) {
+      continue;
+    }
+    let depth = 0;
+    let opened = false;
+    for (let k = j; k < lines.length; k++) {
+      skip.add(k);
+      for (const ch of lines[k]) {
+        if (ch === "{") {
+          depth += 1;
+          opened = true;
+        } else if (ch === "}") {
+          depth -= 1;
+        }
+      }
+      if (opened && depth <= 0) break;
+    }
+  }
+  return skip;
+}
+
+/**
+ * Flag bare lock-unwraps in the prod code of one Rust source string.
+ * Test-module bodies are blanked out first, keeping line numbers stable.
  * Returns `{ file, hits: [{ line, text }] }` — `hits` is empty when clean.
  */
 export function scanSource(source, filePath) {
   const lines = source.split("\n");
-  let prodEnd = lines.length;
-  for (let i = 0; i < lines.length; i++) {
-    // Boundary = a cfg(test) attribute whose `mod` declaration follows
-    // immediately (the next non-empty line). A `#[cfg(test)]` on some other
-    // item (a helper fn, a field) is not a module boundary — cutting there
-    // would hide prod code that comes after it.
-    if (CFG_TEST_MOD.test(lines[i])) {
-      const next = lines.slice(i + 1).find((l) => l.trim() !== "");
-      if (
-        next !== undefined &&
-        /^\s*(pub(\s*\([^)]*\))?\s+)?mod\s/.test(next)
-      ) {
-        prodEnd = i;
-        break;
-      }
-    }
-  }
+  const skip = testModuleBodyLines(lines);
+  const scannable = lines.map((line, i) => (skip.has(i) ? "" : line));
   const hits = [];
-  for (const row of collapseChains(lines.slice(0, prodEnd))) {
+  for (const row of collapseChains(scannable)) {
     if (BARE_PATTERNS.some((re) => re.test(row.text))) {
       hits.push({ line: row.line, text: row.text });
     }
@@ -162,6 +187,9 @@ function main() {
 }
 
 // Only run when executed directly — the self-test imports the exports.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   main();
 }

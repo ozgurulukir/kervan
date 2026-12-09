@@ -103,6 +103,32 @@ describe("scanSource", () => {
     ].join("\n");
     assert.equal(scanSource(source, "x.rs").hits.length, 1);
   });
+
+  test("still scans prod code after an early inline test module", () => {
+    const source = [
+      "#[cfg(test)]",
+      "mod tests {",
+      "    fn t() { let g = m.lock().unwrap(); }",
+      "}",
+      "",
+      "fn prod() { let g = m.lock().unwrap(); }",
+    ].join("\n");
+    const { hits } = scanSource(source, "x.rs");
+    assert.deepEqual(
+      hits.map((h) => h.line),
+      [6],
+    );
+  });
+
+  test("an early out-of-line test module does not hide later prod code", () => {
+    const source = [
+      "#[cfg(test)]",
+      "mod tests;",
+      "",
+      "fn prod() { let g = m.lock().unwrap(); }",
+    ].join("\n");
+    assert.equal(scanSource(source, "x.rs").hits.length, 1);
+  });
 });
 
 describe("runCli", () => {
