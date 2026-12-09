@@ -503,6 +503,84 @@ test("processQueue forwards queued attachment blocks to submitMessage (#967)", a
   assert.match(submit.params.prompt, /Document uploaded/);
 });
 
+test("a document refused by the attachment budget is answered, not swallowed (#967 review)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).config = {
+    allowFrom: ["+1234567890"],
+    mediaEnabled: true,
+    maxQueueSize: 10,
+  };
+  // The budget is nearly exhausted: a 40 MiB filler is queued, so the
+  // document's 30 MiB block (70 MiB total) must be rejected by the byte cap,
+  // and the sender answered in place of a queue entry that would never be
+  // drained.
+  const filler = {
+    type: "document",
+    source: {
+      type: "base64",
+      media_type: "application/pdf",
+      data: "A".repeat(40 * 1024 * 1024),
+    },
+  };
+  assert.equal(
+    (gateway as any).messageQueue.enqueue("+1234567890", "filler", 10, [
+      filler,
+    ]),
+    true,
+  );
+  (gateway as any).mediaHandler = {
+    handleDocument: async () => ({
+      attachment: {
+        type: "document",
+        source: {
+          type: "base64",
+          media_type: "application/pdf",
+          data: "Q".repeat(30 * 1024 * 1024),
+        },
+      },
+      fileName: "report.pdf",
+    }),
+  };
+
+  (gateway as any).setupInboundHandler(mockSock);
+  mockSock.ev.emit("messages.upsert", {
+    messages: [
+      {
+        key: { id: "doc_budget", remoteJid: "1234567890@s.whatsapp.net" },
+        message: {
+          documentMessage: {
+            fileName: "report.pdf",
+            mimetype: "application/pdf",
+          },
+        },
+      },
+    ],
+  });
+  // Let the async handler run to its reply.
+  await new Promise((r) => setTimeout(r, 20));
+
+  const reply = mockSock.sentMessages.find((m: { content: any }) =>
+    /Document queue is full/.test(m.content?.text ?? ""),
+  );
+  assert.ok(reply, "the sender gets a visible queue-full reply");
+  assert.equal(
+    (gateway as any).messageQueue.queueLength("+1234567890"),
+    1,
+    "only the filler entry is queued — the refused document never enters",
+  );
+  assert.equal(
+    mockIpc.requests.some(
+      (r: { method: string }) => r.method === "submitMessage",
+    ),
+    false,
+    "the refused document is never submitted",
+  );
+});
+
 test("setupInboundHandler calls readMessages to mark inbound messages as read", async () => {
   const gateway = new WhatsAppGateway();
   const mockSock = createMockSock();

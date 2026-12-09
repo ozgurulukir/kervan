@@ -179,7 +179,7 @@ export class MediaHandler {
       fileName = "sticker";
     }
 
-    // 6. 写入临时文件 /tmp/kervan-whatsapp/{uuid}.{ext}
+    // 6. 写入临时文件 os.tmpdir()/kervan-wa-{random}/{uuid}.{ext}
     const uuid = crypto.randomUUID();
     const ext = fileName.includes(".")
       ? path.extname(fileName)
@@ -220,8 +220,10 @@ export class MediaHandler {
         file_path: mediaFile.path,
       });
 
-      // 3. 返回附件块与文件名（文件名取自返回的 file_path）
-      const fileName = path.basename(result.file_path) || mediaFile.fileName;
+      // 3. 返回附件块与文件名。daemon 原样回显请求的 file_path（临时路径，
+      //    基名是 uuid），所以文件名优先取 WhatsApp 原始文件名，
+      //    仅在缺失时才退回临时基名。
+      const fileName = mediaFile.fileName || path.basename(result.file_path);
       return { attachment: result.attachment, fileName };
     } catch (err) {
       logger.error(`docUpload RPC error: ${err}`);

@@ -373,12 +373,26 @@ export class WhatsAppGateway {
           if (doc) {
             // Document uploaded: the attachment block rides with the queued
             // text and processQueue forwards it via submitMessage (#967).
-            this.messageQueue.enqueue(
+            // An enqueue refusal (count or the attachment byte budget) is
+            // answered, never swallowed — the block is megabytes the queue
+            // would otherwise hold indefinitely (#967 review).
+            const enqueued = this.messageQueue.enqueue(
               senderPhone,
               `[Document uploaded: ${doc.fileName}]`,
               this.config.maxQueueSize,
               [doc.attachment],
             );
+            if (!enqueued) {
+              logger.warn(
+                `Document queue full for ${senderPhone} — entry dropped, sender answered`,
+              );
+              try {
+                await sock.sendMessage(replyJid, {
+                  text: "⚠️ Document queue is full, please try again later.",
+                });
+              } catch {}
+              return;
+            }
             if (!this.messageQueue.isProcessing(senderPhone)) {
               this.processQueue(senderPhone, sock);
             }

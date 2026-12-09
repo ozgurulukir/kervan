@@ -201,7 +201,7 @@ interface MediaFile {
 收到文档消息
     │
     ▼
-下载到 /tmp/kervan-whatsapp-{uuid}/
+下载到 os.tmpdir()/kervan-wa-{random}/
     │
     ▼
 调用 docUpload RPC → 获得 {attachment, file_path}

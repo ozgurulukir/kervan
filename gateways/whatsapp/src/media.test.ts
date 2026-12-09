@@ -195,7 +195,11 @@ describe("MediaHandler handleDocument (#967)", () => {
     assert.match(requests[0].params.file_path, /\.pdf$/);
     assert.ok(res);
     assert.deepEqual(res.attachment, attachment);
-    assert.equal(res.fileName, path.basename(uploadedPath));
+    // The echoed file_path is the daemon-side temp path (a uuid basename),
+    // so the real WhatsApp document name wins and the temp basename is only
+    // a fallback (#967 review).
+    assert.notEqual(res.fileName, path.basename(uploadedPath));
+    assert.equal(res.fileName, "report.pdf");
     // The staged temp file is cleaned up once the RPC settles.
     assert.equal(fs.existsSync(uploadedPath), false);
     handler.cleanupAll();
