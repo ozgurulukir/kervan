@@ -3,6 +3,7 @@ import { StringDecoder } from "string_decoder";
 import type {
   DisconnectHandler,
   IpcClientOptions,
+  JsonRpcError,
   JsonRpcNotification,
   JsonRpcRequest,
   JsonRpcResponse,
@@ -26,16 +27,19 @@ export type { IpcClientOptions };
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 /**
- * RPC error response from the daemon. `code` and `data` are optional
- * because timeout and disconnect rejections are plain `Error`s — callers
- * must treat them as absent, never assume a numeric code. Application
- * codes arrive as the `JSONRPC_*` constants from `protocol.ts`.
+ * RPC error response from the daemon. `code` is always present: this class
+ * is only built from a JSON-RPC error response. `data` stays optional
+ * because most error responses carry none. Timeout and disconnect
+ * rejections are plain `Error`s, never this class, so callers that need
+ * the code must narrow (`instanceof IpcRpcError` or duck-typing).
+ *
+ * Application codes arrive as the `JSONRPC_*` constants from `protocol.ts`.
  */
-export class IpcRpcError extends Error {
-  readonly code?: number;
+export class IpcRpcError extends Error implements JsonRpcError {
+  readonly code: number;
   readonly data?: unknown;
 
-  constructor(message: string, code?: number, data?: unknown) {
+  constructor(message: string, code: number, data?: unknown) {
     super(message);
     this.name = "IpcRpcError";
     this.code = code;

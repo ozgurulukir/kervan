@@ -307,7 +307,8 @@ async fn restore_persisted_state(
 /// Error returned by [`SessionRegistry::clear_conversation`].
 ///
 /// Distinguishes the retryable "a turn is in flight" case — callers map it
-/// to a JSON-RPC `JSONRPC_SESSION_MUTATION_BUSY` (-32002) session-busy error — from permanent failures.
+/// to a JSON-RPC `JSONRPC_SESSION_MUTATION_BUSY` (-32002) session-busy
+/// error — from permanent failures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClearConversationError {
     /// A message turn is being processed; retry once it finishes.
