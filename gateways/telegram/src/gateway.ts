@@ -8,6 +8,7 @@ import * as path from "path";
 import * as os from "os";
 import {
   IpcClient,
+  JSONRPC_SESSION_BUSY,
   attachControlChannel,
   type ControlChannel,
   type DaemonConnector,
@@ -896,8 +897,8 @@ async function main() {
       await resultPromise;
     } catch (err: any) {
       const msg = err.message || "";
-      if (msg.includes("session busy")) {
-        // -32001: another client is submitting a message
+      // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
+      if (err?.code === JSONRPC_SESSION_BUSY || /session busy/i.test(msg)) {
         try {
           await sendMessage(
             chatId,

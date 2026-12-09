@@ -1,7 +1,7 @@
 // IPC Integration for Kervan TUI
 import { IpcClient } from "../client.js";
 import { ONE_SHOT_TURN_TIMEOUT_MS } from "../cli/oneShot.js";
-import type { StreamUsagePayload } from "../protocol/payloads.js";
+import type { UsagePayload } from "../protocol/results.js";
 import {
   attachControlChannel,
   type ControlChannel,
@@ -175,7 +175,7 @@ export function subscribeToEvents(
         flushNow();
         dispatch({ type: "SET_STREAMING", payload: false });
         const usage = (p.usage || (p.type === "usage" ? p : undefined)) as
-          StreamUsagePayload | undefined;
+          UsagePayload | undefined;
         if (usage && typeof usage === "object") {
           const promptTokens = Number(usage.input_tokens ?? 0);
           const completionTokens = Number(usage.output_tokens ?? 0);

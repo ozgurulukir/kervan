@@ -143,7 +143,7 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   compact: { params: void; result: CompactResult };
   clearSession: {
     params: void;
-    result: { cleared: boolean; [key: string]: unknown };
+    result: { cleared: boolean; messages_removed: number };
   };
   switchModel: {
     params: { model: string; session_id?: string };

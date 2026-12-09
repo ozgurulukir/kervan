@@ -17,14 +17,14 @@ import {
   RESET,
 } from "../../colors.js";
 import { timeSince } from "../timeSince.js";
-import type { ProjectListItem } from "./project.js";
+import type { ProjectSummary } from "../../protocol/payloads.js";
 
 /**
  * One row of `/project list`. A registered project the daemon cannot open cannot be
  * focused or inspected either, so the badge says so here rather than letting the
  * next tab die on it (#788).
  */
-export function printProjectRow(p: ProjectListItem, idx: number): void {
+export function printProjectRow(p: ProjectSummary, idx: number): void {
   const name = p.name || p.id;
   const last = p.last_accessed ? timeSince(p.last_accessed) : "never";
   const activeTeams = p.active_teams || [];
@@ -55,7 +55,7 @@ export function printProjectRow(p: ProjectListItem, idx: number): void {
  * support: it covers a gone directory, a path that is not one, and a permission or
  * I/O error, which `exists: false` deliberately does not distinguish.
  */
-export function printUnopenableWorkspaces(projects: ProjectListItem[]): void {
+export function printUnopenableWorkspaces(projects: ProjectSummary[]): void {
   const unopenable = projects.filter((p) => p.exists === false).length;
   if (unopenable === 0) return;
   const workspaces = projects.length === 1 ? "workspace" : "workspaces";

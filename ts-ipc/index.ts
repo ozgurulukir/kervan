@@ -1,11 +1,5 @@
 export { IpcClient, IpcRpcError, type IpcClientOptions } from "./client.js";
 export {
-  JSONRPC_APP_ERROR,
-  JSONRPC_PROJECT_ERROR,
-  JSONRPC_SESSION_BUSY,
-  JSONRPC_SESSION_MUTATION_BUSY,
-} from "./protocol.js";
-export {
   attachControlChannel,
   type ControlChannel,
   type ControlChannelOptions,
@@ -63,6 +57,10 @@ export {
 export {
   ALL_IPC_METHODS,
   isIpcMethod,
+  JSONRPC_APP_ERROR,
+  JSONRPC_PROJECT_ERROR,
+  JSONRPC_SESSION_BUSY,
+  JSONRPC_SESSION_MUTATION_BUSY,
   type IpcMethodMap,
   type IpcMethodName,
   type JsonRpcRequest,

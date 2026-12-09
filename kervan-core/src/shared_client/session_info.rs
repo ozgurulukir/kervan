@@ -1,6 +1,6 @@
 //! `session.info` — the one place a client can ask about session state.
 
-use super::{JSONRPC_SESSION_BUSY, JSONRPC_SESSION_MUTATION_BUSY};
+use super::{JSONRPC_APP_ERROR, JSONRPC_SESSION_MUTATION_BUSY};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -108,10 +108,13 @@ pub(super) async fn switch_model_in_registry(
             Some(found) => (found, tid.to_string()),
             None => {
                 let mut conn_guard = writer.lock().await;
+                // Not-found follows the repo-wide APP_ERROR convention; it must
+                // never carry SESSION_BUSY, whose value clients read as proof of
+                // a live turn on the submit path (web `isBusyRefusal`).
                 let _ = conn_guard
                     .send_error(
                         Some(id),
-                        JSONRPC_SESSION_BUSY,
+                        JSONRPC_APP_ERROR,
                         format!("session not found: {tid}"),
                     )
                     .await;

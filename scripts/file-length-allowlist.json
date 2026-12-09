@@ -12,8 +12,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/web/public/app.js": {
-    "max": 2726,
-    "reason": "projects/trust truthfulness: workspace-scoped submit, trust badge wiring and reload rules (#895); filter malformed projectsList rows before rendering (#946)"
+    "max": 2735,
+    "reason": "name the busy-code mirror instead of a bare -32001 literal (#978)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,
@@ -584,8 +584,8 @@
     "reason": "crate re-export of the application error-code constants for child modules (#956); +1 for the web_roots submodule declared by #952"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 319,
-    "reason": "error-code constants replace raw send-site numbers (#956)"
+    "max": 323,
+    "reason": "named JSONRPC_INVALID_PARAMS replaces the raw -32602 literal (#978)"
   },
   "kervan-core/src/shared_client/projects.rs": {
     "max": 367,
@@ -610,6 +610,10 @@
   "kervan-core/src/shared_client/trust.rs": {
     "max": 314,
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+  },
+  "kervan-core/src/shared_client/web_roots_tests.rs": {
+    "max": 310,
+    "reason": "the #952 reconciliation tests gained the launcher-default derivation, refuse-everything mirror, and default-install cases in review; one cohesive hermetic suite beside the module it tests"
   },
   "kervan-core/src/skills_cli.rs": {
     "max": 764,
@@ -806,9 +810,5 @@
   "ts-ipc/tui/state.ts": {
     "max": 358,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
-  "kervan-core/src/shared_client/web_roots_tests.rs": {
-    "max": 310,
-    "reason": "the #952 reconciliation tests gained the launcher-default derivation, refuse-everything mirror, and default-install cases in review; one cohesive hermetic suite beside the module it tests"
   }
 }

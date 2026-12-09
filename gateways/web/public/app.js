@@ -32,6 +32,9 @@ const tabHistory = moduleGuard.loadModule(
 );
 const $ = (id) => document.getElementById(id);
 
+// Submit-path busy refusal — wire SSOT: kervan-ipc's `JSONRPC_SESSION_BUSY`.
+const JSONRPC_SESSION_BUSY = -32001;
+
 // ── Narrow-screen sidebar drawer (#719) ──
 // Below the layout breakpoint the sidebar is off-canvas (style.css); the toggle
 // is hidden above it, so this is inert on a desktop. `aria-expanded` is the only
@@ -1649,7 +1652,8 @@ function submitPrompt(t, attachments) {
   const s = getActiveState();
   // One turn at a time from this tab. `setBusy` disables the composer for it, but
   // a `smartui` action button calls this directly — and a second submit would
-  // append a user row the daemon then refuses (`session busy`, -32001), reset the
+  // append a user row the daemon then refuses (the `JSONRPC_SESSION_BUSY`
+  // refusal), reset the
   // live turn's stream state, and leave the answer streaming into a second bubble
   // under a prompt that was never sent.
   if (s.queryStartTime > 0) {
@@ -2167,11 +2171,16 @@ function handleTabMessage(tab, msg) {
       break;
     case "error":
       if (
-        (msg.action === "submit" || msg.code === -32001) &&
+        (msg.action === "submit" || msg.code === JSONRPC_SESSION_BUSY) &&
         s.queryStartTime > 0 &&
         !s.isStreaming
       ) {
-        releaseUnstartedTurn(s, isActive(), msg.message, msg.code === -32001);
+        releaseUnstartedTurn(
+          s,
+          isActive(),
+          msg.message,
+          msg.code === JSONRPC_SESSION_BUSY,
+        );
       } else if (isActive()) {
         setStatus(msg.message, "error");
       }

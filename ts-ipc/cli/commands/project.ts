@@ -15,28 +15,6 @@ import { printProjectRow, printUnopenableWorkspaces } from "./projectList.js";
 import { pruneProjects } from "./projectPrune.js";
 import type { CliCommand, CliContext } from "../types.js";
 
-interface ActiveTeamInfo {
-  id: string;
-  task: string;
-  mode: string;
-  agent_count: number;
-  total_tokens?: number;
-  total_cost_usd?: number;
-}
-
-export interface ProjectListItem {
-  id: string;
-  name?: string;
-  cwd: string;
-  description?: string;
-  /** `null` when the registry has never seen the project opened, as the wire says. */
-  last_accessed?: string | null;
-  session_id?: string;
-  active_teams?: ActiveTeamInfo[];
-  /** Same rule as `ProjectSummary.exists` in `protocol/projects.ts` (absent ⇒ openable). */
-  exists?: boolean;
-}
-
 let lastProjectTarget: string | null = null;
 
 /** `/project remove`: state-only unregistration, with the usage guard shared
@@ -88,10 +66,7 @@ export const projectCommand: CliCommand = {
     if (sub === "list" || parts.length === 0) {
       ctx.startSpinner("Fetching fleet projects...");
       try {
-        const result = (await ctx.client.call("projectsList")) as {
-          projects: ProjectListItem[];
-          count: number;
-        };
+        const result = await ctx.client.call("projectsList");
         ctx.stopSpinner();
 
         if (result.count === 0) {

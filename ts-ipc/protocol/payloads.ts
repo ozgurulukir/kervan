@@ -91,6 +91,30 @@ export interface MemoryStatsResult {
   avg_importance: number;
 }
 
+// ── Long-Term Memory: archive family ──
+
+export interface MemoryArchiveResult {
+  archived: MemoryEntry;
+}
+
+export interface MemoryRestoreResult {
+  restored: MemoryEntry;
+}
+
+export interface MemoryArchiveListResult {
+  archived: MemoryEntry[];
+  count: number;
+}
+
+/** Wire shape of the `memoryCleanup` ack (CleanupResult, engine/memory/cleanup.rs). */
+export interface MemoryCleanupResult {
+  archived_count: number;
+  deleted_count: number;
+  /** ISO-8601 timestamp of the cleanup run. */
+  timestamp: string;
+  duration_ms: number;
+}
+
 export interface GitStatusResult {
   /** Absent on a detached HEAD — the daemon serializes `Option<String>`. */
   branch: string | null;

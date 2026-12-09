@@ -1023,7 +1023,10 @@ describe("the app wiring behind the module (#721)", () => {
       code,
       /case "submitRejected":\s*\n\s*releaseUnstartedTurn\(\s*s,\s*isActive\(\),\s*msg\.message,\s*msg\.busy === true,?\s*\);/,
     );
-    assert.match(code, /msg\.action === "submit" \|\| msg\.code === -32001/);
+    assert.match(
+      code,
+      /msg\.action === "submit" \|\| msg\.code === JSONRPC_SESSION_BUSY/,
+    );
     const at = turnStateSrc.indexOf("function releaseUnstartedTurn(");
     assert.ok(at > 0, "releaseUnstartedTurn exists in turnState.js");
     const fnBody = turnStateSrc.slice(

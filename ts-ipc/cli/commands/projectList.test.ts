@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { printUnopenableWorkspaces, printProjectRow } from "./projectList.js";
-import type { ProjectListItem } from "./project.js";
+import type { ProjectSummary } from "../../protocol/payloads.js";
 
 const ANSI = /\u001b\[[0-9;]*m/g;
 
@@ -27,7 +27,7 @@ function captured(fn: () => void): string[] {
   return lines.map((l) => l.replace(ANSI, ""));
 }
 
-const project = (over: Partial<ProjectListItem> = {}): ProjectListItem => ({
+const project = (over: Partial<ProjectSummary> = {}): ProjectSummary => ({
   id: "abc12345",
   name: "kervan",
   cwd: "/home/op/Projects/kervan",

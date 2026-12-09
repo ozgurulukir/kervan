@@ -96,26 +96,22 @@ export async function runModelCommand(args: string[]): Promise<number> {
     });
 
     if (parsed.kind === "list") {
-      const res = await client.request<{
-        models: Array<Record<string, unknown>>;
-        count: number;
-      }>("modelList");
+      const res = await client.request("modelList");
       if (parsed.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
         console.log(`Available Models (${res.count}):`);
         for (const m of res.models) {
-          console.log(`  ${String(m.name)}  (${String(m.provider)})`);
+          console.log(`  ${m.name}  (${m.provider})`);
         }
       }
       return 0;
     }
 
-    const res = await client.request<{
-      switched?: boolean;
-      model: string;
-      session_id?: string;
-    }>("switchModel", { model: parsed.model, session_id: parsed.sessionId });
+    const res = await client.request("switchModel", {
+      model: parsed.model,
+      session_id: parsed.sessionId,
+    });
     console.log(
       `Switched session ${res.session_id ?? parsed.sessionId} to ${res.model}`,
     );

@@ -12,7 +12,7 @@ use kervan_core::engine::query_engine::{
     ThinkingConfig,
 };
 use kervan_core::engine::shared_session::SessionRegistry;
-use kervan_core::ipc::protocol::RequestId;
+use kervan_core::ipc::protocol::{RequestId, JSONRPC_APP_ERROR};
 use kervan_core::ipc::server::{IpcServer, IpcWriter};
 use kervan_core::models::message::Usage;
 use std::sync::{Arc, Mutex};
@@ -271,7 +271,13 @@ async fn switch_model_targets_idle_session_and_refuses_busy_with_current_model()
     assert_eq!(r1["result"]["session_id"], "target-s");
     assert_eq!(r1["result"]["switched"], true);
     let r2 = next_json(lines.next_line().await.unwrap().unwrap());
-    assert_eq!(r2["error"]["code"], -32001);
+    // Not-found follows the repo-wide APP_ERROR convention — never SESSION_BUSY
+    // (-32001), whose value clients read as proof of a live submit turn (#978).
+    assert_eq!(r2["error"]["code"], JSONRPC_APP_ERROR);
+    assert!(r2["error"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("session not found"));
     let r3 = next_json(lines.next_line().await.unwrap().unwrap());
     assert_eq!(r3["error"]["code"], -32002);
     assert_eq!(r3["error"]["data"]["current_model"], "hy4-flash");
