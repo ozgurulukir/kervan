@@ -2916,6 +2916,26 @@ mod tests {
     /// calls; after every save completes the file must still parse (no torn
     /// write), and once both tasks join the bytes on disk must be exactly the
     /// serialization of the engine's live in-memory map.
+    ///
+    /// What this pins, honestly: removing `stats_write_lock` (or narrowing it
+    /// so serialize escapes its span *and* an older write can land after a
+    /// newer one) fails this test near-deterministically — the per-save parse
+    /// check trips on a torn write whenever a sibling's blocking write is in
+    /// flight, and the final-bytes assertion fails on the older-over-newer
+    /// inversion. What it cannot pin: a refactor that hoists serialization
+    /// out of the lock span but keeps writes mutually exclusive. On the
+    /// current-thread runtime tokio's FIFO-fair mutex plus the no-yield
+    /// serialize-then-acquire sequence makes serialize order == acquire order
+    /// == write order, so the hoist variant stays green here — its regression
+    /// (a worker preempted between serialize and acquire on the daemon's
+    /// multi-thread runtime) is unobservable from a single-threaded test.
+    /// The parse check itself is race-free only because `#[tokio::test]`
+    /// defaults to the current-thread flavor and the read runs before any
+    /// yield: at read time this task holds no lock, but no sibling can be
+    /// polled into `save_stats` between the save's completion and the read,
+    /// so no blocking write can be in flight. Flipping the flavor to
+    /// `multi_thread` would remove that guarantee and make this test flaky —
+    /// the flavor is load-bearing.
     #[tokio::test]
     async fn concurrent_stats_savers_keep_the_latest_map_on_disk() {
         let (engine, base) = test_engine();
@@ -2942,10 +2962,12 @@ mod tests {
                         entry.times_loaded += round + 1;
                     }
                     engine.save_stats().await.unwrap();
-                    // No torn write: the write lock spans serialize+write, so
-                    // while this task holds it no sibling write can be in
-                    // flight, and this synchronous read (before any yield)
-                    // sees a whole parseable document.
+                    // No torn write: this synchronous read happens before any
+                    // yield, and on the current-thread runtime no sibling can
+                    // be polled into `save_stats` in that window — so no
+                    // sibling's blocking write can be mid-truncate while we
+                    // read. (See the doc comment above for the exact boundary
+                    // of this guarantee.)
                     let on_disk = std::fs::read_to_string(&stats_path).unwrap();
                     let _: std::collections::HashMap<String, SkillStats> =
                         serde_json::from_str(&on_disk)

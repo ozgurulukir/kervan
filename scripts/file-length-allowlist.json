@@ -184,8 +184,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2971,
-    "reason": "regression test pinning the stats_write_lock serialize+write ordering and the save_stats spawn_blocking cancellation caveat (#979)"
+    "max": 2993,
+    "reason": "regression test pinning the stats_write_lock serialize+write ordering, the save_stats cancellation caveat, and the review-accurate coverage boundary of what the ordering test can and cannot observe (#979)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
