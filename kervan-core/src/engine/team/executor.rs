@@ -1075,13 +1075,7 @@ impl TeamExecutor {
                 )
             });
             Arc::clone(wake)
-                .publish_terminal(
-                    event,
-                    hook,
-                    follow_up.unwrap_or_default(),
-                    team_label,
-                    result.team.cwd.clone(),
-                )
+                .publish_terminal(event, hook, follow_up, team_label, result.team.cwd.clone())
                 .await;
         }
 

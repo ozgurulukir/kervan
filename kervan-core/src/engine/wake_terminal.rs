@@ -8,14 +8,16 @@
 
 use std::sync::Arc;
 
-use super::wake::{dispatch_completion_hook, WakeEvent, WakeManager, FOLLOWUP_SNIPPET_CHARS};
+use super::wake::{
+    dispatch_completion_hook, truncate_chars, WakeEvent, WakeManager, FOLLOWUP_SNIPPET_CHARS,
+};
 
 /// Cap model-generated outcome text headed into a wake payload or a
 /// follow-up prompt. Both terminal paths used to enforce this limit
 /// independently; the team path took it from the shared constant while the
 /// task path hardcoded the same value inline.
 pub fn cap_snippet(text: &str) -> String {
-    text.chars().take(FOLLOWUP_SNIPPET_CHARS).collect()
+    truncate_chars(text, FOLLOWUP_SNIPPET_CHARS)
 }
 
 impl WakeManager {
@@ -30,13 +32,21 @@ impl WakeManager {
         self: Arc<Self>,
         event: WakeEvent,
         hook: Option<&str>,
-        follow_up: String,
+        follow_up: Option<String>,
         label: String,
         cwd: Option<String>,
     ) {
         match hook {
             Some(hook) => {
-                dispatch_completion_hook(&self, event, hook, follow_up, label, cwd).await;
+                dispatch_completion_hook(
+                    &self,
+                    event,
+                    hook,
+                    follow_up.unwrap_or_default(),
+                    label,
+                    cwd,
+                )
+                .await;
             }
             None => self.publish(event).await,
         }
@@ -95,13 +105,7 @@ mod tests {
             .unwrap();
 
         Arc::clone(&manager)
-            .publish_terminal(
-                terminal_event(),
-                None,
-                String::new(),
-                "demo".to_string(),
-                None,
-            )
+            .publish_terminal(terminal_event(), None, None, "demo".to_string(), None)
             .await;
 
         for _ in 0..100 {
@@ -129,7 +133,7 @@ mod tests {
             .publish_terminal(
                 terminal_event(),
                 Some("summarize this"),
-                "hook prompt".to_string(),
+                Some("hook prompt".to_string()),
                 "demo".to_string(),
                 None,
             )
@@ -175,7 +179,7 @@ mod tests {
             .publish_terminal(
                 terminal_event(),
                 Some("handoff"),
-                "unused prompt".to_string(),
+                Some("unused prompt".to_string()),
                 "demo".to_string(),
                 None,
             )

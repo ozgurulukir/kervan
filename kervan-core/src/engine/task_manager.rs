@@ -394,7 +394,7 @@ impl TaskManager {
             .publish_terminal(
                 event,
                 hook,
-                follow_up.unwrap_or_default(),
+                follow_up,
                 description.to_string(),
                 task_cwd.map(str::to_string),
             )

@@ -28,8 +28,8 @@ const WAKE_FILE: &str = "wake.json";
 /// `AgentTeam.metadata` / `BackgroundTask` key carrying an `on_completion`
 /// hook through to the terminal-status publisher.
 pub const WAKE_COMPLETION_HOOK_KEY: &str = "wake_completion_hook";
-/// Characters of model-generated outcome text embedded in an inline
-/// completion-hook follow-up prompt (matches the task path's cap).
+/// Shared cap on model-generated outcome text in wake payloads and inline
+/// follow-up prompts.
 pub const FOLLOWUP_SNIPPET_CHARS: usize = 2_000;
 /// These fallbacks mirror the `WakeConfig` serde defaults. The no-config
 /// construction path must not diverge from the operator-facing knobs.
@@ -227,7 +227,7 @@ fn secs_since(timestamp: &Option<String>, now: &chrono::DateTime<chrono::Utc>) -
 }
 
 /// Truncate a string to at most `max` characters without splitting a char.
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 

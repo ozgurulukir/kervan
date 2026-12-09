@@ -33,7 +33,7 @@ pub mod task_manager;
 pub mod transcript;
 pub mod turn_progress;
 pub mod wake;
-pub mod wake_terminal;
+pub(crate) mod wake_terminal;
 pub mod wake_webhook;
 // Moved to the leaf `infra` module; re-exported for backward-compatible paths.
 pub use crate::infra::file_cache;
