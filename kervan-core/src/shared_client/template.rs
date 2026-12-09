@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use kervan_core::engine;
 use kervan_core::ipc::protocol::RequestId;
 
@@ -49,7 +50,7 @@ pub(super) async fn scm_template_create(writer: WriterRef<'_>, id: RequestId, js
                 let _ = conn_guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Failed to create template: {}", e),
                     )
                     .await;
@@ -58,7 +59,11 @@ pub(super) async fn scm_template_create(writer: WriterRef<'_>, id: RequestId, js
         Err(e) => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Invalid template JSON: {}", e))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Invalid template JSON: {}", e),
+                )
                 .await;
         }
     }
@@ -78,7 +83,7 @@ pub(super) async fn scm_template_delete(writer: WriterRef<'_>, id: RequestId, na
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Failed to delete template: {}", e),
                 )
                 .await;
@@ -98,7 +103,7 @@ pub(super) async fn scm_template_export(writer: WriterRef<'_>, id: RequestId, na
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Failed to export template: {}", e),
                 )
                 .await;
@@ -118,7 +123,7 @@ pub(super) async fn scm_template_import(writer: WriterRef<'_>, id: RequestId, ur
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Failed to import template: {}", e),
                 )
                 .await;

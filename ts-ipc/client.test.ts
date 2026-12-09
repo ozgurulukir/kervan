@@ -4,7 +4,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe } from "node:test";
-import { IpcClient } from "./client.js";
+import { IpcClient, IpcRpcError } from "./client.js";
 import { unixSocketTest } from "./socketTestSupport.js";
 
 /** Write a frame in byte-exact pieces so each arrives as its own `data` event. */
@@ -111,6 +111,47 @@ describe("IpcClient", () => {
           const disconnected = assert.rejects(pending, /Client disconnected/);
           await client.disconnect();
           await disconnected;
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "rejects a daemon error response as an IpcRpcError carrying code and data",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              error: {
+                code: -32002,
+                message: "session busy: cannot switch model",
+                data: { current_model: "hy4-flash", session_id: "s1" },
+              },
+            }) + "\n",
+          );
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 500 });
+          await client.connect(socketPath);
+          await assert.rejects(
+            client.request("switchModel"),
+            (err: unknown) => {
+              assert.ok(
+                err instanceof IpcRpcError,
+                `expected IpcRpcError, got ${String(err)}`,
+              );
+              assert.equal(err.code, -32002);
+              assert.deepEqual(err.data, {
+                current_model: "hy4-flash",
+                session_id: "s1",
+              });
+              return true;
+            },
+          );
+          await client.disconnect();
         },
       );
     },

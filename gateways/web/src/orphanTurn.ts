@@ -14,6 +14,8 @@
  * same cap: a wedged daemon must not leave the tab busy indefinitely.
  */
 
+import { JSONRPC_SESSION_BUSY } from "kervan-ipc";
+
 /** The only `IpcClient` surface this module needs. */
 export interface TurnBusyClient {
   request(
@@ -69,13 +71,14 @@ export async function daemonTurnState(
 
 /**
  * Is this error the daemon's one-submitter refusal? The code is the protocol
- * (`-32001`); the prose is only a fallback for a reworded upstream, because a
- * refusal misread as a failure would leave the tab unlocked and be eaten again.
+ * (`JSONRPC_SESSION_BUSY`, -32001); the prose is only a fallback for a reworded
+ * upstream, because a refusal misread as a failure would leave the tab unlocked
+ * and be eaten again.
  */
 export function isBusyRefusal(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   const detail = err instanceof Error ? err.message : String(err);
-  return code === -32001 || /session busy/i.test(detail);
+  return code === JSONRPC_SESSION_BUSY || /session busy/i.test(detail);
 }
 
 /** The frames a settle watch sends; the wording belongs to the caller's case. */

@@ -1,3 +1,4 @@
+use super::{JSONRPC_APP_ERROR, JSONRPC_SESSION_BUSY};
 use std::path::PathBuf;
 
 use kervan_core::engine;
@@ -37,7 +38,9 @@ pub(super) async fn scm_spec_new(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                .await;
         }
     }
 }
@@ -52,7 +55,9 @@ pub(super) async fn scm_spec_list(work_cwd: &PathBuf, writer: WriterRef<'_>, id:
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32000, e.to_string()).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                .await;
         }
     }
 }
@@ -72,7 +77,9 @@ pub(super) async fn scm_spec_show(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                .await;
         }
     }
 }
@@ -92,7 +99,9 @@ pub(super) async fn scm_spec_status(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                .await;
         }
     }
 }
@@ -111,7 +120,9 @@ pub(super) async fn scm_spec_run(
         match spec_engine.get_task(&feature_name, tid) {
             Ok(t) => Some(t),
             Err(e) => {
-                let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
+                let _ = conn_guard
+                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                    .await;
                 return ScmFlow::Continue;
             }
         }
@@ -119,7 +130,9 @@ pub(super) async fn scm_spec_run(
         match spec_engine.next_task(&feature_name) {
             Ok(t) => t,
             Err(e) => {
-                let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
+                let _ = conn_guard
+                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                    .await;
                 return ScmFlow::Continue;
             }
         }
@@ -175,7 +188,9 @@ pub(super) async fn scm_spec_edit(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                .await;
         }
     }
 }

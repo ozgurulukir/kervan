@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use std::path::PathBuf;
 
 use kervan_core::ipc::protocol::RequestId;
@@ -55,7 +56,11 @@ pub(super) async fn scm_task_status(
         None => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Task not found: {}", task_id))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Task not found: {}", task_id),
+                )
                 .await;
         }
     }

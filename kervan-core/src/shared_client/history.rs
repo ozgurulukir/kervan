@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -209,7 +210,7 @@ pub(super) async fn scm_export(
         let _ = conn_guard
             .send_error(
                 Some(id),
-                -32000,
+                JSONRPC_APP_ERROR,
                 "No conversation history in the current session".to_string(),
             )
             .await;
@@ -225,7 +226,11 @@ pub(super) async fn scm_export(
                     Err(e) => {
                         let mut conn_guard = writer.lock().await;
                         let _ = conn_guard
-                            .send_error(Some(id), -32000, format!("Export path rejected: {e}"))
+                            .send_error(
+                                Some(id),
+                                JSONRPC_APP_ERROR,
+                                format!("Export path rejected: {e}"),
+                            )
                             .await;
                         return;
                     }
@@ -266,7 +271,7 @@ pub(super) async fn scm_export(
                 let _ = conn_guard
                     .send_error(
                         Some(id),
-                        -32000,
+                        JSONRPC_APP_ERROR,
                         format!("Failed to write export file: {}", e),
                     )
                     .await;

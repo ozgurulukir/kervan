@@ -78,6 +78,7 @@ use engine::query_engine::{
 };
 use engine::task_manager::TaskManager;
 use ipc::server::IpcServer;
+use kervan_core::ipc::protocol::JSONRPC_APP_ERROR;
 use kervan_core::{api, config, engine, ipc, permissions, state, tools};
 use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
@@ -2329,7 +2330,7 @@ pub(super) async fn run_accept_loop(
                         let _ = conn
                             .send_error_with_data(
                                 None,
-                                -32000,
+                                JSONRPC_APP_ERROR,
                                 "Daemon client limit reached".to_string(),
                                 serde_json::json!({
                                     "error": "client_limit_reached",

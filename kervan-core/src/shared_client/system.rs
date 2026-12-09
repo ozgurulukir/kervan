@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc;
 use kervan_core::ipc::protocol::RequestId;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
@@ -421,7 +422,7 @@ pub(super) async fn scm_config_set(
                 | Cme::NotSettable { .. }
                 | Cme::ConfirmationRequired(_)
                 | Cme::InvalidValue { .. } => JSONRPC_INVALID_PARAMS,
-                Cme::IoError(_) => -32000,
+                Cme::IoError(_) => JSONRPC_APP_ERROR,
             };
             let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
         }
@@ -444,7 +445,7 @@ pub(super) async fn scm_evolution_rate_trajectory(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("invalid rating '{}': expected good, bad, or neutral", other),
                 )
                 .await;
@@ -510,7 +511,7 @@ pub(super) async fn scm_evolution_export(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
         }
     }
 }

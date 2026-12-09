@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use std::path::Path;
 
 use kervan_core::engine;
@@ -53,7 +54,11 @@ pub(super) async fn scm_memory_add(
         Err(e) => {
             kervan_core::log_lifecycle!(error, "ERROR: memory add failed: {}", e);
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Memory write failed: {}", e))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Memory write failed: {}", e),
+                )
                 .await;
         }
     }
@@ -77,7 +82,11 @@ pub(super) async fn scm_memory_delete(
         Err(e) => {
             kervan_core::log_lifecycle!(error, "ERROR: memory delete failed: {}", e);
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Memory delete failed: {}", e))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Memory delete failed: {}", e),
+                )
                 .await;
         }
     }
@@ -100,7 +109,11 @@ pub(super) async fn scm_memory_clear(
         Err(e) => {
             kervan_core::log_lifecycle!(error, "ERROR: memory clear failed: {}", e);
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("Memory clear failed: {}", e))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Memory clear failed: {}", e),
+                )
                 .await;
         }
     }
@@ -162,7 +175,9 @@ pub(super) async fn scm_memory_archive(
                 mem_id,
                 message
             );
-            let _ = conn_guard.send_error(Some(id), -32000, message).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_APP_ERROR, message)
+                .await;
         }
     }
 }
@@ -190,7 +205,7 @@ pub(super) async fn scm_memory_restore(
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Archived memory not found: {}", mem_id),
                 )
                 .await;

@@ -3,6 +3,11 @@
 
 pub(crate) mod broadcast;
 pub(crate) use broadcast::spawn_shared_broadcast;
+// Wire-contract application error codes (ipc/protocol.rs); children import
+// these via `use super::{...}` so no send site hardcodes a raw number.
+pub(crate) use crate::ipc::protocol::{
+    JSONRPC_APP_ERROR, JSONRPC_PROJECT_ERROR, JSONRPC_SESSION_BUSY, JSONRPC_SESSION_MUTATION_BUSY,
+};
 pub(crate) mod catalog;
 pub(crate) mod cron;
 pub(crate) mod git;
@@ -353,7 +358,7 @@ pub(super) async fn handle_shared_client(
                                 let _ = conn_guard
                                     .send_error(
                                         Some(id.clone()),
-                                        -32000,
+                                        JSONRPC_APP_ERROR,
                                         "gitCommit refused: a turn is active on this session; commits are write operations and cannot run concurrently with a submit.".to_string(),
                                     )
                                     .await;

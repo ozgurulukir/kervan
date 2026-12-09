@@ -5,9 +5,58 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as net from "node:net";
 import { fileURLToPath } from "node:url";
-import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
+import {
+  ALL_IPC_METHODS,
+  isIpcMethod,
+  IpcClient,
+  JSONRPC_APP_ERROR,
+  JSONRPC_PROJECT_ERROR,
+  JSONRPC_SESSION_BUSY,
+  JSONRPC_SESSION_MUTATION_BUSY,
+} from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
+  it("application error-code constants mirror kervan-core/src/ipc/protocol.rs", () => {
+    const protocolPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../kervan-core/src/ipc/protocol.rs",
+    );
+    assert.ok(
+      fs.existsSync(protocolPath),
+      `protocol.rs must exist at ${protocolPath}`,
+    );
+    const protocolSource = fs.readFileSync(protocolPath, "utf-8");
+    const rustValues = new Map<string, number>();
+    const regex = /pub const (JSONRPC_[A-Z_]+): i32 = (-?\d+);/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(protocolSource)) !== null) {
+      rustValues.set(match[1], Number(match[2]));
+    }
+    assert.ok(
+      rustValues.size >= 9,
+      `Expected at least 9 JSONRPC_ constants in protocol.rs, parsed ${rustValues.size} — parser drift suspected`,
+    );
+    const mirrored: Record<string, number> = {
+      JSONRPC_APP_ERROR,
+      JSONRPC_SESSION_BUSY,
+      JSONRPC_SESSION_MUTATION_BUSY,
+      JSONRPC_PROJECT_ERROR,
+    };
+    for (const [name, tsValue] of Object.entries(mirrored)) {
+      const rustValue = rustValues.get(name);
+      assert.notStrictEqual(
+        rustValue,
+        undefined,
+        `${name} must be defined in kervan-core/src/ipc/protocol.rs`,
+      );
+      assert.strictEqual(
+        tsValue,
+        rustValue,
+        `${name} drifted: TypeScript ${tsValue} vs Rust ${rustValue}`,
+      );
+    }
+  });
+
   it("ALL_IPC_METHODS holds distinct RPC methods above a parser-sanity floor", () => {
     const unique = new Set(ALL_IPC_METHODS);
     assert.strictEqual(

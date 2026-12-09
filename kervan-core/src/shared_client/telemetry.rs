@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use std::sync::Arc;
 
 use kervan_core::engine;
@@ -29,12 +30,12 @@ where
         Some(c) => op(&c),
         None => {
             let c = TelemetryCollector::new()
-                .map_err(|e| (-32000, format!("Telemetry unavailable: {e}")))?;
+                .map_err(|e| (JSONRPC_APP_ERROR, format!("Telemetry unavailable: {e}")))?;
             op(&c)
         }
     })
     .await
-    .map_err(|e| (-32000, format!("Telemetry task failed: {e}")))?
+    .map_err(|e| (JSONRPC_APP_ERROR, format!("Telemetry task failed: {e}")))?
 }
 
 pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> RpcOut {
@@ -51,7 +52,7 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
         });
     let mut stats = run_collector(shared, move |c| {
         c.get_stats_since(since)
-            .map_err(|e| (-32000, format!("Failed to get stats: {e}")))
+            .map_err(|e| (JSONRPC_APP_ERROR, format!("Failed to get stats: {e}")))
     })
     .await?;
     let scrubber = WireScrubber::default();
@@ -59,8 +60,12 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
     // Shell-usage counters over the loaded rows (top-1000 by usage), not
     // `since`-filtered. A shell-usage read error must never fail the stats call.
     let shell_rows = run_collector(shared, move |c| {
-        c.load_shell_usage(1000)
-            .map_err(|e| (-32000, format!("Failed to load shell usage: {e}")))
+        c.load_shell_usage(1000).map_err(|e| {
+            (
+                JSONRPC_APP_ERROR,
+                format!("Failed to load shell usage: {e}"),
+            )
+        })
     })
     .await;
     let shell_rows = shell_rows.unwrap_or_else(|(_, e)| {
@@ -102,7 +107,7 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
 pub(crate) async fn reply_trends(shared: &SharedState, days: u32) -> RpcOut {
     let daily = run_collector(shared, move |c| {
         c.get_daily_stats(days)
-            .map_err(|e| (-32000, format!("Failed to get trends: {e}")))
+            .map_err(|e| (JSONRPC_APP_ERROR, format!("Failed to get trends: {e}")))
     })
     .await?;
     let daily_list: Vec<Value> = daily
@@ -136,7 +141,7 @@ pub(crate) async fn reply_export(shared: &SharedState, format: &str) -> RpcOut {
                 ))
             }
         }
-        .map_err(|e| (-32000, format!("Export failed: {e}")))?;
+        .map_err(|e| (JSONRPC_APP_ERROR, format!("Export failed: {e}")))?;
         Ok(WireScrubber::default().scrub_text(&raw))
     })
     .await?;
@@ -155,13 +160,14 @@ pub(crate) async fn reply_events(
                 let code = if e.contains("Invalid telemetry cursor") {
                     JSONRPC_INVALID_PARAMS
                 } else {
-                    -32000
+                    JSONRPC_APP_ERROR
                 };
                 (code, e)
             })
     })
     .await?;
-    serde_json::to_value(page).map_err(|e| (-32000, format!("Serialization failed: {e}")))
+    serde_json::to_value(page)
+        .map_err(|e| (JSONRPC_APP_ERROR, format!("Serialization failed: {e}")))
 }
 
 /// Persist a telemetry toggle at the daemon's startup config path. The path is
@@ -179,7 +185,12 @@ fn persist_telemetry_enabled(
         disk_cfg.telemetry_enabled = enabled;
         Ok(())
     })
-    .map_err(|e| (-32000, format!("Failed to persist telemetry_enabled: {e}")))?;
+    .map_err(|e| {
+        (
+            JSONRPC_APP_ERROR,
+            format!("Failed to persist telemetry_enabled: {e}"),
+        )
+    })?;
     let mut live_cfg = new_cfg;
     kervan_core::config::apply_project_and_env_overrides(&mut live_cfg, Some(workspace_cwd));
     Ok(live_cfg)
@@ -203,7 +214,7 @@ pub(crate) async fn reply_set_enabled(shared: &SharedState, enabled: bool) -> Rp
         Ok(())
     })
     .await
-    .map_err(|e| (-32000, format!("Config update task failed: {e}")))??;
+    .map_err(|e| (JSONRPC_APP_ERROR, format!("Config update task failed: {e}")))??;
 
     Ok(serde_json::json!({
         "success": true,

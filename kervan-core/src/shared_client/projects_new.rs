@@ -1,5 +1,6 @@
 //! `projectsNew`: trust gate first, then register and scaffold (#867).
 
+use super::{JSONRPC_APP_ERROR, JSONRPC_PROJECT_ERROR};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -104,7 +105,7 @@ pub(crate) async fn scm_projects_new(
         let _ = conn_guard
             .send_error(
                 Some(id),
-                -32000,
+                JSONRPC_APP_ERROR,
                 format!("Directory does not exist: {}", expanded),
             )
             .await;
@@ -159,16 +160,22 @@ pub(crate) async fn scm_projects_new(
                 }
                 Err(error) => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard.send_error(Some(id), -32003, error).await;
+                    let _ = conn_guard
+                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                        .await;
                 }
             },
             Err(ProjectsNewError::Trust(error)) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard.send_error(Some(id), -32003, error).await;
+                let _ = conn_guard
+                    .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                    .await;
             }
             Err(ProjectsNewError::Other(error)) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard.send_error(Some(id), -32000, error).await;
+                let _ = conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, error)
+                    .await;
             }
         }
     }

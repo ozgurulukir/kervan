@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use crate::ipc::protocol::{
     JsonRpcMessage, JsonRpcRequest, RequestId, IPC_PROTOCOL_VERSION, JSONRPC_INVALID_PARAMS,
-    JSONRPC_INVALID_REQUEST,
+    JSONRPC_INVALID_REQUEST, JSONRPC_SESSION_BUSY,
 };
 use crate::ipc::router::{parse_client_method, ClientMethod};
 use crate::ipc::server::{IpcConnection, IpcError};
@@ -137,7 +137,7 @@ pub async fn lc_validate_initialize(
             let _ = conn
                 .send_error(
                     Some(init_id),
-                    -32001,
+                    JSONRPC_SESSION_BUSY,
                     format!(
                         "Incompatible IPC protocol version '{}'; daemon supports '{}'. Upgrade the client or daemon.",
                         protocol_version, IPC_PROTOCOL_VERSION
@@ -150,7 +150,7 @@ pub async fn lc_validate_initialize(
             let _ = conn
                 .send_error(
                     Some(init_id),
-                    -32001,
+                    JSONRPC_SESSION_BUSY,
                     format!(
                         "Missing IPC protocol version: the client must declare \"protocol_version\": \"{}\" in initialize (#457). Upgrade the client.",
                         IPC_PROTOCOL_VERSION

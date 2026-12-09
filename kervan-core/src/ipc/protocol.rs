@@ -48,6 +48,22 @@ pub const JSONRPC_METHOD_NOT_FOUND: i32 = -32601;
 pub const JSONRPC_INVALID_PARAMS: i32 = -32602;
 pub const JSONRPC_INTERNAL_ERROR: i32 = -32603;
 
+/// JSON-RPC server-defined application error codes (the -32000..-32099
+/// range is reserved for server errors by JSON-RPC 2.0). Values are wire
+/// contract: `ts-ipc/protocol.ts` mirrors them and test suites pin them.
+pub const JSONRPC_APP_ERROR: i32 = -32000;
+/// Submit-path session-busy refusal. Historically overloaded: the
+/// spec-engine failure path (`shared_client/spec.rs`) and the init
+/// protocol-version mismatch (`ipc/lifecycle.rs`) send the same value,
+/// and the chat gateways key on it as "session busy" only on the submit
+/// path — so no second constant may carry this value.
+pub const JSONRPC_SESSION_BUSY: i32 = -32001;
+/// Session mutation (compact, clear) refused because a turn is active;
+/// `engine/shared_session.rs` documents the contract.
+pub const JSONRPC_SESSION_MUTATION_BUSY: i32 = -32002;
+/// Project/workspace operation refused (registry, trust gate, scaffolding).
+pub const JSONRPC_PROJECT_ERROR: i32 = -32003;
+
 /// JSON-RPC 2.0 Error object
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JsonRpcError {

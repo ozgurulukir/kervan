@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use std::path::PathBuf;
 
 use kervan_core::engine;
@@ -13,7 +14,9 @@ pub(super) async fn scm_git_status(work_cwd: &PathBuf, writer: WriterRef<'_>, id
             let _ = conn_guard.send_response(id, res).await;
         }
         Err(err) => {
-            let _ = conn_guard.send_error(Some(id), -32000, err).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_APP_ERROR, err)
+                .await;
         }
     }
 }
@@ -40,14 +43,18 @@ pub(super) async fn scm_git_diff(work_cwd: &PathBuf, writer: WriterRef<'_>, id: 
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("git diff failed: {}", stderr))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("git diff failed: {}", stderr),
+                )
                 .await;
         }
         Err(e) => {
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Not a git repository or git not available: {}", e),
                 )
                 .await;
@@ -94,12 +101,20 @@ pub(super) async fn scm_git_commit(
                     let stdout = String::from_utf8_lossy(&co.stdout).to_string();
                     let msg = if stderr.is_empty() { stdout } else { stderr };
                     let _ = conn_guard
-                        .send_error(Some(id), -32000, format!("git commit failed: {}", msg))
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("git commit failed: {}", msg),
+                        )
                         .await;
                 }
                 Err(e) => {
                     let _ = conn_guard
-                        .send_error(Some(id), -32000, format!("git commit error: {}", e))
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("git commit error: {}", e),
+                        )
                         .await;
                 }
             }
@@ -107,14 +122,18 @@ pub(super) async fn scm_git_commit(
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
             let _ = conn_guard
-                .send_error(Some(id), -32000, format!("git add failed: {}", stderr))
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("git add failed: {}", stderr),
+                )
                 .await;
         }
         Err(e) => {
             let _ = conn_guard
                 .send_error(
                     Some(id),
-                    -32000,
+                    JSONRPC_APP_ERROR,
                     format!("Not a git repository or git not available: {}", e),
                 )
                 .await;

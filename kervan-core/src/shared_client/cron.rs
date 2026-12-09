@@ -1,3 +1,4 @@
+use super::JSONRPC_APP_ERROR;
 use kervan_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
@@ -24,7 +25,7 @@ pub(super) async fn scm_cron_add(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
         }
     }
 }
@@ -57,7 +58,7 @@ pub(super) async fn scm_cron_toggle(
         }
         None => {
             let _ = conn_guard
-                .send_error(Some(id), -32000, "Job not found".to_string())
+                .send_error(Some(id), JSONRPC_APP_ERROR, "Job not found".to_string())
                 .await;
         }
     }

@@ -1,5 +1,6 @@
 //! `session.info` — the one place a client can ask about session state.
 
+use super::{JSONRPC_SESSION_BUSY, JSONRPC_SESSION_MUTATION_BUSY};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ pub(super) async fn scm_session_info(
     let last_active = session.last_active().await;
     // Sampled LAST, immediately before the reply is built: `engine_read` can park
     // behind a compaction, and a flag taken before that wait describes a moment
-    // the client is no longer in. This is the same submitter lock the `-32001`
+    // the client is no longer in. This is the same submitter lock the `JSONRPC_SESSION_BUSY`
     // guard consults, and a reconnecting tab has no other way to learn whether
     // the turn it was watching is still running — a restarted gateway's
     // in-memory turn record knows nothing (#741).
@@ -54,7 +55,7 @@ pub(super) async fn scm_session_info(
 }
 
 /// Switch a session's active model (#925). Targets `target_session_id` when
-/// provided, or the caller's session otherwise. Keeps `-32002` refusal when the
+/// provided, or the caller's session otherwise. Keeps `JSONRPC_SESSION_MUTATION_BUSY` refusal when the
 /// target has an in-flight submitter and reports `current_model` honestly.
 pub(super) async fn scm_switch_model_for(
     caller: (&Arc<SharedSession>, &str),
@@ -108,7 +109,11 @@ pub(super) async fn switch_model_in_registry(
             None => {
                 let mut conn_guard = writer.lock().await;
                 let _ = conn_guard
-                    .send_error(Some(id), -32001, format!("session not found: {tid}"))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_SESSION_BUSY,
+                        format!("session not found: {tid}"),
+                    )
                     .await;
                 return;
             }
@@ -166,7 +171,7 @@ async fn send_busy_model_error(
     let _ = conn_guard
         .send_error_with_data(
             Some(id),
-            -32002,
+            JSONRPC_SESSION_MUTATION_BUSY,
             format!(
                 "session busy: cannot switch model while a message is being processed{}",
                 current_model
