@@ -90,7 +90,16 @@ export function createShutdownHandler(deps: ShutdownDeps): Shutdown {
     if (onSignal.shuttingDown) return;
     onSignal.shuttingDown = true;
     deps.log.info(`[web] graceful shutdown (${signal})`);
-    deps.beforeDrain?.();
+    try {
+      deps.beforeDrain?.();
+    } catch (err) {
+      // A failing hook must not wedge the drain: the throw would skip the hard
+      // timer and both closes, and `shuttingDown` would make a second signal a
+      // no-op, so the process would hang until systemd kills it.
+      deps.log.warn(
+        `[web] shutdown hook failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     let exited = false;
     let forceHandle: unknown;

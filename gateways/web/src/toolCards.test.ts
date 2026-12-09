@@ -10,17 +10,21 @@ const TOOL_CARDS = fs.readFileSync(
   new URL("../public/toolCards.js", import.meta.url),
   "utf8",
 );
+const APP = fs.readFileSync(
+  new URL("../public/app.js", import.meta.url),
+  "utf8",
+);
 
 /** Lift a classic-script function so it can be called like the browser does. */
-function lift(name: string): any {
-  const at = TOOL_CARDS.indexOf("function " + name + "(");
-  assert.ok(at > 0, `${name} must exist in toolCards.js`);
-  const start = TOOL_CARDS.lastIndexOf("\n", at) + 1;
+function lift(source: string, name: string): any {
+  const at = source.indexOf("function " + name + "(");
+  assert.ok(at > 0, `${name} must exist in the source`);
+  const start = source.lastIndexOf("\n", at) + 1;
   let depth = 0;
-  for (let i = TOOL_CARDS.indexOf("{", at); i < TOOL_CARDS.length; i++) {
-    if (TOOL_CARDS[i] === "{") depth++;
-    else if (TOOL_CARDS[i] === "}" && --depth === 0) {
-      const src = TOOL_CARDS.slice(start, i + 1);
+  for (let i = source.indexOf("{", at); i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    else if (source[i] === "}" && --depth === 0) {
+      const src = source.slice(start, i + 1);
       return new Function(`${src}\nreturn ${name};`)();
     }
   }
@@ -28,17 +32,11 @@ function lift(name: string): any {
 }
 
 describe("web-search result card href guard", () => {
-  const renderWebSearchResults = lift("renderWebSearchResults");
-  // Production esc() HTML-escapes markup metacharacters (app.js) — mirrored
-  // here so the tests pin the full contract: safeHref picks the value, esc
-  // makes it attribute-safe.
-  const esc = (s: unknown) =>
-    String(s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+  const renderWebSearchResults = lift(TOOL_CARDS, "renderWebSearchResults");
+  // The real esc() the page passes in (app.js), lifted rather than mirrored so
+  // the tests pin the production contract: safeHref picks the value, esc makes
+  // it attribute-safe.
+  const esc = lift(APP, "esc");
   const el = { className: "", innerHTML: "", ownerDocument: {} as Document };
 
   test("a javascript: URL collapses to a # href", () => {
@@ -84,6 +82,36 @@ describe("web-search result card href guard", () => {
       esc,
     );
     assert.equal((el.innerHTML.match(/href="#"/g) ?? []).length, 2);
+  });
+
+  test("mixed case and control-character obfuscation are refused", () => {
+    el.innerHTML = "";
+    renderWebSearchResults(
+      el,
+      {
+        results: [
+          { url: "JaVaScRiPt:alert(1)", title: "mixed case", snippet: "" },
+          { url: "\tjavascript:alert(1)", title: "tab prefix", snippet: "" },
+        ],
+      },
+      esc,
+    );
+    assert.equal((el.innerHTML.match(/href="#"/g) ?? []).length, 2);
+    assert.ok(!/alert\(1\)/.test(el.innerHTML), el.innerHTML);
+  });
+
+  test("an uppercase scheme is still allowed", () => {
+    el.innerHTML = "";
+    renderWebSearchResults(
+      el,
+      {
+        results: [
+          { url: "HTTPS://EXAMPLE.COM/x", title: "upper", snippet: "" },
+        ],
+      },
+      esc,
+    );
+    assert.ok(el.innerHTML.includes('href="HTTPS://EXAMPLE.COM/x"'));
   });
 
   test("markup metacharacters inside an http(s) URL cannot break the attribute", () => {
