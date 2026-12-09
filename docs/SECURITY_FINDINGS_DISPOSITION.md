@@ -163,6 +163,34 @@ field, and no `Config` secret is reachable from the printed values. The taint
 source is the whole loaded `Config` object, which the rule treats as sensitive
 wholesale. Dismissal comments are on alerts 36 and 37.
 
+## Dependency advisories (2026-12 review)
+
+A `cargo audit` pass over `Cargo.lock` surfaced advisories in the mesh
+Noise transport's dependency closure. Dispositions:
+
+**Updated - serde_json 1.0.154 → 1.0.157, h2 0.4.13 → 0.4.21.**
+serde_json had a stack-overflow report on `serde_json::Value` parsed from
+deeply nested untrusted input — the IPC router and the mesh frame decoder
+parse peer-controlled JSON, so the patched release is taken directly. h2
+(the "unbounded empty DATA frames" report) arrives only via reqwest.
+
+**Accepted, no fix available - snow (HandshakeState error-rollback
+advisory) and its transitive curve25519-dalek 4.1.3 (AVX-512 backend
+advisory).** `snow` is the mesh Noise XX transport (`src/mesh/transport.rs`).
+The 0.10.x line is the latest published one and carries no fix for the
+advisory. curve25519-dalek 4.1.3 enters the tree only through snow
+(`cargo tree -i curve25519-dalek@4.1.3` shows the sole path `snow →
+kervan-core`; the direct dependency is already dalek 5.0). Both advisories
+require the attacker to be on a link with the daemon's mesh transport; the
+handshake rollback report is unauthenticated-DoS/possible-key-leak class, so
+this stays on the watch list: bump snow as soon as upstream publishes a fix,
+which also drops the dalek 4.x line from the tree.
+
+**Not applicable - quinn-proto advisory cluster.** `cargo tree -i
+quinn-proto -e normal` shows no normal-dependency edge; the packages are
+lockfile residue of an optional feature and are not built into the Linux
+runtime.
+
 ## See also
 
 - `docs/INTERNALS.md` — deliverable pipeline and the rel-path boundary
