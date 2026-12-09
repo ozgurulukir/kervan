@@ -86,7 +86,7 @@ Runtime dependencies:
 | react                   | MIT          | ts-ipc (TUI)                |
 | mammoth                 | BSD-2-Clause | ts-ipc, kervan-telegram     |
 | pdf-parse               | Apache-2.0   | ts-ipc, kervan-telegram     |
-| pdfkit                  | MIT          | kervan-telegram, kervan-web |
+| pdfkit                  | MIT          | ts-ipc (export), kervan-web |
 
 Build and development tooling: esbuild, eslint, @typescript-eslint/\*,
 eslint-config-prettier, husky, lint-staged, prettier, tsx (all MIT);
