@@ -1942,7 +1942,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kervan_core::engine::process_stats::start_lag_probe(opts.is_daemon);
     startup::start_cron_scheduler(&shared).await;
     startup::start_wake_system(&shared);
-    startup::start_background_tasks(&shared, opts.is_daemon);
+    startup::start_background_tasks(&shared, opts.is_daemon).await;
 
     // Main accept loop — one task per client connection
     startup::run_accept_loop(&server, &shared, &should_exit).await;
