@@ -12,9 +12,10 @@
  * `<script>` tags do NOT execute — `app.js` needs a live WebSocket and would
  * take the whole document down. `a11y.js` is injected into that document with
  * `window.eval`, which is what the page's `<script src>` would do, minus the
- * network. Where the tests need an app-side effect (the close button's handler,
- * the per-tab transcript), the effect is reproduced from the code in `app.js`
- * that owns it, and `a11y.test.ts` asserts that code is still there.
+ * network. Where the tests need an app-side effect (the drawer toggle), the
+ * real function is lifted out of `app.js` source and executed here
+ * (`liftApp`, the technique `webIssueFixes.test.ts` uses) — reproducing the
+ * handler in the test would let `app.js` change while these stay green (#965).
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -23,6 +24,32 @@ import { JSDOM } from "jsdom";
 
 const read = (name: string) =>
   fs.readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8");
+
+const APP_SRC = read("app.js");
+
+/**
+ * Extract one function from `public/app.js` and return it runnable — the
+ * `lift()` technique: brace-match the body out of the source, then `new
+ * Function` it. The function runs against the jsdom document, so what the
+ * assertions see is the code that ships, not a test-local re-implementation.
+ */
+function liftApp(name: string, args: string[], values: unknown[]): any {
+  const at = APP_SRC.indexOf("function " + name + "(");
+  assert.ok(at > 0, `${name} must exist in app.js`);
+  let depth = 0;
+  let i = APP_SRC.indexOf("{", at);
+  for (; i < APP_SRC.length; i++) {
+    const ch = APP_SRC[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) break;
+    }
+  }
+  assert.ok(depth === 0, `${name} braces balance in app.js`);
+  const src = APP_SRC.slice(at, i + 1);
+  return new Function(...args, `${src}\nreturn ${name};`)(...values);
+}
 
 /** The real document with `a11y.js` executed in it. */
 function page() {
@@ -103,15 +130,19 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
 
   test("the narrow-screen drawer closes on Escape like any other surface", () => {
     // The drawer is toggled with a class, not `.hidden`, so it is the entry that
-    // proves `openClass` works. app.js owns the toggle; this reproduces it, and
-    // a shape assertion pins that app.js still binds it.
-    const { $, hidden, press } = page();
+    // proves `openClass` works. app.js owns the toggle — lifted here, so the
+    // class, `aria-expanded` and backdrop behaviour are the shipping code's.
+    const { window, $, hidden, press } = page();
+    const setSidebarOpen = liftApp(
+      "setSidebarOpen",
+      ["$", "document"],
+      [$, window.document],
+    );
     const sidebar = $("sidebar")!;
     const toggle = $("btn-sidebar")!;
-    toggle.addEventListener("click", () => {
-      const open = sidebar.classList.toggle("drawer-open");
-      toggle.setAttribute("aria-expanded", String(open));
-    });
+    toggle.addEventListener("click", () =>
+      setSidebarOpen(!sidebar.classList.contains("drawer-open")),
+    );
     toggle.click();
     assert.ok(sidebar.classList.contains("drawer-open"));
     assert.equal(
@@ -128,11 +159,16 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
 
   test("closing the drawer moves focus out of it, and leaves it alone otherwise", () => {
     const { window, $, press } = page();
+    const setSidebarOpen = liftApp(
+      "setSidebarOpen",
+      ["$", "document"],
+      [$, window.document],
+    );
     const sidebar = $("sidebar")!;
     const toggle = $("btn-sidebar")!;
-    toggle.addEventListener("click", () => {
-      sidebar.classList.toggle("drawer-open");
-    });
+    toggle.addEventListener("click", () =>
+      setSidebarOpen(!sidebar.classList.contains("drawer-open")),
+    );
 
     // A tap on the toggle: focus is on the button, which is outside the drawer,
     // so closing it must not steal focus.
@@ -142,12 +178,14 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     assert.equal(window.document.activeElement, toggle);
 
     // A tap on a session inside the drawer: that row is about to be off-canvas,
-    // so focus has to come back to something reachable.
+    // so focus has to come back to something reachable. The real `setSidebarOpen`
+    // returns it to the drawer's own toggle (the topbar button, outside the
+    // off-canvas aside), and a11y.js sees focus already moved out and leaves it.
     sidebar.classList.add("drawer-open");
     $("search-input")!.focus();
     press("Escape");
     assert.equal(sidebar.classList.contains("drawer-open"), false);
-    assert.equal(window.document.activeElement, $("input"));
+    assert.equal(window.document.activeElement, toggle);
   });
 
   test("a dialog over an open drawer owns Escape and the Tab trap", () => {
@@ -155,12 +193,17 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     // closed it while the dialog stayed on screen, and `openModal()` read the
     // drawer's `modal: false`, so Tab leaked out of the dialog.
     const { window, $, bindClose, show, hidden, press } = page();
+    const setSidebarOpen = liftApp(
+      "setSidebarOpen",
+      ["$", "document"],
+      [$, window.document],
+    );
     const sidebar = $("sidebar")!;
     const toggle = $("btn-sidebar")!;
     bindClose("panel-close");
-    toggle.addEventListener("click", () => {
-      sidebar.classList.toggle("drawer-open");
-    });
+    toggle.addEventListener("click", () =>
+      setSidebarOpen(!sidebar.classList.contains("drawer-open")),
+    );
     toggle.click();
     show("panel-overlay");
     assert.ok(sidebar.classList.contains("drawer-open"), "drawer starts open");
