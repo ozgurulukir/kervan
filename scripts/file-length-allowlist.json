@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1352,
-    "reason": "heartbeat stop handle captured and wired into the shutdown beforeDrain hook (#808)"
+    "max": 1361,
+    "reason": "stale-gateway detection: build identity + newer-modules warning wired beside the allowed-roots log (#952)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1047,
@@ -52,8 +52,8 @@
     "reason": "self-contained destination deploy + abort-safe parity copies + module-free lockfile hash (#930/#931)"
   },
   "install.sh": {
-    "max": 307,
-    "reason": "lowered from 347 by #773: the workspace copy + prune moved into scripts/install-workspace-pkg.sh, so the ceiling shrinks with the file"
+    "max": 316,
+    "reason": "lowered from 347 by #773, then raised by the #952 running-gateway restart notice (best-effort pgrep + unconditional print)"
   },
   "kervan-core/src/api/client.rs": {
     "max": 925,
@@ -580,8 +580,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1028,
-    "reason": "crate re-export of the application error-code constants for child modules (#956)"
+    "max": 1029,
+    "reason": "crate re-export of the application error-code constants for child modules (#956); +1 for the web_roots submodule declared by #952"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 319,
@@ -806,5 +806,9 @@
   "ts-ipc/tui/state.ts": {
     "max": 358,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
+  },
+  "kervan-core/src/shared_client/web_roots_tests.rs": {
+    "max": 310,
+    "reason": "the #952 reconciliation tests gained the launcher-default derivation, refuse-everything mirror, and default-install cases in review; one cohesive hermetic suite beside the module it tests"
   }
 }

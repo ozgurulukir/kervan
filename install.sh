@@ -256,6 +256,16 @@ if [ -f "$INSTALL_DIR/bin/mcp-servers" ]; then
   echo "✓ Removed obsolete $INSTALL_DIR/bin/mcp-servers (daemon manages MCP servers now)"
 fi
 
+# A kervan-web gateway running during this update keeps the modules it loaded
+# at spawn (#952): the update lands on disk while the old process goes on
+# serving its in-memory half-upgrade. Detection is best-effort (pgrep is not
+# installed everywhere), so the notice prints either way.
+if command -v pgrep >/dev/null 2>&1 && pgrep -f "gateways/web/src/server.ts" >/dev/null 2>&1; then
+  echo "⚠️  Detected a running kervan-web gateway. A gateway running during this update keeps the modules it loaded at spawn — restart it to pick up this update."
+else
+  echo "ℹ️  If a kervan-web gateway was running during this update, it keeps the modules it loaded at spawn — restart it to pick up this update."
+fi
+
 echo ""
 echo "═══════════════════════════════════════"
 echo "  Installation complete!"

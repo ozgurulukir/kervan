@@ -491,7 +491,7 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
     assert.equal(cardOpts.told.length, 1);
     assert.match(cardOpts.told[0], /Workspace not validated/);
 
-    for (const legacyReason of [undefined, "", "workspace-not-allowed"]) {
+    for (const legacyReason of [undefined, ""]) {
       const legacyTab = refusedTab();
       const legacyOpts = opts(env);
       await env.rc.handleClose(
@@ -502,6 +502,42 @@ describe("public/reconnect.js terminal refusals (#779)", () => {
       assert.equal(legacyOpts.told.length, 1);
       assert.match(legacyOpts.told[0], /Workspace not allowed/);
     }
+
+    // The bare pre-#937 reason a half-upgraded gateway sends (#952) is
+    // root-scope provenance: the park must carry the "allow its root"
+    // remediation, never the base entry's "Recreate the folder" hint for a
+    // folder that exists on the host.
+    const bareTab = refusedTab();
+    const bareOpts = opts(env);
+    await env.rc.handleClose(
+      bareTab,
+      { code: CLOSE_WORKSPACE_NOT_ALLOWED, reason: "workspace-not-allowed" },
+      bareOpts.value,
+    );
+    assert.equal(bareOpts.told.length, 1);
+    assert.match(bareOpts.told[0], /Workspace outside allowed roots/);
+    assert.match(
+      bareOpts.told[0],
+      /KERVAN_WEB_ALLOWED_ROOTS|web\.allowed_roots/,
+    );
+    assert.doesNotMatch(bareOpts.told[0], /Recreate/i);
+
+    // Any future cause suffix shares the provenance rule: an unknown
+    // `workspace-not-allowed:*` reason is a roots story until the client
+    // learns otherwise, so it keeps the roots hint rather than inheriting the
+    // base row's mixed one.
+    const futureTab = refusedTab();
+    const futureOpts = opts(env);
+    await env.rc.handleClose(
+      futureTab,
+      {
+        code: CLOSE_WORKSPACE_NOT_ALLOWED,
+        reason: "workspace-not-allowed:future-cause",
+      },
+      futureOpts.value,
+    );
+    assert.equal(futureOpts.told.length, 1);
+    assert.match(futureOpts.told[0], /Workspace outside allowed roots/);
   });
 
   test("a `/quit` close parks the tab instead of reconnecting (#783)", async () => {

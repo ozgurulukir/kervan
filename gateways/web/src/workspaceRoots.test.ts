@@ -12,6 +12,7 @@ import {
   isWithinRoot,
   kervanStateRootOpt,
   loadAllowedRoots,
+  outsideRootsFrameMessage,
   parseAllowedRootsFlag,
   resolveAllowedRoots,
 } from "./workspaceRoots.js";
@@ -139,6 +140,17 @@ describe("workspace root containment", () => {
         fs.rmSync(d, { recursive: true, force: true });
       }
     }
+  });
+
+  test("outsideRootsFrameMessage names the effective roots, not the refused path (#952)", () => {
+    const message = outsideRootsFrameMessage(["/srv/projects", "/home/op"]);
+    assert.match(message, /allowed roots/);
+    assert.match(message, /\(allowed: \/srv\/projects, \/home\/op\)/);
+    assert.match(message, /KERVAN_WEB_ALLOWED_ROOTS/);
+    assert.match(message, /web\.allowed_roots/);
+    // An empty list cannot silently render "(allowed: )" — the operator still
+    // learns which knob to set.
+    assert.match(outsideRootsFrameMessage([]), /\(none set\)/);
   });
 });
 

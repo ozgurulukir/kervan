@@ -360,6 +360,17 @@ if ($serviceStoppedForLock -or $taskStoppedForLock -or $InstallService) {
 Write-Host ''
 Write-Ok 'Kervan Windows installation complete!'
 Write-Host 'Update anytime: git pull, then re-run this installer.' -ForegroundColor Cyan
+# A kervan-web gateway running during this update keeps the modules it loaded
+# at spawn (#952): the update lands on disk while the old process goes on
+# serving its in-memory half-upgrade. Process matching is fragile (the gateway
+# is a tsx/node command line), so the notice prints either way.
+$webGatewayProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*gateways\web\src\server.ts*' })
+if ($webGatewayProcs.Count -gt 0) {
+    Write-Warn "Detected a running kervan-web gateway. A gateway running during this update keeps the modules it loaded at spawn - restart it to pick up this update."
+} else {
+    Write-Host 'If a kervan-web gateway was running during this update, it keeps the modules it loaded at spawn - restart it to pick up this update.' -ForegroundColor Cyan
+}
 Write-Host 'Next steps (open a NEW terminal so PATH updates take effect):' -ForegroundColor Cyan
 Write-Host '  1. kervan init          # configure your LLM provider'
 if (-not $InstallService) {

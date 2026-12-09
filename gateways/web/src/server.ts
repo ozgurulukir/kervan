@@ -85,6 +85,7 @@ import {
   isAllowedWorkspace,
   resolveGatewayRoots,
 } from "./workspaceRoots.js";
+import { logStartupIdentity } from "./buildIdentity.js";
 
 /** initialize response (`client_id` from shared ownership gate). */
 interface WebInitializeResult {
@@ -1204,6 +1205,14 @@ async function main() {
     cfg.web?.allowed_roots,
     cwd,
     (message) => logger.warn(`[web] ${message}`),
+  );
+  // Which build is running, and whether the modules on disk postdate this
+  // process — the half-upgrade signature (#952) — logged beside the roots the
+  // same build enforces.
+  logStartupIdentity(
+    import.meta.url,
+    (m) => logger.info(m),
+    (m) => logger.warn(m),
   );
   logger.info(`Allowed workspace roots: ${allowedRoots.join(", ")}`);
   // A tab that cannot know retrying is hopeless retries once per second

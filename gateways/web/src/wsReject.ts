@@ -24,6 +24,7 @@ import {
   isAllowedWorkspace,
   isSensitiveWorkspace,
   kervanStateRootOpt,
+  outsideRootsFrameMessage,
 } from "./workspaceRoots.js";
 
 /** Only the shared `home` session may be requested explicitly. */
@@ -132,15 +133,6 @@ export function refuse(
 // rate — one line per key per window plus one overflow line per window — which
 // is a ceiling on lines per minute in the long run, not on any given minute.
 
-const WORKSPACE_REFUSAL: Refusal = {
-  code: CLOSE_WORKSPACE_NOT_ALLOWED,
-  reason: WORKSPACE_OUTSIDE_ROOTS_REASON,
-  // Config knobs only: the frame is browser-visible, host paths are not (#941).
-  message:
-    "Workspace path is not in the gateway's allowed roots. Set KERVAN_WEB_ALLOWED_ROOTS or web.allowed_roots on the host, then retry.",
-  logMessage: "[web-auth] rejected workspace outside the allowed roots",
-};
-
 /** A private directory is refused even under a $HOME launcher default (#941). */
 const SENSITIVE_WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
@@ -152,14 +144,11 @@ const SENSITIVE_WORKSPACE_REFUSAL: Refusal = {
 
 /**
  * The path cannot be resolved at all: the directory was deleted or renamed, or
- * the tab asked for a `?cwd=` that never existed.
- *
- * Separate from {@link WORKSPACE_REFUSAL} because the two point the operator at
- * different fixes — recreate the folder versus change `web.allowed_roots` — and
- * "outside the allowed roots" for a path that is plainly inside them sends the
- * operator to the config for nothing (#784: measured on the #779 deployment,
- * where the only allowed root was `/home/op` and the refused paths were its
- * children).
+ * the tab asked for a `?cwd=` that never existed. Separate from the
+ * outside-roots refusal because the two point at different fixes — recreate
+ * the folder versus change `web.allowed_roots` — and "outside the allowed
+ * roots" for a path that is plainly inside them sends the operator to the
+ * config for nothing (#784).
  */
 const MISSING_WORKSPACE_REFUSAL: Refusal = {
   code: CLOSE_WORKSPACE_NOT_ALLOWED,
@@ -227,13 +216,24 @@ export function refuseSession(
   refuse(ws, SESSION_REFUSAL, log, `session:${requestedSession}`);
 }
 
-/** Refuse a workspace outside the allowed roots. `requested` is the raw path. */
+/**
+ * Refuse a workspace outside the allowed roots: the close reason stays the
+ * short constant (123-byte protocol cap); the frame names the effective roots
+ * (#952), and client paths are still never echoed (#941).
+ */
 export function refuseWorkspace(
   ws: RefusableSocket,
   log: RejectionLog,
   requested: string,
+  allowedRoots: readonly string[],
 ): void {
-  refuse(ws, WORKSPACE_REFUSAL, log, `cwd:${requested}`);
+  const refusal: Refusal = {
+    code: CLOSE_WORKSPACE_NOT_ALLOWED,
+    reason: WORKSPACE_OUTSIDE_ROOTS_REASON,
+    message: outsideRootsFrameMessage(allowedRoots),
+    logMessage: "[web-auth] rejected workspace outside the allowed roots",
+  };
+  refuse(ws, refusal, log, `cwd:${requested}`);
 }
 
 /**
@@ -276,7 +276,7 @@ export function admitCwd(
     return null;
   }
   if (!isAllowedWorkspace(canonical, allowedRoots, stateRoot)) {
-    refuseWorkspace(ws, log, requested);
+    refuseWorkspace(ws, log, requested, allowedRoots);
     return null;
   }
   return canonical;
