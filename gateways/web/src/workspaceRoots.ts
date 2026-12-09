@@ -129,6 +129,23 @@ export function resolveGatewayRoots(
 }
 
 /**
+ * The `{type:"error"}` frame message for a workspace refused as outside the
+ * roots (#952). It names the EFFECTIVE roots this process resolved at startup,
+ * so an operator whose `projects new --trust` just reported success can see
+ * exactly which list the gateway enforces — a half-upgraded gateway still
+ * enforcing yesterday's roots is the #952 scenario, and "which roots?" is the
+ * question the bare refusal left unanswered. The roots are the operator's own
+ * configured admission boundary, not client-supplied data (a refused `?cwd=`
+ * is still never echoed back, #941).
+ */
+export function outsideRootsFrameMessage(
+  allowedRoots: readonly string[],
+): string {
+  const list = allowedRoots.join(", ") || "(none set)";
+  return `Workspace path is not in the gateway's allowed roots (allowed: ${list}). Set KERVAN_WEB_ALLOWED_ROOTS or web.allowed_roots on the host, then retry.`;
+}
+
+/**
  * Parse the configured roots, falling back to the gateway's own cwd. Entries
  * that are not absolute or cannot be canonicalized are dropped: a path that
  * does not exist today must not become an allowed root if created later.

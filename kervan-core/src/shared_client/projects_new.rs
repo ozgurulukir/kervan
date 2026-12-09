@@ -135,39 +135,58 @@ pub(crate) async fn scm_projects_new(
         )
         .await
         {
-            Ok((project, target)) => match switch_shared_client(
-                shared,
-                writer,
-                session,
-                client_id,
-                broadcast_handle,
-                session_id,
-                work_cwd,
-                target,
-            )
-            .await
-            {
-                Ok(message_count) => {
-                    let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_response(
-                            id,
-                            serde_json::json!({
-                                "project": project,
-                                "switched": true,
-                                "message_count": message_count,
-                                "session_id": session_id,
-                            }),
-                        )
-                        .await;
+            Ok((project, target)) => {
+                // #952: the trust gate accepted the workspace, but the web
+                // gateway enforces its own allowed-roots admission gate — warn
+                // when the new project sits outside every effective root.
+                let config_roots = {
+                    let cfg = shared
+                        .kervan_config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner());
+                    cfg.web
+                        .as_ref()
+                        .map(|web| web.allowed_roots.clone())
+                        .unwrap_or_default()
+                };
+                crate::shared_client::web_roots::warn_if_web_gateway_would_refuse(
+                    &target,
+                    &config_roots,
+                );
+                match switch_shared_client(
+                    shared,
+                    writer,
+                    session,
+                    client_id,
+                    broadcast_handle,
+                    session_id,
+                    work_cwd,
+                    target,
+                )
+                .await
+                {
+                    Ok(message_count) => {
+                        let mut conn_guard = writer.lock().await;
+                        let _ = conn_guard
+                            .send_response(
+                                id,
+                                serde_json::json!({
+                                    "project": project,
+                                    "switched": true,
+                                    "message_count": message_count,
+                                    "session_id": session_id,
+                                }),
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        let mut conn_guard = writer.lock().await;
+                        let _ = conn_guard
+                            .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                            .await;
+                    }
                 }
-                Err(error) => {
-                    let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
-                        .await;
-                }
-            },
+            }
             Err(ProjectsNewError::Trust(error)) => {
                 let mut conn_guard = writer.lock().await;
                 let _ = conn_guard

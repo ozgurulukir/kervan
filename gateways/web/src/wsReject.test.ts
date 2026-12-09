@@ -135,12 +135,14 @@ describe("refusing a websocket after the handshake (#779)", () => {
       frame: RegExp | null;
     }> = [
       {
-        run: (ws, log) => refuseWorkspace(ws, log, "/tmp/outside-root"),
+        run: (ws, log) =>
+          refuseWorkspace(ws, log, "/tmp/outside-root", ["/tmp/roots"]),
         code: CLOSE_WORKSPACE_NOT_ALLOWED,
         key: "cwd:/tmp/outside-root",
         says: /allowed roots/,
-        // The browser may learn the config knobs, never the host paths (#941).
-        frame: /allowed roots.*KERVAN_WEB_ALLOWED_ROOTS/,
+        // The frame names the config knobs AND the effective roots (#952);
+        // the refused client-supplied path is still never echoed (#941).
+        frame: /allowed roots.*\/tmp\/roots.*KERVAN_WEB_ALLOWED_ROOTS/,
       },
       {
         // Same code, different sentence — in the log AND in the frame: the
@@ -297,18 +299,32 @@ describe("private directories are refused at admission (#941)", () => {
     log: (_key: string, message: string) => void lines.push(message),
   });
 
-  test("a refused frame names config knobs, never host paths", () => {
+  test("a refused frame names the effective roots, never the refused path", () => {
     const ws = fakeSocket();
-    refuseWorkspace(ws, capturingLog(), "/home/op/.ssh");
+    refuseWorkspace(ws, capturingLog(), "/home/op/.ssh", ["/srv/projects"]);
     const frame = JSON.parse(
       (ws.events.find((e) => e.kind === "send") as { data: string }).data,
     ) as { message: string };
     assert.match(frame.message, /allowed roots/);
     assert.match(frame.message, /KERVAN_WEB_ALLOWED_ROOTS/);
     assert.match(frame.message, /web\.allowed_roots/);
-    for (const hostPath of ["/home/op/.ssh", "/home/op"]) {
-      assert.equal(frame.message.includes(hostPath), false, hostPath);
+    // #952: the frame names the gateway's EFFECTIVE roots, so an operator whose
+    // CLI just reported success can see exactly which list is enforced.
+    assert.ok(frame.message.includes("/srv/projects"), frame.message);
+    // #941: a client-supplied `?cwd=` is never echoed back, in any spelling.
+    for (const clientPath of ["/home/op/.ssh", "/home/op"]) {
+      assert.equal(frame.message.includes(clientPath), false, clientPath);
     }
+  });
+
+  test("an empty root list still says where the roots would go", () => {
+    const ws = fakeSocket();
+    refuseWorkspace(ws, capturingLog(), "/tmp/x", []);
+    const frame = JSON.parse(
+      (ws.events.find((e) => e.kind === "send") as { data: string }).data,
+    ) as { message: string };
+    assert.match(frame.message, /\(none set\)/);
+    assert.match(frame.message, /KERVAN_WEB_ALLOWED_ROOTS/);
   });
 
   test("dot-dirs and a relocated state root are refused inside the roots", () => {

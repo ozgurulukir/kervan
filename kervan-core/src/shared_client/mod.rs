@@ -31,6 +31,7 @@ pub(crate) mod template;
 pub(crate) mod tools;
 pub(crate) mod trust;
 pub(crate) mod wake;
+pub(crate) mod web_roots;
 
 use kervan_core::ipc::protocol::{JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND};
 use std::path::PathBuf;

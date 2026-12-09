@@ -22,6 +22,10 @@
    * to named wire reasons (`1000` needs it — a proxy hanging up also sends a
    * clean close, #783), and `byReason` selects a cause-specific entry (`4403`
    * has one per refusal cause). An entry with neither ignores the reason.
+   * A `4403` reason that starts with `workspace-not-allowed` but names no
+   * known cause falls to the outside-roots entry, not this base row (#952):
+   * the bare legacy reason a half-upgraded gateway sends must never inherit
+   * the "recreate the folder" hint for a folder that exists.
    *
    * The `hint` is the whole remediation — the row `reconnect.js` writes ends
    * there, so an entry that needs a caveat ("close the tab if it is gone for
@@ -88,6 +92,18 @@
       Object.prototype.hasOwnProperty.call(entry.byReason, reason)
     )
       return entry.byReason[reason];
+    // Legacy/unknown `workspace-not-allowed*` reasons are root-scope provenance:
+    // a long-running gateway half-upgraded in place (#952) serves the fresh
+    // client bundle while still sending the pre-#937 bare reason, and the base
+    // entry's "Recreate the folder" hint would then point an operator at a
+    // folder that exists. Only the `:missing` reason may say that, so every
+    // other prefix match falls to the "allow its root" entry.
+    if (
+      entry.byReason &&
+      reason &&
+      reason.indexOf("workspace-not-allowed") === 0
+    )
+      return entry.byReason["workspace-not-allowed:outside-roots"];
     return entry;
   }
 
