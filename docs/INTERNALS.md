@@ -1686,7 +1686,12 @@ instead of diverting stderr to tmpfs. When detached (or spawned by the Windows
 Service wrapper), it rotates and opens `<state root>/logs/daemon.log` via
 `brand_home::state_path` (`8 MiB` threshold across `.1`..`.3` generations, `0600`
 on Unix; runtime rotation runs lazily during `health`/`sessionsList` probes). Both `health` and `sessionsList` surface `log_sink`, `log_path`,
-`log_bytes`, and `log_rotated_at` through `extend_payload`.
+`log_bytes`, and `log_rotated_at` through `extend_payload`. The daemon marks
+each child process it spawns that should share the same log destination with
+`KERVAN_INHERITED_LOG=1` (`main.rs`); on re-entry `engine/log_sink.rs` treats
+that marker as "append to the already-rotated daemon log" instead of rotating
+again, so a detached daemon and its children write one contiguous stream. It
+is internal plumbing, not an operator knob — don't set it by hand.
 
 `logging::install_panic_hook()` (called from `main.rs`) writes a JSON artifact
 at `<brand state root>/crash/<timestamp>-<pid>.json` on panic, placing
