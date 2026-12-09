@@ -36,12 +36,12 @@
     "reason": "heartbeat stop handle captured and wired into the shutdown beforeDrain hook (#808)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1047,
-    "reason": "release a stale per-sender turn waiter before replacing it (#609)"
+    "max": 1051,
+    "reason": "release a stale per-sender turn waiter before replacing it (#609); document branch forwards the docUpload attachment block to submitMessage (#967)"
   },
   "gateways/whatsapp/src/media.ts": {
-    "max": 411,
-    "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
+    "max": 409,
+    "reason": "handleDocument consumes the docUpload {attachment, file_path} payload; phantom doc-id probes deleted (#967)"
   },
   "gateways/whatsapp/src/session.ts": {
     "max": 442,

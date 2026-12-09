@@ -62,4 +62,20 @@ describe("MessageQueue", () => {
     assert.strictEqual(mq.dequeue("+2222")?.text, "for-2");
     assert.strictEqual(mq.dequeue("+1111"), null);
   });
+
+  test("entries carry attachment blocks to the submit path (#967)", () => {
+    const mq = new MessageQueue();
+    const attachment = {
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: "AAAA" },
+    };
+    mq.enqueue("+1111", "[Document uploaded: doc.pdf]", 100, [attachment]);
+    const entry = mq.dequeue("+1111");
+    assert.deepStrictEqual(entry?.attachments, [attachment]);
+
+    // Text-only entries carry no attachments key.
+    mq.enqueue("+1111", "plain text");
+    const plain = mq.dequeue("+1111");
+    assert.strictEqual(plain?.attachments, undefined);
+  });
 });

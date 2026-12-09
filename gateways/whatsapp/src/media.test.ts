@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "node:test";
+import type { IpcClient } from "kervan-ipc";
 import {
   MediaHandler,
   extractMediaFileLength,
@@ -142,5 +143,79 @@ describe("MediaHandler downloadMedia & sendFile (#745)", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("MediaHandler handleDocument (#967)", () => {
+  const DOC_MSG = {
+    message: {
+      documentMessage: {
+        fileName: "report.pdf",
+        mimetype: "application/pdf",
+      },
+    },
+  };
+
+  function makeHandler(): MediaHandler {
+    return new MediaHandler(10, {
+      downloadStream: async () => {
+        async function* gen() {
+          yield Buffer.from("%PDF-1.4 test");
+        }
+        return gen();
+      },
+    });
+  }
+
+  test("consumes the docUpload {attachment, file_path} response and returns the attachment block with the derived file name", async () => {
+    const handler = makeHandler();
+    const attachment = {
+      type: "document",
+      source: {
+        type: "base64",
+        media_type: "application/pdf",
+        data: "JVBERi0xLjQ=",
+      },
+    };
+    const requests: { method: string; params: any }[] = [];
+    let uploadedPath = "";
+    const ipcClient = {
+      request: async (method: string, params: any) => {
+        requests.push({ method, params });
+        uploadedPath = params.file_path;
+        // Wire shape produced by the daemon (scm_doc_upload): no doc id.
+        return { attachment, file_path: params.file_path };
+      },
+    } as unknown as IpcClient;
+
+    const res = await handler.handleDocument({}, DOC_MSG, ipcClient);
+
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "docUpload");
+    assert.match(requests[0].params.file_path, /\.pdf$/);
+    assert.ok(res);
+    assert.deepEqual(res.attachment, attachment);
+    assert.equal(res.fileName, path.basename(uploadedPath));
+    // The staged temp file is cleaned up once the RPC settles.
+    assert.equal(fs.existsSync(uploadedPath), false);
+    handler.cleanupAll();
+  });
+
+  test("returns null on a docUpload RPC error and still cleans up the temp file", async () => {
+    const handler = makeHandler();
+    let uploadedPath = "";
+    const ipcClient = {
+      request: async (_method: string, params: any) => {
+        uploadedPath = params.file_path;
+        throw new Error("Document upload failed: FileTooLarge");
+      },
+    } as unknown as IpcClient;
+
+    const res = await handler.handleDocument({}, DOC_MSG, ipcClient);
+
+    assert.equal(res, null);
+    assert.match(uploadedPath, /\.pdf$/);
+    assert.equal(fs.existsSync(uploadedPath), false);
+    handler.cleanupAll();
   });
 });

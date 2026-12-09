@@ -204,10 +204,10 @@ interface MediaFile {
 下载到 /tmp/kervan-whatsapp-{uuid}/
     │
     ▼
-调用 docUpload RPC → 获得文档 ID
+调用 docUpload RPC → 获得 {attachment, file_path}
     │
     ▼
-将文档 ID 作为 attachment 传给 submitMessage
+将 attachment 附件块作为 attachments 传给 submitMessage
     │
     ▼
 清理临时文件

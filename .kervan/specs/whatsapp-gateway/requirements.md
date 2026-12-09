@@ -142,7 +142,7 @@ const jid = sender.replace("+", "") + "@s.whatsapp.net";
 
 - 支持 WhatsApp 文档消息（PDF、DOCX）
 - 收到文档后：下载到临时目录 → 通过 `docUpload` RPC 上传到 daemon
-- 上传成功后将文档 ID 作为 `attachments` 参数传给 `submitMessage`
+- 上传成功后 daemon 返回 `{attachment, file_path}`；将 `attachment` 附件块作为 `attachments` 参数传给 `submitMessage`（wire 上没有文档 ID 字段）
 
 #### FR-5.2: 图片消息
 

@@ -8,6 +8,8 @@ export interface QueueEntry {
   sender: string;
   text: string;
   receivedAt: number;
+  /** Attachment blocks (e.g. a docUpload document) submitted with this entry. */
+  attachments?: unknown[];
 }
 
 const MSG_ID_CACHE_SIZE = 1000;
@@ -36,16 +38,23 @@ export class MessageQueue {
   }
 
   /**
-   * Enqueue a message for a sender.
+   * Enqueue a message for a sender, optionally carrying attachment blocks
+   * that `processQueue` forwards via `submitMessage`.
    * Returns false if the queue has reached maxQueueSize.
    */
   enqueue(
     sender: string,
     message: string,
     maxQueueSize: number = 100,
+    attachments?: unknown[],
   ): boolean {
     if (this.queueLength(sender) >= maxQueueSize) return false;
-    const entry: QueueEntry = { sender, text: message, receivedAt: Date.now() };
+    const entry: QueueEntry = {
+      sender,
+      text: message,
+      receivedAt: Date.now(),
+      ...(attachments?.length ? { attachments } : {}),
+    };
     const queue = this.queues.get(sender);
     if (queue) {
       queue.push(entry);

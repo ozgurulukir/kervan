@@ -365,17 +365,19 @@ export class WhatsAppGateway {
     ) {
       if (this.config.mediaEnabled && this.ipcClient?.connected) {
         try {
-          const docId = await this.mediaHandler.handleDocument(
+          const doc = await this.mediaHandler.handleDocument(
             sock,
             msg,
             this.ipcClient,
           );
-          if (docId) {
-            // Document uploaded successfully, send docId as message text to daemon
+          if (doc) {
+            // Document uploaded: the attachment block rides with the queued
+            // text and processQueue forwards it via submitMessage (#967).
             this.messageQueue.enqueue(
               senderPhone,
-              `[Document uploaded, id: ${docId}]`,
+              `[Document uploaded: ${doc.fileName}]`,
               this.config.maxQueueSize,
+              [doc.attachment],
             );
             if (!this.messageQueue.isProcessing(senderPhone)) {
               this.processQueue(senderPhone, sock);
@@ -632,6 +634,8 @@ export class WhatsAppGateway {
             await this.ipcClient.request("submitMessage", {
               prompt: entry.text,
               sender: sender,
+              // undefined for text-only entries; JSON drops the key (#967).
+              attachments: entry.attachments,
             });
           }
           // Keep activeSender/processingFlags until terminal result/error or watchdog (#470).
