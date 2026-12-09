@@ -1,15 +1,26 @@
 //! Web-gateway allowed-roots reconciliation for `projectsNew` (#952).
 //!
-//! The web gateway refuses any workspace outside its effective allowed roots
-//! (`KERVAN_WEB_ALLOWED_ROOTS` env > `web.allowed_roots` config >
-//! `KERVAN_WEB_DEFAULT_ROOTS` env — the same precedence
-//! `gateways/web/src/workspaceRoots.ts::resolveAllowedRoots` applies). The
-//! trust gate accepting a project says nothing about that admission gate, so
-//! `projects new --trust` could report success for a workspace the web tab
-//! can never open. After the gate accepts, the daemon resolves the same root
-//! list and warns when the new project sits outside every root. When no
-//! explicit source resolves, the gateway falls back to its own cwd — which
-//! the daemon cannot know — and the check is skipped silently.
+//! The web gateway refuses any workspace outside its effective allowed roots.
+//! Its full precedence (`workspaceRoots.ts::resolveAllowedRoots`) is
+//! `--allowed-roots` argv > `KERVAN_WEB_ALLOWED_ROOTS` env > global
+//! `web.allowed_roots` config > `KERVAN_WEB_DEFAULT_ROOTS` env > the
+//! gateway's own cwd. The daemon cannot see another process's argv, so the
+//! mirror here covers every tier EXCEPT `--allowed-roots` — a known gap: a
+//! gateway started with the flag is predicted from the lower tiers and the
+//! warning can then be wrong in either direction. The launcher-default tier
+//! is derived rather than observed, because the installed launchers define
+//! it as `${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}` (operator env if set, else the
+//! operator's home) — the same derivation `user_home_opt()` speaks. When no
+//! mirrorable tier resolves at all (no env, no config list, no home), the
+//! gateway is on its cwd fallback — which the daemon cannot know — and the
+//! check is skipped silently. The trust gate accepting a project says
+//! nothing about that admission gate, so `projects new --trust` could report
+//! success for a workspace the web tab can never open; after the gate
+//! accepts, the daemon resolves the mirrored root list and warns when the
+//! new project sits outside every root. A source that resolves but yields
+//! zero canonical roots (a typo like `web.allowed_roots: [""]`) mirrors the
+//! gateway's refuse-everything behavior, so the warning fires with
+//! "(none set)" instead of staying silent.
 //!
 //! `web.allowed_roots` is a Privileged, global-only config key
 //! (`config_keys.rs`): the daemon's startup config is the sole authority, so
@@ -31,12 +42,14 @@ pub(crate) const WEB_DEFAULT_ROOTS_ENV: &str = "KERVAN_WEB_DEFAULT_ROOTS";
 pub(crate) fn warn_if_web_gateway_would_refuse(project: &Path, config_roots: &[String]) {
     let env_allowed = non_blank_env(WEB_ALLOWED_ROOTS_ENV);
     let env_default = non_blank_env(WEB_DEFAULT_ROOTS_ENV);
+    let home = kervan_core::brand_home::user_home_opt().map(|p| p.to_string_lossy().to_string());
     let case_insensitive = cfg!(windows);
     if let Some(message) = web_roots_refusal_warning(
         project,
         env_allowed.as_deref(),
         config_roots,
         env_default.as_deref(),
+        home.as_deref(),
         case_insensitive,
     ) {
         kervan_core::log_lifecycle!(warn, "[projects] WARNING: {message}");
@@ -54,7 +67,7 @@ fn non_blank_env(name: &str) -> Option<String> {
 
 /// `Some(message)` when the project was accepted but the web gateway's
 /// effective roots cannot contain it; `None` when it is inside, or the check
-/// cannot run (no explicit source, no usable root entry, project unresolvable).
+/// cannot run (no mirrorable source resolved at all, project unresolvable).
 /// Pure apart from `fs::canonicalize` on injected paths, so tests drive it
 /// with tempdirs and never touch env or a real config.
 fn web_roots_refusal_warning(
@@ -62,15 +75,10 @@ fn web_roots_refusal_warning(
     env_allowed: Option<&str>,
     config_roots: &[String],
     env_default: Option<&str>,
+    home_dir: Option<&str>,
     case_insensitive: bool,
 ) -> Option<String> {
-    let roots = resolve_web_roots(env_allowed, config_roots, env_default)?;
-    if roots.is_empty() {
-        // The source resolved but no entry survived canonicalization: the
-        // gateway's own behavior is unpredictable from here, and the fix is
-        // repairing the root list, not adding the project to it.
-        return None;
-    }
+    let roots = resolve_web_roots(env_allowed, config_roots, env_default, home_dir)?;
     let canonical = std::fs::canonicalize(project).ok()?;
     if roots
         .iter()
@@ -78,11 +86,15 @@ fn web_roots_refusal_warning(
     {
         return None;
     }
-    let list = roots
-        .iter()
-        .map(|r| r.to_string_lossy().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let list = if roots.is_empty() {
+        "(none set)".to_string()
+    } else {
+        roots
+            .iter()
+            .map(|r| r.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     Some(format!(
         "project was created and trusted, but the web gateway will refuse to open {}: \
          it is outside every allowed root (allowed: {list}). \
@@ -92,13 +104,19 @@ fn web_roots_refusal_warning(
     ))
 }
 
-/// Effective roots in the gateway's precedence order, or `None` when no
-/// explicit source resolves (`env_allowed` > `config_roots` > `env_default`).
-/// A blank env value is not a source, mirroring the gateway's own check.
+/// Effective roots in the mirrored precedence order, or `None` when no
+/// mirrorable source resolves (`env_allowed` > `config_roots` >
+/// launcher-default, itself `env_default` else `home_dir` — the installed
+/// launchers' `${KERVAN_WEB_DEFAULT_ROOTS:-$HOME}`). A blank env value is
+/// not a source, mirroring the gateway's own check. A source that resolves
+/// but canonicalizes to zero entries still returns `Some(vec![])`: the
+/// gateway in that spot refuses everything, so the caller must warn rather
+/// than skip.
 fn resolve_web_roots(
     env_allowed: Option<&str>,
     config_roots: &[String],
     env_default: Option<&str>,
+    home_dir: Option<&str>,
 ) -> Option<Vec<PathBuf>> {
     let entries: Vec<String> = if let Some(raw) = env_allowed.filter(|v| !v.trim().is_empty()) {
         split_csv(raw)
@@ -109,10 +127,24 @@ fn resolve_web_roots(
             .filter(|r| !r.is_empty())
             .collect()
     } else {
-        let raw = env_default.filter(|v| !v.trim().is_empty())?;
-        split_csv(raw)
+        let raw = launcher_default_tier(env_default, home_dir)?;
+        split_csv(&raw)
     };
     Some(canonicalize_roots(entries))
+}
+
+/// The launcher-default tier: an explicitly exported
+/// `KERVAN_WEB_DEFAULT_ROOTS` wins; otherwise the launcher's `:-` default —
+/// the operator's home — is the value a `kervan-web` launched through the
+/// generated launcher would resolve. No env and no home means the tier does
+/// not resolve here.
+fn launcher_default_tier(env_default: Option<&str>, home_dir: Option<&str>) -> Option<String> {
+    if let Some(raw) = env_default.filter(|v| !v.trim().is_empty()) {
+        return Some(raw.trim().to_string());
+    }
+    home_dir
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
 }
 
 fn split_csv(raw: &str) -> Vec<String> {

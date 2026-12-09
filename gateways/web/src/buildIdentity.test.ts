@@ -9,6 +9,7 @@ import {
   moduleDir,
   newerModules,
   nearestPackageVersion,
+  startStalenessWatch,
   warnIfModulesNewerThanProcessStart,
 } from "./buildIdentity.js";
 
@@ -154,3 +155,37 @@ describe("half-upgrade detection (#952)", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe("staleness watch (#952 review)", () => {
+  test("a module landing mid-run is named on the next tick, once per change", async () => {
+    const src = path.join(scratch(), "src");
+    const warnings: string[] = [];
+    const stop = startStalenessWatch(src, (m) => warnings.push(m), 10);
+    // Ticks over a quiet tree log nothing.
+    await sleep(30);
+    assert.deepEqual(warnings, []);
+
+    // An update lands on disk while the gateway runs: the next tick names
+    // it — this is the half-upgrade a startup-only check can never see.
+    writeWithMtime(path.join(src, "landed.ts"), FUTURE);
+    await sleep(30);
+    assert.equal(warnings.length, 1, "the changed set is announced once");
+    assert.match(warnings[0], /landed\.ts/);
+
+    // The same set on the next tick is not repeated.
+    await sleep(30);
+    assert.equal(warnings.length, 1, "an unchanged set stays quiet");
+
+    stop();
+    // After the stop, ticks cease entirely.
+    writeWithMtime(path.join(src, "after-stop.ts"), FUTURE);
+    await sleep(30);
+    assert.equal(warnings.length, 1);
+    fs.rmSync(path.dirname(src), { recursive: true, force: true });
+  });
+});
+
+/** A short real wait — the watch is timer-driven, so ticks need a beat. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

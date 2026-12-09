@@ -806,5 +806,9 @@
   "ts-ipc/tui/state.ts": {
     "max": 358,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
+  },
+  "kervan-core/src/shared_client/web_roots_tests.rs": {
+    "max": 310,
+    "reason": "the #952 reconciliation tests gained the launcher-default derivation, refuse-everything mirror, and default-install cases in review; one cohesive hermetic suite beside the module it tests"
   }
 }
