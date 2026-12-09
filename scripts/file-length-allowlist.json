@@ -160,8 +160,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/store.rs": {
-    "max": 2428,
-    "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955); warn on failed incident upserts in the catalog invalidation path (#954)"
+    "max": 2434,
+    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 401,
@@ -184,8 +184,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2835,
-    "reason": "spawn_blocking wraps with JoinError warnings, save_stats write-ordering lock, and ratchet re-measure after formatting (#953)"
+    "max": 2898,
+    "reason": "log spawn_blocking join errors and save_stats failures in the evolution I/O paths (#953)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
@@ -452,8 +452,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1990,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971); warn when the reactive catalog watcher fails to start instead of discarding the error (#954)"
+    "max": 1999,
+    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -620,8 +620,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3393,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971); snapshot fixture config fields and drop the config read guard before the blocking registry load (#953)"
+    "max": 3410,
+    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,

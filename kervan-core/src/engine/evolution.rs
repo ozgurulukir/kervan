@@ -422,7 +422,7 @@ impl EvolutionEngine {
             scrub_trajectory_secrets(&mut trajectory);
             if let Ok(line) = serde_json::to_string(&trajectory) {
                 let dir_clone = dir.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     if let Err(e) = std::fs::create_dir_all(&dir_clone) {
                         crate::log_lifecycle!(
                             warn,
@@ -452,7 +452,14 @@ impl EvolutionEngine {
                         TRAJECTORY_BYTE_BUDGET,
                     );
                 })
-                .await;
+                .await
+                .unwrap_or_else(|e| {
+                    crate::log_lifecycle!(
+                        warn,
+                        "[evolution] WARNING: trajectory append task failed: {}",
+                        e
+                    );
+                });
             }
         }
 
@@ -493,7 +500,7 @@ impl EvolutionEngine {
                 "timestamp": chrono::Utc::now().to_rfc3339(),
             });
             let nudge_json = serde_json::to_string_pretty(&nudge).unwrap_or_default();
-            let _ = tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 if let Err(e) = std::fs::write(&nudge_path, nudge_json) {
                     crate::log_lifecycle!(
                         warn,
@@ -503,7 +510,10 @@ impl EvolutionEngine {
                     );
                 }
             })
-            .await;
+            .await
+            .unwrap_or_else(|e| {
+                crate::log_lifecycle!(warn, "[evolution] WARNING: nudge write task failed: {}", e);
+            });
         }
     }
 
@@ -559,7 +569,7 @@ impl EvolutionEngine {
         let candidates_dir = dir.join("candidates");
         let filename = format!("{}.json", candidate.name);
         let json = serde_json::to_string_pretty(candidate);
-        let _ = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if let Err(e) = std::fs::create_dir_all(&candidates_dir) {
                 crate::log_lifecycle!(
                     warn,
@@ -583,7 +593,14 @@ impl EvolutionEngine {
 
             sweep_skill_candidates(&candidates_dir, SKILL_CANDIDATE_CAP);
         })
-        .await;
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: skill candidate save task failed: {}",
+                e
+            );
+        });
     }
 
     /// Promote a skill candidate to an actual skill file.
@@ -636,7 +653,7 @@ impl EvolutionEngine {
 
         // Read all trajectories, update the last one, rewrite — the rewrite
         // touches the whole store, so run it off the async runtime (#953).
-        let _ = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if let Ok(content) = std::fs::read_to_string(&traj_path) {
                 let mut lines: Vec<String> = content
                     .lines()
@@ -662,7 +679,14 @@ impl EvolutionEngine {
                 }
             }
         })
-        .await;
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: trajectory rating task failed: {}",
+                e
+            );
+        });
     }
 
     /// List pending skill candidates, newest first.
@@ -672,10 +696,24 @@ impl EvolutionEngine {
     /// the top of the list the agent sees.
     pub async fn list_candidates(&self) -> Vec<SkillCandidate> {
         let candidates_dir = self.base_dir.join("candidates");
-        load_candidates_newest_first(&candidates_dir)
-            .into_iter()
-            .map(|(candidate, _)| candidate)
-            .collect()
+        // Directory scan plus one read per candidate: must not run on a
+        // runtime worker (the prompt builder calls this once per query).
+        match tokio::task::spawn_blocking(move || load_candidates_newest_first(&candidates_dir))
+            .await
+        {
+            Ok(candidates) => candidates
+                .into_iter()
+                .map(|(candidate, _)| candidate)
+                .collect(),
+            Err(e) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[evolution] WARNING: candidate listing task failed: {}",
+                    e
+                );
+                Vec::new()
+            }
+        }
     }
 
     /// Check if there's a pending self-evaluation nudge.
@@ -995,7 +1033,7 @@ impl EvolutionEngine {
         } else {
             None
         };
-        let _ = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if let Err(e) = std::fs::create_dir_all(&dir) {
                 crate::log_lifecycle!(
                     warn,
@@ -1032,7 +1070,14 @@ impl EvolutionEngine {
                 }
             }
         })
-        .await;
+        .await
+        .unwrap_or_else(|e| {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: session close persistence task failed: {}",
+                e
+            );
+        });
 
         crate::log_lifecycle!(
             info,
@@ -1528,7 +1573,13 @@ impl EvolutionEngine {
         });
 
         // Save updated stats
-        let _ = self.save_stats().await;
+        if let Err(e) = self.save_stats().await {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: could not persist skill stats: {}",
+                e
+            );
+        }
 
         Ok(())
     }
@@ -1542,7 +1593,13 @@ impl EvolutionEngine {
                 stats.retired_reason = None;
             }
         }
-        let _ = self.save_stats().await;
+        if let Err(e) = self.save_stats().await {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: could not persist skill stats: {}",
+                e
+            );
+        }
         Ok(())
     }
 
@@ -1639,7 +1696,13 @@ impl EvolutionEngine {
         }
         entry.last_used = Some(chrono::Utc::now().to_rfc3339());
         drop(stats);
-        let _ = self.save_stats().await;
+        if let Err(e) = self.save_stats().await {
+            crate::log_lifecycle!(
+                warn,
+                "[evolution] WARNING: could not persist skill stats: {}",
+                e
+            );
+        }
     }
 
     /// Persist skill stats to disk.
