@@ -50,6 +50,7 @@ function makeIpc(opts: { failOn?: string } = {}) {
           success: true,
           enabled: true,
           warning: null,
+          hint: "workspace trusted; new sessions in this workspace are admitted now",
           entry: {
             path_sha256: "a".repeat(64),
             canonical_path: "/repo",
@@ -222,6 +223,7 @@ describe("grantWorkspaceTrust — daemon first-frame rule (#435 regression)", ()
             success: true,
             enabled: true,
             warning: null,
+            hint: "workspace trusted; new sessions in this workspace are admitted now",
             entry: {
               path_sha256: "a".repeat(64),
               canonical_path: "/repo",
