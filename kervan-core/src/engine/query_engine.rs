@@ -13,6 +13,10 @@ use tracing::{debug, info, warn};
 
 use crate::api::client::CreateMessageRequest;
 use crate::api::unified::UnifiedClient;
+use crate::engine::compact::pre_query::{
+    plan_pre_query_compact, CompactPlan, SessionMemoryState, API_COMPACT_MAX_MESSAGES,
+    EMERGENCY_TAIL_KEEP,
+};
 use crate::engine::git_info::{get_git_info, GitInfo};
 use crate::engine::session_memory::SessionMemory;
 use crate::engine::token_counter::BudgetStatus;
@@ -978,6 +982,85 @@ impl QueryEngine {
         self.submit_message_with_attachments(prompt, None).await
     }
 
+    /// Execute a pre-query compaction plan (#964); returns whether the
+    /// history changed. A failed API compact increments
+    /// `compact_fail_count`; a no-op session-memory result deliberately
+    /// does not fall through to the tail-trim.
+    async fn execute_pre_query_compact(&mut self, plan: CompactPlan, token_estimate: u64) -> bool {
+        let msg_count = self.messages.len();
+        match plan {
+            CompactPlan::Skip => false,
+            CompactPlan::Compact => {
+                debug!(
+                    "Pre-query auto-compact ({} messages, {} tokens)",
+                    msg_count, token_estimate
+                );
+                match self.compact().await {
+                    Ok(result) => {
+                        info!(
+                            "Auto-compact: {} -> {} tokens (saved {})",
+                            result.tokens_before, result.tokens_after, result.tokens_saved
+                        );
+                        self.compact_fail_count = 0;
+                        true
+                    }
+                    Err(e) => {
+                        warn!("Auto-compact failed: {}, continuing anyway", e.message);
+                        self.compact_fail_count += 1;
+                        false
+                    }
+                }
+            }
+            CompactPlan::SessionMemory => {
+                // Too many messages for an API compact (e.g. Tier-3 resume
+                // loaded thousands) — session_memory needs no API call.
+                debug!("Pre-query: {} messages is too many for API compact, trying session_memory_compact", msg_count);
+                if let Some(ref sm) = self.config.session_memory {
+                    if !sm.is_available() {
+                        return false;
+                    }
+                    let mut msgs = self.messages.to_vec();
+                    if session_memory_compact(&mut msgs, &sm.get()) {
+                        self.messages = msgs;
+                        sm.set_message_count(self.messages.len());
+                        info!(
+                            "Session-memory compact applied ({} messages remaining)",
+                            self.messages.len()
+                        );
+                        return true;
+                    }
+                }
+                false
+            }
+            CompactPlan::TailTrim => {
+                // Last resort: keep only the most recent messages. The
+                // planner only routes here above the API cap, but a
+                // hand-built plan on a short history must stay a no-op.
+                if msg_count <= EMERGENCY_TAIL_KEEP {
+                    return false;
+                }
+                let tail: Vec<_> = self.messages
+                    [self.messages.len().saturating_sub(EMERGENCY_TAIL_KEEP)..]
+                    .to_vec();
+                if self.config.session_memory.is_some() {
+                    warn!(
+                        "Emergency tail-trim: {} → {} messages",
+                        msg_count,
+                        tail.len()
+                    );
+                } else {
+                    warn!(
+                        "Emergency tail-trim (no session_memory): {} → {} messages",
+                        msg_count,
+                        tail.len()
+                    );
+                }
+                self.messages = tail;
+                true
+            }
+        }
+    }
+
     pub async fn submit_message_with_attachments(
         &mut self,
         prompt: String,
@@ -1065,85 +1148,39 @@ impl QueryEngine {
         // Threshold and context window come from KervanConfig (default 70% of 200K).
         // The TokenCounter uses tiktoken + API-calibrated baselines for accuracy.
         // Pre-compute both should_compact and budget_status in a single lock+estimate pass.
-        let (should_compact, initial_budget) = {
+        let (token_threshold_exceeded, initial_budget) = {
             let counter = self.token_counter.lock().await;
             let est = counter.current_estimate(&self.messages);
-            let should = counter.should_compact_given(est) && self.messages.len() > 5;
+            let exceeded = counter.should_compact_given(est);
             let budget = counter.budget_status_given(est);
-            (should, (budget, est))
+            (exceeded, (budget, est))
         };
-        // Tracks whether pre-query compaction actually changed the history.
-        // When it did, the precomputed budget above is stale — hand the loop
-        // `None` so turn 0 re-estimates instead of compacting a second time
-        // (issue #439).
-        let mut pre_query_compacted = false;
-        if should_compact {
-            // Pre-query compact: only allowed for reasonably-sized message lists.
-            // If we just resumed with thousands of messages (Tier-3 fallback),
-            // compacting here would trigger a 10-min API call — use session_memory
-            // instead (no API call needed).
-            let msg_count = self.messages.len();
-            if msg_count <= 500 {
-                debug!(
-                    "Pre-query auto-compact ({} messages, {} tokens)",
-                    msg_count, initial_budget.1
-                );
-                match self.compact().await {
-                    Ok(result) => {
-                        info!(
-                            "Auto-compact: {} -> {} tokens (saved {})",
-                            result.tokens_before, result.tokens_after, result.tokens_saved
-                        );
-                        pre_query_compacted = true;
-                        self.compact_fail_count = 0;
-                    }
-                    Err(e) => {
-                        warn!("Auto-compact failed: {}, continuing anyway", e.message);
-                        self.compact_fail_count += 1;
-                    }
+        // Whether pre-query compaction changed the history: when it did,
+        // the precomputed budget above is stale — hand the loop `None` so
+        // turn 0 re-estimates instead of compacting a second time (#439).
+        // The pure planner (#964) decides; the executor applies the plan.
+        // The planner only consults session-memory state above the API
+        // compact cap; skip the availability probe (lock + trim) otherwise.
+        let session_memory_state =
+            if token_threshold_exceeded && self.messages.len() > API_COMPACT_MAX_MESSAGES {
+                match &self.config.session_memory {
+                    None => SessionMemoryState::None,
+                    Some(sm) if sm.is_available() => SessionMemoryState::Available,
+                    Some(_) => SessionMemoryState::Unavailable,
                 }
             } else {
-                // Too many messages — session resume must have loaded too much.
-                // Do a quick session_memory_compact instead (no API call).
-                debug!("Pre-query: {} messages is too many for API compact, trying session_memory_compact", msg_count);
-                if let Some(ref sm) = self.config.session_memory {
-                    if sm.is_available() {
-                        let mut msgs = self.messages.to_vec();
-                        if session_memory_compact(&mut msgs, &sm.get()) {
-                            pre_query_compacted = true;
-                            self.messages = msgs;
-                            sm.set_message_count(self.messages.len());
-                            info!(
-                                "Session-memory compact applied ({} messages remaining)",
-                                self.messages.len()
-                            );
-                        }
-                    } else {
-                        // Last resort: just keep last 100 messages
-                        let tail: Vec<_> =
-                            self.messages[self.messages.len().saturating_sub(100)..].to_vec();
-                        warn!(
-                            "Emergency tail-trim: {} → {} messages",
-                            msg_count,
-                            tail.len()
-                        );
-                        self.messages = tail;
-                        pre_query_compacted = true;
-                    }
-                } else {
-                    // No session_memory at all — keep last 100
-                    let tail: Vec<_> =
-                        self.messages[self.messages.len().saturating_sub(100)..].to_vec();
-                    warn!(
-                        "Emergency tail-trim (no session_memory): {} → {} messages",
-                        msg_count,
-                        tail.len()
-                    );
-                    self.messages = tail;
-                    pre_query_compacted = true;
-                }
-            }
-        }
+                SessionMemoryState::None
+            };
+        let pre_query_compacted = self
+            .execute_pre_query_compact(
+                plan_pre_query_compact(
+                    self.messages.len(),
+                    token_threshold_exceeded,
+                    session_memory_state,
+                ),
+                initial_budget.1,
+            )
+            .await;
 
         // Build the config for the spawned loop
         let loop_config = QueryLoopConfig {
@@ -2949,5 +2986,47 @@ mod cleanup_pass0_tests {
             },
             _ => panic!("expected user message"),
         }
+    }
+
+    #[tokio::test]
+    async fn pre_query_tail_trim_keeps_last_100_and_reports_changed() {
+        let msgs: Vec<Message> = (0..150).map(|i| plain_user(&format!("m{i}"))).collect();
+        let mut engine = make_engine_with(msgs);
+        assert!(
+            engine
+                .execute_pre_query_compact(CompactPlan::TailTrim, 0)
+                .await
+        );
+        assert_eq!(engine.get_messages().len(), EMERGENCY_TAIL_KEEP);
+    }
+
+    #[tokio::test]
+    async fn pre_query_tail_trim_on_short_history_is_noop() {
+        let msgs: Vec<Message> = (0..50).map(|i| plain_user(&format!("m{i}"))).collect();
+        let mut engine = make_engine_with(msgs);
+        assert!(
+            !engine
+                .execute_pre_query_compact(CompactPlan::TailTrim, 0)
+                .await
+        );
+        assert_eq!(engine.get_messages().len(), 50);
+    }
+
+    #[tokio::test]
+    async fn pre_query_session_memory_noop_does_not_fall_through_to_tail_trim() {
+        // Empty session memory is unavailable: the SessionMemory arm must
+        // report not-compacted and leave history untouched — no tail-trim
+        // fallthrough (#964 semantics).
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let sm = Arc::new(SessionMemory::load_in(dir.path(), "test-session"));
+        let msgs: Vec<Message> = (0..600).map(|i| plain_user(&format!("m{i}"))).collect();
+        let mut engine = make_engine_with(msgs);
+        engine.config.session_memory = Some(sm);
+        assert!(
+            !engine
+                .execute_pre_query_compact(CompactPlan::SessionMemory, 0)
+                .await
+        );
+        assert_eq!(engine.get_messages().len(), 600);
     }
 }
