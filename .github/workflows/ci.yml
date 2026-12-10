@@ -326,15 +326,20 @@ jobs:
       # on this fresh tree (the already-applied guard cannot false-green),
       # assert both patches landed, then round-trip against the patched
       # tree. Force mode passes --error-on-fail/--error-on-warn, so the exit
-      # code alone fails on drift; the greps catch the silent cases.
+      # code alone fails on drift; the greps catch the silent cases. The
+      # negative greps are explicit `if` guards, not `! grep`: under
+      # `set -e` a pipeline inverted with `!` is exempt from errexit, so
+      # `! grep -q` would silently pass on a match. Assumes the postinstall
+      # early-exited; on a broken-AES runner it patches during `npm ci` and
+      # this step false-reds loud (the safe direction).
       - name: Force-apply Baileys/libsignal crypto patches (#988)
         shell: bash
         run: |
           set -euo pipefail
           KERVAN_FORCE_PATCH=1 node gateways/whatsapp/scripts/apply-crypto-patch.cjs 2>&1 | tee /tmp/crypto-patch.log
           grep -q "Applying Baileys/libsignal patches" /tmp/crypto-patch.log
-          ! grep -q "already applied" /tmp/crypto-patch.log
-          ! grep -qE "[1-9][0-9]* (warning|error)" /tmp/crypto-patch.log
+          if grep -q "already applied" /tmp/crypto-patch.log; then echo "::error::crypto patches were already applied before the force step"; exit 1; fi
+          if grep -qE "[1-9][0-9]* (warning|error)" /tmp/crypto-patch.log; then echo "::error::crypto patch step reported warnings or errors"; exit 1; fi
           test -f node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js
           test -f node_modules/libsignal/src/_aes_cbc_shim.js
           grep -q "_aes_cbc_shim" node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js

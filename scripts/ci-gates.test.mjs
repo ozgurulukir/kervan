@@ -442,6 +442,30 @@ describe("verify-all covers the gates that can run offline", () => {
       /apply-crypto-patch\.cjs/,
       `${step.file}: the force-patch step must run apply-crypto-patch.cjs`,
     );
+    // The assertions inside the step are the gate, not just its presence:
+    // gutting them must fail here. The negative checks are explicit `if`
+    // guards — `! grep` under `set -e` never fails (errexit exemption).
+    for (const needle of [
+      'if grep -q "already applied"',
+      'if grep -qE "[1-9][0-9]* (warning|error)"',
+      "test -f node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js",
+      "test -f node_modules/libsignal/src/_aes_cbc_shim.js",
+    ]) {
+      assert.ok(
+        step.block.includes(needle),
+        `${step.file}: the force-patch step must keep its guard: ${needle}`,
+      );
+    }
+    const patchScript = fs.readFileSync(
+      path.join(ROOT, "gateways/whatsapp/scripts/apply-crypto-patch.cjs"),
+      "utf8",
+    );
+    for (const flag of ["--error-on-fail", "--error-on-warn"]) {
+      assert.ok(
+        patchScript.includes(flag),
+        `apply-crypto-patch.cjs must pass ${flag} in force mode (#988)`,
+      );
+    }
     const roundTrip = stepMatching(/cryptoPatchIntegration\.test\.ts/);
     assert.ok(
       roundTrip,
