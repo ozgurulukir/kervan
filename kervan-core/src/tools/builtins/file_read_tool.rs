@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::tools::trait_def::*;
 
-use super::path_utils::{out_of_cwd_target, resolve_and_validate_path, BoundaryAccess};
+use super::path_utils::{out_of_cwd_target, resolve_and_validate_path};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Hard ceiling on the caller-supplied line window (`offset` and `limit`).

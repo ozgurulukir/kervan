@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use super::path_utils::{out_of_cwd_target, resolve_and_validate_path, BoundaryAccess};
+use super::path_utils::{out_of_cwd_target, resolve_and_validate_path};
 use crate::tools::trait_def::*;
 
 /// Maximum number of grep results before truncation

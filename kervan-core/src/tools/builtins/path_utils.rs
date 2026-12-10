@@ -53,8 +53,8 @@ pub fn resolve_and_validate_path(
 /// (or empty). Shared core of every tool's `boundary_target` (#963):
 /// "the validator would fail" is exactly the prompt condition, checked
 /// against `cwd` alone — live grants are filtered by the executor.
-/// The target is lexical; the tool re-runs full validation (including
-/// symlink canonicalization) after approval.
+/// The target is lexical; after approval the tool re-validates against
+/// cwd plus any granted dirs.
 pub fn out_of_cwd_target(path: &str, cwd: &Path, access: BoundaryAccess) -> Option<PathBuf> {
     let path = path.trim();
     if path.is_empty() {

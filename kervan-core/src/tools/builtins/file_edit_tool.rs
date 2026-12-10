@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::tools::trait_def::*;
 
 use super::backup::backup_file_before_write;
-use super::path_utils::{out_of_cwd_target, resolve_and_validate_path, BoundaryAccess};
+use super::path_utils::{out_of_cwd_target, resolve_and_validate_path};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 

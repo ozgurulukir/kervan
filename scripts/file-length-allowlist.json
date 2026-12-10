@@ -609,7 +609,7 @@
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
     "max": 1538,
-    "reason": "CatalogSelector enum replaces CatalogTarget options (#963)"
+    "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only); CatalogSelector enum replaces CatalogTarget options (#963)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
     "max": 404,
@@ -621,11 +621,11 @@
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
     "max": 604,
-    "reason": "boundary_target impl (#963)"
+    "reason": "reads name the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
     "max": 654,
-    "reason": "boundary_target impl (#963)"
+    "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 978,
@@ -637,7 +637,7 @@
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
     "max": 595,
-    "reason": "boundary_target impl (#963)"
+    "reason": "notebook edits name the write-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 433,

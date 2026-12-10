@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 use super::backup::backup_file_before_write;
-use super::path_utils::{out_of_cwd_target, resolve_and_validate_path, BoundaryAccess};
+use super::path_utils::{out_of_cwd_target, resolve_and_validate_path};
 use crate::tools::trait_def::*;
 
 const MAX_NOTEBOOK_BYTES: u64 = 10 * 1024 * 1024;

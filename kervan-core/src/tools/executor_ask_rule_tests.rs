@@ -75,6 +75,18 @@ impl Tool for CountedReadOnlyTool {
         true
     }
 
+    fn boundary_target(
+        &self,
+        input: &Value,
+        cwd: &std::path::Path,
+    ) -> Option<(BoundaryAccess, PathBuf)> {
+        // Mirror FileRead: the real helper over `file_path`, so an in-cwd
+        // path returns None exactly as the production tool does (#963).
+        let path = input.get("file_path")?.as_str()?;
+        crate::tools::builtins::path_utils::out_of_cwd_target(path, cwd, BoundaryAccess::Read)
+            .map(|t| (BoundaryAccess::Read, t))
+    }
+
     fn prompt(&self) -> String {
         String::new()
     }
