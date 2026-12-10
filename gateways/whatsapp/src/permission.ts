@@ -12,13 +12,13 @@
  */
 
 import { SenderTracker, type PermissionRequest } from "./senderTracker.js";
-import { type IpcClient } from "kervan-ipc";
 import {
   BasePermissionManager,
   PERMISSION_TIMEOUT_MS,
   LATE_REPLY_GRACE_MS,
   LATE_PERMISSION_ACK,
   type PermissionDecision,
+  type PermissionRpcTarget,
 } from "kervan-ipc/gateway";
 
 export {
@@ -110,7 +110,7 @@ export class PermissionManager extends BasePermissionManager<
   override async handleResponse(
     phone: string,
     text: string,
-    client: Pick<IpcClient, "request">,
+    client: PermissionRpcTarget,
   ): Promise<
     | { decision: "allow" | "allow_always" | "deny"; delivered: boolean }
     | "late"

@@ -1,11 +1,5 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  TeamActionAck,
-  TeamResultsResult,
-  TeamSpawnAndRunResult,
-} from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
-import type { TeamDetail, TeamListItem, TeamSummary } from "../types.js";
+import type { IpcTarget } from "../commandBridge.js";
 import {
   formatTeamCardMarkdown,
   formatTeamListMarkdown,
@@ -13,7 +7,8 @@ import {
   formatTeamRunResultMarkdown,
 } from "./teamRender.js";
 
-export type TeamRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type TeamRpcClient = IpcTarget;
 
 export async function handleGatewayTeam(
   args: string,
@@ -30,10 +25,7 @@ export async function handleGatewayTeam(
     switch (sub) {
       case "list":
       case "ls": {
-        const result = await client.request<{
-          teams: TeamListItem[];
-          count: number;
-        }>("teamList");
+        const result = await client.request("teamList");
         return formatTeamListMarkdown(result.teams || [], fmt);
       }
       case "run": {
@@ -81,32 +73,28 @@ export async function handleGatewayTeam(
             task = afterMode;
           }
         }
-        const result = await client.request<TeamSpawnAndRunResult>(
-          "teamSpawnAndRun",
-          {
-            mode,
-            task,
-            count: mode === "parallel" ? count : undefined,
-            project,
-          },
-        );
+        const result = await client.request("teamSpawnAndRun", {
+          mode,
+          task,
+          count: mode === "parallel" ? count : undefined,
+          project,
+        });
         return formatTeamRunResultMarkdown(result, mode, task, project, fmt);
       }
       case "status": {
         if (!rest) {
           return `Usage: ${fmt.code("/team status <team-id>")}`;
         }
-        const result = await client.request<{
-          team: TeamDetail;
-          summary: TeamSummary;
-        }>("teamStatus", { team_id: rest });
+        const result = await client.request("teamStatus", {
+          team_id: rest,
+        });
         return formatTeamCardMarkdown(result.team, result.summary, fmt);
       }
       case "results": {
         if (!rest) {
           return `Usage: ${fmt.code("/team results <team-id>")}`;
         }
-        const result = await client.request<TeamResultsResult>("teamResults", {
+        const result = await client.request("teamResults", {
           team_id: rest,
         });
         return formatTeamResultsMarkdown(result, fmt);
@@ -116,17 +104,16 @@ export async function handleGatewayTeam(
         if (!rest) {
           return `Usage: ${fmt.code("/team abort <team-id>")}`;
         }
-        const result = await client.request<{
-          team_id: string;
-          aborted: boolean;
-        }>("teamAbort", { team_id: rest });
+        const result = await client.request("teamAbort", {
+          team_id: rest,
+        });
         return `🛑 ${fmt.bold("Team Aborted")}: ${fmt.code(result.team_id)}`;
       }
       case "pause": {
         if (!rest) {
           return `Usage: ${fmt.code("/team pause <team-id>")}`;
         }
-        const result = await client.request<TeamActionAck>("teamPause", {
+        const result = await client.request("teamPause", {
           team_id: rest,
         });
         return `⏸️ ${fmt.bold("Pause requested")}: ${fmt.code(result.team_id)} — ${result.message}`;
@@ -135,7 +122,7 @@ export async function handleGatewayTeam(
         if (!rest) {
           return `Usage: ${fmt.code("/team resume <team-id>")}`;
         }
-        const result = await client.request<TeamActionAck>("teamResume", {
+        const result = await client.request("teamResume", {
           team_id: rest,
         });
         return `▶️ ${fmt.bold("Team Resumed")}: ${fmt.code(result.team_id)}`;

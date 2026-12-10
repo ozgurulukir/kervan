@@ -1,11 +1,9 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  BackgroundTaskPayload,
-  TaskListResult,
-} from "../../protocol/payloads.js";
+import type { BackgroundTaskPayload } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type TaskRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type TaskRpcClient = IpcTarget;
 
 export function formatTasksMarkdown(
   tasks: BackgroundTaskPayload[],
@@ -27,7 +25,7 @@ export async function handleGatewayTasks(
   client: TaskRpcClient,
   fmt: ChannelFormatter,
 ): Promise<string> {
-  const res = await client.request<TaskListResult>("taskList");
+  const res = await client.request("taskList");
   const tasks = res?.tasks ?? [];
   return formatTasksMarkdown(tasks, fmt);
 }
@@ -37,7 +35,7 @@ async function createTask(
   fmt: ChannelFormatter,
   description: string,
 ): Promise<string> {
-  const result = await client.request<{ task_id: string }>("taskCreate", {
+  const result = await client.request("taskCreate", {
     description,
     prompt: description,
   });
@@ -49,7 +47,7 @@ async function formatTaskStatus(
   fmt: ChannelFormatter,
   taskId: string,
 ): Promise<string> {
-  const t = await client.request<BackgroundTaskPayload>("taskStatus", {
+  const t = await client.request("taskStatus", {
     task_id: taskId,
   });
   const statusStr =
@@ -74,7 +72,7 @@ export async function handleGatewayTaskStop(
       `Usage: ${fmt.code("/task_stop <id>")}`,
     );
   }
-  const result = await client.request<{ stopped: boolean }>("taskStop", {
+  const result = await client.request("taskStop", {
     task_id: id,
   });
   return result?.stopped

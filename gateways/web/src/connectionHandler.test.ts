@@ -19,6 +19,7 @@ import {
   type ConnectionControl,
   type ConnectionIpc,
 } from "./server.js";
+import type { IpcMethodMap, IpcMethodName } from "kervan-ipc";
 import { createRejectionLog } from "./rejectionLog.js";
 import { SessionTurnRegistry } from "./sessionTurns.js";
 
@@ -92,8 +93,12 @@ async function handshake(opts: HandshakeOptions): Promise<HandshakeResult> {
     async disconnect() {},
   };
   const control: ConnectionControl = {
-    async request<T>() {
-      return {} as T;
+    async request<M extends IpcMethodName>(
+      _method: M,
+      _params?: IpcMethodMap[M]["params"],
+      _timeoutMs?: number,
+    ): Promise<IpcMethodMap[M]["result"]> {
+      return {} as IpcMethodMap[M]["result"];
     },
     async close() {},
   };

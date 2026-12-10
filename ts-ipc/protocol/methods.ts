@@ -3,6 +3,11 @@
 import type {
   CatalogCheckpointParams,
   CatalogCheckpointResult,
+  CatalogListResult,
+  CatalogQueryResult,
+  ConfigShowResult,
+  SpecEditResult,
+  TeamAbortResult,
   CatalogEntry,
   CatalogFreshnessParams,
   CatalogGetParams,
@@ -65,11 +70,16 @@ import type {
   PermissionsInfoResult,
   PermissionStatusResult,
   ProjectsNewParams,
+  ProjectsNewResult,
   ProjectsStatusParams,
+  ProjectsStatusResult,
   ProjectsListResult,
   ProjectsSwitchParams,
+  ProjectsSwitchResult,
   ProjectsUpdateDescParams,
+  ProjectsUpdateDescResult,
   ProjectsRemoveParams,
+  ProjectsRemoveResult,
   BackgroundTaskPayload,
   CronAddResult,
   CronListResult,
@@ -202,11 +212,23 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
 
   // ── Projects ──
   projectsList: { params: void; result: ProjectsListResult };
-  projectsSwitch: { params: ProjectsSwitchParams; result: unknown };
-  projectsNew: { params: ProjectsNewParams; result: unknown };
-  projectsUpdateDesc: { params: ProjectsUpdateDescParams; result: unknown };
-  projectsRemove: { params: ProjectsRemoveParams; result: unknown };
-  projectsStatus: { params: ProjectsStatusParams; result: unknown };
+  projectsSwitch: {
+    params: ProjectsSwitchParams;
+    result: ProjectsSwitchResult;
+  };
+  projectsNew: { params: ProjectsNewParams; result: ProjectsNewResult };
+  projectsUpdateDesc: {
+    params: ProjectsUpdateDescParams;
+    result: ProjectsUpdateDescResult;
+  };
+  projectsRemove: {
+    params: ProjectsRemoveParams;
+    result: ProjectsRemoveResult;
+  };
+  projectsStatus: {
+    params: ProjectsStatusParams;
+    result: ProjectsStatusResult;
+  };
 
   // ── Chat History & Search ──
   talkTail: { params: TalkTailParams; result: TalkTailResult };
@@ -219,13 +241,13 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   specShow: { params: SpecParams; result: SpecShowResult };
   specStatus: { params: SpecParams; result: SpecStatusResult };
   specRun: { params: SpecRunParams; result: SpecRunResult };
-  specEdit: { params: SpecEditParams; result: unknown };
+  specEdit: { params: SpecEditParams; result: SpecEditResult };
   // ── Team Collaboration ──
   teamSpawn: { params: TeamSpawnParams; result: unknown };
   teamList: { params: void; result: { teams: TeamListItem[]; count: number } };
   teamStatus: { params: TeamParams; result: TeamStatusResult };
   teamResults: { params: TeamParams; result: TeamResultsResult };
-  teamAbort: { params: TeamParams; result: unknown };
+  teamAbort: { params: TeamParams; result: TeamAbortResult };
   teamExecute: { params: TeamParams; result: unknown };
   teamSpawnAndRun: {
     params: TeamSpawnAndRunParams;
@@ -307,14 +329,14 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
     params: void;
     result: { model: string; [key: string]: unknown };
   };
-  "config.show": { params: void; result: Record<string, unknown> };
+  "config.show": { params: void; result: ConfigShowResult };
   "config.reload": { params: void; result: ConfigReloadResult };
   "config.set": { params: ConfigSetParams; result: ConfigSetResult };
 
   // ── Central Catalog & Freshness ──
-  catalogList: { params: CatalogListParams; result: CatalogEntry[] };
+  catalogList: { params: CatalogListParams; result: CatalogListResult };
   catalogGet: { params: CatalogGetParams; result: CatalogEntry };
-  catalogQuery: { params: CatalogQueryParams; result: CatalogEntry[] };
+  catalogQuery: { params: CatalogQueryParams; result: CatalogQueryResult };
   catalogFreshness: { params: CatalogFreshnessParams; result: FreshnessReport };
   catalogWatch: { params: CatalogWatchParams; result: CatalogWatchResult };
   catalogCheckpoint: {

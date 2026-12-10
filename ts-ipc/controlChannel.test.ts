@@ -217,7 +217,7 @@ describe("attachControlChannel drop handling (#463)", () => {
 
         // The next control request must degrade to the fallback client, not
         // fail with "Not connected".
-        const result = await channel.request<{ via: string }>("abort");
+        const result = await channel.request("abort");
         assert.equal(result.via, "daemon");
         await channel.close();
         await main.disconnect();

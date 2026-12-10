@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1361,
-    "reason": "stale-gateway detection: build identity + newer-modules warning wired beside the allowed-roots log (#952)"
+    "max": 1362,
+    "reason": "keyed ConnectionControl surface via ControlChannel type import (#1005 follow-up)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1065,
@@ -756,8 +756,8 @@
     "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 368,
-    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
+    "max": 390,
+    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777); concrete projects/spec/team/config/catalog result wiring (#1005)"
   },
   "ts-ipc/protocol/payloads.ts": {
     "max": 1015,

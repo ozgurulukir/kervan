@@ -28,6 +28,7 @@ import {
   IpcClient,
   attachControlChannel,
   selectNewestDaemon,
+  type ControlChannel,
 } from "kervan-ipc";
 import type { GatewaySessionState } from "kervan-ipc/gateway";
 import { kervanHomeOpt, loadConfig } from "kervan-ipc/config";
@@ -445,9 +446,9 @@ export interface ConnectionIpc {
   disconnect(): Promise<void>;
 }
 
-/** The control-channel surface the lifecycle needs. */
+/** The control-channel surface the lifecycle needs (keyed, #1005). */
 export interface ConnectionControl {
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  request: ControlChannel["request"];
   close(): Promise<void> | void;
 }
 

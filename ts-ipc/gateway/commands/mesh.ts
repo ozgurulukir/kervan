@@ -150,14 +150,8 @@ export async function handleGatewayMesh(
           tier,
         };
         if (projects !== undefined) params.projects = projects;
-        const res = (await client.request("meshApproveConsent", params)) as
-          | {
-              tool_consent?: { tool_name?: string };
-              peer?: { allowed_projects?: string[] };
-            }
-          | null
-          | undefined;
-        if (res && res.tool_consent) {
+        const res = await client.request("meshApproveConsent", params);
+        if (res?.tool_consent) {
           return `Consent granted for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
         }
         const scope = res?.peer
@@ -171,10 +165,10 @@ export async function handleGatewayMesh(
         if (!targetId) {
           return `Usage: /mesh reject <node_id|alias>`;
         }
-        const res = (await client.request("meshRejectConsent", {
+        const res = await client.request("meshRejectConsent", {
           node_id: targetId,
-        })) as { tool_consent?: { tool_name?: string } } | null | undefined;
-        if (res && res.tool_consent) {
+        });
+        if (res?.tool_consent) {
           return `Consent denied for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
         }
         return `Rejected peer '${targetId}'.`;
@@ -207,10 +201,10 @@ export async function handleGatewayMesh(
         if (!targetId) {
           return `Usage: /mesh remove <node_id|alias>`;
         }
-        const res = (await client.request("meshRemovePeer", {
+        const res = await client.request("meshRemovePeer", {
           identifier: targetId,
-        })) as { peer?: { alias?: string } } | null | undefined;
-        const alias = res?.peer?.alias ?? targetId;
+        });
+        const alias = res.peer?.alias ?? targetId;
         return (
           `🗑 ${formatter.bold("Peer removed")}\n\n` +
           `${formatter.code(alias)} — unpinned and removed from the registry.\n` +
@@ -238,14 +232,14 @@ export async function handleGatewayMesh(
         if (!targetId || projects === undefined) {
           return `Usage: /mesh set-projects <node_id|alias> <p1,p2|*|none|--clear>`;
         }
-        const res = (await client.request("meshSetProjects", {
+        const res = await client.request("meshSetProjects", {
           identifier: targetId,
           projects,
-        })) as { peer?: { alias?: string; allowed_projects?: string[] } };
+        });
         const shown = formatAllowedProjects(
-          res?.peer?.allowed_projects ?? projects,
+          res.peer?.allowed_projects ?? projects,
         );
-        return `Peer '${res?.peer?.alias ?? targetId}' allowed projects updated to: ${shown}.`;
+        return `Peer '${res.peer?.alias ?? targetId}' allowed projects updated to: ${shown}.`;
       }
 
       default:

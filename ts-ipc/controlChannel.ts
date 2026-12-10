@@ -25,10 +25,15 @@ export interface ControlChannelOptions {
 
 export interface ControlChannel {
   /**
-   * Send an RPC that must not be deferred by an in-flight turn
-   * (abort, permissionResponse).
+   * Send a keyed RPC that must not be deferred by an in-flight turn
+   * (abort, permissionResponse); params/results check against
+   * `IpcMethodMap` (#1005).
    */
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  request<M extends IpcMethodName>(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<IpcMethodMap[M]["result"]>;
   /**
    * Send a strongly-typed RPC that must not be deferred by an in-flight turn.
    */
@@ -83,9 +88,9 @@ export async function attachControlChannel(
   }
 
   return {
-    request: <T>(method: string, params?: unknown) =>
+    request: <T>(method: string, params?: unknown, timeoutMs?: number) =>
       control
-        ? control.request<T>(method, params)
+        ? control.request<T>(method, params, timeoutMs)
         : opts.fallbackClient.request<T>(method, params, 0),
     call: <M extends IpcMethodName>(
       method: M,

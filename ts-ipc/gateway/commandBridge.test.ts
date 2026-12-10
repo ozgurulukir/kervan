@@ -658,15 +658,19 @@ describe("Gateway CommandBridge", () => {
         calledMethod = method;
         calledParams = params;
         if (method === "catalogList") {
-          return [
-            {
-              urn: "urn:kervan:artifact:kervan:audit",
-              name: "Audit Report",
-              category: "artifact",
-              relative_path: "docs/audit.md",
-              size_bytes: 1200,
-            },
-          ];
+          // Wire shape {entries, count} (scm_catalog_list, #1005).
+          return {
+            entries: [
+              {
+                urn: "urn:kervan:artifact:kervan:audit",
+                name: "Audit Report",
+                category: "artifact",
+                relative_path: "docs/audit.md",
+                size_bytes: 1200,
+              },
+            ],
+            count: 1,
+          };
         }
         if (method === "catalogFreshness") {
           return {
@@ -686,15 +690,19 @@ describe("Gateway CommandBridge", () => {
           };
         }
         if (method === "catalogQuery") {
-          return [
-            {
-              urn: "urn:kervan:prompt:kervan:audit_flow",
-              name: "Audit Flow DAG",
-              category: "prompt",
-              relative_path: "dags/audit.json",
-              size_bytes: 800,
-            },
-          ];
+          // Wire shape {results, count} (scm_catalog_query, #1005).
+          return {
+            results: [
+              {
+                urn: "urn:kervan:prompt:kervan:audit_flow",
+                name: "Audit Flow DAG",
+                category: "prompt",
+                relative_path: "dags/audit.json",
+                size_bytes: 800,
+              },
+            ],
+            count: 1,
+          };
         }
         if (method === "catalogHistory") {
           return {
@@ -1046,10 +1054,13 @@ describe("Gateway CommandBridge", () => {
           };
         }
         if (method === "config.show") {
+          // Wire shape {config: {...}} (scm_config_show, #1005).
           return {
-            model: "claude-3-5-sonnet",
-            primary_profile: "default",
-            mesh: { enabled: true },
+            config: {
+              model: "claude-3-5-sonnet",
+              primary_profile: "default",
+              mesh: { enabled: true },
+            },
           };
         }
         throw new Error(`Unexpected method ${method}`);

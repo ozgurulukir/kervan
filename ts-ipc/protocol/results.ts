@@ -14,10 +14,13 @@
  *   permissions.info — the serialized `ToolPermissionContext`)
  * - kervan-core/src/engine/query_engine.rs       (result stream event)
  * - kervan-core/src/models/message.rs            (`Usage`)
+ * - kervan-core/src/shared_client/{spec,team,system,catalog}.rs (#1005)
  *
  * `list` verbs that fail answer `{"error": "..."}` instead of the success
  * payload, so their success-only fields are optional.
  */
+
+import type { CatalogEntry } from "./payloads.js";
 
 // ── Model & Routing ──
 
@@ -253,4 +256,42 @@ export interface ToolResultImageProbe {
   data?: string;
   mimeType?: string;
   content?: ToolResultImageItem[];
+}
+
+// ── Gateway command results (#1005) ──
+
+/** Wire shape of `specEdit` (shared_client/spec.rs). */
+export interface SpecEditResult {
+  feature_name: string;
+  phase: string;
+  content: string;
+}
+
+/** Wire shape of `teamAbort` (shared_client/team.rs scm_team_abort). */
+export interface TeamAbortResult {
+  team_id: string;
+  status: string;
+  message: string;
+}
+
+/** Wire shape of `config.show`: full masked config under `config`; only headline fields named. */
+export interface ConfigShowResult {
+  config: {
+    model?: string;
+    primary_profile?: string;
+    mesh?: { enabled?: boolean; [key: string]: unknown };
+    [key: string]: unknown;
+  };
+}
+
+/** Wire shape of `catalogList` (shared_client/catalog.rs scm_catalog_list). */
+export interface CatalogListResult {
+  entries: CatalogEntry[];
+  count: number;
+}
+
+/** Wire shape of `catalogQuery` (shared_client/catalog.rs scm_catalog_query). */
+export interface CatalogQueryResult {
+  results: CatalogEntry[];
+  count: number;
 }

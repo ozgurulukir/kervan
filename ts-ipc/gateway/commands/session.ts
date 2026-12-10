@@ -1,13 +1,9 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  ConfigReloadResult,
-  SessionInfoResult,
-} from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
-import type { ProjectInfo } from "../types.js";
-import type { GatewaySessionState } from "../commandBridge.js";
+import type { GatewaySessionState, IpcTarget } from "../commandBridge.js";
+import { toProjectInfo } from "./projectsFormat.js";
 
-export type SessionRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type SessionRpcClient = IpcTarget;
 
 export async function handleGatewayShutdown(
   client: SessionRpcClient,
@@ -26,10 +22,8 @@ export async function handleGatewaySession(
   const trimmed = args.trim().toLowerCase();
   if (trimmed === "list") {
     try {
-      const res = await client.request<
-        { projects: ProjectInfo[] } | ProjectInfo[]
-      >("projectsList");
-      const projects = Array.isArray(res) ? res : (res?.projects ?? []);
+      const res = await client.request("projectsList");
+      const projects = (res?.projects ?? []).map(toProjectInfo);
       if (projects.length === 0) {
         return "No active sessions found.";
       }
@@ -63,7 +57,7 @@ export async function handleGatewaySession(
   }
 
   try {
-    const info = await client.request<SessionInfoResult>("session.info", {});
+    const info = await client.request("session.info");
     let out = `🔧 ${fmt.bold("Session Info")}\n\n`;
     out += `• ${fmt.bold("ID")}: ${fmt.code(info.session_id ?? sessionState.currentSessionId ?? "?")}\n`;
     if (info.cwd) {
@@ -103,7 +97,7 @@ export async function handleGatewayConfig(
 
   if (sub === "reload") {
     try {
-      const res = await client.request<ConfigReloadResult>("config.reload", {});
+      const res = await client.request("config.reload");
       if (res && typeof res.success === "boolean" && !res.success) {
         return formatError(
           "Failed to reload configuration",
@@ -131,9 +125,10 @@ export async function handleGatewayConfig(
 
   if (sub === "show" || sub === "" || sub === "info") {
     try {
-      // The daemon returns its full config document; only the headline
-      // fields below are rendered, so the payload stays untyped here.
-      const cfg = await client.request<any>("config.show", {});
+      // The daemon returns its full masked config document under
+      // `config`; only the headline fields below are rendered (#1005 —
+      // the old flat reads never matched the wire shape).
+      const cfg = (await client.request("config.show")).config;
       let out = `⚙️ ${fmt.bold("Configuration Overview")}\n\n`;
       if (cfg?.model) {
         out += `• ${fmt.bold("Model")}: ${fmt.code(cfg.model)}\n`;

@@ -1,6 +1,4 @@
-import type { RecentTeamSummary } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
-import type { ActiveTeamSummary, ProjectInfo } from "../types.js";
 import type { GatewaySessionState, IpcTarget } from "../commandBridge.js";
 import { createProjectFromArgs, pruneProjects } from "./projectsMutations.js";
 
@@ -10,6 +8,7 @@ export type ProjectsRpcClient = IpcTarget;
 import {
   formatProjectStatusMarkdown,
   formatProjectsMarkdown,
+  toProjectInfo,
 } from "./projectsFormat.js";
 export {
   formatProjectStatusMarkdown,
@@ -42,12 +41,6 @@ function tokenizeArgs(input: string): string[] {
   return out;
 }
 
-interface SwitchResult {
-  project?: { id: string };
-  project_id?: string;
-  session_id: string;
-}
-
 export async function handleGatewayProjects(
   args: string,
   client: ProjectsRpcClient,
@@ -60,11 +53,8 @@ export async function handleGatewayProjects(
   const sub = parts[0]?.toLowerCase() || "list";
 
   if (sub === "list" || parts.length === 0) {
-    // The daemon returns ProjectsListResult; keep the array-shape
-    // defensiveness for older/test doubles behind one boundary cast.
-    const res = (await client.request("projectsList")) as unknown as
-      { projects: ProjectInfo[] } | ProjectInfo[];
-    const projects = Array.isArray(res) ? res : (res?.projects ?? []);
+    const res = await client.request("projectsList");
+    const projects = (res?.projects ?? []).map(toProjectInfo);
     return formatProjectsMarkdown(projects, sessionState.currentSessionId, fmt);
   }
 
@@ -84,13 +74,9 @@ export async function handleGatewayProjects(
       );
     }
     try {
-      const res = (await client.request("projectsStatus", {
+      const res = await client.request("projectsStatus", {
         id_prefix: target,
-      })) as {
-        project: ProjectInfo;
-        active_teams?: ActiveTeamSummary[];
-        recent_teams?: RecentTeamSummary[];
-      };
+      });
       return formatProjectStatusMarkdown(res, fmt);
     } catch (err: any) {
       return formatError("Failed to fetch project status", String(err));
@@ -109,18 +95,9 @@ export async function handleGatewayProjects(
       sessionState.currentSessionId !== "home"
         ? sessionState.currentSessionId
         : sessionState.lastProjectSession;
-    const res = (await client.request("projectsSwitch", {
+    const res = await client.request("projectsSwitch", {
       id_prefix: target,
-    })) as {
-      project?: {
-        id: string;
-        name?: string;
-        description?: string;
-        cwd?: string;
-      };
-      project_id?: string;
-      session_id: string;
-    };
+    });
     const resolvedProjId = res.project?.id ?? res.project_id ?? target;
     sessionState.lastProjectId = resolvedProjId;
     sessionState.lastProjectSession = prevSession;
@@ -157,12 +134,9 @@ export async function handleGatewayProjects(
         `Usage: ${fmt.code("/project remove <id|index>")}`,
       );
     }
-    const res = (await client.request("projectsRemove", {
+    const res = await client.request("projectsRemove", {
       id_prefix: target,
-    })) as {
-      removed: boolean;
-      project?: { id: string; cwd: string };
-    };
+    });
     if (res.project && sessionState.lastProjectId === res.project.id) {
       sessionState.lastProjectId = null;
     }
@@ -174,9 +148,9 @@ export async function handleGatewayProjects(
     sessionState.currentSessionId !== "home"
       ? sessionState.currentSessionId
       : sessionState.lastProjectSession;
-  const res = (await client.request("projectsSwitch", {
+  const res = await client.request("projectsSwitch", {
     id_prefix: parts[0],
-  })) as SwitchResult;
+  });
   const resolvedProjId = res.project?.id ?? res.project_id ?? parts[0];
   sessionState.lastProjectId = resolvedProjId;
   sessionState.lastProjectSession = prevSession;
@@ -216,9 +190,9 @@ export async function handleGatewayBack(
       `Use ${fmt.code("/projects list")} to view and select a project.`,
     );
   }
-  const res = (await client.request("projectsSwitch", {
+  const res = await client.request("projectsSwitch", {
     id_prefix: target,
-  })) as SwitchResult;
+  });
   const resolvedProjId = res.project?.id ?? res.project_id ?? target;
   sessionState.lastProjectSession = sessionState.currentSessionId;
   sessionState.lastProjectId = resolvedProjId;
