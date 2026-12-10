@@ -1,4 +1,5 @@
 import type { UnifiedSearchParams } from "../../protocol/payloads.js";
+import { sanitizeAlias } from "../../sanitize.js";
 import type { IpcTarget } from "../commandBridge.js";
 import type { ChannelFormatter } from "../formatters/index.js";
 
@@ -80,7 +81,7 @@ export async function handleGatewayFind(
       let localityBadge = "";
       const locality = hit.locality;
       if (locality && typeof locality === "object" && "Remote" in locality) {
-        localityBadge = ` [Node: ${locality.Remote.node_alias}]`;
+        localityBadge = ` [Node: ${sanitizeAlias(locality.Remote.node_alias)}]`;
       }
       lines.push(
         `- **${hit.badge}** ${hit.title}${localityBadge}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${hit.project}\` | *Ref*: \`${hit.reference}\`\n  > ${hit.snippet}`,

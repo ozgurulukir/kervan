@@ -47,6 +47,21 @@
     function str(v, dflt) {
       return typeof v === "string" && v ? v : dflt || "—";
     }
+    // Display-strip for peer aliases (#1011): Cc + Cf format controls +
+    // Zl/Zp, mirroring ts-ipc/sanitize.ts sanitizeAlias — keep the
+    // ranges in sync with that file (and its Rust source,
+    // kervan-core/src/utils/format_control.rs). Falls back when
+    // nothing survives stripping; storage/matching stay raw.
+    function safeAliasText(v, dflt) {
+      const cleaned = String(v === undefined || v === null ? "" : v)
+        .replace(
+          /[\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu,
+          "",
+        )
+        .trim();
+      if (cleaned === "") return dflt || "unknown-node";
+      return [...cleaned].slice(0, 64).join("");
+    }
     function fmtSecs(v) {
       const n = Number(v);
       if (!isFinite(n) || n <= 0) return "—";
@@ -85,7 +100,7 @@
         esc(str(p.peer, "unknown_peer")) +
         "</b></span>" +
         "<span>alias: <b>" +
-        esc(str(p.alias, "—")) +
+        esc(safeAliasText(str(p.alias, "—"), "—")) +
         "</b></span>" +
         "<span>tier: <b>" +
         esc(str(p.tier, "—")) +
@@ -343,7 +358,12 @@
             cap > 0 ? Math.min(100, Math.round((depth / cap) * 100)) : 0;
           return (
             '<div class="mailbox-peer"><div class="mailbox-peer-name">' +
-            esc(str(p.alias, str(p.peer, "unknown_peer"))) +
+            esc(
+              safeAliasText(
+                str(p.alias, str(p.peer, "unknown_peer")),
+                str(p.peer, "unknown_peer"),
+              ),
+            ) +
             (p.tier
               ? ' <span class="mailbox-row-type">(' +
                 esc(String(p.tier)) +

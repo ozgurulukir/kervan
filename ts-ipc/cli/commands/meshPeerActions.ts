@@ -9,6 +9,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliContext } from "../types.js";
+import { sanitizeAlias, sanitizeTerminalText } from "../../sanitize.js";
 import {
   formatAllowedProjects,
   normalizeMeshPending,
@@ -32,7 +33,7 @@ export async function handleMeshPending(ctx: CliContext): Promise<void> {
   );
   for (const item of pending) {
     console.log(
-      `  ${FG_WHITE}${BOLD}${item.candidate_peer.alias}${RESET} (Addr: ${item.remote_addr})`,
+      `  ${FG_WHITE}${BOLD}${sanitizeAlias(sanitizeTerminalText(item.candidate_peer.alias))}${RESET} (Addr: ${item.remote_addr})`,
     );
     console.log(
       `    ${FG_ORANGE}${BOLD}SAS PIN:${RESET} ${item.sas_code} | ${DIM}Node ID:${RESET} ${item.candidate_peer.node_id}`,
@@ -162,7 +163,7 @@ export async function handleMeshRemove(
   ctx.stopSpinner();
   const alias = res?.peer?.alias ?? targetId;
   console.log(
-    `\n${FG_GREEN}Unpinned and removed peer '${alias}' from the registry.${RESET}\n` +
+    `\n${FG_GREEN}Unpinned and removed peer '${sanitizeAlias(sanitizeTerminalText(alias))}' from the registry.${RESET}\n` +
       `${DIM}The next encounter will re-enter the Consent Gate.${RESET}\n`,
   );
 }
@@ -204,6 +205,6 @@ export async function handleMeshSetProjects(
   const alias = res?.peer?.alias ?? targetId;
   const shown = formatAllowedProjects(res?.peer?.allowed_projects ?? projects);
   console.log(
-    `\n${FG_GREEN}Peer '${alias}' allowed projects updated to: ${shown}.${RESET}\n`,
+    `\n${FG_GREEN}Peer '${sanitizeAlias(sanitizeTerminalText(alias))}' allowed projects updated to: ${shown}.${RESET}\n`,
   );
 }

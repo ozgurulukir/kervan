@@ -1,4 +1,5 @@
 import type { MeshDiscoveredPeer } from "../../protocol/payloads.js";
+import { sanitizeAlias } from "../../sanitize.js";
 import type { IpcTarget } from "../commandBridge.js";
 import {
   findMeshCommand,
@@ -121,14 +122,14 @@ export async function handleGatewayMesh(
         if (res.status === "established" && res.peer) {
           return (
             `🤝 ${formatter.bold("Fleet Mesh Pairing Established!")}\n\n` +
-            `- **Peer**: ${formatter.code(res.peer.alias)} (${formatter.code(res.peer.node_urn)})\n` +
+            `- **Peer**: ${formatter.code(sanitizeAlias(res.peer.alias))} (${formatter.code(res.peer.node_urn)})\n` +
             `- **Tier**: ${res.peer.trust_tier}\n` +
             `- **Node ID**: ${formatter.code(res.peer.node_id)}`
           );
         } else if (res.status === "pending_consent" && res.candidate_peer) {
           return (
             `🔒 ${formatter.bold("Mesh Pairing Quarantined at Consent Gate")}\n\n` +
-            `- **Candidate**: ${formatter.code(res.candidate_peer.alias)} (${formatter.code(res.candidate_peer.node_urn)})\n` +
+            `- **Candidate**: ${formatter.code(sanitizeAlias(res.candidate_peer.alias))} (${formatter.code(res.candidate_peer.node_urn)})\n` +
             `- **Node ID**: ${formatter.code(res.candidate_peer.node_id)}\n` +
             `- **SAS PIN**: ${formatter.code(res.sas_code ?? "N/A")}\n\n` +
             `Approve with: \`/mesh approve ${res.candidate_peer.node_id} [worker|director|admin]\`\n` +
@@ -207,7 +208,7 @@ export async function handleGatewayMesh(
         const alias = res.peer?.alias ?? targetId;
         return (
           `🗑 ${formatter.bold("Peer removed")}\n\n` +
-          `${formatter.code(alias)} — unpinned and removed from the registry.\n` +
+          `${formatter.code(sanitizeAlias(alias))} — unpinned and removed from the registry.\n` +
           `The next encounter re-enters the Consent Gate.`
         );
       }
@@ -239,7 +240,7 @@ export async function handleGatewayMesh(
         const shown = formatAllowedProjects(
           res.peer?.allowed_projects ?? projects,
         );
-        return `Peer '${res.peer?.alias ?? targetId}' allowed projects updated to: ${shown}.`;
+        return `Peer '${sanitizeAlias(res.peer?.alias ?? targetId)}' allowed projects updated to: ${shown}.`;
       }
 
       default:

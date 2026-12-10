@@ -6,6 +6,7 @@ import {
   formatMeshPeersMarkdown,
   formatMeshPendingMarkdown,
   formatMeshScanMarkdown,
+  formatMeshStatusMarkdown,
   normalizeMeshDiscovered,
   normalizeMeshPeers,
   normalizeMeshPending,
@@ -104,5 +105,101 @@ describe("mesh/format", () => {
     assert.match(md, /stale-box/);
     assert.match(md, /skew x3/);
     assert.match(md, /340s/);
+  });
+
+  test("display formatters strip bidi/format controls from peer alias and detail (#1011)", () => {
+    const code = (s: string) => `\`${s}\``;
+    const evil = "bad\u202e\u200bnode";
+    const peersMd = formatMeshPeersMarkdown(
+      [
+        {
+          node_id: "n1",
+          node_urn: "urn:kervan:node:1",
+          alias: evil,
+          trust_tier: "worker",
+          endpoints: ["127.0.0.1:7100"],
+        },
+      ],
+      code,
+    );
+    assert.match(peersMd, /badnode/);
+    assert.doesNotMatch(peersMd, /\u202e|\u200b/);
+
+    const scanMd = formatMeshScanMarkdown(
+      [
+        {
+          alias: evil,
+          node_id: "n2",
+          node_urn: "urn:kervan:node:2",
+          endpoints: ["10.0.0.2:7100"],
+        },
+      ],
+      code,
+      [
+        {
+          alias: evil,
+          fingerprint: "abcdef123456",
+          reason: "signature" as const,
+          detail: "bad\u061cdetail",
+          count: 1,
+          last_seen_at: 1000,
+        },
+      ],
+    );
+    assert.doesNotMatch(scanMd, /\u202e|\u200b|\u061c/);
+    assert.match(scanMd, /baddetail/);
+
+    const statusMd = formatMeshStatusMarkdown(
+      {
+        enabled: true,
+        node_id: "n0",
+        node_urn: "urn:kervan:node:0",
+        alias: evil,
+        bind_addr: "0.0.0.0",
+        listen_port: 7100,
+        active_peer_count: 0,
+        pending_consent_count: 0,
+        pinned_peer_count: 0,
+        beacon_rejections: [
+          {
+            alias: evil,
+            fingerprint: "abcdef123456",
+            reason: "format" as const,
+            detail: "bad\u200bdetail",
+            count: 2,
+            last_seen_at: 1000,
+          },
+        ],
+      },
+      { bold: (t: string) => t, code },
+    );
+    assert.doesNotMatch(statusMd, /\u202e|\u200b/);
+    assert.match(statusMd, /baddetail/);
+
+    const pendingMd = formatMeshPendingMarkdown([
+      {
+        candidate_peer: {
+          alias: evil,
+          node_urn: "urn:kervan:node:3",
+          node_id: "n3",
+        },
+        sas_code: "123456",
+        remote_addr: "10.0.0.3:7100",
+      },
+    ]);
+    assert.match(pendingMd, /badnode/);
+    assert.doesNotMatch(pendingMd, /\u202e|\u200b/);
+  });
+
+  test("matching stays raw: findDiscoveredPeer matches the unstripped alias (#1011)", () => {
+    const evil = "bad\u202enode";
+    const disc = {
+      alias: evil,
+      node_id: "n2",
+      node_urn: "urn:kervan:node:2",
+      endpoints: ["10.0.0.2:7100"],
+    };
+    assert.equal(findDiscoveredPeer([disc], evil)?.node_id, "n2");
+    assert.equal(findDiscoveredPeer([disc], "badnode"), undefined);
   });
 });

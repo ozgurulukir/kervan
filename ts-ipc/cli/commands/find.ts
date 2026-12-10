@@ -11,6 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { sanitizeAlias, sanitizeTerminalText } from "../../sanitize.js";
 
 export const findCommand: CliCommand = {
   name: "/find",
@@ -131,7 +132,7 @@ export const findCommand: CliCommand = {
                 Remote: { node_alias: string; node_urn: string };
               }
             ).Remote;
-            localityBadge = ` ${FG_ORANGE}[Node: ${remote.node_alias}]${RESET}`;
+            localityBadge = ` ${FG_ORANGE}[Node: ${sanitizeAlias(sanitizeTerminalText(remote.node_alias))}]${RESET}`;
           }
 
           console.log(

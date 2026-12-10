@@ -10,7 +10,11 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
-import { sanitizeTerminalText } from "../../sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "../../sanitize.js";
 import type { CliContext } from "../types.js";
 import type {
   BeaconRejectionSummary,
@@ -35,7 +39,7 @@ function logBeaconRejections(
   console.log(`\n${FG_YELLOW}${BOLD}${heading} (${rejections.length})${RESET}`);
   for (const r of rejections) {
     console.log(
-      `  ${FG_YELLOW}${sanitizeTerminalText(r.alias)}${RESET} ${DIM}(${sanitizeTerminalText(r.fingerprint)}) [${r.reason} x${r.count}]${RESET}: ${sanitizeTerminalText(r.detail)}`,
+      `  ${FG_YELLOW}${sanitizeAlias(sanitizeTerminalText(r.alias))}${RESET} ${DIM}(${sanitizeTerminalText(r.fingerprint)}) [${r.reason} x${r.count}]${RESET}: ${sanitizeDetail(sanitizeTerminalText(r.detail))}`,
     );
   }
 }
@@ -47,7 +51,7 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
 
   console.log(`\n${FG_ORANGE}${BOLD}Fleet Mesh Topology Status${RESET}\n`);
   console.log(
-    `  ${BOLD}Node Alias:${RESET}       ${FG_CYAN}${res.alias}${RESET}`,
+    `  ${BOLD}Node Alias:${RESET}       ${FG_CYAN}${sanitizeAlias(sanitizeTerminalText(res.alias))}${RESET}`,
   );
   console.log(
     `  ${BOLD}Node URN:${RESET}         ${FG_GRAY}${res.node_urn}${RESET}`,
@@ -145,7 +149,7 @@ export async function handleMeshPeers(
             : FG_GRAY;
     const projs = formatAllowedProjects(peer.allowed_projects);
     console.log(
-      `  ${FG_WHITE}${BOLD}${peer.alias}${RESET} [${tierColor}${String(peer.trust_tier).toUpperCase()}${RESET}] ${DIM}(${peer.node_urn})${RESET}`,
+      `  ${FG_WHITE}${BOLD}${sanitizeAlias(sanitizeTerminalText(peer.alias))}${RESET} [${tierColor}${String(peer.trust_tier).toUpperCase()}${RESET}] ${DIM}(${peer.node_urn})${RESET}`,
     );
     console.log(
       `    ${DIM}Endpoints:${RESET} ${peer.endpoints?.join(", ") || "none"} | ${DIM}Projects:${RESET} ${projs}`,
@@ -193,7 +197,7 @@ export async function handleMeshScan(
       unchecked: `${DIM}[UNCHECKED]${RESET}`,
     });
     console.log(
-      `  ${FG_CYAN}${BOLD}${p.alias}${RESET} ${reach} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
+      `  ${FG_CYAN}${BOLD}${sanitizeAlias(sanitizeTerminalText(p.alias))}${RESET} ${reach} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
     );
     if (p.capabilities?.length) {
       console.log(`    ${DIM}Caps:${RESET} ${p.capabilities.join(", ")}`);
@@ -259,14 +263,14 @@ export async function handleMeshPair(
   if (res.status === "established" && res.peer) {
     console.log(
       `\n${FG_GREEN}${BOLD}Mesh Pairing Established!${RESET}\n` +
-        `  ${BOLD}Peer:${RESET}     ${FG_CYAN}${res.peer.alias}${RESET} (${res.peer.node_urn})\n` +
+        `  ${BOLD}Peer:${RESET}     ${FG_CYAN}${sanitizeAlias(sanitizeTerminalText(res.peer.alias))}${RESET} (${res.peer.node_urn})\n` +
         `  ${BOLD}Tier:${RESET}     ${res.peer.trust_tier}\n` +
         `  ${BOLD}Node ID:${RESET}  ${res.peer.node_id}\n`,
     );
   } else if (res.status === "pending_consent" && res.candidate_peer) {
     console.log(
       `\n${FG_YELLOW}${BOLD}Mesh Pairing Quarantined at Consent Gate${RESET}\n` +
-        `  ${BOLD}Candidate:${RESET} ${FG_CYAN}${res.candidate_peer.alias}${RESET} (${res.candidate_peer.node_urn})\n` +
+        `  ${BOLD}Candidate:${RESET} ${FG_CYAN}${sanitizeAlias(sanitizeTerminalText(res.candidate_peer.alias))}${RESET} (${res.candidate_peer.node_urn})\n` +
         `  ${BOLD}Node ID:${RESET}   ${res.candidate_peer.node_id}\n` +
         `  ${BOLD}SAS PIN:${RESET}   ${FG_ORANGE}${BOLD}${res.sas_code}${RESET}\n\n` +
         `  ${DIM}Approve with:${RESET} /mesh approve ${res.candidate_peer.node_id} [worker|director|admin]\n` +

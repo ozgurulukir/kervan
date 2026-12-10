@@ -46,3 +46,40 @@ export function sanitizeTerminalText(value: unknown): string {
         : "";
   return text.replace(ESCAPE_RE, "");
 }
+
+/**
+ * Display-unsafe characters for peer-controlled identity/detail text
+ * (#1011): Cc controls, Zl/Zp line/paragraph separators, and the Cf
+ * format-control denylist — bidi embeddings/overrides/isolates
+ * (U+202A–U+202E, U+2066–U+2069 via the 2060–206F range), zero-width
+ * spaces/joiners (U+200B–200F), ALM (U+061C), BOM, and the tag ranges
+ * that conceal text. Mirrors the Rust `alias_sanitize` +
+ * `utils::format_control` predicate exactly; keep the ranges in sync
+ * with `kervan-core/src/utils/format_control.rs`.
+ */
+const DISPLAY_UNSAFE_RE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu;
+
+/** Alias display bound, mirroring Rust `MAX_ALIAS_CHARS` (#1004). */
+export const MAX_ALIAS_CHARS = 64;
+
+/**
+ * Sanitize a peer alias for display: trim, strip display-unsafe
+ * characters, fall back to "unknown-node" when nothing survives, and
+ * truncate to 64 code points. Mirrors Rust `sanitize_alias` (#1004).
+ * Display sites only — storage and matching keep the raw value.
+ */
+export function sanitizeAlias(alias: string): string {
+  const cleaned = alias.trim().replace(DISPLAY_UNSAFE_RE, "");
+  if (cleaned === "") return "unknown-node";
+  return [...cleaned].slice(0, MAX_ALIAS_CHARS).join("");
+}
+
+/**
+ * Sanitize daemon/peer detail text for display: strip display-unsafe
+ * characters only (no trim, fallback, or truncation). Mirrors Rust
+ * `sanitize_detail` (#1004).
+ */
+export function sanitizeDetail(detail: string): string {
+  return detail.replace(DISPLAY_UNSAFE_RE, "");
+}
