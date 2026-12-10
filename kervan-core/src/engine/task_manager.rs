@@ -4,7 +4,9 @@ use std::sync::Arc;
 use tokio::sync::{watch, RwLock};
 
 use crate::api::unified::UnifiedClient;
-use crate::engine::query_engine::{EngineEvent, QueryEngine, QueryEngineConfig, ThinkingConfig};
+use crate::engine::query_engine::{
+    EngineEvent, EngineServices, QueryEngine, QueryEngineConfig, ThinkingConfig,
+};
 use crate::tools::trait_def::Tool;
 
 /// Status of a background task.
@@ -101,7 +103,6 @@ fn task_engine_config(
     cwd: std::path::PathBuf,
 ) -> QueryEngineConfig {
     QueryEngineConfig {
-        tool_health: Some(Arc::clone(&kit.tool_health)),
         cwd,
         tool_registry: None,
         tools,
@@ -116,7 +117,6 @@ fn task_engine_config(
         // daemon.
         max_turns: Some(crate::engine::team::policy::default_max_turns()),
         max_budget_usd: kit.max_budget_usd,
-        verbose: false,
         custom_system_prompt: Some(
             "You are a background task agent. Complete the given task efficiently.".to_string(),
         ),
@@ -136,13 +136,10 @@ fn task_engine_config(
         team_id: None,
         task_id: Some(task_id.to_string()),
         session_memory: None,
-        file_cache: kit.file_cache.clone(),
-        tool_result_store: kit.tool_result_store.clone(),
-        permission: None,
-        telemetry: kit.telemetry.clone(),
-        evolution: kit.evolution.clone(),
-        memory_store: kit.memory_store.clone(),
-        sessions_dir: kit.sessions_dir.clone(),
+        services: EngineServices {
+            permission: None,
+            ..EngineServices::from_kit(kit)
+        },
         api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
     }
 }

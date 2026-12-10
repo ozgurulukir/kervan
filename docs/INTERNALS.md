@@ -637,6 +637,21 @@ QueryEngine.submit_message_with_attachments()
                 └── Skill extraction if applicable
 ```
 
+**Loop config assembly (#962):** `submit_message_with_attachments()` no longer
+hand-copies engine state into `QueryLoopConfig`. It calls
+`QueryLoopConfig::from_engine(&engine, PerQueryParams { initial_budget })`
+(`engine/query_engine/loop_config.rs`), which owns the excluded-tools snapshot
+(registry or static list), the live memory/evolution prompt-fragment join
+(evolution nudges consumed interactively only), and service unpacking. The
+caller keeps only the #439 initial-budget nulling. The eight daemon-injected
+services (telemetry, evolution, tool health, file cache, tool result store,
+memory store, permission bridge, sessions dir) ride `QueryEngineConfig` as one
+`EngineServices` bundle; headless constructors build it via
+`EngineServices::from_kit(&kit)`, overriding `permission: None` for
+cron/background-task engines that must fail closed. `QueryEngineConfig` and
+`QueryLoopConfig` remain separate structs — the loop config carries per-query
+snapshots (recent messages, budget, expanded tools) the engine config must not.
+
 **Gateway routing:** when the resolved base URL host is `opencode.ai` (or a
 subdomain), `UnifiedClient` stamps `x-opencode-session` with the query's
 session id so the gateway can pin the conversation to one upstream and keep

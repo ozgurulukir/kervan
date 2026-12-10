@@ -11,7 +11,7 @@ use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::cross_session_db::CrossSessionDb;
 use kervan_core::engine::evolution::EvolutionEngine;
 use kervan_core::engine::query_engine::{
-    MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,
+    EngineServices, MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,
 };
 use kervan_core::engine::session_memory::SessionMemory;
 use kervan_core::engine::shared_session::SessionRegistry;
@@ -81,7 +81,6 @@ fn make_engine(sessions_dir: &std::path::Path) -> QueryEngine {
         thinking_config: ThinkingConfig::Disabled,
         max_turns: None,
         max_budget_usd: None,
-        verbose: false,
         custom_system_prompt: None,
         append_system_prompt: None,
         session_id: Some(SESSION_ID.into()),
@@ -96,15 +95,11 @@ fn make_engine(sessions_dir: &std::path::Path) -> QueryEngine {
         team_id: None,
         task_id: None,
         session_memory: Some(memory),
-        file_cache: None,
-        tool_result_store: None,
-        permission: None,
-        telemetry: None,
-        evolution: None,
-        memory_store: None,
-        tool_health: None,
+        services: EngineServices {
+            sessions_dir: Some(sessions_dir.to_path_buf()),
+            ..EngineServices::default()
+        },
         micro_compact: MicroCompactConfig::disabled(),
-        sessions_dir: Some(sessions_dir.to_path_buf()),
         api_timeout_secs: 0,
     })
 }

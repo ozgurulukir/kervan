@@ -432,8 +432,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1999,
-    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969)"
+    "max": 2000,
+    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969); EngineServices import for grouped services bundle (#962)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
