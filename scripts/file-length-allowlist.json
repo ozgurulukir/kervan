@@ -328,8 +328,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": {
-    "max": 1158,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1160,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias in cas-return logs and errors (#997)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
     "max": 628,
@@ -468,8 +468,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/discovery.rs": {
-    "max": 700,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 704,
+    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias before logging (#997)"
   },
   "kervan-core/src/mesh/events_feed.rs": {
     "max": 492,
@@ -496,12 +496,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/mesh/noise.rs": {
-    "max": 472,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 473,
+    "reason": "reviewed and merged growth from the PR stack #540 through #547; sanitize BlockedKey/BlockedPeer alias in handshake errors (#997)"
   },
   "kervan-core/src/mesh/peers.rs": {
-    "max": 899,
-    "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945)"
+    "max": 901,
+    "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
     "max": 3592,
@@ -520,8 +520,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1046,
-    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761)"
+    "max": 1051,
+    "reason": "mesh AEAD nonce, peer revocation, and WireScrubber DLP hardening (#761); sanitize peer alias before logging (#997)"
   },
   "kervan-core/src/mesh/worker.rs": {
     "max": 824,
@@ -692,12 +692,12 @@
     "reason": "shared check_client_workspace for gate-first project creation (#867)"
   },
   "scripts/check-file-length.mjs": {
-    "max": 901,
-    "reason": "isScannedSourceFile predicate aligning _tests.rs exclusion with function-length checker (#990)"
+    "max": 922,
+    "reason": "isScannedSourceFile predicate aligning _tests.rs exclusion with function-length checker (#990); shared isTestCompanion predicate and extension gate (#996)"
   },
   "scripts/check-function-length.mjs": {
-    "max": 694,
-    "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608)"
+    "max": 712,
+    "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
     "max": 1410,

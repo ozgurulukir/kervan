@@ -20,6 +20,11 @@ fn sanitize_alias_strips_controls_and_bounds_length() {
     assert_eq!(sanitize_alias("  gpu-node  "), "gpu-node");
     assert_eq!(sanitize_alias("nod\u{0007}e-x"), "node-x");
     assert_eq!(sanitize_alias("   \u{001b} "), "unknown-node");
+    // Log-spoofing payloads (#997): LF/ESC/DEL in a peer alias must not
+    // survive into log lines.
+    assert_eq!(sanitize_alias("evil\n[mesh] forged"), "evil[mesh] forged");
+    assert_eq!(sanitize_alias("a\u{001b}[31mred\u{007f}"), "a[31mred");
+    assert_eq!(sanitize_alias("\n\u{001b}\u{007f}"), "unknown-node");
     let long = "x".repeat(80);
     assert_eq!(sanitize_alias(&long), "x".repeat(MAX_ALIAS_CHARS));
 }

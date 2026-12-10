@@ -2,8 +2,8 @@
 
 use super::beacon::DiscoveryBeaconPayload;
 use super::beacon_diagnostics::{
-    public_fingerprint, sanitize_detail, verify_beacon_detailed, BeaconRejectionError,
-    BeaconRejectionReason, BeaconRejectionTracker, BEACON_WIRE_PROTO,
+    public_fingerprint, sanitize_alias, sanitize_detail, verify_beacon_detailed,
+    BeaconRejectionError, BeaconRejectionReason, BeaconRejectionTracker, BEACON_WIRE_PROTO,
 };
 use std::collections::HashMap;
 use std::io;
@@ -39,7 +39,7 @@ pub async fn verify_and_record_beacon(
             crate::log_lifecycle!(
                 warn,
                 "[mesh-discovery] Rejected {source} beacon from '{}' ({}): [{}] {}",
-                beacon.alias,
+                sanitize_alias(&beacon.alias),
                 public_fingerprint(&beacon.node_id),
                 err.reason,
                 err.detail

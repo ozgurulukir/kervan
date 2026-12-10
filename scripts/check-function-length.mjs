@@ -353,13 +353,31 @@ export function keyFunctions(functions) {
   });
 }
 
+/**
+ * True when a path is a test companion (#996): `*.test.*` files, Rust
+ * `#[cfg(test)]` companions (`*_tests.rs`, `tests.rs`, and files under a
+ * `tests/` directory such as `utils/fs/tests/stalled.rs`), and the
+ * integration-test tree. Shared with check-file-length.mjs so the two
+ * ratchets cannot drift on what counts as test code. A production module
+ * placed under a `tests/` directory would be exempt here — acceptable,
+ * since the Rust `mod tests` convention makes such files test code by
+ * construction.
+ */
+export function isTestCompanion(f) {
+  return (
+    f.includes(".test.") ||
+    f.endsWith("_tests.rs") ||
+    path.basename(f) === "tests.rs" ||
+    f.startsWith("kervan-core/tests/") ||
+    f.startsWith("tests/") ||
+    f.includes("/tests/")
+  );
+}
+
 /** True when a tracked path is production source this ratchet measures. */
 export function isScannedSourceFile(f) {
   return (
-    !f.includes(".test.") &&
-    !f.endsWith("_tests.rs") &&
-    path.basename(f) !== "tests.rs" &&
-    !f.startsWith("kervan-core/tests/") &&
+    !isTestCompanion(f) &&
     !f.startsWith("deploy/") &&
     !f.startsWith("gateways/web/public/vendor/") &&
     SCANNED_EXT.includes(path.extname(f))

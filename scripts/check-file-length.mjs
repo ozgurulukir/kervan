@@ -52,7 +52,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runCli as runFunctionCli } from "./check-function-length.mjs";
+import {
+  isTestCompanion,
+  runCli as runFunctionCli,
+} from "./check-function-length.mjs";
 
 export const MAX_LINES = 300;
 export const ALLOWLIST_REL_PATH = "scripts/file-length-allowlist.json";
@@ -495,19 +498,37 @@ export function countLines(filePath) {
 }
 
 /**
+ * Extensions this ratchet counts lines in — mirrors the `git ls-files`
+ * globs in `listTrackedSourceFiles` below. Wider than the function
+ * checker's `SCANNED_EXT` (`.rs`/`.ts`/`.tsx` only, the languages it
+ * parses) because line counting also covers `.js`/`.mjs`/`.cjs`/`.sh`/
+ * `.ps1` sources; the extension gate exists so the predicate is correct
+ * standalone, not only after the ls-files pre-filter (#996).
+ */
+const FILE_SCANNED_EXT = [
+  ".rs",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".sh",
+  ".ps1",
+];
+
+/**
  * True when a tracked path is production source this ratchet measures.
- * Mirrors `isScannedSourceFile` in check-function-length.mjs (#990):
- * `#[cfg(test)]` Rust companions (`*_tests.rs`, `tests.rs`) are test code,
- * not production files, and share the `kervan-core/tests/` exemption.
+ * Test companions come from the shared `isTestCompanion` in
+ * check-function-length.mjs (#990, #996): `#[cfg(test)]` Rust companions
+ * (`*_tests.rs`, `tests.rs`, `tests/` subdirectories) are test code, not
+ * production files.
  */
 export function isScannedSourceFile(f) {
   return (
-    !f.includes(".test.") &&
-    !f.endsWith("_tests.rs") &&
-    path.basename(f) !== "tests.rs" &&
-    !f.startsWith("kervan-core/tests/") &&
+    !isTestCompanion(f) &&
     !f.startsWith("deploy/") &&
-    !f.startsWith("gateways/web/public/vendor/")
+    !f.startsWith("gateways/web/public/vendor/") &&
+    FILE_SCANNED_EXT.includes(path.extname(f))
   );
 }
 

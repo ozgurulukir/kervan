@@ -17,6 +17,7 @@
 use super::RemoteNodeCapability;
 use crate::engine::catalog::{CatalogStore, IndexEntry, Provenance};
 use crate::fs_atomic::validate_in_tree_rel;
+use crate::mesh::beacon_diagnostics::sanitize_alias;
 use crate::mesh::cas::sha256_file_streaming;
 use crate::mesh::cas_publish::MAX_CAS_DELIVERABLES;
 use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
@@ -141,14 +142,15 @@ async fn register_cas_landing(
         Err(e) => {
             return Err(format!(
                 "malformed URN '{}' from peer '{}': {e} — refusing registration",
-                deliverable.urn, peer.alias
+                deliverable.urn,
+                sanitize_alias(&peer.alias)
             ))
         }
     };
     if !peer.allows_project(&project) {
         return Err(format!(
             "peer '{}' is not allowed to register project '{project}' (tenant gate) — refusing registration",
-            peer.alias
+            sanitize_alias(&peer.alias)
         ));
     }
     let size_bytes = tokio::fs::metadata(dest)
@@ -253,7 +255,7 @@ pub(super) async fn run_cas_return_leg(
                 warn,
                 "[cas-return] rejected deliverable path '{}' from peer '{}': {e}",
                 d.path,
-                peer.alias
+                sanitize_alias(&peer.alias)
             );
             emit_cas_outcome(
                 peer,
@@ -324,7 +326,7 @@ pub(super) async fn run_cas_return_leg(
                     warn,
                     "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
                     d.path,
-                    peer.alias
+                    sanitize_alias(&peer.alias)
                 );
                 emit_cas_outcome(peer, agent_id, &d.path, "path_rejected", Some(&reason));
                 continue;
@@ -340,7 +342,7 @@ pub(super) async fn run_cas_return_leg(
                 warn,
                 "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
                 d.path,
-                peer.alias
+                sanitize_alias(&peer.alias)
             );
             emit_cas_outcome(peer, agent_id, &d.path, "path_rejected", Some(&reason));
             continue;
@@ -373,7 +375,7 @@ pub(super) async fn run_cas_return_leg(
                         warn,
                         "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
                         d.path,
-                        peer.alias
+                        sanitize_alias(&peer.alias)
                     );
                     emit_cas_outcome(peer, agent_id, &d.path, "landing_conflict", Some(&reason));
                     continue;
@@ -392,7 +394,7 @@ pub(super) async fn run_cas_return_leg(
                     info,
                     "[cas-return] landed {} (sha ok) from {}",
                     d.path,
-                    peer.alias
+                    sanitize_alias(&peer.alias)
                 );
                 emit_cas_outcome(peer, agent_id, &d.path, "landed", None);
                 // 6. Register the landed deliverable in the node-local catalog
