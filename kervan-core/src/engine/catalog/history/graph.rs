@@ -6,7 +6,7 @@
 
 use petgraph::algo::has_path_connecting;
 use petgraph::stable_graph::{NodeIndex, StableDiGraph};
-use petgraph::visit::EdgeRef;
+use petgraph::visit::{EdgeRef, IntoEdgeReferences};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -109,6 +109,20 @@ impl CausalityGraph {
 
     pub fn edge_count(&self) -> usize {
         self.graph.edge_count()
+    }
+
+    /// All edges as `(source, target, kind)` triples; order unspecified (#991).
+    pub fn edges(&self) -> Vec<(ProvNode, ProvNode, ProvEdge)> {
+        self.graph
+            .edge_references()
+            .map(|e| {
+                (
+                    self.graph[e.source()].clone(),
+                    self.graph[e.target()].clone(),
+                    e.weight().clone(),
+                )
+            })
+            .collect()
     }
 
     fn get_or_insert_node(&mut self, node: ProvNode) -> NodeIndex {

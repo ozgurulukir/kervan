@@ -12,10 +12,12 @@
  * `<script>` tags do NOT execute — `app.js` needs a live WebSocket and would
  * take the whole document down. `a11y.js` is injected into that document with
  * `window.eval`, which is what the page's `<script src>` would do, minus the
- * network. Where the tests need an app-side effect (the drawer toggle), the
- * real function is lifted out of `app.js` source and executed here
- * (`liftApp`, the technique `webIssueFixes.test.ts` uses) — reproducing the
- * handler in the test would let `app.js` change while these stay green (#965).
+ * network. Where the tests need an app-side effect (the drawer toggle, the
+ * panel close button), the real code is lifted out of `app.js` source and
+ * executed here (`bindDrawer`/`bindClose`, the technique
+ * `webIssueFixes.test.ts` uses) — reproducing the handler in the test would
+ * let `app.js` change while these stay green (#965, #991: the click-binding
+ * glue is lifted too, not just `setSidebarOpen`).
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,27 +30,37 @@ const read = (name: string) =>
 const APP_SRC = read("app.js");
 
 /**
- * Extract one function from `public/app.js` and return it runnable — the
- * `lift()` technique: brace-match the body out of the source, then `new
- * Function` it. The function runs against the jsdom document, so what the
- * assertions see is the code that ships, not a test-local re-implementation.
+ * Execute the real drawer code from `public/app.js` (#991): slice from
+ * `setSidebarOpen` through the click-binding block that follows it (up to
+ * `const messagesEl`) and run it against the jsdom document. Lifting only
+ * the function (the old `liftApp`) left the `addEventListener` glue
+ * reproduced in-test, so a binding change in app.js stayed green. The
+ * marker assertions fail loudly if a binding is dropped or renamed.
+ * Call once per `page()` — the slice binds real listeners.
  */
-function liftApp(name: string, args: string[], values: unknown[]): any {
-  const at = APP_SRC.indexOf("function " + name + "(");
-  assert.ok(at > 0, `${name} must exist in app.js`);
-  let depth = 0;
-  let i = APP_SRC.indexOf("{", at);
-  for (; i < APP_SRC.length; i++) {
-    const ch = APP_SRC[i];
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) break;
-    }
+function bindDrawer(
+  window: { document: Document },
+  $: (id: string) => HTMLElement | null,
+) {
+  const at = APP_SRC.indexOf("function setSidebarOpen(");
+  assert.ok(at > 0, "setSidebarOpen must exist in app.js");
+  const end = APP_SRC.indexOf("const messagesEl", at);
+  assert.ok(end > at, "drawer binding block must precede const messagesEl");
+  const src = APP_SRC.slice(at, end);
+  for (const marker of [
+    '$("btn-sidebar")?.addEventListener',
+    '$("sidebar-backdrop")?.addEventListener',
+    '$("sidebar")?.addEventListener',
+  ]) {
+    assert.ok(
+      src.includes(marker),
+      `app.js drawer slice must contain ${marker}`,
+    );
   }
-  assert.ok(depth === 0, `${name} braces balance in app.js`);
-  const src = APP_SRC.slice(at, i + 1);
-  return new Function(...args, `${src}\nreturn ${name};`)(...values);
+  new Function("$", "document", `${src}\nreturn setSidebarOpen;`)(
+    $,
+    window.document,
+  );
 }
 
 /** The real document with `a11y.js` executed in it. */
@@ -60,10 +72,22 @@ function page() {
   dom.window.eval(read("a11y.js"));
   const { window } = dom;
   const $ = (id: string) => window.document.getElementById(id);
-  /** Reproduce app.js's own close handler so Escape has something to click. */
+  /**
+   * Bind the panel close control with app.js's own handler (#991): slice
+   * `const panelOverlay …` through the `$("panel-close").onclick` line and
+   * execute it, so Escape has the shipping wiring to click. Only
+   * "panel-close" is bound this way in app.js.
+   */
   const bindClose = (id: string) => {
-    const surface = $("panel-overlay")!;
-    $(id)!.addEventListener("click", () => surface.classList.add("hidden"));
+    assert.equal(id, "panel-close", "only panel-close is bound in app.js");
+    const at = APP_SRC.indexOf("const panelOverlay");
+    const marker = APP_SRC.indexOf('$("panel-close").onclick', at);
+    assert.ok(
+      at > 0 && marker > at,
+      "panel-close binding must exist in app.js",
+    );
+    const end = APP_SRC.indexOf("\n", marker);
+    new Function("$", APP_SRC.slice(at, end))($);
   };
   const show = (id: string) => $(id)!.classList.remove("hidden");
   const hidden = (id: string) => $(id)!.classList.contains("hidden");
@@ -133,16 +157,9 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     // proves `openClass` works. app.js owns the toggle — lifted here, so the
     // class, `aria-expanded` and backdrop behaviour are the shipping code's.
     const { window, $, hidden, press } = page();
-    const setSidebarOpen = liftApp(
-      "setSidebarOpen",
-      ["$", "document"],
-      [$, window.document],
-    );
+    bindDrawer(window, $);
     const sidebar = $("sidebar")!;
     const toggle = $("btn-sidebar")!;
-    toggle.addEventListener("click", () =>
-      setSidebarOpen(!sidebar.classList.contains("drawer-open")),
-    );
     toggle.click();
     assert.ok(sidebar.classList.contains("drawer-open"));
     assert.equal(
@@ -157,18 +174,37 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
   });
 
-  test("closing the drawer moves focus out of it, and leaves it alone otherwise", () => {
-    const { window, $, press } = page();
-    const setSidebarOpen = liftApp(
-      "setSidebarOpen",
-      ["$", "document"],
-      [$, window.document],
-    );
+  test("the backdrop and an inner button close the drawer through the app.js bindings (#991)", () => {
+    const { window, $, hidden } = page();
+    bindDrawer(window, $);
     const sidebar = $("sidebar")!;
     const toggle = $("btn-sidebar")!;
-    toggle.addEventListener("click", () =>
-      setSidebarOpen(!sidebar.classList.contains("drawer-open")),
+
+    toggle.click();
+    assert.ok(sidebar.classList.contains("drawer-open"), "toggle opens");
+    $("sidebar-backdrop")!.click();
+    assert.equal(
+      sidebar.classList.contains("drawer-open"),
+      false,
+      "backdrop click closes",
     );
+    assert.equal(hidden("sidebar-backdrop"), true);
+
+    toggle.click();
+    assert.ok(sidebar.classList.contains("drawer-open"), "toggle reopens");
+    $("btn-compact")!.click();
+    assert.equal(
+      sidebar.classList.contains("drawer-open"),
+      false,
+      "an inner button click closes",
+    );
+  });
+
+  test("closing the drawer moves focus out of it, and leaves it alone otherwise", () => {
+    const { window, $, press } = page();
+    bindDrawer(window, $);
+    const sidebar = $("sidebar")!;
+    const toggle = $("btn-sidebar")!;
 
     // A tap on the toggle: focus is on the button, which is outside the drawer,
     // so closing it must not steal focus.
@@ -193,17 +229,10 @@ describe("Escape dismisses the surface the app opened (#717)", () => {
     // closed it while the dialog stayed on screen, and `openModal()` read the
     // drawer's `modal: false`, so Tab leaked out of the dialog.
     const { window, $, bindClose, show, hidden, press } = page();
-    const setSidebarOpen = liftApp(
-      "setSidebarOpen",
-      ["$", "document"],
-      [$, window.document],
-    );
+    bindDrawer(window, $);
     const sidebar = $("sidebar")!;
     const toggle = $("btn-sidebar")!;
     bindClose("panel-close");
-    toggle.addEventListener("click", () =>
-      setSidebarOpen(!sidebar.classList.contains("drawer-open")),
-    );
     toggle.click();
     show("panel-overlay");
     assert.ok(sidebar.classList.contains("drawer-open"), "drawer starts open");

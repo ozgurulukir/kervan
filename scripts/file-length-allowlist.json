@@ -128,8 +128,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/history/graph.rs": {
-    "max": 450,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 464,
+    "reason": "edges() read accessor pinning ProvEdge kind and direction in the lineage test (#991)"
   },
   "kervan-core/src/engine/catalog/layers/artifacts.rs": {
     "max": 302,
