@@ -334,7 +334,9 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         kervan_core::mesh::ReachabilityStatus::VerifiedReachable => p
                             .reachable_endpoint
                             .as_ref()
-                            .map(|ep| format!("Verified Reachable ({ep})"))
+                            .map(|ep| {
+                                format!("Verified Reachable ({})", sanitize_detail(ep.clone()))
+                            })
                             .unwrap_or_else(|| "Verified Reachable".to_string()),
                         kervan_core::mesh::ReachabilityStatus::Unreachable => {
                             "Unreachable (TCP probe failed)".to_string()
@@ -342,7 +344,7 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         kervan_core::mesh::ReachabilityStatus::Unchecked => "Unchecked".to_string(),
                     };
                     println!("  - Alias:        {}", sanitize_alias(&p.alias));
-                    println!("    Node URN:     {}", p.node_urn);
+                    println!("    Node URN:     {}", sanitize_detail(p.node_urn.clone()));
                     println!("    Endpoints:    {:?}", p.endpoints);
                     println!("    Reachability: {}", reachability_str);
                     if let Some(verified_at) = p.last_verified_at {
@@ -467,7 +469,7 @@ async fn cmd_reject(args: &[String], peers_path: &Path) -> Result<(), Box<dyn st
     if rpc_or_offline(res, "reject").is_some() {
         println!(
             "✓ Pending candidate peer '{}' rejected and connection dropped.",
-            target
+            sanitize_detail(target.clone())
         );
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
@@ -818,7 +820,10 @@ async fn cmd_pair(
         target.clone()
     };
 
-    println!("Initiating Noise XX handshake to {}...", endpoint);
+    println!(
+        "Initiating Noise XX handshake to {}...",
+        sanitize_detail(endpoint.clone())
+    );
 
     let daemon_paired = if let Some(resp) = rpc_or_offline_direct(
         call_daemon_rpc("meshPair", serde_json::json!({ "endpoint": endpoint })).await,
@@ -929,7 +934,11 @@ async fn cmd_pair(
                 println!("Peer successfully pinned and verified! Zero-touch reconnection active.");
             }
             Err(e) => {
-                eprintln!("Failed to connect and pair with {}: {}", endpoint, e);
+                eprintln!(
+                    "Failed to connect and pair with {}: {}",
+                    sanitize_detail(endpoint.clone()),
+                    sanitize_detail(e.to_string())
+                );
                 std::process::exit(1);
             }
         }

@@ -10,40 +10,15 @@
 pub(crate) const MAX_ALIAS_CHARS: usize = 64;
 pub(crate) const FINGERPRINT_HEX_LEN: usize = 12;
 
-/// Display-unsafe characters: Cc controls (covered by `char::is_control`)
-/// plus the Cf/Zl/Zp ranges that survive it — bidi embeddings/overrides
-/// and isolates, line/paragraph separators, the byte-order mark, and the
-/// zero-width/mark/tag ranges that conceal text (#1004). The range list
-/// mirrors `engine::crash_report::artifact::is_format_control` (the
-/// tree's other format-control scrubber) so the two denylists cannot
-/// silently diverge in coverage.
+/// Display-unsafe characters: Cc controls (covered by `char::is_control`),
+/// the Zl/Zp line/paragraph separators, and the shared Cf format-control
+/// denylist (`utils::format_control`, #1013) — bidi embeddings/overrides
+/// and isolates, the byte-order mark, and the zero-width/mark/tag ranges
+/// that conceal text (#1004).
 fn is_unsafe_display_char(c: char) -> bool {
     c.is_control()
-        || matches!(
-            c,
-            '\u{00AD}'
-                | '\u{0600}'..='\u{0605}'
-                | '\u{061C}'
-                | '\u{06DD}'
-                | '\u{070F}'
-                | '\u{0890}'..='\u{0891}'
-                | '\u{08E2}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{110BD}'
-                | '\u{110CD}'
-                | '\u{13430}'..='\u{1343F}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0001}'
-                | '\u{E0020}'..='\u{E007F}'
-        )
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || crate::utils::format_control::is_format_control(c)
 }
 
 pub fn sanitize_alias(alias: &str) -> String {

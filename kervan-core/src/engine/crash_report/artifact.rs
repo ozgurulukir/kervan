@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::mesh::wire_scrubber::WireScrubber;
+use crate::utils::format_control::is_format_control;
 
 use super::{CrashSummary, MAX_ARTIFACT_BYTES, MAX_MESSAGE_CHARS};
 
@@ -250,33 +251,4 @@ pub(super) fn clean(scrubber: &WireScrubber, value: &str) -> Option<String> {
 /// return, ESC, vertical tab, `U+0085`) and the two Unicode line separators.
 fn is_line_breaker(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
-}
-
-/// Unicode format controls (`Cf` bidi overrides/isolates, soft hyphen,
-/// LRM/RLM/ALM, zero-width joiners/spaces, BOM, tag characters) that do not
-/// break lines but visually reorder or conceal text (#821).
-fn is_format_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{0600}'..='\u{0605}'
-            | '\u{061C}'
-            | '\u{06DD}'
-            | '\u{070F}'
-            | '\u{0890}'..='\u{0891}'
-            | '\u{08E2}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{110BD}'
-            | '\u{110CD}'
-            | '\u{13430}'..='\u{1343F}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0001}'
-            | '\u{E0020}'..='\u{E007F}'
-    )
 }
