@@ -25,8 +25,7 @@ pub const MAX_BEACON_REJECTION_RECORDS: usize = 64;
 // Sanitizers live in `alias_sanitize` (#1004: the bidi-aware predicate
 // outgrew this file's length budget); re-exported so existing callers
 // keep their import paths.
-pub(super) use super::alias_sanitize::sanitize_detail;
-pub use super::alias_sanitize::{public_fingerprint, sanitize_alias};
+pub use super::alias_sanitize::{public_fingerprint, sanitize_alias, sanitize_detail};
 #[cfg(test)]
 pub(crate) use super::alias_sanitize::{FINGERPRINT_HEX_LEN, MAX_ALIAS_CHARS};
 

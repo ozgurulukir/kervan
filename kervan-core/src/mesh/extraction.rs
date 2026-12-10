@@ -46,13 +46,38 @@ impl Default for ExtractionGuard {
 pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     let mut current = path.to_path_buf();
     let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    // Bounded hops for dangling-symlink resolution below.
+    let mut hops = 0u8;
     loop {
         if let Ok(canon) = std::fs::canonicalize(&current) {
-            let mut result = canon;
+            let mut result = strip_verbatim_prefix(canon);
             for component in suffix.into_iter().rev() {
                 result.push(component);
             }
             return result;
+        }
+        // A dangling symlink makes `canonicalize` fail even though the link
+        // itself exists; popping its name blindly would report the lexical
+        // inside-looking path and hide the true outside target (#1003
+        // residual). Resolve the link target instead (bounded hops).
+        if hops < 8 {
+            let is_link = std::fs::symlink_metadata(&current)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            if is_link {
+                if let Ok(target) = std::fs::read_link(&current) {
+                    current = if target.is_absolute() {
+                        target
+                    } else {
+                        match current.parent() {
+                            Some(parent) => parent.join(target),
+                            None => target,
+                        }
+                    };
+                    hops += 1;
+                    continue;
+                }
+            }
         }
         match current.file_name() {
             Some(name) => {
@@ -62,6 +87,23 @@ pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
             None => return path.to_path_buf(),
         }
     }
+}
+
+/// Windows `canonicalize` returns verbatim-prefixed paths (`\\?\C:\...`);
+/// lexical boundary checks compare against the plain spelling, so strip
+/// the prefix or grants recorded from canonical paths never match.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 /// The canonical credential-shape pattern list, shared by every scrubber in

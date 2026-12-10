@@ -476,8 +476,8 @@
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
   },
   "kervan-core/src/mesh/extraction.rs": {
-    "max": 429,
-    "reason": "replace_all_with multi-secret fix + regression test (#643)"
+    "max": 471,
+    "reason": "dangling-symlink resolution and verbatim-prefix strip in canonicalize_existing_prefix (#1003 follow-up)"
   },
   "kervan-core/src/mesh/framing.rs": {
     "max": 370,
@@ -528,8 +528,8 @@
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 971,
-    "reason": "flag-looking project/tier values and accurate pair fallback note (#945, #946); sanitize peer alias at CLI display sites (#1004)"
+    "max": 999,
+    "reason": "sanitize operator target echoes at print sites (#1004 follow-up)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 495,

@@ -43,19 +43,19 @@ fn out_of_cwd_target_only_fires_outside_the_boundary() {
         ),
         None
     );
-    // Outside cwd: canonical target a grant would cover (#1003) — the
-    // tempdir path itself may contain symlinks (e.g. macOS /tmp), so the
-    // expected value is canonicalized the same way the helper does.
-    let canon_tmp = tmp.path().canonicalize().unwrap();
+    // Outside cwd: the lexical normalized target a grant covers. A plain
+    // outside path is NOT canonicalized — on macOS `/etc` resolves to
+    // `/private/etc`, and a canonical grant would never match the lexical
+    // re-check (re-prompt every call; Windows verbatim prefixes likewise).
     let outside = tmp.path().join("outside/secret.md");
     assert_eq!(
         out_of_cwd_target(&outside.to_string_lossy(), &root, BoundaryAccess::Read),
-        Some(canon_tmp.join("outside/secret.md"))
+        Some(outside.clone())
     );
-    // Relative escape resolves against cwd, then canonicalizes.
+    // Relative escape resolves lexically against cwd.
     assert_eq!(
         out_of_cwd_target("../outside/secret.md", &root, BoundaryAccess::Write),
-        Some(canon_tmp.join("outside/secret.md"))
+        Some(tmp.path().join("outside/secret.md"))
     );
     // Empty / whitespace-only: no target (the tool's own validation reports it).
     assert_eq!(out_of_cwd_target("  ", &root, BoundaryAccess::Read), None);
@@ -182,6 +182,33 @@ fn out_of_cwd_target_shows_true_path_through_final_symlink() {
     assert_eq!(
         out_of_cwd_target("docs/link.md", &root, BoundaryAccess::Read),
         Some(expected)
+    );
+}
+
+/// #1003 residual: a dangling final symlink (target not yet created) must
+/// still surface its true outside target — canonicalize fails on the link
+/// itself, so the helper resolves the link target instead of popping the
+/// link name and reporting the inside-looking lexical path.
+#[test]
+fn out_of_cwd_target_shows_true_path_through_dangling_final_symlink() {
+    let (tmp, root) = fixture();
+    let dangling_target = tmp.path().join("outside/not-yet-created.md");
+    symlink(&dangling_target, root.join("docs/link.md")).unwrap();
+    // The validator still refuses the symlink spelling...
+    assert!(resolve_and_validate_path("docs/link.md", &root, &[], BoundaryAccess::Write).is_err());
+    // ...but the grant target is the real outside path, not the lexical one.
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/not-yet-created.md");
+    assert_eq!(
+        out_of_cwd_target("docs/link.md", &root, BoundaryAccess::Write),
+        Some(expected)
+    );
+    assert_ne!(
+        out_of_cwd_target("docs/link.md", &root, BoundaryAccess::Write),
+        Some(root.join("docs/link.md"))
     );
 }
 

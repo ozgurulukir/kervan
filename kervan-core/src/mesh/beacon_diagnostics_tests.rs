@@ -34,8 +34,25 @@ fn sanitize_alias_strips_bidi_and_separator_controls() {
     // Bidi controls (Cf) and line/paragraph separators (Zl/Zp) survive
     // `char::is_control` but spoof identity visually (#1004).
     for cp in [
-        '\u{202A}', '\u{202B}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}',
-        '\u{2069}', '\u{2028}', '\u{2029}', '\u{FEFF}',
+        '\u{202A}',
+        '\u{202B}',
+        '\u{202D}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{FEFF}',
+        '\u{200B}',
+        '\u{200E}',
+        '\u{200F}',
+        '\u{061C}',
+        '\u{2060}',
+        '\u{206A}',
+        '\u{00AD}',
+        '\u{E0020}',
     ] {
         let payload = format!("a{cp}b");
         assert_eq!(

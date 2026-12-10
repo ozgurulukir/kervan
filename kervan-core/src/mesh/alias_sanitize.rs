@@ -12,11 +12,38 @@ pub(crate) const FINGERPRINT_HEX_LEN: usize = 12;
 
 /// Display-unsafe characters: Cc controls (covered by `char::is_control`)
 /// plus the Cf/Zl/Zp ranges that survive it — bidi embeddings/overrides
-/// and isolates (U+202A–U+202E, U+2066–U+2069), line/paragraph separators
-/// (U+2028/U+2029), and the byte-order mark (U+FEFF) (#1004).
+/// and isolates, line/paragraph separators, the byte-order mark, and the
+/// zero-width/mark/tag ranges that conceal text (#1004). The range list
+/// mirrors `engine::crash_report::artifact::is_format_control` (the
+/// tree's other format-control scrubber) so the two denylists cannot
+/// silently diverge in coverage.
 fn is_unsafe_display_char(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
 }
 
 pub fn sanitize_alias(alias: &str) -> String {
@@ -31,7 +58,7 @@ pub fn sanitize_alias(alias: &str) -> String {
     cleaned.chars().take(MAX_ALIAS_CHARS).collect()
 }
 
-pub(super) fn sanitize_detail(detail: String) -> String {
+pub fn sanitize_detail(detail: String) -> String {
     detail
         .chars()
         .filter(|c| !is_unsafe_display_char(*c))

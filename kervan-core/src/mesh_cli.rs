@@ -8,7 +8,7 @@
 
 use kervan_core::ipc::protocol::{JsonRpcMessage, RequestId};
 use kervan_core::ipc::server::IpcConnection;
-use kervan_core::mesh::beacon_diagnostics::sanitize_alias;
+use kervan_core::mesh::beacon_diagnostics::{sanitize_alias, sanitize_detail};
 use std::path::Path;
 
 /// Helper: try connecting to running daemon over IPC socket
@@ -216,10 +216,10 @@ fn print_rejections(rejections: &[kervan_core::mesh::BeaconRejectionSummary], la
             println!(
                 "  - {} ({}) [{} x{}]: {}",
                 sanitize_alias(&r.alias),
-                r.fingerprint,
+                sanitize_detail(r.fingerprint.clone()),
                 r.reason,
                 r.count,
-                r.detail
+                sanitize_detail(r.detail.clone())
             );
         }
     }
@@ -445,7 +445,10 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
                 kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
             );
         } else {
-            eprintln!("Approval failed: peer '{target}' not found in registry.");
+            eprintln!(
+                "Approval failed: peer '{}' not found in registry.",
+                sanitize_detail(target.clone())
+            );
             std::process::exit(1);
         }
     }
@@ -472,7 +475,10 @@ async fn cmd_reject(args: &[String], peers_path: &Path) -> Result<(), Box<dyn st
             reg.unpin_peer(&id_found)?;
             println!("✓ Removed peer from registry.");
         } else {
-            eprintln!("Rejection failed: peer '{target}' not found in registry.");
+            eprintln!(
+                "Rejection failed: peer '{}' not found in registry.",
+                sanitize_detail(target.clone())
+            );
             std::process::exit(1);
         }
     }
@@ -560,7 +566,7 @@ async fn cmd_block(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std
             );
             println!("  Active sessions terminated. Future handshake attempts will fail closed.");
         } else {
-            println!("✓ Peer '{}' blocked.", target);
+            println!("✓ Peer '{}' blocked.", sanitize_detail(target.clone()));
         }
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
@@ -574,7 +580,10 @@ async fn cmd_block(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std
                 println!("  Future handshake attempts will fail closed.");
             }
             None => {
-                eprintln!("Error: Peer '{}' not found in registry.", target);
+                eprintln!(
+                    "Error: Peer '{}' not found in registry.",
+                    sanitize_detail(target.clone())
+                );
                 std::process::exit(1);
             }
         }
@@ -603,7 +612,7 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
                 peer.trust_tier
             );
         } else {
-            println!("✓ Peer '{}' unblocked.", target);
+            println!("✓ Peer '{}' unblocked.", sanitize_detail(target.clone()));
         }
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
@@ -623,7 +632,10 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
                 );
             }
             None => {
-                eprintln!("Error: Peer '{}' not found in registry.", target);
+                eprintln!(
+                    "Error: Peer '{}' not found in registry.",
+                    sanitize_detail(target.clone())
+                );
                 std::process::exit(1);
             }
         }
@@ -656,7 +668,11 @@ async fn cmd_set_tier(
                 peer.trust_tier
             );
         } else {
-            println!("✓ Peer '{}' tier updated to {}.", target, tier_str);
+            println!(
+                "✓ Peer '{}' tier updated to {}.",
+                sanitize_detail(target.clone()),
+                tier_str
+            );
         }
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
@@ -672,7 +688,10 @@ async fn cmd_set_tier(
                 );
             }
             None => {
-                eprintln!("Error: Peer '{}' not found in registry.", target);
+                eprintln!(
+                    "Error: Peer '{}' not found in registry.",
+                    sanitize_detail(target.clone())
+                );
                 std::process::exit(1);
             }
         }
@@ -711,7 +730,7 @@ async fn cmd_set_projects(
                 None => {
                     eprintln!(
                         "Error updating projects ({e}): Peer '{}' not found.",
-                        target
+                        sanitize_detail(target.clone())
                     );
                     std::process::exit(1);
                 }
@@ -736,14 +755,23 @@ async fn cmd_remove(args: &[String], peers_path: &Path) -> Result<(), Box<dyn st
     )
     .await;
     if rpc_or_offline(res, "remove").is_some() {
-        println!("✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.", target);
+        println!(
+            "✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.",
+            sanitize_detail(target.clone())
+        );
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
         if let Some(id_found) = reg.find_peer_id(target) {
             reg.unpin_peer(&id_found)?;
-            println!("✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.", target);
+            println!(
+            "✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.",
+            sanitize_detail(target.clone())
+        );
         } else {
-            eprintln!("Error: Peer '{}' not found in registry.", target);
+            eprintln!(
+                "Error: Peer '{}' not found in registry.",
+                sanitize_detail(target.clone())
+            );
             std::process::exit(1);
         }
     }
