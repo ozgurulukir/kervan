@@ -780,8 +780,8 @@
     "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 828,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547; /task and /cron and /spec subcommands restored to the shared bridge (#628)"
+    "max": 830,
+    "reason": "keyed-only IpcTarget doc explaining the removed escape hatch (#987)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,
