@@ -731,10 +731,6 @@
     "max": 304,
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
-  "ts-ipc/cli/streamView.ts": {
-    "max": 596,
-    "reason": "stream event renderer extracted from cli.ts main() (#961)"
-  },
   "ts-ipc/client.ts": {
     "max": 456,
     "reason": "IpcRpcError now requires its code and implements the JsonRpcError protocol shape (#956)"

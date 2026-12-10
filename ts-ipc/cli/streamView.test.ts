@@ -12,6 +12,7 @@ function makeView(opts?: { debugMode?: boolean }) {
   // received them, so reorderings or dropped newlines fail the suite.
   const parts: Array<{ kind: "write" | "log"; text: string }> = [];
   const permissions: PermissionRequestEvent[] = [];
+  const spinnerCalls: string[] = [];
   let reprompts = 0;
   const view: StreamView = createStreamView({
     sink: {
@@ -23,10 +24,17 @@ function makeView(opts?: { debugMode?: boolean }) {
     reprompt: () => {
       reprompts++;
     },
+    // Recording spinner fakes (#1016): the real singleton writes frames
+    // to stderr on an 80ms interval; fakes log the call synchronously so
+    // tests assert the drive without timers or stderr scraping.
+    startSpinner: (m) => spinnerCalls.push(`start:${m}`),
+    stopSpinner: () => spinnerCalls.push("stop"),
+    setSpinnerMessage: (m) => spinnerCalls.push(`set:${m}`),
   });
   return {
     view,
     permissions,
+    spinnerCalls,
     repromptCount: () => reprompts,
     output: () =>
       parts.map((p) => (p.kind === "log" ? p.text + "\n" : p.text)).join(""),
@@ -59,7 +67,7 @@ test("tool_use flushes accumulated text and tool_result renders at verbose level
   const prevLevel = getCliLogLevel();
   setCliLogLevel("verbose");
   try {
-    const { view, output } = makeView();
+    const { view, output, spinnerCalls } = makeView();
     view.beginTurn();
     view.handleEvent({ type: "assistant_chunk", content: "Let me check" });
     view.handleEvent({
@@ -70,6 +78,8 @@ test("tool_use flushes accumulated text and tool_result renders at verbose level
     });
     assert.equal(view.toolCount, 1);
     assert.match(output(), /Let me check/);
+    // assistant_chunk stops the spinner; tool_use restarts it for the tool.
+    assert.deepEqual(spinnerCalls, ["stop", "stop", "start:Read…"]);
 
     view.handleEvent({
       type: "tool_result",
@@ -78,6 +88,7 @@ test("tool_use flushes accumulated text and tool_result renders at verbose level
       is_error: false,
     });
     assert.match(output(), /file contents/);
+    assert.deepEqual(spinnerCalls, ["stop", "stop", "start:Read…", "stop"]);
   } finally {
     setCliLogLevel(prevLevel);
   }
@@ -189,13 +200,14 @@ test("thinking_chunk renders a thinking header and flushes on the next event", (
 });
 
 test("progress compaction highlights; other progress only drives the spinner", () => {
-  const { view, output } = makeView();
+  const { view, output, spinnerCalls } = makeView();
   view.handleEvent({
     type: "progress",
     tool_use_id: "t1",
     data: { message: "Compacting context window" },
   });
   assert.match(output(), /Compacting context window/);
+  assert.deepEqual(spinnerCalls, ["stop"], "compaction stops the spinner");
 
   const before = output();
   view.handleEvent({
@@ -204,16 +216,22 @@ test("progress compaction highlights; other progress only drives the spinner", (
     data: { message: "still working" },
   });
   assert.equal(output(), before, "non-compaction progress writes nothing");
+  assert.deepEqual(
+    spinnerCalls,
+    ["stop", "set:still working"],
+    "non-compaction progress retitles the spinner",
+  );
 });
 
 test("model_fallback announces the switch", () => {
-  const { view, output } = makeView();
+  const { view, output, spinnerCalls } = makeView();
   view.handleEvent({
     type: "model_fallback",
     from_model: "model-a",
     to_model: "model-b",
   });
   assert.match(output(), /Model fallback: model-a → model-b/);
+  assert.deepEqual(spinnerCalls, ["stop", "start:model-b…"]);
 });
 
 test("wake_result prints the preview and re-prompts", () => {

@@ -35,6 +35,8 @@ const CLI_SOURCE_MODULES = [
   "cli/imageExtract.ts",
   "cli/daemonStartup.ts",
   "cli/streamView.ts",
+  "cli/streamViewHandlers.ts",
+  "cli/streamViewResult.ts",
 ];
 
 function readCliSource(): string {
@@ -215,7 +217,7 @@ describe("assistant output sanitization (#552)", () => {
     const code = readCliSource();
     const renderCalls =
       code.match(
-        /renderMarkdownWithSmartui\(\s*sanitizeTerminalText\(currentText\)/g,
+        /renderMarkdownWithSmartui\(\s*sanitizeTerminalText\((?:state\.)?currentText\)/g,
       ) ?? [];
     assert.ok(
       renderCalls.length >= 2,
