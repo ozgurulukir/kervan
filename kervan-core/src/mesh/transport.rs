@@ -3,6 +3,7 @@
 // Invariant: Multiplexed async TCP transport over Tokio. Handles Noise XX handshakes,
 // First-Encounter Consent Gate quarantine, wire scrubbing, and bidirectional frame streaming.
 
+use super::beacon_diagnostics::sanitize_alias;
 pub use super::consent_gate::PendingConsentItem;
 use super::consent_gate::{
     admit_pending_consent, resolve_pending_identifier, try_acquire_connection_permit,
@@ -408,7 +409,7 @@ impl MeshTransportServer {
         if reg.get_peer(&updated.node_id) != Some(&updated) {
             return Err(io::Error::other(format!(
                 "peer '{}' changed concurrently while saving projects; retry the update",
-                updated.alias
+                sanitize_alias(&updated.alias)
             )));
         }
         Ok(Some(updated))
@@ -566,7 +567,8 @@ impl MeshClient {
             .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
         debug!(
             "[mesh] Initiator verified remote hello from '{}' ({})",
-            hello.alias, hello.node_urn
+            sanitize_alias(&hello.alias),
+            hello.node_urn
         );
 
         // 3. Send Handshake Message 3 (-> s, se + Hello)
@@ -601,7 +603,7 @@ impl MeshClient {
         };
         debug!(
             "[mesh] Initiator evaluated peer '{}': first_encounter={is_first_encounter}",
-            peer.alias
+            sanitize_alias(&peer.alias)
         );
 
         let session = NoiseSession::new(transport, peer.clone());
@@ -648,7 +650,7 @@ impl MeshClient {
         if is_first_encounter || is_server_quarantined {
             warn!(
                 "[mesh] Initiator session with '{}' quarantined (first_encounter={is_first_encounter}, server_quarantined={is_server_quarantined})",
-                peer.alias
+                sanitize_alias(&peer.alias)
             );
             Ok((
                 HandshakeOutcome::Quarantined {
@@ -661,7 +663,8 @@ impl MeshClient {
         } else {
             info!(
                 "[mesh] Initiator established session with trusted peer '{}' ({})",
-                peer.alias, peer.node_urn
+                sanitize_alias(&peer.alias),
+                peer.node_urn
             );
             Ok((HandshakeOutcome::Established(session), Some(stream)))
         }
@@ -810,7 +813,8 @@ async fn handle_incoming_connection_inner(
         .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
     debug!(
         "[mesh] Responder verified remote hello from '{}' ({})",
-        remote_hello.alias, remote_hello.node_urn
+        sanitize_alias(&remote_hello.alias),
+        remote_hello.node_urn
     );
 
     let sas_code = compute_sas_code(responder.get_handshake_hash());
@@ -820,7 +824,8 @@ async fn handle_incoming_connection_inner(
 
     debug!(
         "[mesh] Responder evaluating remote hello for '{}' ({})",
-        remote_hello.alias, remote_hello.node_urn
+        sanitize_alias(&remote_hello.alias),
+        remote_hello.node_urn
     );
     let eval_result = {
         let reg = state.registry.read().await;
@@ -834,7 +839,7 @@ async fn handle_incoming_connection_inner(
             let scrubbed_err = state.scrubber.scrub_text(&err_text);
             warn!(
                 "[mesh] Responder rejected connection from '{}': {err_text}",
-                remote_hello.alias
+                sanitize_alias(&remote_hello.alias)
             );
             let _ = write_pre_auth_frame(
                 &mut stream,
@@ -847,7 +852,7 @@ async fn handle_incoming_connection_inner(
     };
     debug!(
         "[mesh] Responder evaluated peer '{}': first_encounter={is_first_encounter}",
-        peer.alias
+        sanitize_alias(&peer.alias)
     );
 
     let session = Arc::new(NoiseSession::new(transport, peer.clone()));
@@ -891,12 +896,12 @@ async fn handle_incoming_connection_inner(
 
         info!(
             "[mesh] First encounter connection from '{}' placed in Consent Gate",
-            peer.alias
+            sanitize_alias(&peer.alias)
         );
     } else {
         debug!(
             "[mesh] Responder inserting session for peer '{}' into active_sessions",
-            peer.alias
+            sanitize_alias(&peer.alias)
         );
         state
             .active_sessions
@@ -912,7 +917,7 @@ async fn handle_incoming_connection_inner(
 
         info!(
             "[mesh] Established zero-touch session with trusted peer '{}'",
-            peer.alias
+            sanitize_alias(&peer.alias)
         );
 
         let router_opt = state.stream_router.read().await.clone();
@@ -927,12 +932,12 @@ async fn handle_incoming_connection_inner(
                 .await;
             debug!(
                 "[mesh] Responder attached router stream for peer '{}' (epoch {epoch})",
-                peer.alias
+                sanitize_alias(&peer.alias)
             );
         } else {
             debug!(
                 "[mesh] No stream router configured; established connection from peer '{}' carries no frame service",
-                peer.alias
+                sanitize_alias(&peer.alias)
             );
         }
     }

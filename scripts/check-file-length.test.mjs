@@ -847,6 +847,28 @@ describe("isScannedSourceFile (#990: aligned with check-function-length)", () =>
     assert.equal(isScannedSourceFile("gateways/web/src/server.ts"), true);
     assert.equal(isScannedSourceFile("scripts/check-file-length.mjs"), true);
   });
+
+  test("excludes tests/ subdirectory companions (#996)", () => {
+    assert.equal(
+      isScannedSourceFile("kervan-core/src/utils/fs/tests/stalled.rs"),
+      false,
+    );
+    assert.equal(
+      isScannedSourceFile("kervan-core/src/foo/tests/bar.rs"),
+      false,
+    );
+  });
+
+  test("extension gate matches the ls-files globs (#996)", () => {
+    assert.equal(isScannedSourceFile("docs/README.md"), false);
+    assert.equal(isScannedSourceFile("x.json"), false);
+    // .js/.sh/.ps1 are counted here (line ratchet) but not parsed by the
+    // function-length checker — intentional divergence, pinned in both suites.
+    assert.equal(isScannedSourceFile("scripts/tool.mjs"), true);
+    assert.equal(isScannedSourceFile("scripts/tool.sh"), true);
+    assert.equal(isScannedSourceFile("scripts/tool.ps1"), true);
+    assert.equal(isScannedSourceFile("deploy/tool.ps1"), false);
+  });
 });
 
 describe("shipped baseline", () => {
@@ -882,6 +904,11 @@ describe("shipped baseline", () => {
         path.basename(p) === "tests.rs",
         false,
         `stale test-companion cap: ${p}`,
+      );
+      assert.equal(
+        p.includes("/tests/"),
+        false,
+        `stale tests/-subdir companion cap: ${p}`,
       );
     }
   });

@@ -343,4 +343,23 @@ describe("extractor hard cases", () => {
     assert.equal(isScannedSourceFile("kervan-core/tests/ipc.rs"), false);
     assert.equal(isScannedSourceFile("kervan-core/src/main.rs"), true);
   });
+
+  test("tests/ subdirectory companions are not scanned (#996)", () => {
+    assert.equal(
+      isScannedSourceFile("kervan-core/src/utils/fs/tests/stalled.rs"),
+      false,
+    );
+    assert.equal(
+      isScannedSourceFile("kervan-core/src/foo/tests/bar.rs"),
+      false,
+    );
+  });
+
+  test("extension gate: only rs/ts/tsx are parsed (#996)", () => {
+    assert.equal(isScannedSourceFile("docs/README.md"), false);
+    // .js/.sh are line-counted by check-file-length but not parsed here —
+    // intentional divergence, pinned in both suites.
+    assert.equal(isScannedSourceFile("scripts/tool.js"), false);
+    assert.equal(isScannedSourceFile("scripts/tool.sh"), false);
+  });
 });

@@ -17,9 +17,10 @@ checks both budgets.
   `*.cjs`, `*.sh`, `*.ps1` file from `git ls-files` (#473: the gateway
   bundles and ops scripts were previously unbounded).
 - **Excluded:** `*.test.*` (any language), Rust `#[cfg(test)]` companions
-  (`*_tests.rs` and `tests.rs`, reached via `#[path]` or `mod tests;` —
-  #990 aligns this with the per-function ratchet in
-  [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md)),
+  (`*_tests.rs`, `tests.rs`, and files under a `tests/` subdirectory,
+  reached via `#[path]` or `mod tests;` — #990 aligns this with the
+  per-function ratchet in [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md);
+  #996 shares one `isTestCompanion` definition between both checkers),
   anything under `kervan-core/tests/`, `deploy/` (ops artifacts tracked
   separately), and `gateways/web/public/vendor/` (vendored third-party
   bundles). Test fixtures are allowed to be lists; test companions are test
@@ -208,8 +209,10 @@ entries removed outright (`--update` does this for files back at ≤ 300).
 
 - The ratchet scans every tracked extension listed above, including `.mjs`
   tooling (the checker itself), `.cjs`, `.sh` and `.ps1`. It skips `*.test.*`,
-  `*_tests.rs` / `tests.rs` companions, `kervan-core/tests/`, `deploy/` and
-  `gateways/web/public/vendor/`.
+  `*_tests.rs` / `tests.rs` / `tests/`-subdir companions, `kervan-core/tests/`,
+  `deploy/` and `gateways/web/public/vendor/`. The function-length ratchet
+  parses only `.rs`/`.ts`/`.tsx`, so its extension gate is narrower by
+  design (#996).
 - Line counts follow `wc -l`: only `\n` characters count, so a
   newline-terminated 400-line file measures 400, not 401. A file with no final
   newline measures one less than its visible line count. The allowlist was

@@ -17,6 +17,8 @@ entrypoint, which is what the local check command and the PR workflow use.
 - **Counted:** from the declaration line through the closing brace of the body.
 - **Scanned:** tracked `*.rs`, `*.ts`, `*.tsx` files from `git ls-files`.
   Excluded: `*.test.*`, `*_tests.rs`, `tests.rs` cfg-test module files,
+  files under a `tests/` subdirectory (#996: one shared `isTestCompanion`
+  definition with [FILE-LENGTH.md](FILE-LENGTH.md)),
   `kervan-core/tests/`, `deploy/`, `gateways/web/public/vendor/`, and functions
   inside a Rust `mod tests` block.
 - **Extractor:** a lightweight brace counter that masks strings, comments,

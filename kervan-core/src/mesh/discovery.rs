@@ -6,7 +6,7 @@
 // first-encounter peers at the Consent Gate.
 
 use super::beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel};
-use super::beacon_diagnostics::{public_fingerprint, BeaconRejectionSummary};
+use super::beacon_diagnostics::{public_fingerprint, sanitize_alias, BeaconRejectionSummary};
 use super::beacon_txt::{beacon_to_txt_properties, parse_beacon_txt_fields, RawBeaconTxt};
 use super::identity::{NodeIdentity, NODE_URN_PREFIX};
 use super::noise::HandshakeOutcome;
@@ -275,7 +275,8 @@ impl MeshDiscoveryManager {
             Err(err) => {
                 crate::log_lifecycle!(
                     warn,
-                    "[mesh-discovery] Rejected mDNS beacon from '{alias}' ({}): [{}] {}",
+                    "[mesh-discovery] Rejected mDNS beacon from '{}' ({}): [{}] {}",
+                    sanitize_alias(&alias),
                     public_fingerprint(&node_id),
                     err.reason,
                     err.detail
@@ -344,6 +345,9 @@ impl MeshDiscoveryManager {
         capabilities: Vec<String>,
     ) {
         let now = now_secs();
+        // Peer-supplied alias must not reach log lines raw (log spoofing via
+        // embedded control chars, #997); storage keeps the raw value.
+        let clean_alias = sanitize_alias(&alias);
         let (is_pinned, is_blocked) = {
             let reg = self.registry.read().await;
             (reg.get_peer(&node_id).is_some(), reg.is_blocked(&node_id))
@@ -394,7 +398,7 @@ impl MeshDiscoveryManager {
                         let reg = self.registry.clone();
                         let srv_clone = srv.clone();
                         let n_id = node_id.clone();
-                        let a_name = alias.clone();
+                        let a_name = clean_alias.clone();
 
                         tokio::spawn(async move {
                             // Deterministic tie-breaking: higher node_id yields 150ms to let lower node_id dial
@@ -470,7 +474,7 @@ impl MeshDiscoveryManager {
             crate::log_lifecycle!(
                 info,
                 "[mesh-discovery] Discovered new Kervan peer on LAN: '{}' ({}) at {:?}",
-                alias,
+                clean_alias,
                 node_urn,
                 endpoints
             );
