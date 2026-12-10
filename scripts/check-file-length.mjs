@@ -2,7 +2,9 @@
 // File-length ratchet — policy: docs/FILE-LENGTH.md
 //
 // Every tracked production source file (*.rs, *.ts, *.tsx, *.js, *.mjs,
-// *.cjs, *.sh, *.ps1 — excluding *.test.* and kervan-core/tests/) must stay
+// *.cjs, *.sh, *.ps1 — excluding *.test.*, *_tests.rs / tests.rs companions,
+// and kervan-core/tests/; #990 aligns this with check-function-length.mjs)
+// must stay
 // at or below
 // MAX_LINES. Files that are already over that line are pinned in
 // scripts/file-length-allowlist.json and may only shrink from there.
@@ -492,6 +494,23 @@ export function countLines(filePath) {
   return (text.match(/\n/g) || []).length;
 }
 
+/**
+ * True when a tracked path is production source this ratchet measures.
+ * Mirrors `isScannedSourceFile` in check-function-length.mjs (#990):
+ * `#[cfg(test)]` Rust companions (`*_tests.rs`, `tests.rs`) are test code,
+ * not production files, and share the `kervan-core/tests/` exemption.
+ */
+export function isScannedSourceFile(f) {
+  return (
+    !f.includes(".test.") &&
+    !f.endsWith("_tests.rs") &&
+    path.basename(f) !== "tests.rs" &&
+    !f.startsWith("kervan-core/tests/") &&
+    !f.startsWith("deploy/") &&
+    !f.startsWith("gateways/web/public/vendor/")
+  );
+}
+
 export function listTrackedSourceFiles(cwd = process.cwd()) {
   const out = execFileSync(
     "git",
@@ -509,12 +528,7 @@ export function listTrackedSourceFiles(cwd = process.cwd()) {
         .split(/\r?\n/)
         .map((f) => f.trim())
         .filter(Boolean)
-        .filter(
-          (f) =>
-            !f.includes(".test.") &&
-            !f.startsWith("kervan-core/tests/") &&
-            !f.startsWith("deploy/") && !f.startsWith("gateways/web/public/vendor/"),
-        ),
+        .filter(isScannedSourceFile),
     ),
   ];
 }
@@ -781,7 +795,7 @@ export function runCli(argv = [], options = {}) {
     if (!byPath.has(file)) {
       return refuse([
         `--override refused: ${file} is not a tracked production source file`,
-        "(tracked *.rs / *.ts / *.tsx, excluding *.test.ts(x) and kervan-core/tests/).",
+        "(tracked production source, excluding *.test.*, *_tests.rs / tests.rs companions, and kervan-core/tests/).",
       ]);
     }
     const lines = byPath.get(file);

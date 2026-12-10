@@ -16,10 +16,13 @@ checks both budgets.
 - **Counted:** every tracked `*.rs`, `*.ts`, `*.tsx`, `*.js`, `*.mjs`,
   `*.cjs`, `*.sh`, `*.ps1` file from `git ls-files` (#473: the gateway
   bundles and ops scripts were previously unbounded).
-- **Excluded:** `*.test.*` (any language), anything under
-  `kervan-core/tests/`, `deploy/` (ops artifacts tracked separately), and
-  `gateways/web/public/vendor/` (vendored third-party bundles). Test
-  fixtures are allowed to be lists.
+- **Excluded:** `*.test.*` (any language), Rust `#[cfg(test)]` companions
+  (`*_tests.rs` and `tests.rs`, reached via `#[path]` — #990 aligns this with
+  the per-function ratchet in [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md)),
+  anything under `kervan-core/tests/`, `deploy/` (ops artifacts tracked
+  separately), and `gateways/web/public/vendor/` (vendored third-party
+  bundles). Test fixtures are allowed to be lists; test companions are test
+  code by construction and share the `kervan-core/tests/` exemption.
 - **Grandfathered:** files already over 300 lines are pinned in
   `scripts/file-length-allowlist.json` with the size they had when they were
   pinned. A pinned file must not exceed its pinned number.
@@ -165,17 +168,14 @@ The starter shape is `{ "max_total_lines": <n>, "note": "<one line>" }`;
 
 The budget never needs to be checked by hand: CI fails if the sum exceeds it.
 
-One arithmetic trap worth naming: **splitting a file does not free budget**.
-The excluded-from-the-per-file-check list (`*.test.*` in any language,
-`kervan-core/tests/`, `deploy/`, `gateways/web/public/vendor/`) is the only
-place lines leave the sum's reach. A Rust `#[path]` companion like
-`executor_ask_rule_tests.rs` is a tracked production file to the script, so
-moving 2,000 inline test lines into one lowers the source file's cap by the
-same ~2,000 the companion's new entry adds — the sum does not move. What
-actually frees budget: `--update` (caps left stale by files that shrank),
-entries removed outright (`--update` does this for files back at ≤ 300), and
-moving tests under `kervan-core/tests/` — which is only mechanical when the
-tested surface is `pub`, not when the tests reach crate-private items.
+One arithmetic trap worth naming: **splitting production code does not free
+budget** — both halves stay counted, so the sum does not move. Test code is
+the exception (#990): lines moved into an excluded home (`*.test.*`,
+`kervan-core/tests/`, or a Rust `#[cfg(test)]` companion like
+`executor_ask_rule_tests.rs`) leave the sum's reach, so extracting inline
+tests into a `#[path]` companion now frees exactly the lines it moves. What
+else frees budget: `--update` (caps left stale by files that shrank) and
+entries removed outright (`--update` does this for files back at ≤ 300).
 
 ## When you need to grow a file
 
@@ -207,7 +207,8 @@ tested surface is `pub`, not when the tests reach crate-private items.
 
 - The ratchet scans every tracked extension listed above, including `.mjs`
   tooling (the checker itself), `.cjs`, `.sh` and `.ps1`. It skips `*.test.*`,
-  `kervan-core/tests/`, `deploy/` and `gateways/web/public/vendor/`.
+  `*_tests.rs` / `tests.rs` companions, `kervan-core/tests/`, `deploy/` and
+  `gateways/web/public/vendor/`.
 - Line counts follow `wc -l`: only `\n` characters count, so a
   newline-terminated 400-line file measures 400, not 401. A file with no final
   newline measures one less than its visible line count. The allowlist was

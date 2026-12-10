@@ -1,8 +1,6 @@
 // Discovery beacon failure classification & bounded per-alias counters (#914).
-//
 // Invariant: verification NEVER relaxes fail-closed rejection; failed beacons
-// are only classified and counted (public alias + short fingerprint + reason)
-// so operators can distinguish clock skew or wire-format mismatch from forgery.
+// are only classified and counted so operators can tell skew/format drift from forgery.
 
 use super::beacon::{
     canonical_beacon_msg, hex_decode, DiscoveryBeaconPayload, BEACON_MAX_SKEW_SECS,
@@ -100,7 +98,21 @@ impl BeaconRejectionTracker {
         reason: BeaconRejectionReason,
         detail: String,
     ) {
-        let now = now_secs();
+        self.record_at(alias, node_id, reason, detail, now_secs())
+            .await
+    }
+
+    /// Clock seam (#989): `record` with an explicit timestamp (crate-private
+    /// so fake timestamps cannot enter through the public surface).
+    pub(crate) async fn record_at(
+        &self,
+        alias: &str,
+        node_id: &str,
+        reason: BeaconRejectionReason,
+        detail: String,
+        now: u64,
+    ) {
+        let detail = sanitize_detail(detail); // scrub at record (#989)
         let clean_alias = sanitize_alias(alias);
         let fp = public_fingerprint(node_id);
         let key = (clean_alias.clone(), fp.clone(), reason);
@@ -249,8 +261,7 @@ pub fn verify_beacon_detailed(
         return Ok(vk);
     }
 
-    // Diagnostic-only classification: never accepts the beacon; checks whether
-    // the sender possesses the node's key and signed a legacy pre-v3 format.
+    // Diagnostic-only: never accepts; detects a legacy pre-v3 signature.
     let v1 = format!(
         "kervan:mesh:beacon:v1:{}:{}:{}",
         beacon.node_id, beacon.port, beacon.ts
@@ -283,7 +294,6 @@ pub fn verify_beacon_detailed(
     })
 }
 
-/// #965: sibling file so this file keeps its size under the 300-line ratchet.
 #[cfg(test)]
 #[path = "beacon_diagnostics_tests.rs"]
 mod tests;

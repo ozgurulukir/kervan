@@ -83,17 +83,9 @@
     "max": 353,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
-  "kervan-core/src/discovery/mcp_config_tests.rs": {
-    "max": 328,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
   "kervan-core/src/discovery/skills.rs": {
     "max": 1202,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
-  },
-  "kervan-core/src/discovery/skills_tests.rs": {
-    "max": 1834,
-    "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/engine/api_builder.rs": {
     "max": 1334,
@@ -195,10 +187,6 @@
     "max": 463,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
-  "kervan-core/src/engine/fixture/engine/tests.rs": {
-    "max": 734,
-    "reason": "regression test for panicking fixture dispatcher (#710)"
-  },
   "kervan-core/src/engine/fixture/registry.rs": {
     "max": 377,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
@@ -210,10 +198,6 @@
   "kervan-core/src/engine/fixture/router/mod.rs": {
     "max": 341,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
-  },
-  "kervan-core/src/engine/fixture/router/tests.rs": {
-    "max": 525,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/fixture/spec.rs": {
     "max": 769,
@@ -382,10 +366,6 @@
   "kervan-core/src/engine/template/engine.rs": {
     "max": 798,
     "reason": "regression tests for the no-state-root sentinel (#669)"
-  },
-  "kervan-core/src/engine/template/engine_tests.rs": {
-    "max": 340,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/template/types.rs": {
     "max": 331,
@@ -611,10 +591,6 @@
     "max": 314,
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
-  "kervan-core/src/shared_client/web_roots_tests.rs": {
-    "max": 304,
-    "reason": "the #952 reconciliation tests gained the launcher-default derivation, refuse-everything mirror, and default-install cases in review; one cohesive hermetic suite beside the module it tests"
-  },
   "kervan-core/src/skills_cli.rs": {
     "max": 764,
     "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
@@ -638,10 +614,6 @@
   "kervan-core/src/tools/builtins/cron_tool.rs": {
     "max": 404,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
-  "kervan-core/src/tools/builtins/cron_tool_tests.rs": {
-    "max": 584,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
     "max": 356,
@@ -667,10 +639,6 @@
     "max": 590,
     "reason": "notebook edits name the write-dir remedy on a boundary refusal (#871)"
   },
-  "kervan-core/src/tools/builtins/project_tool_tests.rs": {
-    "max": 426,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 433,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
@@ -686,10 +654,6 @@
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 398,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
-  "kervan-core/src/tools/builtins/task_tool_tests.rs": {
-    "max": 371,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
     "max": 2546,
@@ -723,17 +687,13 @@
     "max": 3448,
     "reason": "tempdir cwd in the auto-proceed test (#829)"
   },
-  "kervan-core/src/tools/executor_ask_rule_tests.rs": {
-    "max": 344,
-    "reason": "end-to-end executor ask-rule regression suite (#635)"
-  },
   "kervan-core/src/trust_gate.rs": {
     "max": 565,
     "reason": "shared check_client_workspace for gate-first project creation (#867)"
   },
   "scripts/check-file-length.mjs": {
-    "max": 887,
-    "reason": "wire the function-length ratchet into the shared check entrypoint (#608)"
+    "max": 901,
+    "reason": "isScannedSourceFile predicate aligning _tests.rs exclusion with function-length checker (#990)"
   },
   "scripts/check-function-length.mjs": {
     "max": 694,
