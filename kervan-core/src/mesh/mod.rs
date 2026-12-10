@@ -8,6 +8,7 @@ pub mod alias_sanitize;
 pub mod attestation;
 pub mod beacon;
 pub mod beacon_diagnostics;
+pub mod beacon_rejection_tracker;
 mod beacon_txt;
 pub mod bridge;
 pub mod cas;
@@ -46,8 +47,9 @@ pub mod worker;
 pub use abort::{AbortOutcome, DistributedAbortHandler};
 pub use attestation::{AttestationError, ToolAttestationEnvelope};
 pub use beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel, DEFAULT_MULTICAST_ADDR};
-pub use beacon_diagnostics::{
-    BeaconRejectionError, BeaconRejectionReason, BeaconRejectionSummary, BEACON_WIRE_PROTO,
+pub use beacon_diagnostics::BEACON_WIRE_PROTO;
+pub use beacon_rejection_tracker::{
+    BeaconRejectionError, BeaconRejectionReason, BeaconRejectionSummary,
 };
 pub use bridge::{ActivePeerBridge, MeshEventBridge, MeshSubscriptionFilter};
 pub use cas::{
