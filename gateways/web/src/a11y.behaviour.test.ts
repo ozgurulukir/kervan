@@ -87,6 +87,7 @@ function page() {
       "panel-close binding must exist in app.js",
     );
     const end = APP_SRC.indexOf("\n", marker);
+    assert.ok(end > marker, "panel-close binding line must end in app.js");
     new Function("$", APP_SRC.slice(at, end))($);
   };
   const show = (id: string) => $(id)!.classList.remove("hidden");
