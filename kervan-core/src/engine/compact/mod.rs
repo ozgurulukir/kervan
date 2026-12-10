@@ -1,3 +1,4 @@
+pub mod pre_query;
 pub mod strategies;
 
 use futures::StreamExt;
