@@ -30,6 +30,58 @@ fn sanitize_alias_strips_controls_and_bounds_length() {
 }
 
 #[test]
+fn sanitize_alias_strips_bidi_and_separator_controls() {
+    // Bidi controls (Cf) and line/paragraph separators (Zl/Zp) survive
+    // `char::is_control` but spoof identity visually (#1004).
+    for cp in [
+        '\u{202A}',
+        '\u{202B}',
+        '\u{202D}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{FEFF}',
+        '\u{200B}',
+        '\u{200E}',
+        '\u{200F}',
+        '\u{061C}',
+        '\u{2060}',
+        '\u{206A}',
+        '\u{00AD}',
+        '\u{E0020}',
+    ] {
+        let payload = format!("a{cp}b");
+        assert_eq!(
+            sanitize_alias(&payload),
+            "ab",
+            "U+{:04X} must be stripped",
+            cp as u32
+        );
+    }
+    // Trojan-source style override: "gpu" + RLO + "1-worker" reads reversed.
+    assert_eq!(sanitize_alias("gpu\u{202E}1-worker"), "gpu1-worker");
+    assert_eq!(sanitize_alias("a\u{202E}evil\u{202C}b"), "aevilb");
+    assert_eq!(sanitize_alias("\u{FEFF}node\u{FEFF}"), "node");
+    assert_eq!(sanitize_alias("a\u{2028}b\u{2029}c"), "abc");
+    // All-bidi input falls back like all-control input.
+    assert_eq!(sanitize_alias("\u{202E}\u{2066}\u{FEFF}"), "unknown-node");
+    // Stripping happens before truncation: bidi chars do not eat the budget.
+    let mut padded = "\u{202E}".repeat(10);
+    padded.push_str(&"x".repeat(80));
+    assert_eq!(sanitize_alias(&padded), "x".repeat(MAX_ALIAS_CHARS));
+    // Legitimate non-ASCII aliases are preserved (denylist, not ASCII-only).
+    assert_eq!(sanitize_alias("nœud-01"), "nœud-01");
+    assert_eq!(sanitize_alias("节点-01"), "节点-01");
+    // The sibling scrubbers share the predicate (#1004).
+    assert_eq!(sanitize_detail("bad\u{202E}he\u{2028}x".into()), "badhex");
+    assert_eq!(public_fingerprint("ab\u{2066}cd"), "abcd");
+}
+
+#[test]
 fn public_fingerprint_takes_leading_fingerprint_chars() {
     let hex = "a".repeat(64);
     assert_eq!(public_fingerprint(&hex), "a".repeat(FINGERPRINT_HEX_LEN));

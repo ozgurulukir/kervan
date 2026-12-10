@@ -4,6 +4,7 @@
 // first-encounter Consent Gate pinning, call attestation, and wire secret scrubbing.
 
 pub mod abort;
+pub mod alias_sanitize;
 pub mod attestation;
 pub mod beacon;
 pub mod beacon_diagnostics;

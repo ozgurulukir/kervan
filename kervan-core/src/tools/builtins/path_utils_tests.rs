@@ -43,7 +43,10 @@ fn out_of_cwd_target_only_fires_outside_the_boundary() {
         ),
         None
     );
-    // Outside cwd: lexical target a grant would cover.
+    // Outside cwd: the lexical normalized target a grant covers. A plain
+    // outside path is NOT canonicalized — on macOS `/etc` resolves to
+    // `/private/etc`, and a canonical grant would never match the lexical
+    // re-check (re-prompt every call; Windows verbatim prefixes likewise).
     let outside = tmp.path().join("outside/secret.md");
     assert_eq!(
         out_of_cwd_target(&outside.to_string_lossy(), &root, BoundaryAccess::Read),
@@ -117,6 +120,96 @@ fn pointer_under_a_symlinked_directory_is_refused() {
     let (tmp, root) = fixture();
     symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
     assert!(resolve_and_validate_pointer("linked/secret.md", &root, &[]).is_err());
+}
+
+/// #1003: a symlinked dir inside cwd escaping to an outside dir must
+/// surface the true canonical outside target, not the inside-looking
+/// lexical path — otherwise the boundary prompt and the recorded grant
+/// misdescribe what approval actually covers.
+#[test]
+fn out_of_cwd_target_shows_true_path_through_symlinked_dir() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let canon_outside = tmp.path().canonicalize().unwrap().join("outside/secret.md");
+    // The validator still refuses the symlink spelling...
+    assert!(
+        resolve_and_validate_path("linked/secret.md", &root, &[], BoundaryAccess::Read).is_err()
+    );
+    // ...but the grant target is the real outside path.
+    assert_eq!(
+        out_of_cwd_target("linked/secret.md", &root, BoundaryAccess::Read),
+        Some(canon_outside.clone())
+    );
+    assert_ne!(
+        out_of_cwd_target("linked/secret.md", &root, BoundaryAccess::Read),
+        Some(root.join("linked/secret.md"))
+    );
+    // A grant recorded under the canonical target does not silently open
+    // the symlink spelling: re-validation still fails closed (#1003).
+    assert!(resolve_and_validate_path(
+        "linked/secret.md",
+        &root,
+        std::slice::from_ref(&canon_outside),
+        BoundaryAccess::Read,
+    )
+    .is_err());
+}
+
+#[test]
+fn out_of_cwd_target_symlinked_dir_with_nonexistent_tail() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/newfile.md");
+    assert_eq!(
+        out_of_cwd_target("linked/newfile.md", &root, BoundaryAccess::Write),
+        Some(expected)
+    );
+}
+
+#[test]
+fn out_of_cwd_target_shows_true_path_through_final_symlink() {
+    let (tmp, root) = fixture();
+    symlink(
+        tmp.path().join("outside/secret.md"),
+        root.join("docs/link.md"),
+    )
+    .unwrap();
+    let expected = tmp.path().canonicalize().unwrap().join("outside/secret.md");
+    assert_eq!(
+        out_of_cwd_target("docs/link.md", &root, BoundaryAccess::Read),
+        Some(expected)
+    );
+}
+
+/// #1003 residual: a dangling final symlink (target not yet created) must
+/// still surface its true outside target — canonicalize fails on the link
+/// itself, so the helper resolves the link target instead of popping the
+/// link name and reporting the inside-looking lexical path.
+#[test]
+fn out_of_cwd_target_shows_true_path_through_dangling_final_symlink() {
+    let (tmp, root) = fixture();
+    let dangling_target = tmp.path().join("outside/not-yet-created.md");
+    symlink(&dangling_target, root.join("docs/link.md")).unwrap();
+    // The validator still refuses the symlink spelling...
+    assert!(resolve_and_validate_path("docs/link.md", &root, &[], BoundaryAccess::Write).is_err());
+    // ...but the grant target is the real outside path, not the lexical one.
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/not-yet-created.md");
+    assert_eq!(
+        out_of_cwd_target("docs/link.md", &root, BoundaryAccess::Write),
+        Some(expected)
+    );
+    assert_ne!(
+        out_of_cwd_target("docs/link.md", &root, BoundaryAccess::Write),
+        Some(root.join("docs/link.md"))
+    );
 }
 
 #[test]

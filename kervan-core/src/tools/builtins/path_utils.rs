@@ -1,3 +1,4 @@
+use crate::mesh::extraction::canonicalize_existing_prefix;
 use std::path::{Path, PathBuf};
 
 /// `BoundaryAccess` lives in `trait_def` (the `Tool::boundary_target`
@@ -48,13 +49,9 @@ pub fn resolve_and_validate_path(
     Ok(normalized)
 }
 
-/// The lexically-resolved target an out-of-cwd invocation would need a
-/// boundary grant for, or `None` when `path` is already inside `cwd`
-/// (or empty). Shared core of every tool's `boundary_target` (#963):
-/// "the validator would fail" is exactly the prompt condition, checked
-/// against `cwd` alone — live grants are filtered by the executor.
-/// The target is lexical; after approval the tool re-validates against
-/// cwd plus any granted dirs.
+/// The target an out-of-cwd invocation needs a boundary grant for, or
+/// `None` when `path` is inside `cwd` (or empty). Shared core of every
+/// tool's `boundary_target` (#963); symlink escapes show their true path.
 pub fn out_of_cwd_target(path: &str, cwd: &Path, access: BoundaryAccess) -> Option<PathBuf> {
     let path = path.trim();
     if path.is_empty() {
@@ -62,25 +59,31 @@ pub fn out_of_cwd_target(path: &str, cwd: &Path, access: BoundaryAccess) -> Opti
     }
     match resolve_and_validate_path(path, cwd, &[], access) {
         Ok(_) => None,
-        Err(_) => Some(normalize_path(&cwd.join(path))),
+        Err(_) => {
+            let n = normalize_path(&cwd.join(path));
+            // Lexical-inside refusal = symlink escape: canonicalize to the
+            // true outside target (#1003). Plain outside paths stay lexical
+            // so grants match the lexical re-check (macOS /private/etc,
+            // Windows verbatim prefixes would never match).
+            Some(if is_within_boundaries(&n, cwd, &[]) {
+                canonicalize_existing_prefix(&n)
+            } else {
+                n
+            })
+        }
     }
 }
 
-/// Resolve and validate an artifact *pointer* path.
-///
-/// A pointer is the one file this workspace deliberately keeps as a symlink:
-/// the catalog writes `<name>.<ext>` as a link onto the immutable
-/// `<name>.v<n>.<ext>` it just recorded, so "the deliverable" always resolves to
-/// its latest revision. [`resolve_and_validate_path`] refuses a symlink at any
-/// component, which is the right rule for tool-driven writes but made the
-/// *second* revision of every deliverable fail — the code rejects the very link
-/// it created a moment earlier.
-///
-/// So the final component is resolved instead of refused: the link's target must
-/// itself be a real file inside the same boundaries, and a link that points at
-/// another link is refused outright (no chains, no depth to reason about).
-/// Ancestors keep the strict rule — a symlinked directory above the pointer is
-/// still an escape.
+/// Resolve and validate an artifact *pointer* path: the one file this
+/// workspace deliberately keeps as a symlink (the catalog links
+/// `<name>.<ext>` onto the immutable `<name>.v<n>.<ext>` just recorded).
+/// [`resolve_and_validate_path`] refuses a symlink at any component — right
+/// for tool writes, but it rejects the very link the catalog created, so the
+/// *second* revision of every deliverable failed. Here the final component
+/// is resolved instead of refused: its target must be a real file inside the
+/// same boundaries, a link onto another link is refused outright (no
+/// chains), and ancestors keep the strict rule (a symlinked directory above
+/// the pointer is still an escape).
 pub fn resolve_and_validate_pointer(
     path: &str,
     cwd: &Path,
@@ -123,12 +126,10 @@ fn resolve_and_validate_pointer_with(
         ));
     }
 
-    // A pointer is an indirection onto a *file*. A link onto a directory would
-    // pass the boundary walk (the target is real and inside) while making the
-    // caller's later `remove_file`/`symlink` semantics undefined, so refuse it
-    // rather than leave the caller to discover the shape. A link onto a
-    // not-yet-written target stays allowed: that is revision 1, where the
-    // pointer is about to be created.
+    // A pointer is an indirection onto a *file*: a link onto a directory
+    // would pass the boundary walk while making the caller's later
+    // `remove_file`/`symlink` semantics undefined, so refuse it. A link onto
+    // a not-yet-written target stays allowed (revision 1).
     match std::fs::metadata(&normalized) {
         Ok(meta) if !meta.is_file() => {
             return Err(format!(
