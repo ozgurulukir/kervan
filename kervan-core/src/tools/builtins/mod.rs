@@ -15,6 +15,7 @@ pub mod mailbox_tool;
 pub mod memory_search_tool;
 pub mod memory_tool;
 pub mod notebook_edit_tool;
+pub mod path_symlink;
 pub mod path_utils;
 pub mod skill_tool;
 pub mod team_tool;

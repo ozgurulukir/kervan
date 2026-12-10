@@ -144,13 +144,176 @@ fn out_of_cwd_target_shows_true_path_through_symlinked_dir() {
         out_of_cwd_target("linked/secret.md", &root, BoundaryAccess::Read),
         Some(root.join("linked/secret.md"))
     );
-    // A grant recorded under the canonical target does not silently open
-    // the symlink spelling: re-validation still fails closed (#1003).
+    // #1010: a grant recorded under the canonical target admits the
+    // invoked symlink spelling by rewriting it to the approved canonical
+    // path — the grant is actionable without following the link.
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/secret.md",
+            &root,
+            std::slice::from_ref(&canon_outside),
+            BoundaryAccess::Read,
+        )
+        .unwrap(),
+        canon_outside
+    );
+}
+
+/// #1010: admission is grant-scoped — a directory grant covering the
+/// canonical target admits (and rewrites), a sibling-file grant does not.
+#[test]
+fn symlink_spelling_admitted_only_under_a_covering_grant() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let canon_dir = tmp.path().canonicalize().unwrap().join("outside");
+    let canon_outside = canon_dir.join("secret.md");
+    // Directory grant over the canonical outside dir.
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/secret.md",
+            &root,
+            std::slice::from_ref(&canon_dir),
+            BoundaryAccess::Read,
+        )
+        .unwrap(),
+        canon_outside
+    );
+    // Sibling-file grant: exact-file grants never widen to siblings.
+    let sibling = canon_dir.join("other.md");
     assert!(resolve_and_validate_path(
         "linked/secret.md",
         &root,
-        std::slice::from_ref(&canon_outside),
+        std::slice::from_ref(&sibling),
         BoundaryAccess::Read,
+    )
+    .is_err());
+}
+
+/// #1010: the rewrite also applies to a not-yet-created tail and to a
+/// dangling final symlink, matching the targets `out_of_cwd_target`
+/// surfaces for those shapes.
+#[test]
+fn symlink_spelling_rewrite_covers_nonexistent_tail_and_dangling_link() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/newfile.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/newfile.md",
+            &root,
+            std::slice::from_ref(&expected),
+            BoundaryAccess::Write,
+        )
+        .unwrap(),
+        expected
+    );
+
+    let dangling_target = tmp.path().join("outside/not-yet-created.md");
+    symlink(&dangling_target, root.join("docs/link.md")).unwrap();
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/not-yet-created.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "docs/link.md",
+            &root,
+            std::slice::from_ref(&expected),
+            BoundaryAccess::Write,
+        )
+        .unwrap(),
+        expected
+    );
+}
+
+/// #1010: an explicit grant on the true target admits even an
+/// in-boundary final symlink (rewritten to the target); without the
+/// grant the strict refusal stands (see
+/// `tool_writes_still_refuse_a_symlinked_final_component`).
+#[test]
+fn granted_final_symlink_inside_cwd_rewrites_to_true_target() {
+    let (_tmp, root) = fixture();
+    symlink("report.v1.md", root.join("docs/report.md")).unwrap();
+    let target = root.canonicalize().unwrap().join("docs/report.v1.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "docs/report.md",
+            &root,
+            std::slice::from_ref(&target),
+            BoundaryAccess::Write,
+        )
+        .unwrap(),
+        target
+    );
+}
+
+/// #1010: a grant recorded under a different lexical spelling of the
+/// canonical directory (here via a second symlinked prefix) admits
+/// the canonical target — the canonical arm of `granted_covers`,
+/// mirroring `is_within_canonical_boundaries`.
+#[test]
+fn symlink_spelling_admitted_under_canonicalized_grant_spelling() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    symlink(tmp.path(), root.join("tmpalias")).unwrap();
+    let alias_grant = root.join("tmpalias/outside");
+    let expected = tmp.path().canonicalize().unwrap().join("outside/secret.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/secret.md",
+            &root,
+            std::slice::from_ref(&alias_grant),
+            BoundaryAccess::Read,
+        )
+        .unwrap(),
+        expected
+    );
+}
+
+/// #1010: a dangling chain longer than the resolver's hop bound
+/// canonicalizes to a truncated path that still contains a live link
+/// (the final target does not exist, so kernel canonicalization
+/// cannot finish the resolution either). Even a grant on exactly
+/// that prompt-shown target must refuse — admitting it would open
+/// through the remaining links. A symlink loop lands in the same
+/// truncated shape and is refused by the same check.
+#[test]
+fn symlink_spelling_refuses_truncated_overlong_dangling_chain() {
+    let (tmp, root) = fixture();
+    // d0 -> d1 -> ... -> d9 -> outside/newdir (nonexistent): every
+    // hop is dangling, so resolution stops at the 8-hop bound and
+    // the result still contains live links.
+    symlink(tmp.path().join("outside/newdir"), root.join("docs/d9")).unwrap();
+    for i in (0..9).rev() {
+        symlink(format!("d{}", i + 1), root.join(format!("docs/d{i}"))).unwrap();
+    }
+    let prompt_target = out_of_cwd_target("docs/d0/file.md", &root, BoundaryAccess::Write)
+        .expect("overlong chain must surface a grant target");
+    // The prompt target is the truncated spelling, still containing a link.
+    assert!(
+        super::super::path_symlink::has_symlink_component(&prompt_target),
+        "fixture must exercise the truncated-chain shape, got {prompt_target:?}"
+    );
+    assert!(resolve_and_validate_path(
+        "docs/d0/file.md",
+        &root,
+        std::slice::from_ref(&prompt_target),
+        BoundaryAccess::Write,
+    )
+    .is_err());
+    // A directory grant over the prompt target's truncated parent
+    // must not admit it either.
+    let prompt_parent = prompt_target.parent().unwrap().to_path_buf();
+    assert!(resolve_and_validate_path(
+        "docs/d0/file.md",
+        &root,
+        std::slice::from_ref(&prompt_parent),
+        BoundaryAccess::Write,
     )
     .is_err());
 }
