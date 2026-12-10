@@ -40,9 +40,13 @@
 //! receivers, `push_str` mutation, macro-wrapped `println!`, or
 //! `write_all(bytes)` are not tracked. Derived names are scoped per
 //! function (#1022): a name derived in one function does not taint a
-//! same-named variable in another, and single-character derived names
-//! are ignored entirely (they collide too easily — `|a|` closures are
-//! everywhere — and the real flows in `mesh_cli` use longer names).
+//! same-named variable in another. Single-character derived names are
+//! banned at print spans only (like `e`, #1029): collected per function
+//! when derived from a banned source, but never seeds for further
+//! derivation, so a chain through a 1-char name
+//! (`let a = &p.alias; let ab = a;`) remains a documented non-goal and
+//! a 1-char name later reused unrelatedly in the same function flags
+//! at prints (fail-safe: sanitize or rename).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -459,12 +463,21 @@ fn let_rhs_end(code: &[u8], eq: usize, limit: usize) -> usize {
     i.min(code.len())
 }
 
-/// Whether a derived name is worth tracking (#1022): single-character
-/// names are ignored because they collide across unrelated bindings
-/// (`let a = &p.alias` must not ban every later `|a|`), and every real
-/// tainted flow in `mesh_cli` uses a longer name (`ep`, `note`, ...).
+/// Whether a derived name may seed further derivation (#1022):
+/// single-character names never seed (they collide across unrelated
+/// bindings — `let a = &p.alias` must not taint every later `|a|` or
+/// `let b = a` chain in the function), and every real tainted flow in
+/// `mesh_cli` uses a longer name (`ep`, `note`, ...).
 fn is_derivable_name(name: &str) -> bool {
     name.len() >= 2
+}
+
+/// Whether a derived name is banned at print spans only (#1029):
+/// single-character names (except `_`) derived from a banned source
+/// flag when printed, exactly like the `e` in `PRINT_ERROR_WORDS`,
+/// but they do not propagate derivation to other names.
+fn is_print_only_name(name: &str) -> bool {
+    name.len() == 1 && name != "_"
 }
 
 /// Single-ident closure parameters of `.map(`/`.and_then(`/
@@ -477,6 +490,7 @@ fn derive_closure_params(
     scope: (usize, usize),
     exempt: &[(usize, usize)],
     banned_words: &mut HashSet<String>,
+    print_only_words: &mut HashSet<String>,
     masks: &mut Vec<(usize, usize)>,
 ) -> bool {
     let text = String::from_utf8_lossy(&code[scope.0..scope.1]).into_owned();
@@ -502,7 +516,10 @@ fn derive_closure_params(
                 continue;
             }
             let name = String::from_utf8_lossy(&code[name_start..k]).into_owned();
-            if !is_derivable_name(&name) || banned_words.contains(&name) {
+            if (!is_derivable_name(&name) && !is_print_only_name(&name))
+                || banned_words.contains(&name)
+                || print_only_words.contains(&name)
+            {
                 continue;
             }
             // Receiver window: back to the last statement boundary,
@@ -513,11 +530,23 @@ fn derive_closure_params(
                 .find(|&p| matches!(code[p], b';' | b'{' | b'}'))
                 .map_or(lo, |p| p + 1);
             if contains_banned(code, (win_start, at), banned_words, exempt) {
-                banned_words.insert(name);
-                // Mask through the closing `|` too: the parameter
-                // declaration itself must not taint an enclosing `let`
-                // (its uses in the body still count).
-                masks.push((win_start, k + 1));
+                if is_derivable_name(&name) {
+                    banned_words.insert(name);
+                    // Mask through the closing `|` too: the parameter
+                    // declaration itself must not taint an enclosing
+                    // `let` (its uses in the body still count).
+                    masks.push((win_start, k + 1));
+                } else {
+                    // Print-only (1-char) names do not mask: the mask
+                    // would also hide the receiver's banned token from
+                    // an enclosing `let` (`let ep =
+                    // p.endpoint.map(|a| …)`), suppressing derivation
+                    // the guard previously caught. The 1-char name
+                    // itself never seeds derivation, so leaving the
+                    // receiver visible cannot taint via the parameter
+                    // declaration — only via the receiver, as intended.
+                    print_only_words.insert(name);
+                }
                 grew = true;
             }
         }
@@ -533,6 +562,7 @@ fn derive_let_bindings(
     scope: (usize, usize),
     masked_exempt: &[(usize, usize)],
     banned_words: &mut HashSet<String>,
+    print_only_words: &mut HashSet<String>,
 ) -> bool {
     let text = String::from_utf8_lossy(&code[scope.0..scope.1]).into_owned();
     let mut grew = false;
@@ -562,12 +592,20 @@ fn derive_let_bindings(
         while k < scope.1 && code[k].is_ascii_whitespace() {
             k += 1;
         }
-        if code.get(k) != Some(&b'=') || !is_derivable_name(&name) || banned_words.contains(&name) {
+        if code.get(k) != Some(&b'=')
+            || (!is_derivable_name(&name) && !is_print_only_name(&name))
+            || banned_words.contains(&name)
+            || print_only_words.contains(&name)
+        {
             continue;
         }
         let end = let_rhs_end(code, k, scope.1);
         if contains_banned(code, (k + 1, end), banned_words, masked_exempt) {
-            banned_words.insert(name);
+            if is_derivable_name(&name) {
+                banned_words.insert(name);
+            } else {
+                print_only_words.insert(name);
+            }
             grew = true;
         }
     }
@@ -606,20 +644,35 @@ fn derived_banned_names_in_scope(
     code: &[u8],
     exempt: &[(usize, usize)],
     scope: (usize, usize),
-) -> HashSet<String> {
+) -> (HashSet<String>, HashSet<String>) {
     let mut banned_words: HashSet<String> = WORD_TOKENS.iter().map(|s| s.to_string()).collect();
+    // 1-char derived names (#1029): enforced at print spans only, never
+    // consulted by derivation, so chains through them stay untracked.
+    let mut print_only_words: HashSet<String> = HashSet::new();
     let mut masks: Vec<(usize, usize)> = Vec::new();
     for _ in 0..MAX_DERIVATION_PASSES {
-        let grew_closure =
-            derive_closure_params(code, scope, exempt, &mut banned_words, &mut masks);
+        let grew_closure = derive_closure_params(
+            code,
+            scope,
+            exempt,
+            &mut banned_words,
+            &mut print_only_words,
+            &mut masks,
+        );
         let mut masked: Vec<(usize, usize)> = exempt.to_vec();
         masked.extend_from_slice(&masks);
-        let grew_let = derive_let_bindings(code, scope, &masked, &mut banned_words);
+        let grew_let = derive_let_bindings(
+            code,
+            scope,
+            &masked,
+            &mut banned_words,
+            &mut print_only_words,
+        );
         if !grew_closure && !grew_let {
             break;
         }
     }
-    banned_words
+    (banned_words, print_only_words)
 }
 
 /// Inline capture expressions in a format string: the text inside each
@@ -707,7 +760,8 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
     let scopes = function_ranges(&code);
     // Per-scope banned sets, computed lazily and cached by scope index
     // (`None` = outside any function: base tokens only, no derivation).
-    let mut scope_cache: HashMap<Option<usize>, HashSet<String>> = HashMap::new();
+    let mut scope_cache: HashMap<Option<usize>, (HashSet<String>, HashSet<String>)> =
+        HashMap::new();
 
     let mut violations: Vec<String> = Vec::new();
     let mut spans_checked = 0usize;
@@ -735,13 +789,18 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
             // Print-span banned set: scope-derived names plus the
             // print-only error words (#1021).
             let scope_idx = scopes.iter().position(|&(s, e)| start >= s && start < e);
-            let mut banned_words = scope_cache
+            let (seed_words, print_only_words) = scope_cache
                 .entry(scope_idx)
                 .or_insert_with(|| match scope_idx {
                     Some(idx) => derived_banned_names_in_scope(&code, &exempt, scopes[idx]),
-                    None => WORD_TOKENS.iter().map(|s| s.to_string()).collect(),
+                    None => (
+                        WORD_TOKENS.iter().map(|s| s.to_string()).collect(),
+                        HashSet::new(),
+                    ),
                 })
                 .clone();
+            let mut banned_words = seed_words;
+            banned_words.extend(print_only_words);
             banned_words.extend(PRINT_ERROR_WORDS.iter().map(|s| s.to_string()));
 
             // Positional arguments, in blanked code.
@@ -868,10 +927,14 @@ fn show(p: &P, msg: String, e: String) {
 }
 
 #[test]
-fn derived_names_are_scoped_per_function_and_ignore_single_char() {
+fn derived_names_are_scoped_per_function_and_single_char_print_banned() {
     // A two-character name derived from a banned source taints its own
     // function but not a same-named variable in another function
-    // (#1022 scoping); a single-character derived name never taints.
+    // (#1022 scoping). A single-character derived name is banned at
+    // print spans only (#1029): `third` flags, a sanitized print of a
+    // 1-char derivation passes, and a chain through a 1-char name
+    // (`let ab = a`) stays untracked (documented non-goal: print-only
+    // names never seed derivation).
     let src = r#"
 fn first(p: &P) {
     let ab = &p.alias;
@@ -885,16 +948,82 @@ fn third(p: &P) {
     let a = &p.alias;
     println!("{}", a);
 }
+fn fourth(p: &P) {
+    let a = &p.alias;
+    println!("{}", sanitize_alias(a));
+}
+fn fifth(p: &P) {
+    let a = &p.alias;
+    let ab = a;
+    println!("{}", ab);
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        2,
+        "same-function two-char and raw 1-char derivations must flag, got: {:?}",
+        outcome.violations
+    );
+    assert!(
+        outcome.violations.iter().any(|v| v.contains("`ab`")),
+        "violation must name the two-char derived token: {:?}",
+        outcome.violations
+    );
+    assert!(
+        outcome.violations.iter().any(|v| v.contains("`a`")),
+        "violation must name the 1-char derived token: {:?}",
+        outcome.violations
+    );
+}
+
+#[test]
+fn single_char_closure_param_from_banned_receiver_is_print_banned() {
+    // #1029 closure path: a 1-char `.map(` parameter over a banned
+    // receiver flags at raw prints inside the closure body.
+    let src = r#"
+fn show(target: Option<String>) {
+    let _ = target.map(|a| {
+        println!("{a}");
+        println!("{}", sanitize_detail(&a));
+    });
+}
 "#;
     let outcome = guard_violations(src, "synthetic");
     assert_eq!(
         outcome.violations.len(),
         1,
-        "only the same-function two-char derivation must flag, got: {:?}",
+        "only the raw 1-char capture must flag, got: {:?}",
         outcome.violations
     );
     assert!(
-        outcome.violations[0].contains("`ab`"),
+        outcome.violations[0].contains("{a}"),
+        "violation must name the raw capture: {:?}",
+        outcome.violations
+    );
+}
+
+#[test]
+fn print_only_closure_param_does_not_mask_enclosing_let_receiver() {
+    // A 1-char closure parameter over a banned receiver must not mask
+    // that receiver from an enclosing `let`: `ep` derives from
+    // `p.endpoint` through the `.map(|a| …)` call and flags at the
+    // raw print, even though `a` itself never seeds derivation.
+    let src = r#"
+fn show(p: &P) {
+    let ep = p.endpoint.map(|a| a.clone()).unwrap_or_default();
+    println!("{}", ep);
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        1,
+        "the enclosing let derivation must flag, got: {:?}",
+        outcome.violations
+    );
+    assert!(
+        outcome.violations[0].contains("`ep`"),
         "violation must name the derived token: {:?}",
         outcome.violations
     );
