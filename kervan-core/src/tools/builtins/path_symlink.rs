@@ -95,6 +95,32 @@ pub(crate) fn symlink_escape(
     }
 }
 
+/// Whether any existing component of `path` is a symlink. The walk
+/// stops at the first nonexistent component (a not-yet-created tail
+/// cannot contain links); any other lookup failure fails closed
+/// (returns true). Used to prove a canonicalized path is fully
+/// resolved before the #1010 grant-rewrite admits it: the bounded-hop
+/// resolver in `canonicalize_existing_prefix` can return a truncated
+/// chain that still contains a live link (more than 8 dangling hops,
+/// or a loop), and admitting that spelling would open through the
+/// remaining links — exactly what the rewrite exists to prevent.
+pub(crate) fn has_symlink_component(path: &Path) -> bool {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return true;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 pub(crate) fn is_within_canonical_boundaries(
     path: &Path,
     cwd: &Path,

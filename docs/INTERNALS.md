@@ -783,8 +783,10 @@ grant recorded under that canonical target also admits the invoked
 symlink spelling — by rewriting it to the approved canonical path, never
 by following the link at open time. Admission requires the canonical
 target to be covered by an explicit grant (`additional_dirs`, exact-file
-or directory-prefix semantics); cwd alone never admits a symlink, so an
-ungranted symlink still fails closed.
+or directory-prefix semantics) and fully resolved (no live symlink
+component — a truncated overlong dangling chain or loop still refuses);
+cwd alone never admits a symlink, so an ungranted symlink still fails
+closed.
 
 ### 📎 Document Upload Hardening (`docx_extract`)
 

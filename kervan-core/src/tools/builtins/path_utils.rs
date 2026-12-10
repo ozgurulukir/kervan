@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// the builtins keep working (#963).
 pub use crate::tools::trait_def::BoundaryAccess;
 
-use super::path_symlink::{symlink_escape, Follow};
+use super::path_symlink::{has_symlink_component, symlink_escape, Follow};
 
 /// Re-exported so existing import paths (`path_utils::is_within_canonical_boundaries`)
 /// keep working after the extraction (#1010).
@@ -52,10 +52,17 @@ pub fn resolve_and_validate_path(
         // following the link at open time. Admission requires an explicit
         // grant in `additional_dirs` (never cwd alone, so an ungranted
         // in-boundary symlink still fails closed) and a canonical form
-        // that differs from the lexical spelling (a resolution failure
-        // falls back to the lexical path and must not nullify the refusal).
+        // that differs from the lexical spelling and is fully resolved
+        // (no live symlink component): a resolution failure falls back
+        // to the lexical path, and the bounded-hop resolver can also
+        // return a truncated chain (>8 dangling hops, or a loop) that
+        // still contains a link — admitting either would nullify the
+        // refusal or open through the remaining links.
         let canon = canonicalize_existing_prefix(&normalized);
-        if canon != normalized && granted_covers(&canon, additional_dirs) {
+        if canon != normalized
+            && !has_symlink_component(&canon)
+            && granted_covers(&canon, additional_dirs)
+        {
             return Ok(canon);
         }
         return Err(format!(

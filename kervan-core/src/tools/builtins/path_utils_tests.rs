@@ -252,6 +252,72 @@ fn granted_final_symlink_inside_cwd_rewrites_to_true_target() {
     );
 }
 
+/// #1010: a grant recorded under a different lexical spelling of the
+/// canonical directory (here via a second symlinked prefix) admits
+/// the canonical target — the canonical arm of `granted_covers`,
+/// mirroring `is_within_canonical_boundaries`.
+#[test]
+fn symlink_spelling_admitted_under_canonicalized_grant_spelling() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    symlink(tmp.path(), root.join("tmpalias")).unwrap();
+    let alias_grant = root.join("tmpalias/outside");
+    let expected = tmp.path().canonicalize().unwrap().join("outside/secret.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/secret.md",
+            &root,
+            std::slice::from_ref(&alias_grant),
+            BoundaryAccess::Read,
+        )
+        .unwrap(),
+        expected
+    );
+}
+
+/// #1010: a dangling chain longer than the resolver's hop bound
+/// canonicalizes to a truncated path that still contains a live link
+/// (the final target does not exist, so kernel canonicalization
+/// cannot finish the resolution either). Even a grant on exactly
+/// that prompt-shown target must refuse — admitting it would open
+/// through the remaining links. A symlink loop lands in the same
+/// truncated shape and is refused by the same check.
+#[test]
+fn symlink_spelling_refuses_truncated_overlong_dangling_chain() {
+    let (tmp, root) = fixture();
+    // d0 -> d1 -> ... -> d9 -> outside/newdir (nonexistent): every
+    // hop is dangling, so resolution stops at the 8-hop bound and
+    // the result still contains live links.
+    symlink(tmp.path().join("outside/newdir"), root.join("docs/d9")).unwrap();
+    for i in (0..9).rev() {
+        symlink(format!("d{}", i + 1), root.join(format!("docs/d{i}"))).unwrap();
+    }
+    let prompt_target = out_of_cwd_target("docs/d0/file.md", &root, BoundaryAccess::Write)
+        .expect("overlong chain must surface a grant target");
+    // The prompt target is the truncated spelling, still containing a link.
+    assert!(
+        super::super::path_symlink::has_symlink_component(&prompt_target),
+        "fixture must exercise the truncated-chain shape, got {prompt_target:?}"
+    );
+    assert!(resolve_and_validate_path(
+        "docs/d0/file.md",
+        &root,
+        std::slice::from_ref(&prompt_target),
+        BoundaryAccess::Write,
+    )
+    .is_err());
+    // A directory grant over the prompt target's truncated parent
+    // must not admit it either.
+    let prompt_parent = prompt_target.parent().unwrap().to_path_buf();
+    assert!(resolve_and_validate_path(
+        "docs/d0/file.md",
+        &root,
+        std::slice::from_ref(&prompt_parent),
+        BoundaryAccess::Write,
+    )
+    .is_err());
+}
+
 #[test]
 fn out_of_cwd_target_symlinked_dir_with_nonexistent_tail() {
     let (tmp, root) = fixture();
