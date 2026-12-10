@@ -1,12 +1,9 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  WakeListResult,
-  WakeStatusResult,
-  WakeSubscriptionPayload,
-} from "../../protocol/payloads.js";
+import type { WakeSubscriptionPayload } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type WakeRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type WakeRpcClient = IpcTarget;
 
 export function formatWakeListMarkdown(
   subs: WakeSubscriptionPayload[],
@@ -35,13 +32,13 @@ export async function handleGatewayWake(
   const sub = parts[0]?.toLowerCase();
 
   if (!sub || sub === "list") {
-    const res = await client.request<WakeListResult>("wakeList");
+    const res = await client.request("wakeList");
     const subs = res?.subscriptions ?? [];
     return formatWakeListMarkdown(subs, fmt);
   }
 
   if (sub === "history" || sub === "status") {
-    const res = await client.request<WakeStatusResult>("wakeStatus");
+    const res = await client.request("wakeStatus");
     const history = res?.history ?? [];
     let out = `⚡ ${fmt.bold("Wake History")} (fired ${res?.fired_total ?? 0}, skipped ${res?.skipped_total ?? 0})\n\n`;
     if (history.length === 0) {
@@ -66,7 +63,7 @@ export async function handleGatewayWake(
         `Usage: ${fmt.code("/wake remove <id>")}`,
       );
     }
-    const res = await client.request<{ removed: boolean }>("wakeRemove", {
+    const res = await client.request("wakeRemove", {
       id,
     });
     return res?.removed
@@ -82,7 +79,7 @@ export async function handleGatewayWake(
         `Usage: ${fmt.code("/wake toggle <id>")}`,
       );
     }
-    const res = await client.request<{ enabled: boolean }>("wakeToggle", {
+    const res = await client.request("wakeToggle", {
       id,
     });
     const state = res.enabled ? "enabled" : "paused";

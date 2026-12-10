@@ -104,6 +104,31 @@ export interface MeshPairResult {
   sas_code?: string;
 }
 
+/** Wire shape of `meshApproveConsent`: tool-consent or peer approval. */
+export interface MeshApproveConsentResult {
+  status: string;
+  tool_consent?: MeshToolConsentRequest;
+  peer?: MeshPeer;
+}
+
+/** Wire shape of `meshRejectConsent`: tool-consent or pending-peer rejection. */
+export interface MeshRejectConsentResult {
+  status: string;
+  tool_consent?: MeshToolConsentRequest;
+  node_id?: string;
+  dropped?: boolean;
+}
+
+/**
+ * Wire shape shared by meshBlock/meshUnblock/meshRemovePeer/meshSetTier/
+ * meshSetProjects: `{status, peer}` (`peer` is null on the remove
+ * registry-fallback path).
+ */
+export interface MeshPeerActionResult {
+  status: string;
+  peer?: MeshPeer | null;
+}
+
 export interface MeshMethodMap {
   meshStatus: {
     params: Record<string, unknown> | void;
@@ -125,30 +150,30 @@ export interface MeshMethodMap {
   meshPair: { params: { endpoint: string }; result: MeshPairResult };
   meshApproveConsent: {
     params: { node_id: string; tier?: string; projects?: string[] };
-    result: Record<string, unknown>;
+    result: MeshApproveConsentResult;
   };
   meshRejectConsent: {
     params: { node_id: string };
-    result: Record<string, unknown>;
+    result: MeshRejectConsentResult;
   };
   meshBlock: {
     params: { identifier: string };
-    result: Record<string, unknown>;
+    result: MeshPeerActionResult;
   };
   meshUnblock: {
     params: { identifier: string; tier?: string };
-    result: Record<string, unknown>;
+    result: MeshPeerActionResult;
   };
   meshRemovePeer: {
     params: { identifier: string };
-    result: Record<string, unknown>;
+    result: MeshPeerActionResult;
   };
   meshSetTier: {
     params: { identifier: string; tier: string };
-    result: Record<string, unknown>;
+    result: MeshPeerActionResult;
   };
   meshSetProjects: {
     params: { identifier: string; projects: string[] };
-    result: Record<string, unknown>;
+    result: MeshPeerActionResult;
   };
 }

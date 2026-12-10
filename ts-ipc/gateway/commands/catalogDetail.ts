@@ -1,13 +1,8 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  CatalogEntry,
-  CatalogHistoryResult,
-  CatalogWhyResult,
-  FreshnessReport,
-} from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type CatalogRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type CatalogRpcClient = IpcTarget;
 
 export async function handleGatewayCatalogStatus(
   target: string,
@@ -16,7 +11,7 @@ export async function handleGatewayCatalogStatus(
   formatError: (prefix: string, detail: string) => string,
 ): Promise<string> {
   try {
-    const report = await client.request<FreshnessReport>("catalogFreshness", {
+    const report = await client.request("catalogFreshness", {
       urn_or_path: target,
     });
     const statusStr =
@@ -46,7 +41,7 @@ export async function handleGatewayCatalogInspect(
   formatError: (prefix: string, detail: string) => string,
 ): Promise<string> {
   try {
-    const entry = await client.request<CatalogEntry>("catalogGet", {
+    const entry = await client.request("catalogGet", {
       urn_or_path: target,
     });
     let out = `📋 ${fmt.bold("Catalog Entry")}: ${entry.name}\n\n`;
@@ -74,14 +69,11 @@ export async function handleGatewayCatalogHistory(
   formatError: (prefix: string, detail: string) => string,
 ): Promise<string> {
   try {
-    const result = await client.request<CatalogHistoryResult>(
-      "catalogHistory",
-      {
-        urn_or_path: target,
-        at,
-        limit: 25,
-      },
-    );
+    const result = await client.request("catalogHistory", {
+      urn_or_path: target,
+      at,
+      limit: 25,
+    });
 
     if (!result.events || result.events.length === 0) {
       return `📜 No historical events recorded for ${fmt.code(target)}.`;
@@ -110,7 +102,7 @@ export async function handleGatewayCatalogWhy(
   formatError: (prefix: string, detail: string) => string,
 ): Promise<string> {
   try {
-    const result = await client.request<CatalogWhyResult>("catalogWhy", {
+    const result = await client.request("catalogWhy", {
       urn_or_path: target,
       at,
     });

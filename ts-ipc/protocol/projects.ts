@@ -7,6 +7,8 @@
  * working.
  */
 
+import type { RecentTeamSummary } from "./payloads.js";
+
 export interface ProjectsSwitchParams {
   id_prefix: string;
 }
@@ -93,4 +95,62 @@ export interface ProjectSummary {
 export interface ProjectsListResult {
   projects: ProjectSummary[];
   count: number;
+}
+
+/** Wire shape of `projectsSwitch` (shared_client/projects.rs). */
+export interface ProjectsSwitchResult {
+  project?: {
+    id: string;
+    name?: string;
+    description?: string;
+    cwd?: string;
+    created_at?: string;
+    last_accessed?: string | null;
+  };
+  /** Older/test doubles; the daemon sends `project` + `session_id`. */
+  project_id?: string;
+  message_count?: number;
+  session_id: string;
+}
+
+/** Wire shape of `projectsNew` (shared_client/projects_new.rs). */
+export interface ProjectsNewResult {
+  project: ProjectSummary;
+  switched?: boolean;
+  message_count?: number;
+  session_id: string;
+  /** Older/test doubles; the daemon sends `project.id`. */
+  project_id?: string;
+}
+
+/** Wire shape of `projectsUpdateDesc` (shared_client/projects.rs). */
+export interface ProjectsUpdateDescResult {
+  updated: boolean;
+}
+
+/** Wire shape of `projectsRemove` (shared_client/projects_remove.rs). */
+export interface ProjectsRemoveResult {
+  removed: boolean;
+  project?: ProjectSummary;
+}
+
+/**
+ * Wire shape of `projectsStatus` (shared_client/projects.rs). The home
+ * branch stamps `created_at`/`last_accessed` as epoch numbers while the
+ * registry branch sends ISO strings, so both spellings are admitted.
+ */
+export interface ProjectsStatusResult {
+  project: Omit<ProjectSummary, "created_at" | "last_accessed"> & {
+    created_at?: string | number;
+    last_accessed?: string | number | null;
+  };
+  active_teams?: Array<{
+    id: string;
+    task?: string;
+    mode?: string;
+    agent_count?: number;
+    total_tokens?: number;
+    total_cost_usd?: number;
+  }>;
+  recent_teams?: RecentTeamSummary[];
 }

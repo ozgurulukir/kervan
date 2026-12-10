@@ -1,12 +1,8 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  MemoryAddResult,
-  MemoryClearResult,
-  MemoryListResult,
-} from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type MemoryRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type MemoryRpcClient = IpcTarget;
 
 export async function handleGatewayMemory(
   args: string,
@@ -20,7 +16,7 @@ export async function handleGatewayMemory(
   if (!sub || sub === "list") {
     // Wire shape is { memories, count } (scm_memory_list) — the old
     // `entries` read made gateway /memory list always render empty.
-    const res = await client.request<MemoryListResult>("memoryList");
+    const res = await client.request("memoryList");
     const entries = res?.memories ?? [];
     if (entries.length === 0) return "No long-term memories stored.";
     let out = `🧠 ${fmt.bold("Long-Term Memory")} (${entries.length})\n\n`;
@@ -40,7 +36,7 @@ export async function handleGatewayMemory(
     }
     // Wire shape is { memory: entry, created } (scm_memory_add) — the
     // old `res.id` read printed "ID: undefined".
-    const res = await client.request<MemoryAddResult>("memoryAdd", {
+    const res = await client.request("memoryAdd", {
       content,
       category: "general",
     });
@@ -55,7 +51,7 @@ export async function handleGatewayMemory(
         `Usage: ${fmt.code("/memory delete <id>")}`,
       );
     }
-    const res = await client.request<{ deleted: boolean }>("memoryDelete", {
+    const res = await client.request("memoryDelete", {
       id,
     });
     return res?.deleted
@@ -67,12 +63,12 @@ export async function handleGatewayMemory(
     // Wire shape is { cleared: count } (scm_memory_clear) — a number, so
     // truthiness treated a successful clear of an empty store (0) as
     // failure.
-    const res = await client.request<MemoryClearResult>("memoryClear");
+    const res = await client.request("memoryClear");
     return `🗑️ ${fmt.bold("All Memories Cleared")} (${res?.cleared ?? 0})`;
   }
 
   if (sub === "stats") {
-    const res = await client.request<Record<string, unknown>>("memoryStats");
+    const res = await client.request("memoryStats");
     return (
       `🧠 ${fmt.bold("Memory Stats")}\n\n` +
       fmt.codeBlock(JSON.stringify(res, null, 2), "json")

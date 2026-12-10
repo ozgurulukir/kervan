@@ -1,16 +1,15 @@
-import type { IpcClient } from "../../client.js";
 import type {
-  SpecListResult,
-  SpecNewResult,
+  SpecNewParams,
+  SpecRunParams,
   SpecRunResult,
-  SpecShowResult,
-  SpecStatusResult,
   SpecSummaryPayload,
   SpecTaskProgress,
 } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type SpecRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type SpecRpcClient = IpcTarget;
 
 export function formatSpecListMarkdown(
   specs: SpecSummaryPayload[],
@@ -79,7 +78,7 @@ export async function handleGatewaySpec(
 
   switch (sub) {
     case "list": {
-      const result = await client.request<SpecListResult>("specList");
+      const result = await client.request("specList");
       const specs = result?.specs ?? [];
       return formatSpecListMarkdown(specs, fmt);
     }
@@ -91,10 +90,10 @@ export async function handleGatewaySpec(
           `Usage: ${fmt.code("/spec new <name> [design] [bugfix]")}`,
         );
       }
-      const params: Record<string, string> = { feature_name: name };
+      const params: SpecNewParams = { feature_name: name };
       if (parts.slice(1).includes("design")) params.workflow = "design";
       if (parts.slice(1).includes("bugfix")) params.spec_type = "bugfix";
-      const result = await client.request<SpecNewResult>("specNew", params);
+      const result = await client.request("specNew", params);
       return `✅ ${fmt.bold("Spec Created")}\n\nName: ${result.feature_name}\nWorkflow: ${result.config?.workflow}\nPhase: ${result.config?.phase}`;
     }
     case "edit": {
@@ -106,7 +105,7 @@ export async function handleGatewaySpec(
         );
       }
       const phase = parts[2] || "requirements";
-      const result = await client.request<{ content?: string }>("specEdit", {
+      const result = await client.request("specEdit", {
         feature_name: name,
         phase,
       });
@@ -123,7 +122,7 @@ export async function handleGatewaySpec(
           `Usage: ${fmt.code("/spec show <name>")}`,
         );
       }
-      const result = await client.request<SpecShowResult>("specShow", {
+      const result = await client.request("specShow", {
         feature_name: name,
       });
       return formatSpecShowMarkdown(result, fmt);
@@ -136,7 +135,7 @@ export async function handleGatewaySpec(
           `Usage: ${fmt.code("/spec status <name>")}`,
         );
       }
-      const result = await client.request<SpecStatusResult>("specStatus", {
+      const result = await client.request("specStatus", {
         feature_name: name,
       });
       return formatSpecStatusMarkdown(name, result, fmt);
@@ -150,9 +149,9 @@ export async function handleGatewaySpec(
         );
       }
       const taskId = parts[2];
-      const params: Record<string, string> = { feature_name: name };
+      const params: SpecRunParams = { feature_name: name };
       if (taskId) params.task_id = taskId;
-      const result = await client.request<SpecRunResult>("specRun", params);
+      const result = await client.request("specRun", params);
       return formatSpecRunMarkdown(result, fmt);
     }
     default:

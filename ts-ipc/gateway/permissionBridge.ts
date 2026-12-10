@@ -8,6 +8,7 @@
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
 import { createLogger } from "../logger.js";
+import type { PermissionResponseParams } from "../protocol/payloads.js";
 
 const logger = createLogger("permission-bridge");
 
@@ -26,8 +27,17 @@ export interface PendingPermissionRequest {
   message_id?: number;
 }
 
+/**
+ * Keyed-narrow receiver (#1005): the bridge only ever sends
+ * `permissionResponse`, so params/results check against `IpcMethodMap`
+ * instead of riding a string-typed escape hatch. Both `IpcClient`
+ * (keyed overload) and `ControlChannel` (keyed overload) satisfy it.
+ */
 export interface PermissionRpcTarget {
-  request(method: string, params?: unknown): Promise<any>;
+  request(
+    method: "permissionResponse",
+    params: PermissionResponseParams,
+  ): Promise<{ delivered: boolean; [key: string]: unknown }>;
 }
 
 export const PERMISSION_TIMEOUT_MS = 300_000; // 300 seconds
@@ -224,7 +234,7 @@ export class BasePermissionManager<
         decision,
         ...(rule !== undefined ? { rule } : {}),
       });
-      delivered = (res as { delivered?: boolean })?.delivered === true;
+      delivered = res?.delivered === true;
     } catch (err) {
       logger.error(
         `[permission] failed to deliver permissionResponse: ${describeError(err)}`,

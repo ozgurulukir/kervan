@@ -1,6 +1,26 @@
-import type { RecentTeamSummary } from "../../protocol/payloads.js";
+import type {
+  ProjectSummary,
+  RecentTeamSummary,
+} from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
-import type { ActiveTeamSummary, ProjectInfo } from "../types.js";
+import type { ProjectInfo } from "../types.js";
+
+/**
+ * Map a wire `ProjectSummary` row to the gateway `ProjectInfo` shape
+ * (#1005): active-team rows widen their optional fields to the required
+ * `ActiveTeamSummary` ones with empty defaults.
+ */
+export function toProjectInfo(p: ProjectSummary): ProjectInfo {
+  return {
+    ...p,
+    active_teams: p.active_teams?.map((t) => ({
+      id: t.id,
+      task: t.task ?? "",
+      mode: t.mode ?? "",
+      agent_count: t.agent_count ?? 0,
+    })),
+  };
+}
 
 export function formatProjectsMarkdown(
   projects: ProjectInfo[],
@@ -48,8 +68,22 @@ export function formatProjectsMarkdown(
 
 export function formatProjectStatusMarkdown(
   statusData: {
-    project: ProjectInfo;
-    active_teams?: ActiveTeamSummary[];
+    project: {
+      id: string;
+      name?: string;
+      cwd?: string;
+      path?: string;
+      description?: string;
+      session_id?: string;
+      /** Epoch number on the projectsStatus home branch, ISO string otherwise. */
+      last_accessed?: string | number | null;
+    };
+    active_teams?: Array<{
+      id: string;
+      task?: string;
+      mode?: string;
+      agent_count?: number;
+    }>;
     recent_teams?: RecentTeamSummary[];
   },
   fmt: ChannelFormatter,

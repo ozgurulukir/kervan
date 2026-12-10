@@ -1,5 +1,5 @@
+import type { ProjectsNewResult } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
-import type { ProjectInfo } from "../types.js";
 import type { GatewaySessionState } from "../commandBridge.js";
 import type { ProjectsRpcClient } from "./projects.js";
 
@@ -119,20 +119,12 @@ export async function createProjectFromArgs(
     sessionState.currentSessionId !== "home"
       ? sessionState.currentSessionId
       : sessionState.lastProjectSession;
-  let res: {
-    project?: { id?: string };
-    project_id?: string;
-    session_id: string;
-  };
+  let res: ProjectsNewResult;
   try {
-    res = (await client.request("projectsNew", {
+    res = await client.request("projectsNew", {
       cwd: target,
       description: desc,
-    })) as {
-      project?: { id?: string };
-      project_id?: string;
-      session_id: string;
-    };
+    });
   } catch (err: any) {
     // The grant outliving its project is the same partial state #884 rolls
     // back, so a failed create must not keep it silently: best-effort revoke,
@@ -168,9 +160,8 @@ export async function pruneProjects(
   client: ProjectsRpcClient,
   fmt: ChannelFormatter,
 ): Promise<string> {
-  const res = (await client.request("projectsList")) as unknown as
-    { projects: ProjectInfo[] } | ProjectInfo[];
-  const projects = Array.isArray(res) ? res : (res?.projects ?? []);
+  const res = await client.request("projectsList");
+  const projects = res.projects;
   // `exists === false` is the daemon's tested answer, not a client guess;
   // `undefined` is deliberately kept (never invent a dead row).
   const dead = projects.filter((p) => p.exists === false);

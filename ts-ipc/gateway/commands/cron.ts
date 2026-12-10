@@ -1,12 +1,9 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  CronAddResult,
-  CronJobPayload,
-  CronListResult,
-} from "../../protocol/payloads.js";
+import type { CronJobPayload } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type CronRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type CronRpcClient = IpcTarget;
 
 export function formatCronListMarkdown(
   crons: CronJobPayload[],
@@ -38,7 +35,7 @@ export async function handleGatewayCron(
     // Wire shape is { jobs, count } (scm_cron_list) — the old `crons`
     // read here made gateway /cron list always render "No cron jobs
     // configured."
-    const res = await client.request<CronListResult>("cronList");
+    const res = await client.request("cronList");
     const crons = res?.jobs ?? [];
     return formatCronListMarkdown(crons, fmt);
   }
@@ -52,7 +49,7 @@ export async function handleGatewayCron(
         `Usage: ${fmt.code('/cron add "job name" "every 1h" <prompt>')}`,
       );
     }
-    const result = await client.request<CronAddResult>("cronAdd", {
+    const result = await client.request("cronAdd", {
       name: match[1],
       schedule: match[2],
       prompt: match[3],
@@ -73,7 +70,7 @@ export async function handleGatewayCron(
         `Usage: ${fmt.code("/cron remove <id>")}`,
       );
     }
-    const res = await client.request<{ removed: boolean }>("cronRemove", {
+    const res = await client.request("cronRemove", {
       id,
     });
     return res?.removed
@@ -89,10 +86,7 @@ export async function handleGatewayCron(
         `Usage: ${fmt.code("/cron toggle <id>")}`,
       );
     }
-    const res = await client.request<{
-      id: string;
-      enabled: boolean;
-    }>("cronToggle", { id });
+    const res = await client.request("cronToggle", { id });
     const state = res.enabled ? "enabled" : "paused";
     return `⏰ ${fmt.bold("Cron Job Toggled")}\n\nID: ${id} is now ${state}.`;
   }

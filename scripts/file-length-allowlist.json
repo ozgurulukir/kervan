@@ -756,8 +756,8 @@
     "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 368,
-    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777)"
+    "max": 390,
+    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777); concrete projects/spec/team/config/catalog result wiring (#1005)"
   },
   "ts-ipc/protocol/payloads.ts": {
     "max": 1015,

@@ -1,8 +1,4 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  CatalogEntry,
-  MemoryListResult,
-} from "../../protocol/payloads.js";
+import type { IpcTarget } from "../commandBridge.js";
 
 export interface CatalogBridgeFormatter {
   bold(text: string): string;
@@ -10,13 +6,8 @@ export interface CatalogBridgeFormatter {
   truncate(text: string, maxLen?: number): string;
 }
 
-type CatalogListEnvelope = CatalogEntry[] | { entries?: CatalogEntry[] };
-
-function normalizeCatalogEntries(res: CatalogListEnvelope): CatalogEntry[] {
-  return Array.isArray(res) ? res : (res?.entries ?? []);
-}
-
-export type CatalogRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type CatalogRpcClient = IpcTarget;
 
 export async function handleGatewayCatalog(
   args: string,
@@ -37,14 +28,13 @@ export async function handleGatewayCatalog(
       return "Usage: /catalog search <query>";
     }
     try {
-      const entries = await client.request<CatalogListEnvelope>(
-        "catalogQuery",
-        {
-          query: queryStr,
-          limit: 25,
-        },
-      );
-      const list = normalizeCatalogEntries(entries);
+      // Wire shape is { results, count } (scm_catalog_query) — the old
+      // `entries` read made /catalog search always render empty.
+      const res = await client.request("catalogQuery", {
+        query: queryStr,
+        limit: 25,
+      });
+      const list = res.results ?? [];
       if (list.length === 0) {
         return `📋 No catalog entries matched '${queryStr}'.`;
       }
@@ -63,7 +53,7 @@ export async function handleGatewayCatalog(
 
   if (subcmd === "decisions") {
     try {
-      const result = await client.request<MemoryListResult>("memoryList");
+      const result = await client.request("memoryList");
       const memories = Array.isArray(result?.memories) ? result.memories : [];
       const decisions = memories.filter(
         (m) => String(m?.category ?? "").toLowerCase() === "decision",
@@ -94,11 +84,11 @@ export async function handleGatewayCatalog(
 
   try {
     const category = parts[0] === "list" ? parts[1] : parts[0];
-    const entries = await client.request<CatalogListEnvelope>("catalogList", {
+    const res = await client.request("catalogList", {
       category,
       limit: 25,
     });
-    const list = normalizeCatalogEntries(entries);
+    const list = res.entries ?? [];
     if (list.length === 0) {
       return "📋 No catalog entries found.";
     }

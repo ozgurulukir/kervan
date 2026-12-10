@@ -1,11 +1,8 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  TrustListResult,
-  TrustMutationResult,
-} from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
+import type { IpcTarget } from "../commandBridge.js";
 
-export type TrustRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#1005): params drift fails typecheck. */
+export type TrustRpcClient = IpcTarget;
 
 /**
  * /trust list | add <path> [--scope full|read-only] | revoke <path|sha256>
@@ -26,7 +23,7 @@ export async function handleGatewayTrust(
   const sub = parts[0]?.toLowerCase();
   try {
     if (sub === "list" || !sub) {
-      const res = await client.request<TrustListResult>("trust.list", {});
+      const res = await client.request("trust.list");
       const enabled = Boolean(res.enabled);
       const workspaces = Array.isArray(res.workspaces) ? res.workspaces : [];
       let out = `🛡 ${fmt.bold("Workspace Trust")}\n\n`;
@@ -82,7 +79,7 @@ export async function handleGatewayTrust(
       if (!path) {
         return `Usage: ${fmt.code("/trust add <path> [--scope full|read-only]")}`;
       }
-      const res = await client.request<TrustMutationResult>("trust.add", {
+      const res = await client.request("trust.add", {
         path,
         ...(scope ? { scope } : {}),
         via: "gateway",
@@ -109,7 +106,7 @@ export async function handleGatewayTrust(
       if (!target) {
         return `Usage: ${fmt.code("/trust revoke <path|sha256>")}`;
       }
-      const res = await client.request<TrustMutationResult>("trust.revoke", {
+      const res = await client.request("trust.revoke", {
         target,
       });
       if (!res?.removed) {
