@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 /// the builtins keep working (#963).
 pub use crate::tools::trait_def::BoundaryAccess;
 
+use super::path_symlink::{symlink_escape, Follow};
+
+/// Re-exported so existing import paths (`path_utils::is_within_canonical_boundaries`)
+/// keep working after the extraction (#1010).
+pub(crate) use super::path_symlink::is_within_canonical_boundaries;
+
 /// Resolve and validate a file path, preventing path traversal attacks.
 /// Returns the normalized path.
 ///
@@ -39,6 +45,19 @@ pub fn resolve_and_validate_path(
     }
 
     if symlink_escape(&normalized, cwd, additional_dirs, Follow::Never) {
+        // #1010: a grant recorded under the canonical target (the prompt
+        // shows the true path through a symlink, per `out_of_cwd_target`)
+        // must admit the invoked symlink spelling — by rewriting it to
+        // the canonical path that was actually approved, never by
+        // following the link at open time. Admission requires an explicit
+        // grant in `additional_dirs` (never cwd alone, so an ungranted
+        // in-boundary symlink still fails closed) and a canonical form
+        // that differs from the lexical spelling (a resolution failure
+        // falls back to the lexical path and must not nullify the refusal).
+        let canon = canonicalize_existing_prefix(&normalized);
+        if canon != normalized && granted_covers(&canon, additional_dirs) {
+            return Ok(canon);
+        }
         return Err(format!(
             "Path '{}' resolves through a symlink outside the allowed working directories. {}",
             path,
@@ -47,6 +66,19 @@ pub fn resolve_and_validate_path(
     }
 
     Ok(normalized)
+}
+
+/// Whether an explicit grant in `additional_dirs` covers `canon` — the
+/// same semantics as the executor's `dir_granted` (exact file grants and
+/// directory grants both match by component prefix), checked against the
+/// grant's lexical spelling and its canonical existing prefix so a
+/// lexical grant (macOS `/etc`) and a canonical grant (`/private/etc`)
+/// both match a canonical target.
+fn granted_covers(canon: &Path, additional_dirs: &[PathBuf]) -> bool {
+    additional_dirs.iter().any(|dir| {
+        canon.starts_with(normalize_path(dir))
+            || canon.starts_with(canonicalize_existing_prefix(dir))
+    })
 }
 
 /// The target an out-of-cwd invocation needs a boundary grant for, or
@@ -147,108 +179,17 @@ fn resolve_and_validate_pointer_with(
     Ok(normalized)
 }
 
-/// How a symlink on the path is treated.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Follow {
-    /// Refuse a symlink at any component. The default, applied to every
-    /// tool-driven write.
-    Never,
-    /// Refuse symlinked ancestors; resolve a symlinked *final* component by one
-    /// hop and hold its target to [`Follow::Never`]. Used for artifact pointers,
-    /// which are links this workspace creates on purpose.
-    FinalOnly,
-}
-
-/// Fail-closed symlink containment.
-///
-/// Walks the path component-by-component from the boundary root it lives
-/// under, refusing the operation if any existing component is a symlink —
-/// except the final one under [`Follow::FinalOnly`], which is resolved one hop
-/// and validated as an ordinary path. A not-yet-existing nested tail is allowed
-/// — only the deepest existing prefix is canonicalized and boundary-checked.
-/// Any lookup or canonicalization failure that cannot be proven safe denies the
-/// operation instead of allowing it (symlinked ancestors must never resolve
-/// outside the workspace).
-fn symlink_escape(path: &Path, cwd: &Path, additional_dirs: &[PathBuf], follow: Follow) -> bool {
-    let root = match boundary_root(path, cwd, additional_dirs) {
-        Some(root) => root,
-        // The caller has already boundary-checked the lexical path, so this
-        // is unreachable in practice; treat it as an escape anyway.
-        None => return true,
-    };
-
-    let rel = match path.strip_prefix(&root) {
-        Ok(rel) if !rel.as_os_str().is_empty() => rel,
-        // The path is the boundary root itself: nothing to walk through.
-        _ => return false,
-    };
-
-    let component_count = rel.components().count();
-    let mut current = root.clone();
-    let mut deepest_existing = root.clone();
-    for (index, component) in rel.components().enumerate() {
-        current.push(component);
-        let is_final = index + 1 == component_count;
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    if follow == Follow::Never || !is_final {
-                        return true;
-                    }
-                    // One hop only: the target is re-validated with the strict
-                    // rule, so a link to a link is refused rather than chased.
-                    let Ok(target) = std::fs::read_link(&current) else {
-                        return true;
-                    };
-                    let Some(parent) = current.parent() else {
-                        return true;
-                    };
-                    let absolute = if target.is_absolute() {
-                        target
-                    } else {
-                        parent.join(target)
-                    };
-                    let resolved = normalize_path(&absolute);
-                    if !is_within_boundaries(&resolved, cwd, additional_dirs) {
-                        return true;
-                    }
-                    return symlink_escape(&resolved, cwd, additional_dirs, Follow::Never);
-                }
-                deepest_existing = current.clone();
-            }
-            // The tail does not exist yet — validate the existing prefix only.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
-            // Anything else (permission loops, I/O errors) cannot be proven
-            // safe: fail closed.
-            Err(_) => return true,
-        }
-    }
-
-    match deepest_existing.canonicalize() {
-        Ok(resolved) => !is_within_canonical_boundaries(&resolved, cwd, additional_dirs),
-        // Canonicalization of the existing prefix failed: fail closed.
-        Err(_) => true,
-    }
-}
-
 /// The deepest boundary root `path` lives under, normalized.
-fn boundary_root(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn boundary_root(
+    path: &Path,
+    cwd: &Path,
+    additional_dirs: &[PathBuf],
+) -> Option<PathBuf> {
     std::iter::once(cwd)
         .chain(additional_dirs.iter().map(PathBuf::as_path))
         .map(normalize_path)
         .filter(|root| path.starts_with(root))
         .max_by_key(|root| root.components().count())
-}
-
-pub(crate) fn is_within_canonical_boundaries(
-    path: &Path,
-    cwd: &Path,
-    additional_dirs: &[PathBuf],
-) -> bool {
-    let roots = std::iter::once(cwd).chain(additional_dirs.iter().map(PathBuf::as_path));
-    roots
-        .filter_map(|root| root.canonicalize().ok())
-        .any(|root| path.starts_with(root))
 }
 
 /// Normalize a path by resolving `.` and `..` components lexically.
@@ -278,7 +219,7 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 }
 
 /// Check if a resolved path is within the allowed working directories.
-fn is_within_boundaries(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> bool {
+pub(crate) fn is_within_boundaries(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> bool {
     let normalized_cwd = normalize_path(cwd);
     if path.starts_with(&normalized_cwd) {
         return true;

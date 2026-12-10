@@ -144,15 +144,112 @@ fn out_of_cwd_target_shows_true_path_through_symlinked_dir() {
         out_of_cwd_target("linked/secret.md", &root, BoundaryAccess::Read),
         Some(root.join("linked/secret.md"))
     );
-    // A grant recorded under the canonical target does not silently open
-    // the symlink spelling: re-validation still fails closed (#1003).
+    // #1010: a grant recorded under the canonical target admits the
+    // invoked symlink spelling by rewriting it to the approved canonical
+    // path — the grant is actionable without following the link.
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/secret.md",
+            &root,
+            std::slice::from_ref(&canon_outside),
+            BoundaryAccess::Read,
+        )
+        .unwrap(),
+        canon_outside
+    );
+}
+
+/// #1010: admission is grant-scoped — a directory grant covering the
+/// canonical target admits (and rewrites), a sibling-file grant does not.
+#[test]
+fn symlink_spelling_admitted_only_under_a_covering_grant() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let canon_dir = tmp.path().canonicalize().unwrap().join("outside");
+    let canon_outside = canon_dir.join("secret.md");
+    // Directory grant over the canonical outside dir.
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/secret.md",
+            &root,
+            std::slice::from_ref(&canon_dir),
+            BoundaryAccess::Read,
+        )
+        .unwrap(),
+        canon_outside
+    );
+    // Sibling-file grant: exact-file grants never widen to siblings.
+    let sibling = canon_dir.join("other.md");
     assert!(resolve_and_validate_path(
         "linked/secret.md",
         &root,
-        std::slice::from_ref(&canon_outside),
+        std::slice::from_ref(&sibling),
         BoundaryAccess::Read,
     )
     .is_err());
+}
+
+/// #1010: the rewrite also applies to a not-yet-created tail and to a
+/// dangling final symlink, matching the targets `out_of_cwd_target`
+/// surfaces for those shapes.
+#[test]
+fn symlink_spelling_rewrite_covers_nonexistent_tail_and_dangling_link() {
+    let (tmp, root) = fixture();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/newfile.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "linked/newfile.md",
+            &root,
+            std::slice::from_ref(&expected),
+            BoundaryAccess::Write,
+        )
+        .unwrap(),
+        expected
+    );
+
+    let dangling_target = tmp.path().join("outside/not-yet-created.md");
+    symlink(&dangling_target, root.join("docs/link.md")).unwrap();
+    let expected = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/not-yet-created.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "docs/link.md",
+            &root,
+            std::slice::from_ref(&expected),
+            BoundaryAccess::Write,
+        )
+        .unwrap(),
+        expected
+    );
+}
+
+/// #1010: an explicit grant on the true target admits even an
+/// in-boundary final symlink (rewritten to the target); without the
+/// grant the strict refusal stands (see
+/// `tool_writes_still_refuse_a_symlinked_final_component`).
+#[test]
+fn granted_final_symlink_inside_cwd_rewrites_to_true_target() {
+    let (_tmp, root) = fixture();
+    symlink("report.v1.md", root.join("docs/report.md")).unwrap();
+    let target = root.canonicalize().unwrap().join("docs/report.v1.md");
+    assert_eq!(
+        resolve_and_validate_path(
+            "docs/report.md",
+            &root,
+            std::slice::from_ref(&target),
+            BoundaryAccess::Write,
+        )
+        .unwrap(),
+        target
+    );
 }
 
 #[test]
