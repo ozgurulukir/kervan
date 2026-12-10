@@ -532,13 +532,21 @@ fn derive_closure_params(
             if contains_banned(code, (win_start, at), banned_words, exempt) {
                 if is_derivable_name(&name) {
                     banned_words.insert(name);
+                    // Mask through the closing `|` too: the parameter
+                    // declaration itself must not taint an enclosing
+                    // `let` (its uses in the body still count).
+                    masks.push((win_start, k + 1));
                 } else {
+                    // Print-only (1-char) names do not mask: the mask
+                    // would also hide the receiver's banned token from
+                    // an enclosing `let` (`let ep =
+                    // p.endpoint.map(|a| …)`), suppressing derivation
+                    // the guard previously caught. The 1-char name
+                    // itself never seeds derivation, so leaving the
+                    // receiver visible cannot taint via the parameter
+                    // declaration — only via the receiver, as intended.
                     print_only_words.insert(name);
                 }
-                // Mask through the closing `|` too: the parameter
-                // declaration itself must not taint an enclosing `let`
-                // (its uses in the body still count).
-                masks.push((win_start, k + 1));
                 grew = true;
             }
         }
@@ -991,6 +999,32 @@ fn show(target: Option<String>) {
     assert!(
         outcome.violations[0].contains("{a}"),
         "violation must name the raw capture: {:?}",
+        outcome.violations
+    );
+}
+
+#[test]
+fn print_only_closure_param_does_not_mask_enclosing_let_receiver() {
+    // A 1-char closure parameter over a banned receiver must not mask
+    // that receiver from an enclosing `let`: `ep` derives from
+    // `p.endpoint` through the `.map(|a| …)` call and flags at the
+    // raw print, even though `a` itself never seeds derivation.
+    let src = r#"
+fn show(p: &P) {
+    let ep = p.endpoint.map(|a| a.clone()).unwrap_or_default();
+    println!("{}", ep);
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        1,
+        "the enclosing let derivation must flag, got: {:?}",
+        outcome.violations
+    );
+    assert!(
+        outcome.violations[0].contains("`ep`"),
+        "violation must name the derived token: {:?}",
         outcome.violations
     );
 }
