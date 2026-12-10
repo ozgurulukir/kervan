@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::path_utils::{resolve_and_validate_path, BoundaryAccess};
+use super::path_utils::{out_of_cwd_target, resolve_and_validate_path, BoundaryAccess};
 use crate::tools::trait_def::*;
 
 /// Maximum number of glob results before truncation
@@ -67,6 +67,11 @@ impl Tool for GlobTool {
 
     fn is_read_only(&self, _input: &Value) -> bool {
         true
+    }
+
+    fn boundary_target(&self, input: &Value, cwd: &Path) -> Option<(BoundaryAccess, PathBuf)> {
+        let path = input.get("path")?.as_str()?;
+        out_of_cwd_target(path, cwd, BoundaryAccess::Read).map(|t| (BoundaryAccess::Read, t))
     }
 
     fn is_concurrency_safe(&self, _input: &Value) -> bool {

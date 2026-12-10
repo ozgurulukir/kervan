@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -90,6 +90,32 @@ pub fn tool_names_equivalent(left: &str, right: &str) -> bool {
     }
 }
 
+/// Which permission knob widens the boundary for this operation.
+/// Lives here (not in `builtins::path_utils`) because the `Tool` trait's
+/// `boundary_target` returns it; `path_utils` re-exports it so existing
+/// import paths keep working (#963).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryAccess {
+    Read,
+    Write,
+}
+
+impl BoundaryAccess {
+    pub(crate) fn config_key(self) -> &'static str {
+        match self {
+            Self::Read => "permissions.additional_search_dirs",
+            Self::Write => "permissions.additional_write_dirs",
+        }
+    }
+
+    pub(crate) fn remedy(self) -> String {
+        format!(
+            "To allow it, add a directory to {} or approve it in an interactive permission prompt; a whole-tool allow rule does not widen the boundary.",
+            self.config_key()
+        )
+    }
+}
+
 /// The core Tool trait that all tools must implement
 #[async_trait]
 pub trait Tool: Send + Sync {
@@ -108,6 +134,20 @@ pub trait Tool: Send + Sync {
     /// serialized input plus known command/path fields. DENY rules always
     /// remain unrestricted regardless of this value.
     fn permission_field(&self) -> Option<&str> {
+        None
+    }
+
+    /// The out-of-cwd target this invocation would need a boundary grant
+    /// for, paired with the access kind that selects the grant bucket
+    /// (search vs write dirs). `Some` only when the invocation's path
+    /// escapes `cwd` — i.e. the tool's own validator would reject it
+    /// without a grant. Default `None`: no boundary target.
+    ///
+    /// Implementations must validate against `cwd` alone (no extra
+    /// granted dirs): filtering by live grants is the executor's job
+    /// (`dir_granted`), and counting tool-side granted dirs here would
+    /// double-count and change prompt conditions (#963).
+    fn boundary_target(&self, _input: &Value, _cwd: &Path) -> Option<(BoundaryAccess, PathBuf)> {
         None
     }
 

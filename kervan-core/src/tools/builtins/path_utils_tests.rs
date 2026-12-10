@@ -28,6 +28,37 @@ fn plain_path_is_accepted_by_both_entry_points() {
 }
 
 #[test]
+fn out_of_cwd_target_only_fires_outside_the_boundary() {
+    let (tmp, root) = fixture();
+    // Inside cwd (relative or absolute): no grant target.
+    assert_eq!(
+        out_of_cwd_target("docs/report.v1.md", &root, BoundaryAccess::Read),
+        None
+    );
+    assert_eq!(
+        out_of_cwd_target(
+            &root.join("docs/report.v1.md").to_string_lossy(),
+            &root,
+            BoundaryAccess::Read
+        ),
+        None
+    );
+    // Outside cwd: lexical target a grant would cover.
+    let outside = tmp.path().join("outside/secret.md");
+    assert_eq!(
+        out_of_cwd_target(&outside.to_string_lossy(), &root, BoundaryAccess::Read),
+        Some(outside.clone())
+    );
+    // Relative escape resolves lexically against cwd.
+    assert_eq!(
+        out_of_cwd_target("../outside/secret.md", &root, BoundaryAccess::Write),
+        Some(tmp.path().join("outside/secret.md"))
+    );
+    // Empty / whitespace-only: no target (the tool's own validation reports it).
+    assert_eq!(out_of_cwd_target("  ", &root, BoundaryAccess::Read), None);
+}
+
+#[test]
 fn tool_writes_still_refuse_a_symlinked_final_component() {
     let (_tmp, root) = fixture();
     symlink("report.v1.md", root.join("docs/report.md")).unwrap();
