@@ -24,12 +24,15 @@ function makeView(opts?: { debugMode?: boolean }) {
     reprompt: () => {
       reprompts++;
     },
-    // Recording spinner fakes (#1016): the real singleton writes frames
-    // to stderr on an 80ms interval; fakes log the call synchronously so
-    // tests assert the drive without timers or stderr scraping.
-    startSpinner: (m) => spinnerCalls.push(`start:${m}`),
-    stopSpinner: () => spinnerCalls.push("stop"),
-    setSpinnerMessage: (m) => spinnerCalls.push(`set:${m}`),
+    // Recording spinner fake (#1016, #1023): the real singleton writes
+    // frames to stderr on an 80ms interval; the fake logs each call
+    // synchronously so tests assert the drive without timers or stderr
+    // scraping. Injected as one all-or-none driver object.
+    spinner: {
+      start: (m) => spinnerCalls.push(`start:${m}`),
+      stop: () => spinnerCalls.push("stop"),
+      setMessage: (m) => spinnerCalls.push(`set:${m}`),
+    },
   });
   return {
     view,

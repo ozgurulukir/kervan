@@ -8,25 +8,28 @@
  * sink and the spinner through injected functions (defaulting to the
  * shared `cli/spinner.js` singleton the REPL also drives), so tests
  * capture everything the renderer emits. Per-case rendering lives in
- * `streamViewHandlers.ts` / `streamViewResult.ts` over the explicit
- * `StreamViewState` (#1015); this module owns state creation and the
- * dispatch table.
+ * `streamViewText.ts` / `streamViewTools.ts` / `streamViewTurns.ts` /
+ * `streamViewResult.ts` over the explicit `StreamViewState` (#1015,
+ * #1023); this module owns state creation and the dispatch table.
  */
 import { createThinkingStream } from "../markdownSmartui.js";
 import { FG_GRAY, RESET } from "../colors.js";
 import { setSpinnerMessage, startSpinner, stopSpinner } from "./spinner.js";
 import {
-  handleAssistantChunk,
-  handlePermissionRequest,
-  handleProgress,
-  handleThinkingChunk,
-  handleToolResult,
-  handleToolUse,
-  handleTurnEnd,
-  handleTurnStart,
   resetDebugTimers,
   type StreamViewState,
 } from "./streamViewHandlers.js";
+import { handleAssistantChunk, handleThinkingChunk } from "./streamViewText.js";
+import {
+  handleProgress,
+  handleToolResult,
+  handleToolUse,
+} from "./streamViewTools.js";
+import {
+  handlePermissionRequest,
+  handleTurnEnd,
+  handleTurnStart,
+} from "./streamViewTurns.js";
 import {
   handleCronResult,
   handleError,
@@ -47,6 +50,17 @@ export interface PermissionRequestEvent {
   tool_use_id: string;
 }
 
+/// Spinner driver triple, injected as one object so a partial fake can
+/// never silently mix fake and real drivers (#1023): production shares
+/// the `cli/spinner.js` singleton the REPL also drives (splitting
+/// start/stop across instances would desync them), tests record calls
+/// on a complete fake instead of writing to stderr (#1016).
+export interface SpinnerDriver {
+  start: (msg: string) => void;
+  stop: () => void;
+  setMessage: (msg: string) => void;
+}
+
 export interface StreamViewOptions {
   sink: StreamSink;
   debugMode?: boolean;
@@ -55,13 +69,9 @@ export interface StreamViewOptions {
   onPermissionRequest: (pr: PermissionRequestEvent) => void;
   /// `cron_result` / `wake_result` re-show the REPL prompt after printing.
   reprompt: () => void;
-  /// Spinner drivers, injected so tests record calls instead of writing
-  /// to stderr (#1016). Default to the shared `cli/spinner.js` singleton
-  /// the REPL also drives — production must share that one instance or
-  /// start/stop between the REPL and the renderer would desync.
-  startSpinner?: (msg: string) => void;
-  stopSpinner?: () => void;
-  setSpinnerMessage?: (msg: string) => void;
+  /// All-or-none spinner injection (#1023); omit to drive the shared
+  /// `cli/spinner.js` singleton.
+  spinner?: SpinnerDriver;
 }
 
 export interface StreamView {
@@ -83,13 +93,21 @@ export interface StreamView {
 
 export function createStreamView(options: StreamViewOptions): StreamView {
   const { sink, onPermissionRequest, reprompt } = options;
+  // All-or-none (#1023): the injected driver is used as a whole, or the
+  // shared singleton drives every hook. State stays flat internally so
+  // handlers keep calling `state.startSpinner` etc.
+  const spinner: SpinnerDriver = options.spinner ?? {
+    start: startSpinner,
+    stop: stopSpinner,
+    setMessage: setSpinnerMessage,
+  };
   const state: StreamViewState = {
     sink,
     onPermissionRequest,
     reprompt,
-    startSpinner: options.startSpinner ?? startSpinner,
-    stopSpinner: options.stopSpinner ?? stopSpinner,
-    setSpinnerMessage: options.setSpinnerMessage ?? setSpinnerMessage,
+    startSpinner: spinner.start,
+    stopSpinner: spinner.stop,
+    setSpinnerMessage: spinner.setMessage,
     isStreaming: false,
     currentText: "",
     // Track tool_use_id → tool_name for smart result formatting

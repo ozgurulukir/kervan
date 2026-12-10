@@ -36,6 +36,9 @@ const CLI_SOURCE_MODULES = [
   "cli/daemonStartup.ts",
   "cli/streamView.ts",
   "cli/streamViewHandlers.ts",
+  "cli/streamViewText.ts",
+  "cli/streamViewTools.ts",
+  "cli/streamViewTurns.ts",
   "cli/streamViewResult.ts",
 ];
 
