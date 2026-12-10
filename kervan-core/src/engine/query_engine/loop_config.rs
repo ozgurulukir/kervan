@@ -1,0 +1,192 @@
+//! Per-query loop config assembly (#962): `QueryLoopConfig::from_engine`
+//! owns the hand-copy that used to live inline in
+//! `submit_message_with_attachments` — excluded-tools snapshot, live
+//! memory/evolution prompt fragments, and service unpacking — so adding
+//! an engine knob touches the two config structs plus this one seam.
+//!
+//! Split out of `query_engine.rs` (the `turn_sync` precedent) so the
+//! file-length ratchet stays honest.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::engine::kit::HeadlessEngineKit;
+use crate::engine::query_engine::{QueryEngine, QueryLoopConfig};
+use crate::engine::token_counter::BudgetStatus;
+
+/// Daemon-injected services grouped into one value (#962), so headless
+/// constructors pass a single bundle instead of eight `Option` fields on
+/// `QueryEngineConfig`. `Default` is the all-`None` bundle.
+#[derive(Clone, Default)]
+pub struct EngineServices {
+    /// Local telemetry recorder; `None` disables recording.
+    pub telemetry: Option<Arc<crate::engine::telemetry::collector::TelemetryCollector>>,
+    /// Evolution engine for trajectory recording; `None` disables it.
+    pub evolution: Option<Arc<crate::engine::evolution::EvolutionEngine>>,
+    /// Shared tool-health tracker; `None` = fresh per-query tracker.
+    pub tool_health: Option<Arc<crate::engine::tool_health::ToolHealthTracker>>,
+    /// Shared file cache for reducing redundant file reads.
+    pub file_cache: Option<Arc<tokio::sync::Mutex<crate::engine::file_cache::FileCache>>>,
+    /// Tool result store for persisting large outputs to disk.
+    pub tool_result_store: Option<Arc<crate::engine::tool_result_store::ToolResultStore>>,
+    /// Long-term memory store; `None` = no memory injection.
+    pub memory_store: Option<Arc<crate::engine::memory::MemoryStore>>,
+    /// Interactive permission gate + manager. When present, mutating
+    /// tools prompt the user instead of failing closed; `None` keeps the
+    /// direct fail-closed behavior (cron, sub-agents, tests).
+    pub permission: Option<crate::permissions::PermissionBridge>,
+    /// Optional custom sessions directory (defaults to ~/.kervan/sessions).
+    pub sessions_dir: Option<PathBuf>,
+}
+
+impl EngineServices {
+    /// Bundle the shared daemon services out of a headless kit. Callers
+    /// that must run permission-less (cron, background tasks) override
+    /// `permission` with `None` via struct-update syntax.
+    pub fn from_kit(kit: &HeadlessEngineKit) -> Self {
+        Self {
+            telemetry: kit.telemetry.clone(),
+            evolution: kit.evolution.clone(),
+            tool_health: Some(Arc::clone(&kit.tool_health)),
+            file_cache: kit.file_cache.clone(),
+            tool_result_store: kit.tool_result_store.clone(),
+            memory_store: kit.memory_store.clone(),
+            permission: kit.permission.clone(),
+            sessions_dir: kit.sessions_dir.clone(),
+        }
+    }
+}
+
+/// Per-query inputs to `QueryLoopConfig::from_engine` that are not
+/// derivable from the engine at submit time (#962).
+pub struct PerQueryParams {
+    /// Pre-computed budget status, already nulled by the caller when
+    /// pre-query compaction invalidated the estimate (#439).
+    pub initial_budget: Option<(BudgetStatus, u64)>,
+}
+
+impl QueryLoopConfig {
+    /// Assemble the spawned loop's config from the live engine (#962):
+    /// excluded-tools snapshot, live memory/evolution prompt fragments
+    /// (evolution nudges are consumed here, interactively only), and
+    /// service unpacking. Fresh per query: the expanded-tools set, the
+    /// adaptive compact tracker, and the tool-health tracker when the
+    /// engine has none configured.
+    pub async fn from_engine(engine: &QueryEngine, per_query: PerQueryParams) -> Self {
+        let config = &engine.config;
+        Self {
+            api_client: Arc::clone(&config.api_client),
+            tools: match &config.tool_registry {
+                Some(registry) => {
+                    if config.excluded_tools.is_empty() {
+                        registry.snapshot()
+                    } else {
+                        let excluded_refs: Vec<&str> =
+                            config.excluded_tools.iter().map(|s| s.as_str()).collect();
+                        registry.snapshot_without(&excluded_refs)
+                    }
+                }
+                None => {
+                    if config.excluded_tools.is_empty() {
+                        config.tools.clone()
+                    } else {
+                        config
+                            .tools
+                            .iter()
+                            .filter(|t| !config.excluded_tools.contains(&t.name().to_string()))
+                            .cloned()
+                            .collect()
+                    }
+                }
+            },
+            expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            model: config.model.clone(),
+            max_turns: config.max_turns,
+            cwd: config.cwd.clone(),
+            custom_system_prompt: config.custom_system_prompt.clone(),
+            // Live fragments join the cached prefix once per query: fresh
+            // long-term memories (MemoryTool writes mid-session) and
+            // pending evolution nudges (session review / self-eval /
+            // skill candidates — the nudges are consumed here, which is
+            // the true "next session" boundary in a long-lived daemon).
+            // Both change rarely, so the prompt cache stays stable
+            // between changes.
+            append_system_prompt: {
+                let mut prompt = config.append_system_prompt.clone();
+                if let Some(store) = &config.services.memory_store {
+                    if let Some(frag) = store.build_prompt_fragment().await {
+                        prompt = match prompt {
+                            Some(base) => Some(format!("{base}\n\n{frag}")),
+                            None => Some(frag),
+                        };
+                    }
+                }
+                if let Some(evolution) = &config.services.evolution {
+                    // Nudges are consumed interactively only: headless
+                    // engines must never steal the user's pending review.
+                    // A headless bridge (teams.tool_permissions inherit /
+                    // bypass) resolves tool rules but is not a human, so
+                    // interactivity — not bridge presence — is the gate. The
+                    // atomic rename inside the fragment guards concurrent
+                    // engines.
+                    if config
+                        .services
+                        .permission
+                        .as_ref()
+                        .is_some_and(|p| p.interactive)
+                    {
+                        if let Some(frag) = evolution.build_prompt_fragment(&config.cwd).await {
+                            prompt = match prompt {
+                                Some(base) => Some(format!("{base}\n\n{frag}")),
+                                None => Some(frag),
+                            };
+                        }
+                    }
+                }
+                prompt
+            },
+            project_instructions: engine.cached_project_instructions.clone(),
+            git_info: engine.cached_git_info.clone(),
+            thinking_config: config.thinking_config.clone(),
+            abort_rx: engine.abort_rx.clone(),
+            session_id: config.session_id.clone(),
+            fallback_models: config.fallback_models.clone(),
+            max_retries_per_model: config.max_retries_per_model,
+            token_counter: Arc::clone(&engine.token_counter),
+            parent_turn_id: config.parent_turn_id,
+            agent_label: config.agent_label.clone(),
+            team_id: config.team_id.clone(),
+            task_id: config.task_id.clone(),
+            session_memory: config.session_memory.as_ref().map(Arc::clone),
+            compact_fail_count: engine.compact_fail_count,
+            recent_messages_for_rules: engine.messages.clone(),
+            file_cache: config.services.file_cache.as_ref().map(Arc::clone),
+            tool_result_store: config.services.tool_result_store.as_ref().map(Arc::clone),
+            // A pre-query compaction invalidated the estimate taken before
+            // it; the caller nulled `initial_budget` in that case (#439).
+            initial_budget: per_query.initial_budget,
+            cached_rules_raw: engine.cached_rules_raw.clone(),
+            adaptive_compact: super::AdaptiveCompactTracker::new(),
+            tool_health: config
+                .services
+                .tool_health
+                .clone()
+                .unwrap_or_else(|| Arc::new(crate::engine::tool_health::ToolHealthTracker::new())),
+            permission: config.services.permission.clone(),
+            context_window: config.context_window,
+            auto_compact_threshold_ratio: config.auto_compact_threshold_ratio,
+            max_budget_usd: config.max_budget_usd,
+            max_tokens_budget: config.max_tokens_budget,
+            max_tokens: config.max_tokens,
+            micro_compact: config.micro_compact,
+            telemetry: config.services.telemetry.clone(),
+            evolution: config.services.evolution.clone(),
+            sessions_dir: config.services.sessions_dir.clone(),
+            api_timeout_secs: config.api_timeout_secs,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "loop_config_tests.rs"]
+mod tests;

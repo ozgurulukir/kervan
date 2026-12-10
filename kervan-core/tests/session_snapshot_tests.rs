@@ -7,7 +7,7 @@ use std::time::Instant;
 use kervan_core::api::client::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::query_engine::{
-    MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,
+    EngineServices, MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,
 };
 use kervan_core::engine::session_persistence::upsert_registry_entry;
 use kervan_core::engine::session_snapshot::{health_payload, sample};
@@ -29,7 +29,6 @@ fn engine_config(cwd: &Path, session_id: &str) -> QueryEngineConfig {
         thinking_config: ThinkingConfig::Disabled,
         max_turns: None,
         max_budget_usd: None,
-        verbose: false,
         custom_system_prompt: None,
         append_system_prompt: None,
         session_id: Some(session_id.to_string()),
@@ -45,14 +44,7 @@ fn engine_config(cwd: &Path, session_id: &str) -> QueryEngineConfig {
         team_id: None,
         task_id: None,
         session_memory: None,
-        file_cache: None,
-        tool_result_store: None,
-        permission: None,
-        telemetry: None,
-        evolution: None,
-        memory_store: None,
-        tool_health: None,
-        sessions_dir: None,
+        services: EngineServices::default(),
         api_timeout_secs: 0,
     }
 }

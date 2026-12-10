@@ -74,7 +74,8 @@ fn release_daemon_singleton() {
 use api::{client::ApiClientConfig, unified::UnifiedClient};
 use config::KervanConfig;
 use engine::query_engine::{
-    EngineEvent, QueryEngine, QueryEngineConfig, QueryStatus, ThinkingConfig, EMPTY_USAGE,
+    EngineEvent, EngineServices, QueryEngine, QueryEngineConfig, QueryStatus, ThinkingConfig,
+    EMPTY_USAGE,
 };
 use engine::task_manager::TaskManager;
 use ipc::server::IpcServer;
@@ -1719,11 +1720,9 @@ pub(super) fn build_headless_runner(
                 excluded_tools: vec![],
                 api_client,
                 model,
-                tool_health: Some(Arc::clone(&headless_kit.tool_health)),
                 thinking_config,
                 max_turns: Some(max_turns),
                 max_budget_usd: Some(max_budget_usd),
-                verbose: false,
                 custom_system_prompt: None,
                 append_system_prompt: append_prompt,
                 session_id: Some(job_session_id),
@@ -1741,16 +1740,13 @@ pub(super) fn build_headless_runner(
                 team_id: None,
                 task_id: None,
                 session_memory: None,
-                file_cache: headless_kit.file_cache.clone(),
-                tool_result_store: headless_kit.tool_result_store.clone(),
                 // Headless cron jobs and wakes must never hang on an
                 // interactive permission prompt — mutating tools fail
                 // closed instead.
-                permission: None,
-                telemetry: headless_kit.telemetry.clone(),
-                evolution: headless_kit.evolution.clone(),
-                memory_store: headless_kit.memory_store.clone(),
-                sessions_dir: headless_kit.sessions_dir.clone(),
+                services: EngineServices {
+                    permission: None,
+                    ..EngineServices::from_kit(&headless_kit)
+                },
                 api_timeout_secs: headless_kit.api_timeout_secs.unwrap_or(0),
             });
 

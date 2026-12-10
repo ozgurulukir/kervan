@@ -1,0 +1,307 @@
+use super::*;
+use crate::api::client::ApiClientConfig;
+use crate::api::unified::UnifiedClient;
+use crate::brand_home::test_env::HomeEnv;
+use crate::engine::memory::{MemoryCategory, MemoryStore};
+use crate::engine::query_engine::{MicroCompactConfig, QueryEngineConfig, ThinkingConfig};
+use crate::permissions::manager::{PermissionManager, PermissionMode, ToolPermissionContext};
+use crate::permissions::{GrantedSearchDirs, GrantedWriteDirs, PermissionBridge};
+use crate::tools::registry::ToolRegistry;
+use crate::tools::trait_def::{
+    JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+
+struct Fake {
+    name: &'static str,
+}
+
+#[async_trait::async_trait]
+impl Tool for Fake {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn input_schema(&self) -> JsonSchema {
+        JsonSchema {
+            schema_type: "object".into(),
+            properties: None,
+            required: None,
+            description: None,
+        }
+    }
+    fn prompt(&self) -> String {
+        format!("tool {}", self.name)
+    }
+    async fn call(
+        &self,
+        _input: Value,
+        _context: &ToolContext,
+        _progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult {
+            data: serde_json::json!({}),
+            is_error: false,
+        })
+    }
+}
+
+fn fake(name: &'static str) -> Arc<dyn Tool> {
+    Arc::new(Fake { name })
+}
+
+fn base_config() -> QueryEngineConfig {
+    QueryEngineConfig {
+        cwd: PathBuf::from("/tmp"),
+        tools: vec![fake("A"), fake("B")],
+        excluded_tools: vec![],
+        tool_registry: None,
+        api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: None,
+            max_retries: None,
+            api_path: None,
+        })),
+        model: "test-model".to_string(),
+        thinking_config: ThinkingConfig::Disabled,
+        max_turns: None,
+        max_budget_usd: None,
+        custom_system_prompt: None,
+        append_system_prompt: Some("BASE".to_string()),
+        session_id: None,
+        fallback_models: vec![],
+        max_retries_per_model: 1,
+        context_window: 200_000,
+        auto_compact_threshold_ratio: 0.7,
+        max_tokens: 16_384,
+        max_tokens_budget: None,
+        parent_turn_id: None,
+        agent_label: None,
+        team_id: None,
+        task_id: None,
+        session_memory: None,
+        services: EngineServices::default(),
+        micro_compact: MicroCompactConfig::default(),
+        api_timeout_secs: 300,
+    }
+}
+
+fn no_budget() -> PerQueryParams {
+    PerQueryParams {
+        initial_budget: None,
+    }
+}
+
+fn tool_names(config: &QueryLoopConfig) -> Vec<&str> {
+    config.tools.iter().map(|t| t.name()).collect()
+}
+
+#[tokio::test]
+async fn static_tools_exclusion_filters_the_snapshot() {
+    let mut config = base_config();
+    config.excluded_tools = vec!["B".to_string()];
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(tool_names(&loop_config), vec!["A"]);
+}
+
+#[tokio::test]
+async fn registry_snapshot_without_excluded_tools() {
+    let mut config = base_config();
+    config.tools = vec![];
+    config.excluded_tools = vec!["B".to_string()];
+    config.tool_registry = Some(ToolRegistry::new(vec![fake("A"), fake("B")]));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(tool_names(&loop_config), vec!["A"]);
+}
+
+#[tokio::test]
+async fn memory_fragment_joins_the_base_prompt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(MemoryStore::load_with_path(dir.path().join("memory.jsonl")));
+    store
+        .add(
+            "prefers concise answers".to_string(),
+            MemoryCategory::Preference,
+            "test".to_string(),
+        )
+        .await
+        .expect("add memory");
+    let mut config = base_config();
+    config.services.memory_store = Some(store);
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(
+        prompt.starts_with("BASE\n\n"),
+        "unexpected prompt: {prompt}"
+    );
+    assert!(prompt.contains("prefers concise answers"), "{prompt}");
+}
+
+fn test_bridge(interactive: bool) -> PermissionBridge {
+    let manager = Arc::new(tokio::sync::RwLock::new(PermissionManager::new(
+        ToolPermissionContext {
+            mode: PermissionMode::Default,
+            additional_search_dirs: Vec::new(),
+            additional_write_dirs: Vec::new(),
+            always_allow_rules: std::collections::HashMap::new(),
+            always_deny_rules: std::collections::HashMap::new(),
+            always_ask_rules: std::collections::HashMap::new(),
+            auto_allow_channels: std::collections::HashMap::new(),
+            ask_timeout_secs: 300,
+            // Must stay false: never write rules into the real config.
+            persist_grants: false,
+        },
+    )));
+    if interactive {
+        PermissionBridge {
+            manager,
+            gate: crate::permissions::gate::PermissionGate::new(),
+            session_id: "test-session".to_string(),
+            granted_dirs: GrantedSearchDirs::default(),
+            granted_write_dirs: GrantedWriteDirs::default(),
+            interactive: true,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
+            allow_skill_scripts: false,
+            skill_script_dirs: None,
+        }
+    } else {
+        PermissionBridge::headless(
+            manager,
+            GrantedSearchDirs::default(),
+            GrantedWriteDirs::default(),
+        )
+    }
+}
+
+/// Seed a pending session-review nudge under a hermetic KERVAN_HOME and
+/// return the pending file's path.
+fn seed_pending_review(kervan_home: &std::path::Path) -> PathBuf {
+    let dir = kervan_home.join("evolution");
+    std::fs::create_dir_all(&dir).expect("evolution dir");
+    let pending = dir.join("pending_review.json");
+    std::fs::write(
+        &pending,
+        serde_json::json!({
+            "session_id": "prev-session",
+            "turn_count": 7,
+            "user_topics": ["rust borrow checker"],
+            "tools_used": ["Read"],
+            "errors_count": 0,
+            "skills_used": []
+        })
+        .to_string(),
+    )
+    .expect("seed pending review");
+    pending
+}
+
+#[tokio::test]
+async fn evolution_fragment_is_not_consumed_without_permission_bridge() {
+    // Headless engines must never steal pending nudges: with no
+    // permission bridge the base prompt passes through untouched.
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let pending = seed_pending_review(home.path());
+    let mut config = base_config();
+    config.services.evolution = Some(Arc::new(crate::engine::evolution::EvolutionEngine::new(
+        &config.cwd.clone(),
+    )));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(loop_config.append_system_prompt.as_deref(), Some("BASE"));
+    assert!(pending.exists(), "nudge must survive a bridgeless engine");
+}
+
+#[tokio::test]
+async fn evolution_fragment_is_not_consumed_by_headless_bridge() {
+    // The gate is interactivity, not bridge presence: a headless bridge
+    // (teams.tool_permissions inherit/bypass) resolves rules but is not a
+    // human, so pending nudges stay queued for the interactive session.
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let pending = seed_pending_review(home.path());
+    let mut config = base_config();
+    config.services.evolution = Some(Arc::new(crate::engine::evolution::EvolutionEngine::new(
+        &config.cwd.clone(),
+    )));
+    config.services.permission = Some(test_bridge(false));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(loop_config.append_system_prompt.as_deref(), Some("BASE"));
+    assert!(pending.exists(), "headless bridge must not consume nudges");
+}
+
+#[tokio::test]
+async fn evolution_fragment_is_consumed_by_interactive_bridge() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let pending = seed_pending_review(home.path());
+    let mut config = base_config();
+    config.services.evolution = Some(Arc::new(crate::engine::evolution::EvolutionEngine::new(
+        &config.cwd.clone(),
+    )));
+    config.services.permission = Some(test_bridge(true));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(
+        prompt.starts_with("BASE\n\n"),
+        "unexpected prompt: {prompt}"
+    );
+    assert!(prompt.contains("Last Session Review"), "{prompt}");
+    assert!(prompt.contains("rust borrow checker"), "{prompt}");
+    assert!(!pending.exists(), "interactive engine consumes the nudge");
+}
+
+#[test]
+fn engine_services_from_kit_maps_every_field() {
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(PathBuf::from("/tmp/kervan-sessions"));
+    kit.permission = Some(test_bridge(false));
+    let services = EngineServices::from_kit(&kit);
+    assert!(services.telemetry.is_none());
+    assert!(services.evolution.is_none());
+    assert!(services.file_cache.is_none());
+    assert!(services.tool_result_store.is_none());
+    assert!(services.memory_store.is_none());
+    let health = services.tool_health.expect("tool_health mapped");
+    assert!(Arc::ptr_eq(&health, &kit.tool_health));
+    assert!(services.permission.is_some());
+    assert_eq!(
+        services.sessions_dir,
+        Some(PathBuf::from("/tmp/kervan-sessions"))
+    );
+}
+
+#[tokio::test]
+async fn initial_budget_passes_through_both_ways() {
+    let engine = QueryEngine::new(base_config());
+    let with = QueryLoopConfig::from_engine(
+        &engine,
+        PerQueryParams {
+            initial_budget: Some((BudgetStatus::Normal, 42)),
+        },
+    )
+    .await;
+    assert_eq!(with.initial_budget, Some((BudgetStatus::Normal, 42)));
+    let without = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(without.initial_budget, None);
+}
+
+#[tokio::test]
+async fn tool_health_reuses_configured_tracker_else_fresh_per_query() {
+    let tracker = Arc::new(crate::engine::tool_health::ToolHealthTracker::new());
+    let mut config = base_config();
+    config.services.tool_health = Some(Arc::clone(&tracker));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert!(Arc::ptr_eq(&loop_config.tool_health, &tracker));
+
+    let engine = QueryEngine::new(base_config());
+    let first = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let second = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert!(!Arc::ptr_eq(&first.tool_health, &second.tool_health));
+}

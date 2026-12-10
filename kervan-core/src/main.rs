@@ -31,7 +31,7 @@ mod windows_service;
 
 use api::unified::UnifiedClient;
 use config::KervanConfig;
-use engine::query_engine::{QueryEngine, QueryEngineConfig, ThinkingConfig};
+use engine::query_engine::{EngineServices, QueryEngine, QueryEngineConfig, ThinkingConfig};
 use engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use engine::task_manager::TaskManager;
 use ipc::server::{IpcConnection, IpcWriter};
@@ -384,10 +384,8 @@ fn build_shared_engine(
         api_client: Arc::clone(&shared.api_client),
         model,
         thinking_config: shared.cli_thinking_config.clone(),
-        tool_health: Some(std::sync::Arc::clone(&shared.tool_health)),
         max_turns: cfg.max_turns,
         max_budget_usd: cfg.max_budget_usd,
-        verbose: false,
         custom_system_prompt: None,
         append_system_prompt: {
             let skill_prompt = shared
@@ -404,9 +402,6 @@ fn build_shared_engine(
         max_tokens: cfg.max_tokens,
         micro_compact: engine::query_engine::MicroCompactConfig::from(&cfg),
         max_tokens_budget: None,
-        telemetry: shared.telemetry.clone(),
-        evolution: Some(Arc::clone(&shared.evolution_engine)),
-        memory_store: Some(session_memory_store),
         parent_turn_id: None,
         agent_label: None,
         team_id: None,
@@ -414,20 +409,26 @@ fn build_shared_engine(
         session_memory: Some(Arc::new(
             crate::engine::session_memory::SessionMemory::load(&session_id),
         )),
-        file_cache: Some(Arc::clone(&shared.file_cache)),
-        tool_result_store: shared.tool_result_store.clone(),
-        permission: Some(PermissionBridge {
-            manager: Arc::clone(&shared.permission_manager),
-            gate: shared.permission_gate.clone(),
-            session_id: session_id.clone(),
-            granted_dirs: Arc::clone(&shared.granted_dirs),
-            granted_write_dirs,
-            interactive: true,
-            trust_scope,
-            allow_skill_scripts: cfg.trust_gate.allow_skill_scripts,
-            skill_script_dirs: Some(Arc::clone(&shared.skill_script_dirs)),
-        }),
-        sessions_dir: None,
+        services: EngineServices {
+            telemetry: shared.telemetry.clone(),
+            evolution: Some(Arc::clone(&shared.evolution_engine)),
+            tool_health: Some(std::sync::Arc::clone(&shared.tool_health)),
+            file_cache: Some(Arc::clone(&shared.file_cache)),
+            tool_result_store: shared.tool_result_store.clone(),
+            memory_store: Some(session_memory_store),
+            permission: Some(PermissionBridge {
+                manager: Arc::clone(&shared.permission_manager),
+                gate: shared.permission_gate.clone(),
+                session_id: session_id.clone(),
+                granted_dirs: Arc::clone(&shared.granted_dirs),
+                granted_write_dirs,
+                interactive: true,
+                trust_scope,
+                allow_skill_scripts: cfg.trust_gate.allow_skill_scripts,
+                skill_script_dirs: Some(Arc::clone(&shared.skill_script_dirs)),
+            }),
+            sessions_dir: None,
+        },
         api_timeout_secs: cfg.network.api_timeout_secs,
     })
 }

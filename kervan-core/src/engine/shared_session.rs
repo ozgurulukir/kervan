@@ -859,7 +859,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::api::client::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
-    use crate::engine::query_engine::ThinkingConfig;
+    use crate::engine::query_engine::{EngineServices, ThinkingConfig};
     use crate::test_support::CanonTestDir;
     use std::path::PathBuf;
 
@@ -887,7 +887,6 @@ pub(crate) mod tests {
             thinking_config: ThinkingConfig::Disabled,
             max_turns: None,
             max_budget_usd: None,
-            verbose: false,
             custom_system_prompt: None,
             append_system_prompt: None,
             session_id: Some(session_id.to_string()),
@@ -903,14 +902,7 @@ pub(crate) mod tests {
             team_id: None,
             task_id: None,
             session_memory,
-            file_cache: None,
-            tool_result_store: None,
-            permission: None,
-            telemetry: None,
-            evolution: None,
-            memory_store: None,
-            tool_health: None,
-            sessions_dir: None,
+            services: EngineServices::default(),
             api_timeout_secs: 0,
         }
     }

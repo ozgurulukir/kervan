@@ -32,7 +32,9 @@ use tokio::sync::{broadcast, watch, RwLock};
 use tokio::task::JoinSet;
 
 use crate::api::unified::UnifiedClient;
-use crate::engine::query_engine::{EngineEvent, QueryEngine, QueryEngineConfig, ThinkingConfig};
+use crate::engine::query_engine::{
+    EngineEvent, EngineServices, QueryEngine, QueryEngineConfig, ThinkingConfig,
+};
 use crate::engine::team::remote_dispatch::{
     annotate_locality, execute_remote_subagent_task, mark_attestation_outcome, RemoteSubagentTask,
 };
@@ -370,7 +372,6 @@ fn subagent_engine_config(
 ) -> QueryEngineConfig {
     QueryEngineConfig {
         tool_registry: None,
-        tool_health: Some(std::sync::Arc::clone(&kit.tool_health)),
         cwd,
         tools: filtered_tools,
         excluded_tools: vec![],
@@ -379,7 +380,6 @@ fn subagent_engine_config(
         thinking_config: ThinkingConfig::Disabled,
         max_turns: Some(max_turns),
         max_budget_usd: max_budget,
-        verbose: false,
         custom_system_prompt: Some(custom_system_prompt),
         append_system_prompt: select_subagent_append_prompt(
             kit.lean_subagent_context,
@@ -401,17 +401,12 @@ fn subagent_engine_config(
         team_id: team_id_for_record,
         task_id: None,
         session_memory: None,
-        file_cache: kit.file_cache.clone(),
-        tool_result_store: kit.tool_result_store.clone(),
-        // Headless rule source from teams.tool_permissions (None under
-        // the read_only default): lets sub-agents use tools covered by
-        // the operator's allow rules or bypass, while an uncovered Ask
-        // still fails closed instead of prompting.
-        permission: kit.permission.clone(),
-        telemetry: kit.telemetry.clone(),
-        evolution: kit.evolution.clone(),
-        memory_store: kit.memory_store.clone(),
-        sessions_dir: kit.sessions_dir.clone(),
+        // from_kit carries kit.permission: the headless rule source from
+        // teams.tool_permissions (None under the read_only default) —
+        // lets sub-agents use tools covered by the operator's allow
+        // rules or bypass, while an uncovered Ask still fails closed
+        // instead of prompting.
+        services: EngineServices::from_kit(kit),
         api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
     }
 }
