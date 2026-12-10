@@ -8,6 +8,7 @@
 
 use kervan_core::ipc::protocol::{JsonRpcMessage, RequestId};
 use kervan_core::ipc::server::IpcConnection;
+use kervan_core::mesh::beacon_diagnostics::sanitize_alias;
 use std::path::Path;
 
 /// Helper: try connecting to running daemon over IPC socket
@@ -190,7 +191,7 @@ use kervan_core::mesh::{has_yes_flag, mesh_positionals, parse_projects_flag, par
 fn confirm_pairing(alias: &str, urn: &str, public_key: &str, sas: &str, args: &[String]) -> bool {
     println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
     println!("Detected new Kervan peer on LAN / Remote host:");
-    println!("  Alias:       {}", alias);
+    println!("  Alias:       {}", sanitize_alias(alias));
     println!("  Node URN:    {}", urn);
     println!("  Public Key:  {}", public_key);
     println!("  SAS PIN:     {}", sas);
@@ -214,7 +215,11 @@ fn print_rejections(rejections: &[kervan_core::mesh::BeaconRejectionSummary], la
         for r in rejections {
             println!(
                 "  - {} ({}) [{} x{}]: {}",
-                r.alias, r.fingerprint, r.reason, r.count, r.detail
+                sanitize_alias(&r.alias),
+                r.fingerprint,
+                r.reason,
+                r.count,
+                r.detail
             );
         }
     }
@@ -225,7 +230,7 @@ fn print_peer_record(p: &kervan_core::mesh::MeshPeer) {
         kervan_core::mesh::TrustTier::Untrusted => "BLOCKED",
         _ => "Approved",
     };
-    println!("  - Alias:      {}", p.alias);
+    println!("  - Alias:      {}", sanitize_alias(&p.alias));
     println!("    URN:        {}", p.node_urn);
     println!("    Trust Tier: {:?} ({})", p.trust_tier, status_str);
     println!("    Endpoints:  {:?}", p.endpoints);
@@ -241,12 +246,12 @@ async fn cmd_id(id_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     match call_daemon_rpc("meshStatus", serde_json::json!({})).await {
         Ok(resp) => {
             let s: kervan_core::mesh::MeshStatus = serde_json::from_value(resp)?;
-            println!("Kervan Sovereign Node Identity (Live Daemon):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}", s.node_urn, s.node_id, s.alias);
+            println!("Kervan Sovereign Node Identity (Live Daemon):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}", s.node_urn, s.node_id, sanitize_alias(&s.alias));
         }
         Err(err) => {
             let _ = unreachable_or_exit(err, "mesh id");
             let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
-            println!("Kervan Sovereign Node Identity (Daemon Offline):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}\n  Public Key: {}\n  Created At: {}", id.node_urn, id.node_id, id.alias, id.public_key_base64, id.created_at);
+            println!("Kervan Sovereign Node Identity (Daemon Offline):\n  Node URN:   {}\n  Node ID:    {}\n  Alias:      {}\n  Public Key: {}\n  Created At: {}", id.node_urn, id.node_id, sanitize_alias(&id.alias), id.public_key_base64, id.created_at);
         }
     }
     Ok(())
@@ -263,7 +268,7 @@ async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std
             };
             println!(
                 "Kervan Distributed Fleet Mesh Status (Live Daemon):\n  Enabled:          {}\n  Local Node:       {} ({})\n  Listener:         {}:{}\n  Active Sessions:  {}\n  Pending Consent:  {}\n  Pinned Peers:     {}\n  Discovery:        {}\n  Discovered LAN:   {}\n  Bridge Active:    {}\n  Bridge Events:    {} fwd / {} recv",
-                s.enabled, s.alias, s.node_urn, s.bind_addr, s.listen_port, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
+                s.enabled, sanitize_alias(&s.alias), s.node_urn, s.bind_addr, s.listen_port, s.active_peer_count, s.pending_consent_count, s.pinned_peer_count, disc, s.discovered_peer_count, s.bridge_active_peer_count, s.bridge_forwarded_event_count, s.bridge_received_event_count
             );
             print_rejections(&s.beacon_rejections, "  Beacon Rejections");
         }
@@ -273,7 +278,7 @@ async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std
             let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
             println!(
                 "Kervan Distributed Fleet Mesh Status (Daemon Offline):\n  Local Node:   {} ({})\n  Pinned Peers: {}\n  Identity:     {}\n  Registry:     {}\n  Note:         daemon not reachable ({note}); start with 'kervan --daemon'",
-                id.alias, id.node_urn, reg.list_peers().len(), id_path.display(), peers_path.display()
+                sanitize_alias(&id.alias), id.node_urn, reg.list_peers().len(), id_path.display(), peers_path.display()
             );
         }
     }
@@ -336,7 +341,7 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         }
                         kervan_core::mesh::ReachabilityStatus::Unchecked => "Unchecked".to_string(),
                     };
-                    println!("  - Alias:        {}", p.alias);
+                    println!("  - Alias:        {}", sanitize_alias(&p.alias));
                     println!("    Node URN:     {}", p.node_urn);
                     println!("    Endpoints:    {:?}", p.endpoints);
                     println!("    Reachability: {}", reachability_str);
@@ -377,7 +382,10 @@ async fn cmd_pending() -> Result<(), Box<dyn std::error::Error>> {
                 let now = kervan_core::utils::time::now_secs();
                 for item in &items {
                     let elapsed = now.saturating_sub(item.created_at);
-                    println!("  - Alias:    {}", item.candidate_peer.alias);
+                    println!(
+                        "  - Alias:    {}",
+                        sanitize_alias(&item.candidate_peer.alias)
+                    );
                     println!("    Node URN: {}", item.candidate_peer.node_urn);
                     println!("    SAS PIN:  {}", item.sas_code);
                     println!("    From:     {}", item.remote_addr);
@@ -411,7 +419,7 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
         if let Ok(peer) =
             serde_json::from_value::<kervan_core::mesh::MeshPeer>(resp["peer"].clone())
         {
-            println!("  Alias:      {}", peer.alias);
+            println!("  Alias:      {}", sanitize_alias(&peer.alias));
             println!("  URN:        {}", peer.node_urn);
             println!("  Trust Tier: {:?}", peer.trust_tier);
             println!(
@@ -433,7 +441,7 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
             reg.pin_peer(peer.clone())?;
             println!(
                 "✓ Peer '{}' updated in registry (projects: {}).",
-                peer.alias,
+                sanitize_alias(&peer.alias),
                 kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
             );
         } else {
@@ -547,7 +555,8 @@ async fn cmd_block(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std
         {
             println!(
                 "✓ Peer '{}' ({}) has been BLOCKED.",
-                peer.alias, peer.node_urn
+                sanitize_alias(&peer.alias),
+                peer.node_urn
             );
             println!("  Active sessions terminated. Future handshake attempts will fail closed.");
         } else {
@@ -559,7 +568,8 @@ async fn cmd_block(args: &[String], peers_path: &Path) -> Result<(), Box<dyn std
             Some(peer) => {
                 println!(
                     "✓ Peer '{}' ({}) has been BLOCKED in registry.",
-                    peer.alias, peer.node_urn
+                    sanitize_alias(&peer.alias),
+                    peer.node_urn
                 );
                 println!("  Future handshake attempts will fail closed.");
             }
@@ -588,7 +598,9 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
         {
             println!(
                 "✓ Peer '{}' ({}) has been UNBLOCKED (Trust Tier: {:?}).",
-                peer.alias, peer.node_urn, peer.trust_tier
+                sanitize_alias(&peer.alias),
+                peer.node_urn,
+                peer.trust_tier
             );
         } else {
             println!("✓ Peer '{}' unblocked.", target);
@@ -605,7 +617,9 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
             Some(peer) => {
                 println!(
                     "✓ Peer '{}' ({}) has been UNBLOCKED in registry (Trust Tier: {:?}).",
-                    peer.alias, peer.node_urn, peer.trust_tier
+                    sanitize_alias(&peer.alias),
+                    peer.node_urn,
+                    peer.trust_tier
                 );
             }
             None => {
@@ -638,7 +652,8 @@ async fn cmd_set_tier(
         {
             println!(
                 "✓ Peer '{}' trust tier updated to {:?}.",
-                peer.alias, peer.trust_tier
+                sanitize_alias(&peer.alias),
+                peer.trust_tier
             );
         } else {
             println!("✓ Peer '{}' tier updated to {}.", target, tier_str);
@@ -652,7 +667,8 @@ async fn cmd_set_tier(
             Some(peer) => {
                 println!(
                     "✓ Peer '{}' trust tier updated to {:?}.",
-                    peer.alias, peer.trust_tier
+                    sanitize_alias(&peer.alias),
+                    peer.trust_tier
                 );
             }
             None => {
@@ -704,7 +720,7 @@ async fn cmd_set_projects(
     };
     println!(
         "✓ Peer '{}' allowed projects set to: {}.",
-        peer.alias,
+        sanitize_alias(&peer.alias),
         kervan_core::mesh::format_allowed_projects(&peer.allowed_projects)
     );
     Ok(())
@@ -784,7 +800,11 @@ async fn cmd_pair(
         if status == "established" {
             let alias = resp["peer"]["alias"].as_str().unwrap_or("unknown");
             let urn = resp["peer"]["node_urn"].as_str().unwrap_or("unknown");
-            println!("Already paired with trusted peer '{}' ({})", alias, urn);
+            println!(
+                "Already paired with trusted peer '{}' ({})",
+                sanitize_alias(alias),
+                urn
+            );
             true
         } else if status == "pending_consent" {
             let cand = &resp["candidate_peer"];
@@ -839,7 +859,8 @@ async fn cmd_pair(
             Ok(kervan_core::mesh::HandshakeOutcome::Established(session)) => {
                 println!(
                     "Already paired with trusted peer '{}' ({})",
-                    session.remote_peer.alias, session.remote_peer.node_urn
+                    sanitize_alias(&session.remote_peer.alias),
+                    session.remote_peer.node_urn
                 );
             }
             Ok(kervan_core::mesh::HandshakeOutcome::Quarantined {

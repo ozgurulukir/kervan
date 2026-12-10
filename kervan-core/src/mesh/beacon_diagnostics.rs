@@ -22,8 +22,13 @@ pub const BEACON_WIRE_PROTO: u8 = 3;
 /// beacons with random aliases cannot grow daemon state unboundedly.
 pub const MAX_BEACON_REJECTION_RECORDS: usize = 64;
 
-const MAX_ALIAS_CHARS: usize = 64;
-const FINGERPRINT_HEX_LEN: usize = 12;
+// Sanitizers live in `alias_sanitize` (#1004: the bidi-aware predicate
+// outgrew this file's length budget); re-exported so existing callers
+// keep their import paths.
+pub(super) use super::alias_sanitize::sanitize_detail;
+pub use super::alias_sanitize::{public_fingerprint, sanitize_alias};
+#[cfg(test)]
+pub(crate) use super::alias_sanitize::{FINGERPRINT_HEX_LEN, MAX_ALIAS_CHARS};
 
 /// Structured reason a discovery beacon was rejected (fail-closed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -156,26 +161,6 @@ impl BeaconRejectionTracker {
         });
         items
     }
-}
-
-pub fn sanitize_alias(alias: &str) -> String {
-    let cleaned: String = alias.trim().chars().filter(|c| !c.is_control()).collect();
-    if cleaned.is_empty() {
-        return "unknown-node".to_string();
-    }
-    cleaned.chars().take(MAX_ALIAS_CHARS).collect()
-}
-
-pub(super) fn sanitize_detail(detail: String) -> String {
-    detail.chars().filter(|c| !c.is_control()).collect()
-}
-
-pub fn public_fingerprint(node_id: &str) -> String {
-    let clean: String = node_id.trim().chars().filter(|c| !c.is_control()).collect();
-    if clean.is_empty() {
-        return "unknown".to_string();
-    }
-    clean.chars().take(FINGERPRINT_HEX_LEN).collect()
 }
 
 /// Cryptographically verifies a discovery beacon and classifies any rejection

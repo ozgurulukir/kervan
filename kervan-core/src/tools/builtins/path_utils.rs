@@ -1,3 +1,4 @@
+use crate::mesh::extraction::canonicalize_existing_prefix;
 use std::path::{Path, PathBuf};
 
 /// `BoundaryAccess` lives in `trait_def` (the `Tool::boundary_target`
@@ -48,13 +49,10 @@ pub fn resolve_and_validate_path(
     Ok(normalized)
 }
 
-/// The lexically-resolved target an out-of-cwd invocation would need a
-/// boundary grant for, or `None` when `path` is already inside `cwd`
-/// (or empty). Shared core of every tool's `boundary_target` (#963):
-/// "the validator would fail" is exactly the prompt condition, checked
-/// against `cwd` alone — live grants are filtered by the executor.
-/// The target is lexical; after approval the tool re-validates against
-/// cwd plus any granted dirs.
+/// The target an out-of-cwd invocation needs a boundary grant for, or
+/// `None` when `path` is inside `cwd` (or empty). Shared core of every
+/// tool's `boundary_target` (#963), in canonicalized deepest-existing-
+/// prefix form (#1003) so symlink escapes show their true outside path.
 pub fn out_of_cwd_target(path: &str, cwd: &Path, access: BoundaryAccess) -> Option<PathBuf> {
     let path = path.trim();
     if path.is_empty() {
@@ -62,7 +60,9 @@ pub fn out_of_cwd_target(path: &str, cwd: &Path, access: BoundaryAccess) -> Opti
     }
     match resolve_and_validate_path(path, cwd, &[], access) {
         Ok(_) => None,
-        Err(_) => Some(normalize_path(&cwd.join(path))),
+        Err(_) => Some(canonicalize_existing_prefix(&normalize_path(
+            &cwd.join(path),
+        ))),
     }
 }
 

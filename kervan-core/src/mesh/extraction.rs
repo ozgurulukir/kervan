@@ -43,7 +43,7 @@ impl Default for ExtractionGuard {
 /// verbatim. A target export file usually does not exist yet, so a plain
 /// `canonicalize()` would fail; this still resolves symlinked intermediate
 /// directories, which the lexical normalization cannot see (#545).
-fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     let mut current = path.to_path_buf();
     let mut suffix: Vec<std::ffi::OsString> = Vec::new();
     loop {
