@@ -8,12 +8,12 @@
     "reason": "grandfathered at function-ratchet introduction; DM-only privileged set gains /wake, /mesh, /task_stop (#598); split tracked in #608"
   },
   "gateways/web/src/server.ts::<arrow>#5": {
-    "max": 593,
-    "reason": "websocket message handler renumbered from <arrow>#10 after the connection body moved into createConnectionHandler (#786)"
+    "max": 594,
+    "reason": "keyed-only ConnectionIpc: mailbox dispatch now calls the dynamicIpcRequest helper (#1014)"
   },
   "gateways/web/src/server.ts::createConnectionHandler": {
-    "max": 701,
-    "reason": "connection body extracted from main() into the injected seam so a real-ws harness can drive refusal routing (#786)"
+    "max": 702,
+    "reason": "keyed-only ConnectionIpc: mailbox dispatch now calls the dynamicIpcRequest helper (#1014)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
     "max": 813,

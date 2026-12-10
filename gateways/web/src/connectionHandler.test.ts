@@ -73,20 +73,26 @@ async function handshake(opts: HandshakeOptions): Promise<HandshakeResult> {
   let initCalls = 0;
   const ipc: ConnectionIpc = {
     async connect() {},
-    async request<T>(
-      method: string,
-      _params?: unknown,
+    async request<M extends keyof IpcMethodMap>(
+      method: M,
+      _params?: IpcMethodMap[M]["params"],
       _timeoutMs?: number,
-    ): Promise<T> {
+    ): Promise<IpcMethodMap[M]["result"]> {
       if (method === "initialize") {
         initCalls += 1;
         if (opts.initError) throw opts.initError;
-        return (opts.initResult ?? { client_id: 7, session_id: "home" }) as T;
+        return (opts.initResult ?? {
+          client_id: 7,
+          session_id: "home",
+        }) as IpcMethodMap[M]["result"];
       }
       if (method === "session.info") {
-        return { turn_busy: false, session_id: "home" } as T;
+        return {
+          turn_busy: false,
+          session_id: "home",
+        } as IpcMethodMap[M]["result"];
       }
-      return {} as T;
+      return {} as IpcMethodMap[M]["result"];
     },
     onNotification() {},
     onDisconnect() {},
