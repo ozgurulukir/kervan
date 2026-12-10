@@ -174,8 +174,10 @@ export function subscribeToEvents(
         // { type: "result", status: string, usage: object }
         flushNow();
         dispatch({ type: "SET_STREAMING", payload: false });
+        // Partial (#987): patch deltas may omit usage keys — the wire does
+        // not guarantee all four fields (see protocol/results.ts).
         const usage = (p.usage || (p.type === "usage" ? p : undefined)) as
-          UsagePayload | undefined;
+          Partial<UsagePayload> | undefined;
         if (usage && typeof usage === "object") {
           const promptTokens = Number(usage.input_tokens ?? 0);
           const completionTokens = Number(usage.output_tokens ?? 0);

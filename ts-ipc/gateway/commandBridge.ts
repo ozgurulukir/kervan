@@ -110,14 +110,18 @@ export { CANONICAL_COMMAND_REGISTRY, isPrivilegedCommand };
 
 export interface IpcTarget {
   connected?: boolean;
-  /** Typed form: the method name and payloads check against `IpcMethodMap`. */
+  /**
+   * Keyed-only (#987): method name and payloads check against
+   * `IpcMethodMap`. There is deliberately no string-typed escape-hatch
+   * overload — with one present, a wrongly-typed params object silently
+   * falls back to it instead of failing typecheck. Dynamic dispatch stays
+   * on `IpcClient.request`/`call`, whose overloads keep the hatch.
+   */
   request<M extends IpcMethodName>(
     method: M,
     params?: IpcMethodMap[M]["params"],
     timeoutMs?: number,
   ): Promise<IpcMethodMap[M]["result"]>;
-  /** Escape hatch for string-typed method names (typed `any`). */
-  request<T = any>(method: string, params?: unknown): Promise<T>;
 }
 
 /**
@@ -571,9 +575,7 @@ export class GatewayCommandBridge {
     return this.formatGitCommit(result);
   }
 
-  async handleAbort(control?: {
-    request: (method: string, params?: unknown) => Promise<any>;
-  }): Promise<string> {
+  async handleAbort(control?: IpcTarget): Promise<string> {
     const target = control ?? this.client;
     await target.request("abort");
     return "⛔ Current task aborted.";
