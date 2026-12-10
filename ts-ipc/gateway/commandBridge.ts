@@ -85,7 +85,6 @@ import type {
   CompactResult,
   DaemonInfo,
   DaemonMetrics,
-  ExportResult,
   GatewayAuthContext,
   GitCommitResult,
   GitDiffResult,
@@ -103,15 +102,21 @@ import {
   formatMcpServers,
   formatSearchResults as formatSearchResultsShared,
   formatToolHealth,
-  type McpServerList,
-  type SearchResult,
-  type ToolHealthData,
+  type IpcMethodMap,
+  type IpcMethodName,
 } from "../index.js";
 
 export { CANONICAL_COMMAND_REGISTRY, isPrivilegedCommand };
 
 export interface IpcTarget {
   connected?: boolean;
+  /** Typed form: the method name and payloads check against `IpcMethodMap`. */
+  request<M extends IpcMethodName>(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<IpcMethodMap[M]["result"]>;
+  /** Escape hatch for string-typed method names (typed `any`). */
   request<T = any>(method: string, params?: unknown): Promise<T>;
 }
 
@@ -407,7 +412,7 @@ export class GatewayCommandBridge {
   // ── Command Handlers ────────────────────────────────────────────────────────
 
   async handleCompact(): Promise<string> {
-    const result = await this.client.request<CompactResult>("compact");
+    const result = await this.client.request("compact");
     return this.formatCompact(result);
   }
 
@@ -432,33 +437,26 @@ export class GatewayCommandBridge {
         `Usage: ${this.formatter.code("/model <model-name>")} to switch model`
       );
     }
-    const result = await this.client.request<{ model: string }>("switchModel", {
+    const result = await this.client.request("switchModel", {
       model: trimmed,
     });
-    return `✅ ${this.formatter.bold("Switched to model:")} ${result.model ?? trimmed}`;
+    return `✅ ${this.formatter.bold("Switched to model:")} ${result.model}`;
   }
 
   async handleHistory(args = ""): Promise<string> {
     const count = parseInt(args.trim(), 10) || 10;
-    const result = await this.client.request<{ messages: HistoryEntry[] }>(
-      "talkTail",
-      { count },
-    );
-    const messages = result.messages ?? [];
-    return this.formatHistory(messages);
+    const result = await this.client.request("talkTail", { count });
+    return this.formatHistory(result.messages);
   }
 
   async handleClear(): Promise<string> {
-    const res = await this.client.request<{
-      cleared: boolean;
-      messages_removed: number;
-    }>("clearSession");
-    return `🗑️ ${this.formatter.bold("Session Cleared")}\n\nRemoved ${res.messages_removed ?? 0} messages.`;
+    const res = await this.client.request("clearSession");
+    return `🗑️ ${this.formatter.bold("Session Cleared")}\n\nRemoved ${res.messages_removed} messages.`;
   }
 
   async handleExport(outputPath?: string): Promise<string> {
     const params = outputPath ? { output_path: outputPath } : {};
-    const result = await this.client.request<ExportResult>("export", params);
+    const result = await this.client.request("export", params);
     const sizeKb = (result.size_bytes / 1024).toFixed(1);
     return (
       `📄 ${this.formatter.bold("Conversation Exported")}\n\n` +
@@ -476,11 +474,8 @@ export class GatewayCommandBridge {
         `Usage: ${this.formatter.code("/search <query>")}`,
       );
     }
-    const result = await this.client.request<{
-      results: SearchResult[];
-      count: number;
-    }>("searchHistory", { query: q });
-    return formatSearchResultsShared(result.results ?? [], q, {
+    const result = await this.client.request("searchHistory", { query: q });
+    return formatSearchResultsShared(result.results, q, {
       maxChars: 3800,
       emptyMessage: () => "No matches found in conversation history.",
       header: (queryStr, n) => `🔍 Search results: "${queryStr}" (${n})\n\n`,
@@ -509,55 +504,56 @@ export class GatewayCommandBridge {
   }
 
   async handleTools(): Promise<string> {
-    const res = await this.client.request<{ tools: ToolInfo[] } | ToolInfo[]>(
-      "listTools",
-    );
-    const tools = Array.isArray(res) ? res : (res?.tools ?? []);
-    return this.formatTools(tools);
+    const res = await this.client.request("listTools");
+    return this.formatTools(res.tools);
   }
 
   async handleHealth(args = ""): Promise<string> {
-    const data = await this.client.request<ToolHealthData>("toolHealth", {});
+    const data = await this.client.request("toolHealth");
     return formatToolHealth(data, { verbose: args.trim() === "all" });
   }
 
   async handleSkills(): Promise<string> {
-    const res = await this.client.request<
-      { skills: SkillInfo[] } | SkillInfo[]
-    >("listSkills");
-    const skills = Array.isArray(res) ? res : (res?.skills ?? []);
-    return this.formatSkills(skills);
+    const res = await this.client.request("listSkills");
+    return this.formatSkills(res.skills);
   }
 
   async handleMcp(args = ""): Promise<string> {
     const parts = args.trim().split(/\s+/).filter(Boolean);
     if (parts[0]?.toLowerCase() === "refresh") {
       const server = parts[1];
-      const res = await this.client.request<{
-        refreshed: string[];
-        error_count: number;
-      }>("mcpRefresh", server ? { server } : {});
-      return `🔄 ${this.formatter.bold("MCP Refreshed")}\n\nServers: ${res.refreshed?.join(", ") || "none"}\nErrors: ${res.error_count ?? 0}`;
+      const res = await this.client.request(
+        "mcpRefresh",
+        server ? { server } : {},
+      );
+      // The wire carries the refreshed servers with their runtime states
+      // (shared_client/mcp.rs: `{servers, count}`) — never a phantom
+      // `refreshed`/`error_count` pair.
+      const failed = res.servers.filter((s) => s.runtime?.state === "failed");
+      const lines = [
+        `Servers: ${res.servers.map((s) => s.name).join(", ") || "none"}`,
+      ];
+      if (failed.length > 0) {
+        lines.push(`Failed: ${failed.map((s) => s.name).join(", ")}`);
+      }
+      return `🔄 ${this.formatter.bold("MCP Refreshed")}\n\n${lines.join("\n")}`;
     }
-    const result = await this.client.request<McpServerList>("listMcpServers");
+    const result = await this.client.request("listMcpServers");
     return formatMcpServers(result);
   }
 
   async handlePlugins(): Promise<string> {
-    const res = await this.client.request<
-      { plugins: PluginInfo[] } | PluginInfo[]
-    >("listPlugins");
-    const plugins = Array.isArray(res) ? res : (res?.plugins ?? []);
-    return this.formatPlugins(plugins);
+    const res = await this.client.request("listPlugins");
+    return this.formatPlugins(res.plugins);
   }
 
   async handleGit(): Promise<string> {
-    const result = await this.client.request<GitStatusResult>("gitStatus");
+    const result = await this.client.request("gitStatus");
     return this.formatGitStatus(result);
   }
 
   async handleDiff(): Promise<string> {
-    const result = await this.client.request<GitDiffResult>("gitDiff");
+    const result = await this.client.request("gitDiff");
     return this.formatGitDiff(result);
   }
 
@@ -569,7 +565,7 @@ export class GatewayCommandBridge {
         `Usage: ${this.formatter.code("/commit <message>")}`,
       );
     }
-    const result = await this.client.request<GitCommitResult>("gitCommit", {
+    const result = await this.client.request("gitCommit", {
       message: msg,
     });
     return this.formatGitCommit(result);

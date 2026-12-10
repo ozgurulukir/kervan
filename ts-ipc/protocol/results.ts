@@ -10,7 +10,6 @@
  *   templateExport)
  * - kervan-core/src/shared_client/history.rs     (talkTail, via
  *   ipc::message_format::message_to_tail_entry)
- * - kervan-core/src/shared_client/memory.rs      (memoryArchive family)
  * - kervan-core/src/shared_client/permissions.rs (permissionStatus,
  *   permissions.info — the serialized `ToolPermissionContext`)
  * - kervan-core/src/engine/query_engine.rs       (result stream event)
@@ -19,8 +18,6 @@
  * `list` verbs that fail answer `{"error": "..."}` instead of the success
  * payload, so their success-only fields are optional.
  */
-
-import type { MemoryEntry } from "./payloads.js";
 
 // ── Model & Routing ──
 
@@ -131,8 +128,16 @@ export interface TalkTailToolInfo {
   result?: unknown;
 }
 
-/** Wire shape of `models::message::Usage` as embedded in tail entries. */
-export interface TalkTailUsage {
+/**
+ * Wire shape of `models::message::Usage`, stated once for every surface that
+ * carries it: the `usage` field of tail entries and of the `result` stream
+ * event (`QueryResult.usage`), and the same keys as accumulated deltas inside
+ * `state_update` patches — a patch consumer must tolerate absent keys, the
+ * struct itself always serializes all four (Rust `Option` as null, never
+ * omitted). The legacy OpenAI-style `prompt_tokens`/`completion_tokens`/
+ * `total_tokens`/`cost` names are retracted rather than declared (wire-or-remove).
+ */
+export interface UsagePayload {
   input_tokens: number;
   output_tokens: number;
   /** Rust `Option` — serialized as null, never omitted. */
@@ -156,7 +161,7 @@ export interface TalkTailMessage {
   /** Assistant only (rich view). Rust `Option` — null when unrecorded. */
   duration_ms?: number | null;
   /** Assistant only (rich view). */
-  usage?: TalkTailUsage;
+  usage?: UsagePayload;
   /** Assistant only (rich view); present when non-empty. */
   tools?: TalkTailToolInfo[];
   /** User entries that only carry a tool result. */
@@ -171,30 +176,6 @@ export interface TalkTailResult {
   count: number;
   /** Total messages in the session, not just the returned tail. */
   total: number;
-}
-
-// ── Long-Term Memory: archive family ──
-
-export interface MemoryArchiveResult {
-  archived: MemoryEntry;
-}
-
-export interface MemoryRestoreResult {
-  restored: MemoryEntry;
-}
-
-export interface MemoryArchiveListResult {
-  archived: MemoryEntry[];
-  count: number;
-}
-
-/** Wire shape of the `memoryCleanup` ack (CleanupResult, engine/memory/cleanup.rs). */
-export interface MemoryCleanupResult {
-  archived_count: number;
-  deleted_count: number;
-  /** ISO-8601 timestamp of the cleanup run. */
-  timestamp: string;
-  duration_ms: number;
 }
 
 // ── Permission Gate ──
@@ -244,21 +225,6 @@ export interface PermissionsInfoResult {
 }
 
 // ── Stream events ──
-
-/**
- * Wire shape of the `usage` object the daemon puts on stream events: the
- * `Usage` struct (models/message.rs) on the `result` event, and the same
- * keys inside `state_update` patches. `prompt_tokens`, `completion_tokens`,
- * `total_tokens` and `cost` are legacy OpenAI-style names the daemon never
- * sends; they are retracted rather than declared, so nothing here promises
- * them (wire-or-remove).
- */
-export interface StreamUsagePayload {
-  input_tokens?: number;
-  output_tokens?: number;
-  cache_creation_input_tokens?: number | null;
-  cache_read_input_tokens?: number | null;
-}
 
 // ── Gateway tool-result image probes ──
 

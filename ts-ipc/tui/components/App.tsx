@@ -66,10 +66,7 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
   const [askTimeoutSecs, setAskTimeoutSecs] = useState(60);
   useEffect(() => {
     control
-      .request<{
-        auto_allow_channels?: Record<string, boolean>;
-        ask_timeout_secs?: number;
-      }>("permissions.info")
+      .call("permissions.info")
       .then((ctx) => {
         dispatch({
           type: "SET_AUTO_ALLOW",
@@ -87,14 +84,11 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
   const decide = useCallback(
     async (request: PendingPermission, decision: PermissionDecision) => {
       try {
-        const res = await control.request<{ delivered: boolean }>(
-          "permissionResponse",
-          {
-            tool_use_id: request.toolUseId,
-            decision,
-            ...(decision === "allow_always" ? { rule: request.toolName } : {}),
-          },
-        );
+        const res = await control.call("permissionResponse", {
+          tool_use_id: request.toolUseId,
+          decision,
+          ...(decision === "allow_always" ? { rule: request.toolName } : {}),
+        });
         const delivered = res?.delivered === true;
         dispatch({ type: "RESOLVE_PERMISSION", payload: request.toolUseId });
         if (!delivered) {

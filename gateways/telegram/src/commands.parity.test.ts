@@ -130,7 +130,7 @@ describe("Telegram shared commands delegate to the bridge", () => {
   });
 
   it("/mcp refresh delegates to the bridge's mcpRefresh RPC", async () => {
-    const ipc = mockIpcClient(() => ({ refreshed: [], error_count: 0 }));
+    const ipc = mockIpcClient(() => ({ servers: [], count: 0 }));
     await buildHandlers(ipc)["/mcp"]("refresh", 1);
     assert.equal(ipc.calls[0].method, "mcpRefresh");
   });

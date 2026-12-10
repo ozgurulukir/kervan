@@ -132,14 +132,10 @@ export function createCommandHandlers(
   async function handleExport(args: string, chatId: number): Promise<string> {
     if (!ipcClient.connected) return "⚠️ Daemon connection lost.";
     try {
-      const result = await ipcClient.request<{
-        messages: any[];
-        count: number;
-        total: number;
-      }>("talkTail", { count: 9999 });
+      const result = await ipcClient.request("talkTail", { count: 9999 });
       if (result.count === 0) return "No conversation history in this session";
 
-      const entries = result.messages.map((m: any) => ({
+      const entries = result.messages.map((m) => ({
         role: m.role as "user" | "assistant",
         text: m.text || "",
         timestamp: m.timestamp,
