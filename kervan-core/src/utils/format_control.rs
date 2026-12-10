@@ -81,6 +81,27 @@ mod tests {
     }
 
     #[test]
+    fn just_outside_every_range_is_allowed() {
+        // Inclusion alone would let a range silently widen or narrow by
+        // one codepoint; pin the neighbors too (skipping invalid scalar
+        // values and codepoints another range owns).
+        let owned = |cp: u32| BOUNDARIES.iter().any(|&(f, l)| cp >= f && cp <= l);
+        for &(first, last) in BOUNDARIES {
+            for cp in [first.wrapping_sub(1), last + 1] {
+                if owned(cp) {
+                    continue;
+                }
+                if let Some(c) = char::from_u32(cp) {
+                    assert!(
+                        !is_format_control(c),
+                        "U+{cp:04X} is just outside a denied range"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ordinary_and_caller_owned_characters_are_not_format_controls() {
         // Plain text, plus the characters callers handle themselves: Cc
         // controls and the Zl/Zp separators must stay OUT of the shared
