@@ -784,6 +784,25 @@ async fn derived_lineage_builds_edges_for_chained_and_orphan_inputs() {
     // A, B, C and the orphan input exist; A->B, B->C and orphan->C are edges.
     assert_eq!(graph.node_count(), 4);
     assert_eq!(graph.edge_count(), 3);
+
+    // Pin kind and direction (#991): counts alone would stay green if an
+    // input edge became a different ProvEdge kind or reversed.
+    let edges = graph.edges();
+    assert_eq!(edges.len(), 3);
+    let derived = |from: &str, to: &str| {
+        (
+            ProvNode::Entity {
+                urn: from.to_string(),
+            },
+            ProvNode::Entity {
+                urn: to.to_string(),
+            },
+            ProvEdge::WasDerivedFrom,
+        )
+    };
+    assert!(edges.contains(&derived(urn_a, urn_b)), "{edges:?}");
+    assert!(edges.contains(&derived(urn_b, urn_c)), "{edges:?}");
+    assert!(edges.contains(&derived(orphan_urn, urn_c)), "{edges:?}");
 }
 
 #[tokio::test]
