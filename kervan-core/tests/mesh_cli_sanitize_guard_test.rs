@@ -9,8 +9,8 @@
 //!
 //! - in blanked code (comments and literal contents removed): the field
 //!   accesses `.alias`/`.detail`/`.fingerprint` and the variables
-//!   `target`/`endpoint`/`reachable_endpoint`, plus names derived from
-//!   them by `let` bindings or closure parameters (`let a = &p.alias`,
+//!   `target`/`endpoint`/`reachable_endpoint`/`alias`, plus names derived
+//!   from them by `let` bindings or closure parameters (`let a = &p.alias`,
 //!   `.map(|ep| ...)` over `reachable_endpoint`);
 //! - in inline format captures (`{endpoint}`, `{p.alias}`), which live
 //!   inside string literals: captures cannot call sanitizers, so any
@@ -22,6 +22,14 @@
 //! RPC payloads must keep the raw values (the #999 invariant sanitizes
 //! at record/display sites, never at rest), and `{:?}` Debug prints
 //! escape control characters themselves.
+//!
+//! Known non-goals (the guard is a heuristic, not a dataflow proof):
+//! values reaching a print span via struct destructuring, `match`/
+//! `if let` arms, function returns, iterator adapters over banned
+//! receivers, `push_str` mutation, macro-wrapped `println!`, or
+//! `write_all(bytes)` are not tracked. Derived names are tracked
+//! file-wide by name, so a reused short name can false-positive —
+//! the safe direction for a security guard.
 
 use std::collections::HashSet;
 use std::fs;
@@ -234,7 +242,7 @@ const SANITIZERS: &[&str] = &["sanitize_alias(", "sanitize_detail("];
 /// Field accesses that must only appear inside a sanitizer call.
 const FIELD_TOKENS: &[&str] = &[".alias", ".detail", ".fingerprint"];
 /// Bare variables holding peer/operator-controlled display text.
-const WORD_TOKENS: &[&str] = &["reachable_endpoint", "endpoint", "target"];
+const WORD_TOKENS: &[&str] = &["reachable_endpoint", "endpoint", "target", "alias"];
 
 /// File-wide `[start, end)` ranges of `sanitize_alias(...)` /
 /// `sanitize_detail(...)` calls in blanked code. A banned token inside

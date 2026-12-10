@@ -344,7 +344,7 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         kervan_core::mesh::ReachabilityStatus::Unchecked => "Unchecked".to_string(),
                     };
                     println!("  - Alias:        {}", sanitize_alias(&p.alias));
-                    println!("    Node URN:     {}", p.node_urn);
+                    println!("    Node URN:     {}", sanitize_detail(p.node_urn.clone()));
                     println!("    Endpoints:    {:?}", p.endpoints);
                     println!("    Reachability: {}", reachability_str);
                     if let Some(verified_at) = p.last_verified_at {
@@ -937,7 +937,7 @@ async fn cmd_pair(
                 eprintln!(
                     "Failed to connect and pair with {}: {}",
                     sanitize_detail(endpoint.clone()),
-                    e
+                    sanitize_detail(e.to_string())
                 );
                 std::process::exit(1);
             }
