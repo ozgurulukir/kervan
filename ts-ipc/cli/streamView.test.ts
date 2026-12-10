@@ -42,9 +42,10 @@ function makeView(opts?: { debugMode?: boolean }) {
 }
 
 test("assistant text renders on result with a stats footer, then state resets", () => {
-  const { view, output } = makeView();
+  const { view, output, spinnerCalls } = makeView();
   view.beginTurn();
   view.handleEvent({ type: "assistant_chunk", content: "Hello there" });
+  const before = spinnerCalls.length;
   view.handleEvent({
     type: "result",
     status: "complete",
@@ -61,6 +62,11 @@ test("assistant text renders on result with a stats footer, then state resets", 
   assert.equal(view.queryStartTime, 0);
   assert.equal(view.currentText, "");
   assert.equal(view.toolCount, 0);
+  assert.deepEqual(
+    spinnerCalls.slice(before),
+    ["stop"],
+    "result stops the spinner",
+  );
 });
 
 test("tool_use flushes accumulated text and tool_result renders at verbose level", () => {
@@ -119,13 +125,18 @@ test("tool_result is suppressed at quiet level", () => {
 });
 
 test("permission_request forwards to the injected prompt handler", () => {
-  const { view, permissions } = makeView();
+  const { view, permissions, spinnerCalls } = makeView();
   view.handleEvent({
     type: "permission_request",
     tool_name: "Bash",
     input: { command: "ls" },
     tool_use_id: "tu-9",
   });
+  assert.deepEqual(
+    spinnerCalls,
+    ["stop"],
+    "permission prompt stops the spinner",
+  );
   assert.equal(permissions.length, 1);
   assert.equal(permissions[0]?.tool_use_id, "tu-9");
   assert.equal(permissions[0]?.tool_name, "Bash");
@@ -154,11 +165,17 @@ test("turn_start and turn_end render nested turn banners", () => {
 });
 
 test("error event renders the code and resets turn state", () => {
-  const { view, output } = makeView();
+  const { view, output, spinnerCalls } = makeView();
   view.beginTurn();
   view.handleEvent({ type: "assistant_chunk", content: "partial" });
+  const before = spinnerCalls.length;
   view.handleEvent({ type: "error", code: "E_MODEL", message: "boom" });
 
+  assert.deepEqual(
+    spinnerCalls.slice(before),
+    ["stop"],
+    "error stops the spinner",
+  );
   assert.match(output(), /E_MODEL/);
   assert.match(output(), /boom/);
   assert.equal(view.queryStartTime, 0);
@@ -368,4 +385,10 @@ test("debug mode emits the first-query timing report on result", () => {
     total_cost_usd: 0,
   });
   assert.match(output(), /Debug Timing \(first query\)/);
+});
+
+test("stopTurnStream stops the spinner", () => {
+  const { view, spinnerCalls } = makeView();
+  view.stopTurnStream();
+  assert.deepEqual(spinnerCalls, ["stop"]);
 });
