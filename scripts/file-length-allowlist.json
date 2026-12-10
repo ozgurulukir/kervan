@@ -528,8 +528,8 @@
     "reason": "canonical credential pattern set (#643) and cross-node consent gate risk classification (#636)"
   },
   "kervan-core/src/mesh_cli.rs": {
-    "max": 1008,
-    "reason": "sanitize_detail wraps at four previously raw display sites (reject target, pair handshake/failure endpoint, scan reachability endpoint) (#1012)"
+    "max": 1031,
+    "reason": "sanitize_detail wraps at mesh_cli error print and construction sites (#1021)"
   },
   "kervan-core/src/models/message.rs": {
     "max": 495,

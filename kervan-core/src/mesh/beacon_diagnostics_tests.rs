@@ -137,6 +137,39 @@ async fn verify_classifies_each_rejection_reason_fail_closed() {
 }
 
 #[test]
+fn beacon_node_urn_must_bind_to_node_id() {
+    // #1020: the canonical message excludes `node_urn`, so a validly signed
+    // beacon could otherwise carry a squatted/victim URN. Verification
+    // derives the URN from the key bytes (as the Noise handshake does) and
+    // rejects any mismatch as Format, before signature verification.
+    let (_id, beacon) = signed_beacon();
+    assert!(verify_beacon_detailed(&beacon, None).is_ok());
+
+    let (other_id, _) = signed_beacon();
+    let mut squatted = beacon.clone();
+    squatted.node_urn = other_id.node_urn.clone();
+    let err = verify_beacon_detailed(&squatted, None).unwrap_err();
+    assert_eq!(err.reason, BeaconRejectionReason::Format);
+    assert!(err.detail.contains("node_urn"), "{}", err.detail);
+
+    let mut garbage = beacon.clone();
+    garbage.node_urn = "urn:kervan:node:not-hex".into();
+    let err = verify_beacon_detailed(&garbage, None).unwrap_err();
+    assert_eq!(err.reason, BeaconRejectionReason::Format);
+
+    // Derivation is from decoded bytes (lowercase hex), so an uppercase-hex
+    // URN suffix does not match even though it decodes to the same key.
+    let mut upper = beacon.clone();
+    upper.node_urn = format!(
+        "{}{}",
+        "urn:kervan:node:",
+        beacon.node_id.to_ascii_uppercase()
+    );
+    let err = verify_beacon_detailed(&upper, None).unwrap_err();
+    assert_eq!(err.reason, BeaconRejectionReason::Format);
+}
+
+#[test]
 fn legacy_v2_signature_is_classified_format_not_forgery() {
     // A peer in possession of the key that signed a pre-v3 canonical format is
     // a version mismatch, not an attacker: the detail must say so.
