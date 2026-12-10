@@ -34,6 +34,7 @@ const CLI_SOURCE_MODULES = [
   "cli/pasteInput.ts",
   "cli/imageExtract.ts",
   "cli/daemonStartup.ts",
+  "cli/streamView.ts",
 ];
 
 function readCliSource(): string {

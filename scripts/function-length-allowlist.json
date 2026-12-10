@@ -51,6 +51,14 @@
     "max": 1282,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608; sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
   },
+  "ts-ipc/cli/streamView.ts::createStreamView": {
+    "max": 522,
+    "reason": "holds renderer state + delegates; extracted from cli.ts main() (#961)"
+  },
+  "ts-ipc/cli/streamView.ts::handleEvent": {
+    "max": 404,
+    "reason": "14-case stream/event switch moved verbatim from cli.ts main() (#961)"
+  },
   "ts-ipc/tui/components/App.tsx::<arrow>": {
     "max": 341,
     "reason": "over-limit component arrow the first-brace locator used to under-measure; split tracked in #608"
