@@ -75,6 +75,18 @@ impl Tool for CountedReadOnlyTool {
         true
     }
 
+    fn boundary_target(
+        &self,
+        input: &Value,
+        cwd: &std::path::Path,
+    ) -> Option<(BoundaryAccess, PathBuf)> {
+        // Mirror FileRead: the real helper over `file_path`, so an in-cwd
+        // path returns None exactly as the production tool does (#963).
+        let path = input.get("file_path")?.as_str()?;
+        crate::tools::builtins::path_utils::out_of_cwd_target(path, cwd, BoundaryAccess::Read)
+            .map(|t| (BoundaryAccess::Read, t))
+    }
+
     fn prompt(&self) -> String {
         String::new()
     }
@@ -226,7 +238,7 @@ async fn explicit_ask_rule_on_read_only_webfetch_requires_prompt() {
 }
 
 /// Same defect inside the project boundary: an in-cwd `FileRead` matched by an
-/// ask rule used to take the read-only shortcut (`out_of_cwd_search_target`
+/// ask rule used to take the read-only shortcut (`boundary_target`
 /// returns `None` for an in-cwd path).
 #[tokio::test]
 async fn explicit_ask_rule_on_in_cwd_fileread_requires_prompt() {

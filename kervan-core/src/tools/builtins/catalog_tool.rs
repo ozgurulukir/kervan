@@ -73,28 +73,36 @@ fn tagged_entry_json(project: &str, entry: &IndexEntry) -> Value {
     v
 }
 
-/// The caller-supplied `urn`/`path` addressing pair, extracted once per call.
-struct CatalogTarget<'a> {
-    urn: Option<&'a str>,
-    path: Option<&'a str>,
+/// The caller-supplied addressing pair, resolved once per call (#963):
+/// exactly one variant by construction, so consumers match exhaustively
+/// instead of unwrapping an `Option` whose `Some` was guaranteed only by
+/// an earlier `require` call. When both `urn` and `path` are supplied,
+/// `urn` wins (historical precedence).
+#[derive(Clone, Copy, Debug)]
+enum CatalogSelector<'a> {
+    ByUrn(&'a str),
+    ByPath(&'a str),
 }
 
-impl<'a> CatalogTarget<'a> {
-    fn from_input(input: &'a Value) -> Self {
-        Self {
-            urn: input.get("urn").and_then(|v| v.as_str()),
-            path: input.get("path").and_then(|v| v.as_str()),
+impl<'a> CatalogSelector<'a> {
+    fn from_input(input: &'a Value, action: &str) -> Result<Self, ToolError> {
+        if let Some(urn) = input.get("urn").and_then(|v| v.as_str()) {
+            return Ok(Self::ByUrn(urn));
         }
+        if let Some(path) = input.get("path").and_then(|v| v.as_str()) {
+            return Ok(Self::ByPath(path));
+        }
+        Err(ToolError::ExecutionFailed(format!(
+            "Action '{action}' requires either 'urn' or 'path' argument"
+        )))
     }
 
-    /// Reject actions that need an addressing pair when neither is supplied.
-    fn require(&self, action: &str) -> Result<(), ToolError> {
-        if self.urn.is_none() && self.path.is_none() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Action '{action}' requires either 'urn' or 'path' argument"
-            )));
+    /// Rendering for not-found errors, naming the variant that was tried.
+    fn describe(&self) -> String {
+        match self {
+            Self::ByUrn(urn) => format!("urn: {urn:?}"),
+            Self::ByPath(path) => format!("path: {path:?}"),
         }
-        Ok(())
     }
 }
 
@@ -193,13 +201,13 @@ async fn run_local_action(
 ) -> Result<ToolResult, ToolError> {
     match action {
         "get" => {
-            let target = CatalogTarget::from_input(input);
-            target.require("get")?;
+            let selector = CatalogSelector::from_input(input, "get")?;
 
-            let entry = if let Some(urn_str) = target.urn {
-                catalog.get(urn_str).await
-            } else {
-                find_by_path_in_store(catalog, target.path.unwrap(), freshness_cwd).await
+            let entry = match selector {
+                CatalogSelector::ByUrn(urn_str) => catalog.get(urn_str).await,
+                CatalogSelector::ByPath(p) => {
+                    find_by_path_in_store(catalog, p, freshness_cwd).await
+                }
             };
 
             match entry {
@@ -208,8 +216,8 @@ async fn run_local_action(
                     is_error: false,
                 }),
                 None => Err(ToolError::ExecutionFailed(format!(
-                    "Catalog item not found (urn: {:?}, path: {:?})",
-                    target.urn, target.path
+                    "Catalog item not found ({})",
+                    selector.describe()
                 ))),
             }
         }
@@ -230,26 +238,27 @@ async fn run_local_action(
             })
         }
         "status" | "freshness" => {
-            let target = CatalogTarget::from_input(input);
-            target.require(action)?;
+            let selector = CatalogSelector::from_input(input, action)?;
 
-            let status = if let Some(urn_str) = target.urn {
-                catalog.check_freshness(urn_str, freshness_cwd, None).await
-            } else {
-                let p = target.path.unwrap();
-                match catalog
-                    .find_freshness_by_path(
-                        clean_relative_path(p, freshness_cwd),
-                        freshness_cwd,
-                        None,
-                    )
-                    .await
-                {
-                    Some(s) => Some(s),
-                    None => {
-                        catalog
-                            .find_freshness_by_path(Path::new(p), freshness_cwd, None)
-                            .await
+            let status = match selector {
+                CatalogSelector::ByUrn(urn_str) => {
+                    catalog.check_freshness(urn_str, freshness_cwd, None).await
+                }
+                CatalogSelector::ByPath(p) => {
+                    match catalog
+                        .find_freshness_by_path(
+                            clean_relative_path(p, freshness_cwd),
+                            freshness_cwd,
+                            None,
+                        )
+                        .await
+                    {
+                        Some(s) => Some(s),
+                        None => {
+                            catalog
+                                .find_freshness_by_path(Path::new(p), freshness_cwd, None)
+                                .await
+                        }
                     }
                 }
             };
@@ -263,30 +272,27 @@ async fn run_local_action(
                     is_error: false,
                 }),
                 None => Err(ToolError::ExecutionFailed(format!(
-                    "Catalog item not found (urn: {:?}, path: {:?})",
-                    target.urn, target.path
+                    "Catalog item not found ({})",
+                    selector.describe()
                 ))),
             }
         }
         "history" => {
-            let target = CatalogTarget::from_input(input);
-            target.require("history")?;
+            let selector = CatalogSelector::from_input(input, "history")?;
             let at = input.get("at").and_then(|v| v.as_str());
             let limit = parse_limit(input, Some(20)).unwrap_or(20);
 
-            let target_urn = if let Some(urn_str) = target.urn {
-                urn_str.to_string()
-            } else {
-                let p = target.path.unwrap();
-                find_by_path_in_store(catalog, p, freshness_cwd)
+            let target_urn = match selector {
+                CatalogSelector::ByUrn(urn_str) => urn_str.to_string(),
+                CatalogSelector::ByPath(p) => find_by_path_in_store(catalog, p, freshness_cwd)
                     .await
                     .map(|e| e.urn)
                     .ok_or_else(|| {
                         ToolError::ExecutionFailed(format!(
-                            "Catalog item not found (urn: {:?}, path: {:?})",
-                            target.urn, target.path
+                            "Catalog item not found ({})",
+                            selector.describe()
                         ))
-                    })?
+                    })?,
             };
 
             let data = history_payload(catalog, &target_urn, at, limit).await?;
@@ -296,23 +302,20 @@ async fn run_local_action(
             })
         }
         "why" => {
-            let target = CatalogTarget::from_input(input);
-            target.require("why")?;
+            let selector = CatalogSelector::from_input(input, "why")?;
             let at = input.get("at").and_then(|v| v.as_str());
 
-            let target_urn = if let Some(urn_str) = target.urn {
-                urn_str.to_string()
-            } else {
-                let p = target.path.unwrap();
-                find_by_path_in_store(catalog, p, freshness_cwd)
+            let target_urn = match selector {
+                CatalogSelector::ByUrn(urn_str) => urn_str.to_string(),
+                CatalogSelector::ByPath(p) => find_by_path_in_store(catalog, p, freshness_cwd)
                     .await
                     .map(|e| e.urn)
                     .ok_or_else(|| {
                         ToolError::ExecutionFailed(format!(
-                            "Catalog item not found (urn: {:?}, path: {:?})",
-                            target.urn, target.path
+                            "Catalog item not found ({})",
+                            selector.describe()
                         ))
-                    })?
+                    })?,
             };
 
             match catalog.why(&target_urn, at).await {
@@ -393,23 +396,26 @@ async fn run_cross_project_action(
 ) -> Result<ToolResult, ToolError> {
     match action {
         "get" => {
-            let target = CatalogTarget::from_input(input);
-            target.require("get")?;
+            let selector = CatalogSelector::from_input(input, "get")?;
 
-            let (entry, project) = if let Some(urn_str) = target.urn {
-                let entry = fed.get(urn_str).await.ok_or_else(|| {
-                    ToolError::ExecutionFailed(format!(
-                        "Catalog item not found (urn: {:?})",
-                        urn_str
-                    ))
-                })?;
-                let project = crate::engine::catalog::federation::extract_project_from_urn(urn_str)
-                    .unwrap_or_else(|_| "unknown".to_string());
-                (entry, project)
-            } else {
-                let p = target.path.unwrap();
-                let (_, entry, _, project) = resolve_path_across_fleet(fed, p, context_cwd).await?;
-                (entry, project)
+            let (entry, project) = match selector {
+                CatalogSelector::ByUrn(urn_str) => {
+                    let entry = fed.get(urn_str).await.ok_or_else(|| {
+                        ToolError::ExecutionFailed(format!(
+                            "Catalog item not found (urn: {:?})",
+                            urn_str
+                        ))
+                    })?;
+                    let project =
+                        crate::engine::catalog::federation::extract_project_from_urn(urn_str)
+                            .unwrap_or_else(|_| "unknown".to_string());
+                    (entry, project)
+                }
+                CatalogSelector::ByPath(p) => {
+                    let (_, entry, _, project) =
+                        resolve_path_across_fleet(fed, p, context_cwd).await?;
+                    (entry, project)
+                }
             };
 
             Ok(ToolResult {
@@ -418,20 +424,19 @@ async fn run_cross_project_action(
             })
         }
         "status" | "freshness" => {
-            let target = CatalogTarget::from_input(input);
-            target.require(action)?;
+            let selector = CatalogSelector::from_input(input, action)?;
 
-            let status = if let Some(urn_str) = target.urn {
-                fed.check_freshness(urn_str).await
-            } else {
-                let p = target.path.unwrap();
-                let (store, entry, project_root, _) =
-                    resolve_path_across_fleet(fed, p, context_cwd).await?;
-                Some(
-                    store
-                        .check_freshness_local(&entry, &project_root, None)
-                        .await,
-                )
+            let status = match selector {
+                CatalogSelector::ByUrn(urn_str) => fed.check_freshness(urn_str).await,
+                CatalogSelector::ByPath(p) => {
+                    let (store, entry, project_root, _) =
+                        resolve_path_across_fleet(fed, p, context_cwd).await?;
+                    Some(
+                        store
+                            .check_freshness_local(&entry, &project_root, None)
+                            .await,
+                    )
+                }
             };
 
             match status {
@@ -443,29 +448,31 @@ async fn run_cross_project_action(
                     is_error: false,
                 }),
                 None => Err(ToolError::ExecutionFailed(format!(
-                    "Catalog item not found (urn: {:?}, path: {:?})",
-                    target.urn, target.path
+                    "Catalog item not found ({})",
+                    selector.describe()
                 ))),
             }
         }
         "history" => {
-            let target = CatalogTarget::from_input(input);
-            target.require("history")?;
+            let selector = CatalogSelector::from_input(input, "history")?;
             let at = input.get("at").and_then(|v| v.as_str());
             let limit = parse_limit(input, Some(20)).unwrap_or(20);
 
-            let (store, target_urn) = if let Some(urn_str) = target.urn {
-                let (store, entry) = fed.resolve_urn(urn_str).await.map_err(|e| {
-                    ToolError::ExecutionFailed(format!(
-                        "Catalog item not found (urn: {:?}): {}",
-                        urn_str, e
-                    ))
-                })?;
-                (store, entry.urn)
-            } else {
-                let p = target.path.unwrap();
-                let (store, entry, _, _) = resolve_path_across_fleet(fed, p, context_cwd).await?;
-                (store, entry.urn)
+            let (store, target_urn) = match selector {
+                CatalogSelector::ByUrn(urn_str) => {
+                    let (store, entry) = fed.resolve_urn(urn_str).await.map_err(|e| {
+                        ToolError::ExecutionFailed(format!(
+                            "Catalog item not found (urn: {:?}): {}",
+                            urn_str, e
+                        ))
+                    })?;
+                    (store, entry.urn)
+                }
+                CatalogSelector::ByPath(p) => {
+                    let (store, entry, _, _) =
+                        resolve_path_across_fleet(fed, p, context_cwd).await?;
+                    (store, entry.urn)
+                }
             };
 
             let data = history_payload(&store, &target_urn, at, limit).await?;
@@ -475,16 +482,15 @@ async fn run_cross_project_action(
             })
         }
         "why" => {
-            let target = CatalogTarget::from_input(input);
-            target.require("why")?;
+            let selector = CatalogSelector::from_input(input, "why")?;
             let at = input.get("at").and_then(|v| v.as_str());
 
-            let target_urn = if let Some(urn_str) = target.urn {
-                urn_str.to_string()
-            } else {
-                let p = target.path.unwrap();
-                let (_, entry, _, _) = resolve_path_across_fleet(fed, p, context_cwd).await?;
-                entry.urn
+            let target_urn = match selector {
+                CatalogSelector::ByUrn(urn_str) => urn_str.to_string(),
+                CatalogSelector::ByPath(p) => {
+                    let (_, entry, _, _) = resolve_path_across_fleet(fed, p, context_cwd).await?;
+                    entry.urn
+                }
             };
 
             match fed.why(&target_urn, at).await {
@@ -704,6 +710,33 @@ mod tests {
     use crate::engine::catalog::{IndexCategory, IndexEntry, Provenance};
     use chrono::Utc;
     use std::path::PathBuf;
+
+    // #963: the selector is exhaustive by construction — urn wins when
+    // both are supplied, and neither-supplied is a typed error carrying
+    // the historical message, never a panic.
+    #[test]
+    fn catalog_selector_precedence_and_missing_pair_error() {
+        let both = json!({"urn": "urn:kervan:x", "path": "a/b.md"});
+        match CatalogSelector::from_input(&both, "get").unwrap() {
+            CatalogSelector::ByUrn(urn) => assert_eq!(urn, "urn:kervan:x"),
+            other => panic!("urn must win, got {}", other.describe()),
+        }
+        let path_only = json!({"path": "a/b.md"});
+        match CatalogSelector::from_input(&path_only, "why").unwrap() {
+            CatalogSelector::ByPath(p) => assert_eq!(p, "a/b.md"),
+            other => panic!("path expected, got {}", other.describe()),
+        }
+        let err = CatalogSelector::from_input(&json!({}), "history").unwrap_err();
+        match err {
+            ToolError::ExecutionFailed(msg) => {
+                assert_eq!(
+                    msg,
+                    "Action 'history' requires either 'urn' or 'path' argument"
+                );
+            }
+            other => panic!("expected ExecutionFailed, got {other:?}"),
+        }
+    }
 
     struct NoopProgress;
 

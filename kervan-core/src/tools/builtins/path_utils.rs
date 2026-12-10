@@ -1,27 +1,9 @@
 use std::path::{Path, PathBuf};
 
-/// Which permission knob widens the boundary for this operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BoundaryAccess {
-    Read,
-    Write,
-}
-
-impl BoundaryAccess {
-    fn config_key(self) -> &'static str {
-        match self {
-            Self::Read => "permissions.additional_search_dirs",
-            Self::Write => "permissions.additional_write_dirs",
-        }
-    }
-
-    fn remedy(self) -> String {
-        format!(
-            "To allow it, add a directory to {} or approve it in an interactive permission prompt; a whole-tool allow rule does not widen the boundary.",
-            self.config_key()
-        )
-    }
-}
+/// `BoundaryAccess` lives in `trait_def` (the `Tool::boundary_target`
+/// contract returns it); re-exported here so existing import paths in
+/// the builtins keep working (#963).
+pub use crate::tools::trait_def::BoundaryAccess;
 
 /// Resolve and validate a file path, preventing path traversal attacks.
 /// Returns the normalized path.
@@ -64,6 +46,24 @@ pub fn resolve_and_validate_path(
     }
 
     Ok(normalized)
+}
+
+/// The lexically-resolved target an out-of-cwd invocation would need a
+/// boundary grant for, or `None` when `path` is already inside `cwd`
+/// (or empty). Shared core of every tool's `boundary_target` (#963):
+/// "the validator would fail" is exactly the prompt condition, checked
+/// against `cwd` alone — live grants are filtered by the executor.
+/// The target is lexical; after approval the tool re-validates against
+/// cwd plus any granted dirs.
+pub fn out_of_cwd_target(path: &str, cwd: &Path, access: BoundaryAccess) -> Option<PathBuf> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    match resolve_and_validate_path(path, cwd, &[], access) {
+        Ok(_) => None,
+        Err(_) => Some(normalize_path(&cwd.join(path))),
+    }
 }
 
 /// Resolve and validate an artifact *pointer* path.

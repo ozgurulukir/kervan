@@ -260,44 +260,43 @@ fn resolve_ask_boundary(
     // shortcut and not a boundary directory granted earlier. Only the default
     // fall-through keeps that ergonomics.
     let force_prompt = ask_cause == AskCause::ExplicitRule;
-    if tool.is_read_only(&request.input) {
-        match out_of_cwd_search_target(tool_name, &request.input, &context.cwd) {
-            None if force_prompt => AskResolution::PromptRequired {
-                search_grant: None,
-                write_grant: None,
-            },
-            None => {
-                crate::log_lifecycle!(
-                    warn,
-                    "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
-                    tool_name
-                );
+    // The tool itself declares its out-of-cwd target (#963); the returned
+    // access kind selects the grant bucket. Dispatching on it (rather
+    // than on `is_read_only`) keeps a hypothetical read-only writer or
+    // mutating reader in the bucket its target actually belongs to.
+    match tool.boundary_target(&request.input, &context.cwd) {
+        Some((BoundaryAccess::Read, target)) => {
+            if dir_granted(&permission.bridge.granted_dirs, &target) && !force_prompt {
                 AskResolution::ProceedDirectly
+            } else {
+                AskResolution::PromptRequired {
+                    search_grant: Some(target),
+                    write_grant: None,
+                }
             }
-            Some(target)
-                if dir_granted(&permission.bridge.granted_dirs, &target) && !force_prompt =>
-            {
-                AskResolution::ProceedDirectly
-            }
-            Some(target) => AskResolution::PromptRequired {
-                search_grant: Some(target),
-                write_grant: None,
-            },
         }
-    } else if let Some(target) = out_of_cwd_write_target(tool_name, &request.input, &context.cwd) {
-        if dir_granted(&permission.bridge.granted_write_dirs, &target) && !force_prompt {
+        Some((BoundaryAccess::Write, target)) => {
+            if dir_granted(&permission.bridge.granted_write_dirs, &target) && !force_prompt {
+                AskResolution::ProceedDirectly
+            } else {
+                AskResolution::PromptRequired {
+                    search_grant: None,
+                    write_grant: Some(target),
+                }
+            }
+        }
+        None if tool.is_read_only(&request.input) && !force_prompt => {
+            crate::log_lifecycle!(
+                warn,
+                "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
+                tool_name
+            );
             AskResolution::ProceedDirectly
-        } else {
-            AskResolution::PromptRequired {
-                search_grant: None,
-                write_grant: Some(target),
-            }
         }
-    } else {
-        AskResolution::PromptRequired {
+        None => AskResolution::PromptRequired {
             search_grant: None,
             write_grant: None,
-        }
+        },
     }
 }
 
@@ -590,86 +589,6 @@ pub async fn execute_tool_with_permission(
                 skill_script_audit,
             )
             .await
-        }
-    }
-}
-
-/// If `input` asks the Glob/Grep tools to operate outside the project cwd
-/// (or FileRead to read outside it), return the lexically-resolved target
-/// (directory or file) that a grant would cover. `None` = not an out-of-cwd
-/// search/read (no prompt needed for boundary reasons).
-fn out_of_cwd_search_target(
-    tool_name: &str,
-    input: &Value,
-    cwd: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    if tool_name != "GlobTool" && tool_name != "GrepTool" && tool_name != "FileRead" {
-        return None;
-    }
-    // Glob/Grep take a search `path`; FileRead takes a `file_path`.
-    let path = if tool_name == "FileRead" {
-        input.get("file_path")?.as_str()?.trim()
-    } else {
-        input.get("path")?.as_str()?.trim()
-    };
-    if path.is_empty() {
-        return None;
-    }
-    // The tools' validator rejects anything outside cwd + granted dirs, so
-    // "the validator would fail" is exactly the prompt condition. (An `Ok`
-    // here means the path is already inside the boundary.)
-    match super::builtins::path_utils::resolve_and_validate_path(
-        path,
-        cwd,
-        &[],
-        super::builtins::path_utils::BoundaryAccess::Read,
-    ) {
-        Ok(_) => None,
-        Err(_) => {
-            // Lexical resolve for the grant record; the tool re-runs the full
-            // validation (including symlink canonicalization) after approval.
-            let joined = cwd.join(path);
-            Some(crate::tools::builtins::path_utils::normalize_path(&joined))
-        }
-    }
-}
-
-/// If `input` asks the FileWrite/FileEdit/NotebookEdit tools to write
-/// outside the project cwd, return the lexically-resolved target that a
-/// grant would cover. `None` = not an out-of-cwd write (no boundary reason
-/// to prompt). The write twin of [`out_of_cwd_search_target`]; pre-approved
-/// dirs (config knob / prior Always grants) are filtered by the caller's
-/// `dir_granted` check, exactly like the search flow.
-fn out_of_cwd_write_target(
-    tool_name: &str,
-    input: &Value,
-    cwd: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    if tool_name != "FileWrite" && tool_name != "FileEdit" && tool_name != "NotebookEditTool" {
-        return None;
-    }
-    let path = if tool_name == "NotebookEditTool" {
-        input.get("notebook_path")?.as_str()?.trim()
-    } else {
-        input.get("file_path")?.as_str()?.trim()
-    };
-    if path.is_empty() {
-        return None;
-    }
-    // The tools' validator rejects anything outside cwd + granted write
-    // dirs, so "the validator would fail" is exactly the prompt condition.
-    match super::builtins::path_utils::resolve_and_validate_path(
-        path,
-        cwd,
-        &[],
-        super::builtins::path_utils::BoundaryAccess::Write,
-    ) {
-        Ok(_) => None,
-        Err(_) => {
-            // Lexical resolve for the grant record; the tool re-runs the full
-            // validation (including symlink canonicalization) after approval.
-            let joined = cwd.join(path);
-            Some(crate::tools::builtins::path_utils::normalize_path(&joined))
         }
     }
 }
@@ -1072,6 +991,7 @@ mod tests {
         tool_aliases: Vec<String>,
         concurrency_safe: bool,
         read_only: bool,
+        boundary_field: Option<(&'static str, BoundaryAccess)>,
         max_result_size: usize,
         validation_result: std::sync::Mutex<Option<ValidationResult>>,
         permission_result: std::sync::Mutex<Option<ToolPermissionCheckResult>>,
@@ -1086,6 +1006,7 @@ mod tests {
                 tool_aliases: vec![],
                 concurrency_safe: false,
                 read_only: false,
+                boundary_field: None,
                 max_result_size: 100_000,
                 validation_result: std::sync::Mutex::new(None),
                 permission_result: std::sync::Mutex::new(None),
@@ -1096,6 +1017,14 @@ mod tests {
 
         fn with_read_only(mut self, read_only: bool) -> Self {
             self.read_only = read_only;
+            self
+        }
+
+        /// Declare the input field carrying this mock's boundary path,
+        /// mirroring a real path-taking tool (#963): `boundary_target`
+        /// then runs the shared `out_of_cwd_target` helper over it.
+        fn with_boundary_field(mut self, field: &'static str, access: BoundaryAccess) -> Self {
+            self.boundary_field = Some((field, access));
             self
         }
 
@@ -1151,6 +1080,17 @@ mod tests {
 
         fn is_read_only(&self, _input: &Value) -> bool {
             self.read_only
+        }
+
+        fn boundary_target(
+            &self,
+            input: &Value,
+            cwd: &std::path::Path,
+        ) -> Option<(BoundaryAccess, PathBuf)> {
+            let (field, access) = self.boundary_field?;
+            let path = input.get(field)?.as_str()?;
+            crate::tools::builtins::path_utils::out_of_cwd_target(path, cwd, access)
+                .map(|t| (access, t))
         }
 
         fn is_concurrency_safe(&self, _input: &Value) -> bool {
@@ -2417,7 +2357,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_search_prompts_and_allow_once_executes() {
-        let tool = MockTool::new("GlobTool").with_read_only(true);
+        let tool = MockTool::new("GlobTool")
+            .with_read_only(true)
+            .with_boundary_field("path", BoundaryAccess::Read);
         let ctx = make_context(); // cwd = /tmp
         let progress = MockProgressSender;
         let mut request = make_request("req-search-1", "GlobTool");
@@ -2452,7 +2394,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_search_granted_runs_without_prompt() {
-        let tool = MockTool::new("GrepTool").with_read_only(true);
+        let tool = MockTool::new("GrepTool")
+            .with_read_only(true)
+            .with_boundary_field("path", BoundaryAccess::Read);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-search-2", "GrepTool");
@@ -2479,7 +2423,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_search_allow_always_records_dir() {
-        let tool = MockTool::new("GlobTool").with_read_only(true);
+        let tool = MockTool::new("GlobTool")
+            .with_read_only(true)
+            .with_boundary_field("path", BoundaryAccess::Read);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-search-3", "GlobTool");
@@ -2523,7 +2469,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_search_deny_blocks_tool() {
-        let tool = MockTool::new("GlobTool").with_read_only(true);
+        let tool = MockTool::new("GlobTool")
+            .with_read_only(true)
+            .with_boundary_field("path", BoundaryAccess::Read);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-search-4", "GlobTool");
@@ -2558,7 +2506,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_write_prompts_and_allow_once_executes() {
-        let tool = MockTool::new("FileWrite");
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context(); // cwd = /tmp
         let progress = MockProgressSender;
         let mut request = make_request("req-write-1", "FileWrite");
@@ -2604,7 +2553,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_write_granted_runs_without_prompt() {
-        let tool = MockTool::new("FileEdit");
+        let tool =
+            MockTool::new("FileEdit").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-write-2", "FileEdit");
@@ -2633,7 +2583,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_file_read_prompts_and_allow_once_executes() {
-        let tool = MockTool::new("FileRead").with_read_only(true);
+        let tool = MockTool::new("FileRead")
+            .with_read_only(true)
+            .with_boundary_field("file_path", BoundaryAccess::Read);
         let ctx = make_context(); // cwd = /tmp
         let progress = MockProgressSender;
         let mut request = make_request("req-read-1", "FileRead");
@@ -2673,7 +2625,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_file_read_granted_runs_without_prompt() {
-        let tool = MockTool::new("FileRead").with_read_only(true);
+        let tool = MockTool::new("FileRead")
+            .with_read_only(true)
+            .with_boundary_field("file_path", BoundaryAccess::Read);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-read-2", "FileRead");
@@ -2703,7 +2657,9 @@ mod tests {
         // Issue #417: "Always allow" on a single FileRead used to widen the
         // grant to the file's parent directory (and persist it). The grant
         // must be the exact file the prompt showed.
-        let tool = MockTool::new("FileRead").with_read_only(true);
+        let tool = MockTool::new("FileRead")
+            .with_read_only(true)
+            .with_boundary_field("file_path", BoundaryAccess::Read);
         let ctx = make_context(); // cwd = /tmp
         let progress = MockProgressSender;
         let mut request = make_request("req-read-4", "FileRead");
@@ -2760,7 +2716,9 @@ mod tests {
         // Issue #417 consumption contract: after an exact-file grant,
         // re-reading the SAME file needs no prompt, but a sibling in the
         // same directory must prompt again.
-        let tool = MockTool::new("FileRead").with_read_only(true);
+        let tool = MockTool::new("FileRead")
+            .with_read_only(true)
+            .with_boundary_field("file_path", BoundaryAccess::Read);
         let ctx = make_context();
         let progress = MockProgressSender;
 
@@ -2832,7 +2790,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_file_read_in_cwd_auto_proceeds_without_prompt() {
-        let tool = MockTool::new("FileRead").with_read_only(true);
+        let tool = MockTool::new("FileRead")
+            .with_read_only(true)
+            .with_boundary_field("file_path", BoundaryAccess::Read);
         // The boundary check canonicalizes, so use a real file under a real
         // tempdir cwd; a non-existent POSIX path would prompt on Windows.
         let dir = tempfile::tempdir().unwrap();
@@ -2859,7 +2819,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_notebook_edit_prompts_and_allow_once_executes() {
-        let tool = MockTool::new("NotebookEditTool");
+        let tool = MockTool::new("NotebookEditTool")
+            .with_boundary_field("notebook_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-nb-1", "NotebookEditTool");
@@ -2909,7 +2870,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_notebook_edit_allow_always_records_exact_file() {
-        let tool = MockTool::new("NotebookEditTool");
+        let tool = MockTool::new("NotebookEditTool")
+            .with_boundary_field("notebook_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-nb-2", "NotebookEditTool");
@@ -2970,7 +2932,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_notebook_edit_deny_blocks_tool() {
-        let tool = MockTool::new("NotebookEditTool");
+        let tool = MockTool::new("NotebookEditTool")
+            .with_boundary_field("notebook_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-nb-3", "NotebookEditTool");
@@ -3013,7 +2976,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_write_allow_always_records_exact_file() {
-        let tool = MockTool::new("FileWrite");
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-write-3", "FileWrite");
@@ -3071,7 +3035,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_out_of_cwd_write_deny_blocks_tool() {
-        let tool = MockTool::new("FileWrite");
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-write-4", "FileWrite");
@@ -3113,7 +3078,8 @@ mod tests {
         // be added to the granted write dirs. (In production the real
         // FileWriteTool then rejects the path at its own validator — the
         // mock here has no validator, so the call itself runs.)
-        let tool = MockTool::new("FileWrite");
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-write-5", "FileWrite");
@@ -3223,7 +3189,8 @@ mod tests {
 
     #[tokio::test]
     async fn headless_bypass_mode_runs_mutating_tool() {
-        let tool = MockTool::new("FileWrite");
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context();
         let progress = MockProgressSender;
         let request = make_request("req-headless-3", "FileWrite");
@@ -3276,7 +3243,9 @@ mod tests {
     async fn headless_read_only_out_of_cwd_denied_without_prompt() {
         // Out-of-boundary reads are prompt-bound (only a human can extend
         // the search boundary), so a headless engine is denied immediately.
-        let tool = MockTool::new("GlobTool").with_read_only(true);
+        let tool = MockTool::new("GlobTool")
+            .with_read_only(true)
+            .with_boundary_field("path", BoundaryAccess::Read);
         let ctx = make_context(); // cwd = /tmp
         let progress = MockProgressSender;
         let mut request = make_request("req-headless-5", "GlobTool");
@@ -3304,7 +3273,8 @@ mod tests {
         // Out-of-boundary writes are prompt-bound (only a human can extend
         // the write boundary); headless denial must hint at the write-dir
         // grant knobs, not an allow rule.
-        let tool = MockTool::new("FileWrite");
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context(); // cwd = /tmp
         let progress = MockProgressSender;
         let mut request = make_request("req-headless-7", "FileWrite");
@@ -3328,7 +3298,9 @@ mod tests {
     async fn headless_read_only_out_of_cwd_granted_runs_without_prompt() {
         // A directory granted interactively in the main session (the bridge
         // shares the daemon's granted-dir lists) keeps working headless.
-        let tool = MockTool::new("GrepTool").with_read_only(true);
+        let tool = MockTool::new("GrepTool")
+            .with_read_only(true)
+            .with_boundary_field("path", BoundaryAccess::Read);
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-headless-6", "GrepTool");

@@ -608,8 +608,8 @@
     "reason": "Shell alias advertised on every platform and matched in policy (#870)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
-    "max": 1505,
-    "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only)"
+    "max": 1538,
+    "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only); CatalogSelector enum replaces CatalogTarget options (#963)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
     "max": 404,
@@ -620,12 +620,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/file_read_tool.rs": {
-    "max": 599,
-    "reason": "reads name the search-dir remedy on a boundary refusal (#871)"
+    "max": 604,
+    "reason": "reads name the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/grep_tool.rs": {
-    "max": 649,
-    "reason": "grep names the search-dir remedy on a boundary refusal (#871)"
+    "max": 654,
+    "reason": "grep names the search-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": {
     "max": 978,
@@ -636,8 +636,8 @@
     "reason": "searches resolve the calling session's memory store (#588)"
   },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
-    "max": 590,
-    "reason": "notebook edits name the write-dir remedy on a boundary refusal (#871)"
+    "max": 595,
+    "reason": "notebook edits name the write-dir remedy on a boundary refusal (#871); boundary_target impl (#963)"
   },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 433,
@@ -686,6 +686,10 @@
   "kervan-core/src/tools/executor.rs": {
     "max": 3448,
     "reason": "tempdir cwd in the auto-proceed test (#829)"
+  },
+  "kervan-core/src/tools/trait_def.rs": {
+    "max": 335,
+    "reason": "BoundaryAccess and Tool::boundary_target contract (#963)"
   },
   "kervan-core/src/trust_gate.rs": {
     "max": 565,
