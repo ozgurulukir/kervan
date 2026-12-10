@@ -1,8 +1,11 @@
 use super::*;
 use crate::api::client::ApiClientConfig;
 use crate::api::unified::UnifiedClient;
+use crate::brand_home::test_env::HomeEnv;
 use crate::engine::memory::{MemoryCategory, MemoryStore};
 use crate::engine::query_engine::{MicroCompactConfig, QueryEngineConfig, ThinkingConfig};
+use crate::permissions::manager::{PermissionManager, PermissionMode, ToolPermissionContext};
+use crate::permissions::{GrantedSearchDirs, GrantedWriteDirs, PermissionBridge};
 use crate::tools::registry::ToolRegistry;
 use crate::tools::trait_def::{
     JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
@@ -137,10 +140,71 @@ async fn memory_fragment_joins_the_base_prompt() {
     assert!(prompt.contains("prefers concise answers"), "{prompt}");
 }
 
+fn test_bridge(interactive: bool) -> PermissionBridge {
+    let manager = Arc::new(tokio::sync::RwLock::new(PermissionManager::new(
+        ToolPermissionContext {
+            mode: PermissionMode::Default,
+            additional_search_dirs: Vec::new(),
+            additional_write_dirs: Vec::new(),
+            always_allow_rules: std::collections::HashMap::new(),
+            always_deny_rules: std::collections::HashMap::new(),
+            always_ask_rules: std::collections::HashMap::new(),
+            auto_allow_channels: std::collections::HashMap::new(),
+            ask_timeout_secs: 300,
+            // Must stay false: never write rules into the real config.
+            persist_grants: false,
+        },
+    )));
+    if interactive {
+        PermissionBridge {
+            manager,
+            gate: crate::permissions::gate::PermissionGate::new(),
+            session_id: "test-session".to_string(),
+            granted_dirs: GrantedSearchDirs::default(),
+            granted_write_dirs: GrantedWriteDirs::default(),
+            interactive: true,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
+            allow_skill_scripts: false,
+            skill_script_dirs: None,
+        }
+    } else {
+        PermissionBridge::headless(
+            manager,
+            GrantedSearchDirs::default(),
+            GrantedWriteDirs::default(),
+        )
+    }
+}
+
+/// Seed a pending session-review nudge under a hermetic KERVAN_HOME and
+/// return the pending file's path.
+fn seed_pending_review(kervan_home: &std::path::Path) -> PathBuf {
+    let dir = kervan_home.join("evolution");
+    std::fs::create_dir_all(&dir).expect("evolution dir");
+    let pending = dir.join("pending_review.json");
+    std::fs::write(
+        &pending,
+        serde_json::json!({
+            "session_id": "prev-session",
+            "turn_count": 7,
+            "user_topics": ["rust borrow checker"],
+            "tools_used": ["Read"],
+            "errors_count": 0,
+            "skills_used": []
+        })
+        .to_string(),
+    )
+    .expect("seed pending review");
+    pending
+}
+
 #[tokio::test]
-async fn evolution_fragment_is_not_consumed_without_interactive_permission() {
+async fn evolution_fragment_is_not_consumed_without_permission_bridge() {
     // Headless engines must never steal pending nudges: with no
     // permission bridge the base prompt passes through untouched.
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let pending = seed_pending_review(home.path());
     let mut config = base_config();
     config.services.evolution = Some(Arc::new(crate::engine::evolution::EvolutionEngine::new(
         &config.cwd.clone(),
@@ -148,6 +212,68 @@ async fn evolution_fragment_is_not_consumed_without_interactive_permission() {
     let engine = QueryEngine::new(config);
     let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
     assert_eq!(loop_config.append_system_prompt.as_deref(), Some("BASE"));
+    assert!(pending.exists(), "nudge must survive a bridgeless engine");
+}
+
+#[tokio::test]
+async fn evolution_fragment_is_not_consumed_by_headless_bridge() {
+    // The gate is interactivity, not bridge presence: a headless bridge
+    // (teams.tool_permissions inherit/bypass) resolves rules but is not a
+    // human, so pending nudges stay queued for the interactive session.
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let pending = seed_pending_review(home.path());
+    let mut config = base_config();
+    config.services.evolution = Some(Arc::new(crate::engine::evolution::EvolutionEngine::new(
+        &config.cwd.clone(),
+    )));
+    config.services.permission = Some(test_bridge(false));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(loop_config.append_system_prompt.as_deref(), Some("BASE"));
+    assert!(pending.exists(), "headless bridge must not consume nudges");
+}
+
+#[tokio::test]
+async fn evolution_fragment_is_consumed_by_interactive_bridge() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let pending = seed_pending_review(home.path());
+    let mut config = base_config();
+    config.services.evolution = Some(Arc::new(crate::engine::evolution::EvolutionEngine::new(
+        &config.cwd.clone(),
+    )));
+    config.services.permission = Some(test_bridge(true));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let prompt = loop_config.append_system_prompt.expect("prompt");
+    assert!(
+        prompt.starts_with("BASE\n\n"),
+        "unexpected prompt: {prompt}"
+    );
+    assert!(prompt.contains("Last Session Review"), "{prompt}");
+    assert!(prompt.contains("rust borrow checker"), "{prompt}");
+    assert!(!pending.exists(), "interactive engine consumes the nudge");
+}
+
+#[test]
+fn engine_services_from_kit_maps_every_field() {
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(PathBuf::from("/tmp/kervan-sessions"));
+    kit.permission = Some(test_bridge(false));
+    let services = EngineServices::from_kit(&kit);
+    assert!(services.telemetry.is_none());
+    assert!(services.evolution.is_none());
+    assert!(services.file_cache.is_none());
+    assert!(services.tool_result_store.is_none());
+    assert!(services.memory_store.is_none());
+    let health = services.tool_health.expect("tool_health mapped");
+    assert!(Arc::ptr_eq(&health, &kit.tool_health));
+    assert!(services.permission.is_some());
+    assert_eq!(
+        services.sessions_dir,
+        Some(PathBuf::from("/tmp/kervan-sessions"))
+    );
 }
 
 #[tokio::test]
