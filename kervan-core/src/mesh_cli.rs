@@ -18,7 +18,7 @@ async fn try_connect_daemon() -> Result<IpcConnection, RpcCallError> {
     })?;
     let stream = kervan_core::team_cli::open_daemon_transport(&socket_path)
         .await
-        .map_err(RpcCallError::Unreachable)?;
+        .map_err(|e| RpcCallError::Unreachable(sanitize_detail(e)))?;
     let mut conn = IpcConnection::from_stream(stream);
     let init_params = serde_json::json!({
         "cwd": ".",
@@ -692,7 +692,7 @@ async fn cmd_set_tier(
             println!(
                 "✓ Peer '{}' tier updated to {}.",
                 sanitize_detail(target.clone()),
-                tier_str
+                sanitize_detail(tier_str.clone())
             );
         }
     } else {
@@ -877,7 +877,7 @@ async fn cmd_pair(
             let tier = parse_tier_flag(args).unwrap_or_else(|| "worker".to_string());
             println!(
                 "Pinning confirmed candidate peer as '{}' into daemon registry...",
-                tier
+                sanitize_detail(tier.clone())
             );
             match call_daemon_rpc(
                 "meshApproveConsent",
@@ -1019,7 +1019,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
         other => {
             eprintln!(
                 "Unknown mesh subcommand: '{}'. Run 'kervan mesh help' for available subcommands.",
-                other
+                sanitize_detail(other.to_string())
             );
             std::process::exit(1);
         }
