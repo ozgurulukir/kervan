@@ -29,6 +29,9 @@ import {
   attachControlChannel,
   selectNewestDaemon,
   type ControlChannel,
+  type InitializeResult,
+  type IpcMethodMap,
+  type SubmitMessageParams,
 } from "kervan-ipc";
 import type { GatewaySessionState } from "kervan-ipc/gateway";
 import { kervanHomeOpt, loadConfig } from "kervan-ipc/config";
@@ -87,17 +90,6 @@ import {
   resolveGatewayRoots,
 } from "./workspaceRoots.js";
 import { logStartupIdentity } from "./buildIdentity.js";
-
-/** initialize response (`client_id` from shared ownership gate). */
-interface WebInitializeResult {
-  session_id?: string;
-  resumed?: boolean;
-  message_count?: number;
-  shared?: boolean;
-  client_id?: number;
-  config_path?: string;
-  kervan_home?: string | null;
-}
 
 // ── SmartUI live data channel ─────────────────────────────────────
 // Specs bind live to whitelisted local files (KERVAN_HOME subtree);
@@ -436,6 +428,17 @@ export function watchBusySettle(
  */
 export interface ConnectionIpc {
   connect(socketPath: string): Promise<void>;
+  /**
+   * Keyed overload first (#1014), mirroring `IpcClient.request`. The
+   * string overload stays only for the mailbox forwarder, whose method
+   * name is client-supplied (`isMailboxMethod`) and whose result is
+   * normalized from `unknown` anyway.
+   */
+  request<M extends keyof IpcMethodMap>(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<IpcMethodMap[M]["result"]>;
   request<T = unknown>(
     method: string,
     params?: unknown,
@@ -648,15 +651,12 @@ export function createConnectionHandler(
     // Each WS connection gets its own IPC client to the daemon — and thus
     // its own shared-session client id. Two tabs never share a stream.
     const ipc = deps.makeIpc();
-    let initResult: WebInitializeResult;
+    let initResult: InitializeResult;
     try {
       log.info(`Connecting to daemon socket: ${daemon.socket}`);
       await ipc.connect(daemon.socket);
       log.info("IPC connected, sending initialize...");
-      initResult = await ipc.request<WebInitializeResult>(
-        "initialize",
-        initParams,
-      );
+      initResult = await ipc.request("initialize", initParams);
     } catch (err: any) {
       // Workspace trust gate (Phase 2): a structured `workspace_untrusted`
       // deny only arrives when the daemon's gate is ENABLED — shadow mode
@@ -914,7 +914,7 @@ export function createConnectionHandler(
               break;
             }
 
-            const submitParams: Record<string, unknown> = {
+            const submitParams: SubmitMessageParams = {
               prompt,
             };
             const attachments = sanitizeAttachments(msg.attachments);

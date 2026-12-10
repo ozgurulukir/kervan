@@ -14,15 +14,20 @@
  * same cap: a wedged daemon must not leave the tab busy indefinitely.
  */
 
-import { JSONRPC_SESSION_BUSY } from "kervan-ipc";
+import { JSONRPC_SESSION_BUSY, type SessionInfoResult } from "kervan-ipc";
 
-/** The only `IpcClient` surface this module needs. */
+/**
+ * The only `IpcClient` surface this module needs — keyed to the one
+ * method it calls (#1014), so the result needs no hand-written cast.
+ * The runtime `typeof` guards in `daemonTurnState` stay: an older
+ * daemon's `{}`/`null` answer is still possible on the wire.
+ */
 export interface TurnBusyClient {
   request(
-    method: string,
-    params?: unknown,
+    method: "session.info",
+    params?: void,
     timeoutMs?: number,
-  ): Promise<unknown>;
+  ): Promise<SessionInfoResult | null>;
 }
 
 /**
@@ -49,14 +54,7 @@ export async function daemonTurnState(
   timeoutMs?: number,
 ): Promise<DaemonTurnState> {
   try {
-    const info = (await client.request(
-      "session.info",
-      undefined,
-      timeoutMs,
-    )) as {
-      turn_busy?: unknown;
-      session_id?: unknown;
-    } | null;
+    const info = await client.request("session.info", undefined, timeoutMs);
     return {
       busy: typeof info?.turn_busy === "boolean" ? info.turn_busy : null,
       sessionId:

@@ -27,6 +27,7 @@ import {
   type FormIpcTarget,
   type FormSocket,
 } from "./formChannel.js";
+import type { SubmitMessageParams, SubmitMessageResult } from "kervan-ipc";
 
 class FakeSocket implements FormSocket {
   sent: string[] = [];
@@ -45,14 +46,14 @@ class FakeIpc implements FormIpcTarget {
     timeoutMs: number | undefined;
   }> = [];
   pending: Array<{
-    resolve: (v: unknown) => void;
+    resolve: (v: SubmitMessageResult) => void;
     reject: (e: unknown) => void;
   }> = [];
   request(
-    method: string,
-    params?: unknown,
+    method: "submitMessage",
+    params?: SubmitMessageParams,
     timeoutMs?: number,
-  ): Promise<unknown> {
+  ): Promise<SubmitMessageResult> {
     this.calls.push({ method, params, timeoutMs });
     return new Promise((resolve, reject) =>
       this.pending.push({ resolve, reject }),
