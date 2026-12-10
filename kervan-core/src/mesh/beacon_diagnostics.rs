@@ -5,6 +5,7 @@
 use super::beacon::{
     canonical_beacon_msg, hex_decode, DiscoveryBeaconPayload, BEACON_MAX_SKEW_SECS,
 };
+use super::identity::{hex_encode, NODE_URN_PREFIX};
 use crate::utils::time::now_secs;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -203,6 +204,22 @@ pub fn verify_beacon_detailed(
         return Err(BeaconRejectionError {
             reason: BeaconRejectionReason::Parse,
             detail: "node_id must be exactly 32 bytes (64 hex characters)".to_string(),
+            io_kind: io::ErrorKind::InvalidData,
+        });
+    }
+
+    // #1020: `node_urn` is unsigned peer input (mDNS TXT / UDP beacon JSON)
+    // while the canonical message signs only node_id/alias/port/ts/caps, so
+    // nothing else binds it to the key. Derive it from the decoded key bytes
+    // exactly as the Noise handshake does (`noise.rs`): an uppercase-hex
+    // `node_id` pair cannot smuggle a mismatched URN past this check. The
+    // detail stays static — the presented URN is attacker-controlled and
+    // must not be interpolated into a log-bound rejection string.
+    let derived_urn = format!("{}{}", NODE_URN_PREFIX, hex_encode(&pub_bytes));
+    if beacon.node_urn != derived_urn {
+        return Err(BeaconRejectionError {
+            reason: BeaconRejectionReason::Format,
+            detail: "beacon node_urn does not match node_id".to_string(),
             io_kind: io::ErrorKind::InvalidData,
         });
     }

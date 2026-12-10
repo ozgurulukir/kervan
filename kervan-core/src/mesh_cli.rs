@@ -18,7 +18,7 @@ async fn try_connect_daemon() -> Result<IpcConnection, RpcCallError> {
     })?;
     let stream = kervan_core::team_cli::open_daemon_transport(&socket_path)
         .await
-        .map_err(RpcCallError::Unreachable)?;
+        .map_err(|e| RpcCallError::Unreachable(sanitize_detail(e)))?;
     let mut conn = IpcConnection::from_stream(stream);
     let init_params = serde_json::json!({
         "cwd": ".",
@@ -28,7 +28,12 @@ async fn try_connect_daemon() -> Result<IpcConnection, RpcCallError> {
     });
     conn.send_request("initialize", init_params, RequestId::Number(1))
         .await
-        .map_err(|e| RpcCallError::Unreachable(format!("Failed to initialize IPC session: {e}")))?;
+        .map_err(|e| {
+            RpcCallError::Unreachable(format!(
+                "Failed to initialize IPC session: {}",
+                sanitize_detail(e.to_string())
+            ))
+        })?;
     recv_rpc_reply(&mut conn, RequestId::Number(1), "initialize").await?;
     Ok(conn)
 }
@@ -79,12 +84,17 @@ async fn recv_rpc_reply(
 ) -> Result<serde_json::Value, RpcCallError> {
     loop {
         let msg = conn.recv_message().await.map_err(|e| {
-            RpcCallError::Unreachable(format!("Failed to read {context} response: {e}"))
+            RpcCallError::Unreachable(format!(
+                "Failed to read {context} response: {}",
+                sanitize_detail(e.to_string())
+            ))
         })?;
         match classify_rpc_message(msg, &expected_id) {
             RpcMessageVerdict::Skip => continue,
             RpcMessageVerdict::Result(value) => return Ok(value),
-            RpcMessageVerdict::Rejected(msg) => return Err(RpcCallError::Rejected(msg)),
+            RpcMessageVerdict::Rejected(msg) => {
+                return Err(RpcCallError::Rejected(sanitize_detail(msg)))
+            }
         }
     }
 }
@@ -98,7 +108,12 @@ async fn call_daemon_rpc(
     let mut conn = try_connect_daemon().await?;
     conn.send_request(method, params, RequestId::Number(2))
         .await
-        .map_err(|e| RpcCallError::Unreachable(format!("Failed to send {method} request: {e}")))?;
+        .map_err(|e| {
+            RpcCallError::Unreachable(format!(
+                "Failed to send {method} request: {}",
+                sanitize_detail(e.to_string())
+            ))
+        })?;
     recv_rpc_reply(&mut conn, RequestId::Number(2), method).await
 }
 
@@ -116,9 +131,13 @@ fn classify_rpc_fallback_with(
     match res {
         Ok(val) => Ok(RpcOutcome::Online(val)),
         Err(RpcCallError::Unreachable(e)) => Ok(RpcOutcome::OfflineNote(format!(
-            "Note: daemon not reachable ({e}); {fallback} for {context}."
+            "Note: daemon not reachable ({}); {fallback} for {context}.",
+            sanitize_detail(e)
         ))),
-        Err(RpcCallError::Rejected(msg)) => Err(format!("Daemon rejected {context}: {msg}")),
+        Err(RpcCallError::Rejected(msg)) => Err(format!(
+            "Daemon rejected {context}: {}",
+            sanitize_detail(msg)
+        )),
     }
 }
 
@@ -140,9 +159,9 @@ fn classify_rpc_fallback_direct(
 
 fn unreachable_or_exit(err: RpcCallError, context: &str) -> String {
     match err {
-        RpcCallError::Unreachable(e) => e,
+        RpcCallError::Unreachable(e) => sanitize_detail(e),
         RpcCallError::Rejected(msg) => {
-            eprintln!("Daemon rejected {context}: {msg}");
+            eprintln!("Daemon rejected {context}: {}", sanitize_detail(msg));
             std::process::exit(1);
         }
     }
@@ -155,11 +174,11 @@ fn rpc_or_offline(
     match classify_rpc_fallback(res, context) {
         Ok(RpcOutcome::Online(val)) => Some(val),
         Ok(RpcOutcome::OfflineNote(note)) => {
-            eprintln!("{note}");
+            eprintln!("{}", sanitize_detail(note));
             None
         }
         Err(msg) => {
-            eprintln!("{msg}");
+            eprintln!("{}", sanitize_detail(msg));
             std::process::exit(1);
         }
     }
@@ -172,11 +191,11 @@ fn rpc_or_offline_direct(
     match classify_rpc_fallback_direct(res, context) {
         Ok(RpcOutcome::Online(val)) => Some(val),
         Ok(RpcOutcome::OfflineNote(note)) => {
-            eprintln!("{note}");
+            eprintln!("{}", sanitize_detail(note));
             None
         }
         Err(msg) => {
-            eprintln!("{msg}");
+            eprintln!("{}", sanitize_detail(msg));
             std::process::exit(1);
         }
     }
@@ -277,8 +296,8 @@ async fn cmd_status(id_path: &Path, peers_path: &Path) -> Result<(), Box<dyn std
             let id = kervan_core::mesh::NodeIdentity::load_or_create(id_path, None)?;
             let reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
             println!(
-                "Kervan Distributed Fleet Mesh Status (Daemon Offline):\n  Local Node:   {} ({})\n  Pinned Peers: {}\n  Identity:     {}\n  Registry:     {}\n  Note:         daemon not reachable ({note}); start with 'kervan --daemon'",
-                sanitize_alias(&id.alias), id.node_urn, reg.list_peers().len(), id_path.display(), peers_path.display()
+                "Kervan Distributed Fleet Mesh Status (Daemon Offline):\n  Local Node:   {} ({})\n  Pinned Peers: {}\n  Identity:     {}\n  Registry:     {}\n  Note:         daemon not reachable ({}); start with 'kervan --daemon'",
+                sanitize_alias(&id.alias), id.node_urn, sanitize_detail(note), reg.list_peers().len(), id_path.display(), peers_path.display()
             );
         }
     }
@@ -360,7 +379,7 @@ async fn cmd_scan(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(err) => {
             let e = unreachable_or_exit(err, "mesh scan");
-            println!("Kervan daemon is not reachable: {e}");
+            println!("Kervan daemon is not reachable: {}", sanitize_detail(e));
             println!("Active zero-conf discovery runs as a background service inside the daemon.");
             println!("Start daemon with mesh enabled: kervan --daemon");
         }
@@ -398,7 +417,7 @@ async fn cmd_pending() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(err) => {
             let e = unreachable_or_exit(err, "mesh pending");
-            println!("Kervan daemon is not reachable: {e}\nPending handshakes are held in memory by the running daemon.\nStart daemon with mesh enabled: kervan --daemon");
+            println!("Kervan daemon is not reachable: {}\nPending handshakes are held in memory by the running daemon.\nStart daemon with mesh enabled: kervan --daemon", sanitize_detail(e));
         }
     }
     Ok(())
@@ -435,7 +454,7 @@ async fn cmd_approve(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
             if let Some(t_str) = tier {
                 peer.trust_tier = t_str
                     .parse::<kervan_core::mesh::TrustTier>()
-                    .map_err(|e| format!("Invalid tier: {e}"))?;
+                    .map_err(|e| format!("Invalid tier: {}", sanitize_detail(e.to_string())))?;
             }
             if let Some(projs) = projects {
                 peer.allowed_projects = kervan_core::mesh::normalize_allowed_projects(projs);
@@ -621,7 +640,7 @@ async fn cmd_unblock(args: &[String], peers_path: &Path) -> Result<(), Box<dyn s
         let target_tier = match tier.as_deref() {
             Some(s) => s
                 .parse::<kervan_core::mesh::TrustTier>()
-                .map_err(|e| format!("Invalid tier: {e}"))?,
+                .map_err(|e| format!("Invalid tier: {}", sanitize_detail(e.to_string())))?,
             None => kervan_core::mesh::TrustTier::Worker,
         };
         match reg.unblock_peer(target, target_tier)? {
@@ -673,14 +692,14 @@ async fn cmd_set_tier(
             println!(
                 "✓ Peer '{}' tier updated to {}.",
                 sanitize_detail(target.clone()),
-                tier_str
+                sanitize_detail(tier_str.clone())
             );
         }
     } else {
         let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(peers_path)?;
         let target_tier = tier_str
             .parse::<kervan_core::mesh::TrustTier>()
-            .map_err(|e| format!("Invalid tier: {e}"))?;
+            .map_err(|e| format!("Invalid tier: {}", sanitize_detail(e.to_string())))?;
         match reg.set_tier(target, target_tier)? {
             Some(peer) => {
                 println!(
@@ -731,7 +750,8 @@ async fn cmd_set_projects(
                 Some(peer) => peer,
                 None => {
                     eprintln!(
-                        "Error updating projects ({e}): Peer '{}' not found.",
+                        "Error updating projects ({}): Peer '{}' not found.",
+                        sanitize_detail(e.to_string()),
                         sanitize_detail(target.clone())
                     );
                     std::process::exit(1);
@@ -857,7 +877,7 @@ async fn cmd_pair(
             let tier = parse_tier_flag(args).unwrap_or_else(|| "worker".to_string());
             println!(
                 "Pinning confirmed candidate peer as '{}' into daemon registry...",
-                tier
+                sanitize_detail(tier.clone())
             );
             match call_daemon_rpc(
                 "meshApproveConsent",
@@ -872,7 +892,10 @@ async fn cmd_pair(
                     true
                 }
                 Err(e) => {
-                    eprintln!("Failed to pin peer via daemon: {}", e);
+                    eprintln!(
+                        "Failed to pin peer via daemon: {}",
+                        sanitize_detail(e.to_string())
+                    );
                     std::process::exit(1);
                 }
             }
@@ -917,7 +940,7 @@ async fn cmd_pair(
                 if let Some(tier_str) = parse_tier_flag(args) {
                     candidate_peer.trust_tier = tier_str
                         .parse::<kervan_core::mesh::TrustTier>()
-                        .map_err(|e| format!("Invalid tier: {e}"))?;
+                        .map_err(|e| format!("Invalid tier: {}", sanitize_detail(e.to_string())))?;
                 }
                 if let Some(projs) = parse_projects_flag(args) {
                     candidate_peer.allowed_projects =
@@ -996,7 +1019,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
         other => {
             eprintln!(
                 "Unknown mesh subcommand: '{}'. Run 'kervan mesh help' for available subcommands.",
-                other
+                sanitize_detail(other.to_string())
             );
             std::process::exit(1);
         }

@@ -35,12 +35,24 @@ fn test_discovery_beacon_signature_and_replay_protection() {
     // Verification against authentic beacon payload succeeds
     assert!(beacon.verify(None).is_ok());
 
-    // Tampered payload / node_id fails cryptographic verification
+    // Tampered node_id leaves node_urn bound to the original key: the
+    // #1020 URN binding rejects it as Format before signature checks.
     let mut tampered = beacon.clone();
     tampered.node_id = id_b.node_id.clone();
     let err = tampered
         .verify(None)
         .expect_err("Should fail verification on tampered node_id");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    // Rewriting node_urn consistently with the tampered node_id passes
+    // the binding check but still fails cryptographic verification:
+    // the signature was made over the original identity.
+    let mut forged = beacon.clone();
+    forged.node_id = id_b.node_id.clone();
+    forged.node_urn = id_b.node_urn.clone();
+    let err = forged
+        .verify(None)
+        .expect_err("Should fail verification on forged identity");
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
 
     // Replay attack / stale beacon detection: beacon older than 60s
