@@ -29,6 +29,9 @@ import {
   attachControlChannel,
   selectNewestDaemon,
   type ControlChannel,
+  type InitializeResult,
+  type IpcMethodMap,
+  type SubmitMessageParams,
 } from "kervan-ipc";
 import type { GatewaySessionState } from "kervan-ipc/gateway";
 import { kervanHomeOpt, loadConfig } from "kervan-ipc/config";
@@ -55,7 +58,7 @@ import {
   trustCardFrame,
 } from "./trustCard.js";
 import { grantWorkspaceTrust, trustGrantRemediation } from "./trustGrant.js";
-import { handleRpcAction } from "./wsDispatch.js";
+import { handleRpcAction, type RpcIpcTarget } from "./wsDispatch.js";
 import {
   PendingPermissionTracker,
   derivePermissionRule,
@@ -87,17 +90,6 @@ import {
   resolveGatewayRoots,
 } from "./workspaceRoots.js";
 import { logStartupIdentity } from "./buildIdentity.js";
-
-/** initialize response (`client_id` from shared ownership gate). */
-interface WebInitializeResult {
-  session_id?: string;
-  resumed?: boolean;
-  message_count?: number;
-  shared?: boolean;
-  client_id?: number;
-  config_path?: string;
-  kervan_home?: string | null;
-}
 
 // ── SmartUI live data channel ─────────────────────────────────────
 // Specs bind live to whitelisted local files (KERVAN_HOME subtree);
@@ -436,14 +428,40 @@ export function watchBusySettle(
  */
 export interface ConnectionIpc {
   connect(socketPath: string): Promise<void>;
-  request<T = unknown>(
-    method: string,
-    params?: unknown,
+  /**
+   * Keyed-only (#1014): literal method names check params/results
+   * against `IpcMethodMap`. A string overload here would silently
+   * accept wrongly-typed params at keyed sites by falling back to it,
+   * so the two genuinely dynamic dispatch sites (mailbox forwarder,
+   * wsDispatch rpc) cast explicitly at the call instead.
+   */
+  request<M extends keyof IpcMethodMap>(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
     timeoutMs?: number,
-  ): Promise<T>;
+  ): Promise<IpcMethodMap[M]["result"]>;
   onNotification(method: string, handler: (params: unknown) => void): void;
   onDisconnect(handler: (error: Error) => void): void;
   disconnect(): Promise<void>;
+}
+
+/**
+ * String-typed request for genuinely dynamic dispatch — the mailbox
+ * forwarder, whose method names are serde aliases (`mailbox.*`), not
+ * `IpcMethodMap` keys. The cast lives here so `ConnectionIpc` itself
+ * stays keyed-only; the result is normalized from `unknown` by callers.
+ */
+function dynamicIpcRequest(
+  ipc: ConnectionIpc,
+  method: string,
+  params: unknown,
+): Promise<unknown> {
+  const request = ipc.request as (
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+  ) => Promise<unknown>;
+  return request(method, params, 0);
 }
 
 /** The control-channel surface the lifecycle needs (keyed, #1005). */
@@ -648,15 +666,12 @@ export function createConnectionHandler(
     // Each WS connection gets its own IPC client to the daemon — and thus
     // its own shared-session client id. Two tabs never share a stream.
     const ipc = deps.makeIpc();
-    let initResult: WebInitializeResult;
+    let initResult: InitializeResult;
     try {
       log.info(`Connecting to daemon socket: ${daemon.socket}`);
       await ipc.connect(daemon.socket);
       log.info("IPC connected, sending initialize...");
-      initResult = await ipc.request<WebInitializeResult>(
-        "initialize",
-        initParams,
-      );
+      initResult = await ipc.request("initialize", initParams);
     } catch (err: any) {
       // Workspace trust gate (Phase 2): a structured `workspace_untrusted`
       // deny only arrives when the daemon's gate is ENABLED — shadow mode
@@ -914,7 +929,7 @@ export function createConnectionHandler(
               break;
             }
 
-            const submitParams: Record<string, unknown> = {
+            const submitParams: SubmitMessageParams = {
               prompt,
             };
             const attachments = sanitizeAttachments(msg.attachments);
@@ -965,7 +980,7 @@ export function createConnectionHandler(
             await handleRpcAction({
               method: msg.method,
               params: msg.params,
-              ipc,
+              ipc: { request: ipc.request as RpcIpcTarget["request"] },
               ws,
               warn: (m) => log.warn(m),
             });
@@ -997,7 +1012,11 @@ export function createConnectionHandler(
               break;
             }
             // Daemon-defined read; duration unknown → no timeout.
-            const mailboxData = await ipc.request(method, sanitized.params, 0);
+            const mailboxData = await dynamicIpcRequest(
+              ipc,
+              method,
+              sanitized.params,
+            );
             // Defensive normalization: daemon responses are untrusted, and the
             // browser renders whatever passes this boundary.
             const warnings: string[] = [];

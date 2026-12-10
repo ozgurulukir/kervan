@@ -24,12 +24,21 @@
  * about to grant: no Rust change, and no widening of the recovery allowlist.
  */
 
+import type { IpcMethodMap, TrustMutationResult } from "kervan-ipc";
 import type { TrustChoice } from "./trustCard.js";
 
-/** Only the methods this flow needs — injected so a fake can drive it. */
+/**
+ * Only the methods this flow needs — injected so a fake can drive it.
+ * Keyed to those two methods (#1014): params and results check against
+ * `IpcMethodMap` instead of hand-written response shapes.
+ */
 export interface TrustGrantIpc {
   connect(socketPath: string): Promise<void>;
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  request<M extends "initialize" | "trust.add">(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<IpcMethodMap[M]["result"]>;
   disconnect(): Promise<void>;
 }
 
@@ -38,21 +47,6 @@ export const TRUST_GRANT_SESSION = "home";
 
 /** Scopes the card can send — `deny` never reaches this module. */
 export type TrustGrantScope = Exclude<TrustChoice, "deny">;
-
-/** Subset of the daemon's `trust.add` result the gateway logs/forwards. */
-export interface TrustGrantEntry {
-  canonical_path?: string;
-  path_sha256?: string;
-  scope?: string;
-  via?: string;
-}
-
-export interface TrustGrantResponse {
-  success?: boolean;
-  entry?: TrustGrantEntry;
-  enabled?: boolean;
-  warning?: string | null;
-}
 
 export interface GrantWorkspaceTrustOptions {
   /** Daemon socket for the short-lived grant connection. */
@@ -84,7 +78,7 @@ export function trustGrantRemediation(workspacePath: string): string {
 export async function grantWorkspaceTrust(
   ipc: TrustGrantIpc,
   opts: GrantWorkspaceTrustOptions,
-): Promise<TrustGrantResponse> {
+): Promise<TrustMutationResult> {
   try {
     await ipc.connect(opts.socketPath);
 
@@ -98,7 +92,7 @@ export async function grantWorkspaceTrust(
     });
 
     // 2. Only now is the gated write reachable at all.
-    const res = await ipc.request<TrustGrantResponse>("trust.add", {
+    const res = await ipc.request("trust.add", {
       path: opts.path,
       scope: opts.scope,
       via: "web",

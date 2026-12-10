@@ -8,6 +8,15 @@ import {
   watchOrphanTurn,
 } from "./orphanTurn.js";
 import { watchBusySettle } from "./server.js";
+import type { SessionInfoResult } from "kervan-ipc";
+
+/**
+ * Partial/legacy daemon answers, cast to the protocol result they arrive
+ * as: the fakes simulate older daemons whose `session.info` predates
+ * fields of `SessionInfoResult`, which is exactly what the runtime
+ * guards in `daemonTurnState` exist for.
+ */
+const asInfo = (v: unknown): SessionInfoResult => v as SessionInfoResult;
 
 /** Resolve on the first frame the watch sends, or reject on timeout. */
 function firstFrame(start: (send: (f: string) => void) => () => void) {
@@ -20,12 +29,13 @@ function firstFrame(start: (send: (f: string) => void) => () => void) {
 describe("daemonTurnState (#741)", () => {
   test("passes the daemon's answer through", async () => {
     const busy = await daemonTurnState({
-      request: async () => ({ turn_busy: true, session_id: "home" }),
+      request: async () => asInfo({ turn_busy: true, session_id: "home" }),
     });
     assert.equal(busy.busy, true);
     assert.equal(busy.sessionId, "home");
     const idle = await daemonTurnState({
-      request: async () => ({ turn_busy: false, session_id: "abc123-web" }),
+      request: async () =>
+        asInfo({ turn_busy: false, session_id: "abc123-web" }),
     });
     assert.equal(idle.busy, false);
     assert.equal(idle.sessionId, "abc123-web", "the daemon's own key");
@@ -34,10 +44,13 @@ describe("daemonTurnState (#741)", () => {
   test("an older daemon is unknown, never idle", async () => {
     // A daemon that predates the field would otherwise read as "no turn
     // running" — the exact lie this change exists to remove.
-    assert.deepEqual(await daemonTurnState({ request: async () => ({}) }), {
-      busy: null,
-      sessionId: null,
-    });
+    assert.deepEqual(
+      await daemonTurnState({ request: async () => asInfo({}) }),
+      {
+        busy: null,
+        sessionId: null,
+      },
+    );
     assert.deepEqual(await daemonTurnState({ request: async () => null }), {
       busy: null,
       sessionId: null,
@@ -63,7 +76,7 @@ describe("daemonTurnState (#741)", () => {
       {
         request: async (_m, _p, timeoutMs) => {
           seen = timeoutMs;
-          return { turn_busy: false, session_id: "home" };
+          return asInfo({ turn_busy: false, session_id: "home" });
         },
       },
       3000,

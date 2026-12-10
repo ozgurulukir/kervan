@@ -17,13 +17,18 @@
 /** The agent-visible prompt prefix — byte-compatible with the old path. */
 export const FORM_PROMPT_PREFIX = "[smartui:form] ";
 
-/** Just the submit surface the handler needs — IpcClient satisfies it. */
+import type { SubmitMessageParams, SubmitMessageResult } from "kervan-ipc";
+
+/**
+ * Just the submit surface the handler needs — IpcClient satisfies it.
+ * Keyed to `submitMessage` (#1014), the only method this handler sends.
+ */
 export interface FormIpcTarget {
   request(
-    method: string,
-    params?: unknown,
+    method: "submitMessage",
+    params?: SubmitMessageParams,
     timeoutMs?: number,
-  ): Promise<unknown>;
+  ): Promise<SubmitMessageResult>;
 }
 
 /** Just the send surface — a WebSocket satisfies it. */
