@@ -75,10 +75,7 @@ export async function createProjectFromArgs(
   let grantedSha: string | undefined;
   if (trust) {
     try {
-      const res = await client.request<{
-        warning?: string;
-        entry?: { canonical_path?: string; path_sha256?: string };
-      }>("trust.add", {
+      const res = await client.request("trust.add", {
         path: cwd,
         scope: scope ?? "read-only",
         via: "gateway",
@@ -128,11 +125,14 @@ export async function createProjectFromArgs(
     session_id: string;
   };
   try {
-    res = await client.request<{
+    res = (await client.request("projectsNew", {
+      cwd: target,
+      description: desc,
+    })) as {
       project?: { id?: string };
       project_id?: string;
       session_id: string;
-    }>("projectsNew", { cwd: target, description: desc });
+    };
   } catch (err: any) {
     // The grant outliving its project is the same partial state #884 rolls
     // back, so a failed create must not keep it silently: best-effort revoke,
@@ -168,9 +168,8 @@ export async function pruneProjects(
   client: ProjectsRpcClient,
   fmt: ChannelFormatter,
 ): Promise<string> {
-  const res = await client.request<{ projects: ProjectInfo[] } | ProjectInfo[]>(
-    "projectsList",
-  );
+  const res = (await client.request("projectsList")) as unknown as
+    { projects: ProjectInfo[] } | ProjectInfo[];
   const projects = Array.isArray(res) ? res : (res?.projects ?? []);
   // `exists === false` is the daemon's tested answer, not a client guess;
   // `undefined` is deliberately kept (never invent a dead row).

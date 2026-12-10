@@ -1,12 +1,5 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  MeshDiscoveredPeer,
-  MeshPairResult,
-  MeshPeersResult,
-  MeshPendingResult,
-  MeshScanResult,
-  MeshStatusResult,
-} from "../../protocol/payloads.js";
+import type { MeshDiscoveredPeer } from "../../protocol/payloads.js";
+import type { IpcTarget } from "../commandBridge.js";
 import {
   findMeshCommand,
   MESH_USAGE,
@@ -34,7 +27,8 @@ export interface MeshBridgeFormatter {
   code(text: string): string;
 }
 
-export type MeshRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#998): params drift fails typecheck. */
+export type MeshRpcClient = IpcTarget;
 
 export async function handleGatewayMesh(
   args: string,
@@ -51,7 +45,7 @@ export async function handleGatewayMesh(
   try {
     switch (canonical) {
       case "status": {
-        const res = await client.request<MeshStatusResult>("meshStatus", {});
+        const res = await client.request("meshStatus", {});
         return formatMeshStatusMarkdown(res, formatter);
       }
 
@@ -72,14 +66,14 @@ export async function handleGatewayMesh(
         const params: { filter?: string; tier?: string } = {};
         if (filter) params.filter = filter;
         if (tier) params.tier = tier;
-        const res = await client.request<MeshPeersResult>("meshPeers", params);
+        const res = await client.request("meshPeers", params);
         return formatMeshPeersMarkdown(normalizeMeshPeers(res), (s) =>
           formatter.code(s),
         );
       }
 
       case "scan": {
-        const res = await client.request<MeshScanResult>("meshScan", {});
+        const res = await client.request("meshScan", {});
         return formatMeshScanMarkdown(
           normalizeMeshDiscovered(res),
           (s) => formatter.code(s),
@@ -88,7 +82,7 @@ export async function handleGatewayMesh(
       }
 
       case "pending": {
-        const res = await client.request<MeshPendingResult>("meshPending", {});
+        const res = await client.request("meshPending", {});
         return formatMeshPendingMarkdown(normalizeMeshPending(res));
       }
 
@@ -102,7 +96,7 @@ export async function handleGatewayMesh(
         if (!target.includes(":")) {
           let discovered: MeshDiscoveredPeer[] = [];
           try {
-            const scanRes = await client.request<MeshScanResult>("meshScan", {
+            const scanRes = await client.request("meshScan", {
               probe: false,
             });
             discovered = normalizeMeshDiscovered(scanRes);
@@ -120,7 +114,7 @@ export async function handleGatewayMesh(
           }
         }
 
-        const res = await client.request<MeshPairResult>("meshPair", {
+        const res = await client.request("meshPair", {
           endpoint,
         });
 

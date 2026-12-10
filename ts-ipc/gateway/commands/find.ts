@@ -1,11 +1,9 @@
-import type { IpcClient } from "../../client.js";
-import type {
-  UnifiedSearchParams,
-  UnifiedSearchResult,
-} from "../../protocol/payloads.js";
+import type { UnifiedSearchParams } from "../../protocol/payloads.js";
+import type { IpcTarget } from "../commandBridge.js";
 import type { ChannelFormatter } from "../formatters/index.js";
 
-export type FindRpcClient = Pick<IpcClient, "request">;
+/** Keyed-only receiver (#998): params drift fails typecheck. */
+export type FindRpcClient = IpcTarget;
 
 export async function handleGatewayFind(
   args: string,
@@ -66,10 +64,7 @@ export async function handleGatewayFind(
   };
 
   try {
-    const res = await client.request<UnifiedSearchResult>(
-      "unifiedSearch",
-      params,
-    );
+    const res = await client.request("unifiedSearch", params);
 
     if (!res.results || res.results.length === 0) {
       return `No results found for "${query}" (scope: ${scope}).`;
