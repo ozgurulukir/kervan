@@ -3,14 +3,17 @@
  *
  * Three versions must move together; any bump can silently break the
  * handshake until the patches are regenerated:
- *   - @whiskeysockets/baileys 7.0.0-rc14  (gateways/whatsapp/package.json)
- *   - libsignal 6.0.0                     (root package.json `overrides`)
+ *   - @whiskeysockets/baileys 7.0.2  (gateways/whatsapp/package.json)
+ *   - libsignal 6.0.1                (root package.json `overrides`)
  *   - the two patches in gateways/whatsapp/patches/ (baileys + libsignal),
  *     applied by patch-package through this postinstall script.
  *
- * Track the upstream baileys 7.0.0 stable release: when it lands, bump the
- * dependency, regenerate both patches, re-run the `cryptoPatchIntegration`
- * suite, and only then remove the override. `allowScripts.kervan-whatsapp`
+ * The 7.0.0-rc14 -> 7.0.2 bump regenerated both patches (#977): upstream
+ * raises its libsignal range to ^6.0.1, so the override follows — and it
+ * stays a pin, because dropping it would float libsignal and recreate the
+ * silent patch mismatch this script exists to prevent. The shim copies in
+ * patches/_sources/ are the source of truth: copy them into node_modules,
+ * then `npx patch-package` both packages. `allowScripts.kervan-whatsapp`
  * in the root package.json is what permits this postinstall under npm 11.
  */
 const { createCipheriv, createDecipheriv } = require("node:crypto");
