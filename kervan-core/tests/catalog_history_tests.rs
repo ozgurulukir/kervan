@@ -717,3 +717,189 @@ async fn test_remote_surface_history_and_why_contract() {
         other => panic!("Expected NotFound, got: {:?}", other),
     }
 }
+
+// ── #965: the derivation-lineage half of the graph had no direct tests ───────
+// The invalidation half (why() chains, cycles, pruned upstreams) is covered
+// above; these pin the WasDerivedFrom edges that build_from_events derives
+// from `inputs`, including the orphan-input case (an input URN that has no
+// recorded event of its own) and the stitched trace from a derived entry back
+// to an invalidated input.
+
+#[tokio::test]
+async fn derived_lineage_builds_edges_for_chained_and_orphan_inputs() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("catalog-events.db");
+    let log = CatalogEventLog::open(&db_path).unwrap();
+
+    let urn_a = "urn:kervan:artifact:proj:lin_a";
+    let urn_b = "urn:kervan:artifact:proj:lin_b";
+    let urn_c = "urn:kervan:artifact:proj:lin_c";
+    let orphan_urn = "urn:kervan:artifact:proj:never_recorded";
+
+    let append = |log: &CatalogEventLog, urn: &str, inputs: Vec<InputRef>| {
+        let ev = UncommittedEvent::entry_recorded(
+            make_test_entry(urn, urn.rsplit(':').next().unwrap()),
+            inputs,
+            None,
+            None,
+        )
+        .unwrap();
+        log.append(&format!("entry/{}", urn), Precondition::Absent, vec![ev])
+            .unwrap();
+    };
+
+    append(&log, urn_a, vec![]);
+    append(
+        &log,
+        urn_b,
+        vec![InputRef {
+            urn: urn_a.to_string(),
+            version: 1,
+            content_hash: "hash_lin_a".to_string(),
+        }],
+    );
+    // C carries BOTH a recorded input (B) and an orphan input the log has no
+    // event for; the build must create the orphan as an Entity node, not fail.
+    append(
+        &log,
+        urn_c,
+        vec![
+            InputRef {
+                urn: urn_b.to_string(),
+                version: 1,
+                content_hash: "hash_lin_b".to_string(),
+            },
+            InputRef {
+                urn: orphan_urn.to_string(),
+                version: 0,
+                content_hash: "hash_orphan".to_string(),
+            },
+        ],
+    );
+
+    let ro_log = CatalogEventLog::open_read_only(&db_path).unwrap();
+    let events = ro_log.read_all(None, None).unwrap();
+    let graph = CausalityGraph::build_from_events(&events).unwrap();
+
+    // A, B, C and the orphan input exist; A->B, B->C and orphan->C are edges.
+    assert_eq!(graph.node_count(), 4);
+    assert_eq!(graph.edge_count(), 3);
+}
+
+#[tokio::test]
+async fn why_traces_stitched_lineage_from_derived_entry_to_invalidated_input() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("catalog-events.db");
+    let log = CatalogEventLog::open(&db_path).unwrap();
+
+    let urn_a = "urn:kervan:artifact:proj:stitch_a";
+    let urn_b = "urn:kervan:artifact:proj:stitch_b";
+
+    let ev_a =
+        UncommittedEvent::entry_recorded(make_test_entry(urn_a, "stitch_a"), vec![], None, None)
+            .unwrap();
+    log.append(
+        &format!("entry/{}", urn_a),
+        Precondition::Absent,
+        vec![ev_a],
+    )
+    .unwrap();
+
+    let ev_b = UncommittedEvent::entry_recorded(
+        make_test_entry(urn_b, "stitch_b"),
+        vec![InputRef {
+            urn: urn_a.to_string(),
+            version: 1,
+            content_hash: "hash_stitch_a".to_string(),
+        }],
+        None,
+        None,
+    )
+    .unwrap();
+    log.append(
+        &format!("entry/{}", urn_b),
+        Precondition::Absent,
+        vec![ev_b],
+    )
+    .unwrap();
+
+    // Invalidate the input A, and B itself. A clean derived entry answers
+    // fresh without walking lineage (why()'s early return), so the stitched
+    // wasDerivedFrom trace only fires for an entry that is already stale.
+    let inv_a =
+        UncommittedEvent::entry_invalidated("upstream hash changed".to_string(), None, None, None)
+            .unwrap();
+    log.append(
+        &format!("entry/{}", urn_a),
+        Precondition::Present,
+        vec![inv_a],
+    )
+    .unwrap();
+    let inv_b = UncommittedEvent::entry_invalidated("rebuild failed".to_string(), None, None, None)
+        .unwrap();
+    log.append(
+        &format!("entry/{}", urn_b),
+        Precondition::Present,
+        vec![inv_b],
+    )
+    .unwrap();
+
+    let ro_log = CatalogEventLog::open_read_only(&db_path).unwrap();
+    let replay = state_at_seq(&ro_log, ro_log.last_seq().unwrap()).unwrap();
+    let events = ro_log.read_all(None, None).unwrap();
+    let graph = CausalityGraph::build_from_events(&events).unwrap();
+
+    let explanation = graph.why(urn_b, Some(&replay.state)).unwrap();
+    assert!(explanation.is_stale, "B must be stale via its dirty input");
+    let nodes: Vec<&str> = explanation.chain.iter().map(|s| s.node.as_str()).collect();
+    assert!(
+        nodes.contains(&urn_a),
+        "chain must reach the invalidated input A: {:?}",
+        nodes
+    );
+    assert!(
+        explanation
+            .root_cause
+            .as_deref()
+            .unwrap_or("")
+            .contains("upstream hash changed"),
+        "root cause is A's invalidation: {:?}",
+        explanation.root_cause
+    );
+
+    // The renderer prints the walked chain root -> leaf: the invalidated
+    // input's cause, the input itself, then the target entry.
+    let path = graph.describe_breakage_path(&explanation);
+    assert!(path.contains(urn_a), "path: {}", path);
+    assert!(path.ends_with(urn_b), "path: {}", path);
+    assert!(path.contains("upstream hash changed"), "path: {}", path);
+
+    // A third entry that was recorded and never invalidated renders as fresh.
+    let urn_d = "urn:kervan:artifact:proj:stitch_fresh";
+    let ev_d = UncommittedEvent::entry_recorded(
+        make_test_entry(urn_d, "stitch_fresh"),
+        vec![],
+        None,
+        None,
+    )
+    .unwrap();
+    log.append(
+        &format!("entry/{}", urn_d),
+        Precondition::Absent,
+        vec![ev_d],
+    )
+    .unwrap();
+
+    let ro_log2 = CatalogEventLog::open_read_only(&db_path).unwrap();
+    let replay2 = state_at_seq(&ro_log2, ro_log2.last_seq().unwrap()).unwrap();
+    let events2 = ro_log2.read_all(None, None).unwrap();
+    let graph2 = CausalityGraph::build_from_events(&events2).unwrap();
+
+    let fresh = graph2.why(urn_d, Some(&replay2.state)).unwrap();
+    assert!(!fresh.is_stale);
+    assert!(fresh.chain.is_empty());
+    assert_eq!(
+        graph2.describe_breakage_path(&fresh),
+        format!("{} (fresh)", urn_d)
+    );
+}

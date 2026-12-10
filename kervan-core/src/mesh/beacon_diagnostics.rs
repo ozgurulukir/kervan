@@ -282,3 +282,8 @@ pub fn verify_beacon_detailed(
         io_kind: io::ErrorKind::PermissionDenied,
     })
 }
+
+/// #965: sibling file so this file keeps its size under the 300-line ratchet.
+#[cfg(test)]
+#[path = "beacon_diagnostics_tests.rs"]
+mod tests;
