@@ -39,17 +39,17 @@
     "max": 924,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); sessionsList and health dispatch arms (#776, #777)"
   },
-  "ts-ipc/cli.ts::<arrow>#4": {
-    "max": 410,
-    "reason": "grandfathered stream/event handler renumbered from <arrow>#5 after showPermissionPrompt extraction (#670)"
-  },
-  "ts-ipc/cli.ts::handleLine": {
-    "max": 305,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
-  },
   "ts-ipc/cli.ts::main": {
-    "max": 1282,
+    "max": 810,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608; sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
+  },
+  "ts-ipc/cli/streamView.ts::createStreamView": {
+    "max": 522,
+    "reason": "holds renderer state + delegates; extracted from cli.ts main() (#961)"
+  },
+  "ts-ipc/cli/streamView.ts::handleEvent": {
+    "max": 404,
+    "reason": "14-case stream/event switch moved verbatim from cli.ts main() (#961)"
   },
   "ts-ipc/tui/components/App.tsx::<arrow>": {
     "max": 341,

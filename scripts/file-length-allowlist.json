@@ -704,7 +704,7 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
-    "max": 1410,
+    "max": 927,
     "reason": "wire kervan diag subcommand (#806)"
   },
   "ts-ipc/cli/commandTable.ts": {
@@ -730,6 +730,10 @@
   "ts-ipc/cli/doctor.ts": {
     "max": 304,
     "reason": "case-insensitive config path divergence check on win32 (#942)"
+  },
+  "ts-ipc/cli/streamView.ts": {
+    "max": 596,
+    "reason": "stream event renderer extracted from cli.ts main() (#961)"
   },
   "ts-ipc/client.ts": {
     "max": 456,

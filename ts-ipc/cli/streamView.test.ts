@@ -1,0 +1,353 @@
+import { strict as assert } from "node:assert";
+import test from "node:test";
+import { getCliLogLevel, setCliLogLevel } from "../logger.js";
+import {
+  createStreamView,
+  type PermissionRequestEvent,
+  type StreamView,
+} from "./streamView.js";
+
+function makeView(opts?: { debugMode?: boolean }) {
+  // One ordered capture: writes and logs interleave exactly as the sink
+  // received them, so reorderings or dropped newlines fail the suite.
+  const parts: Array<{ kind: "write" | "log"; text: string }> = [];
+  const permissions: PermissionRequestEvent[] = [];
+  let reprompts = 0;
+  const view: StreamView = createStreamView({
+    sink: {
+      write: (s) => parts.push({ kind: "write", text: s }),
+      log: (s = "") => parts.push({ kind: "log", text: s }),
+    },
+    debugMode: opts?.debugMode,
+    onPermissionRequest: (pr) => permissions.push(pr),
+    reprompt: () => {
+      reprompts++;
+    },
+  });
+  return {
+    view,
+    permissions,
+    repromptCount: () => reprompts,
+    output: () =>
+      parts.map((p) => (p.kind === "log" ? p.text + "\n" : p.text)).join(""),
+  };
+}
+
+test("assistant text renders on result with a stats footer, then state resets", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "assistant_chunk", content: "Hello there" });
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 100,
+    usage: { input_tokens: 10, output_tokens: 5 },
+    total_cost_usd: 0.01,
+  });
+
+  const out = output();
+  assert.match(out, /Hello there/);
+  assert.match(out, /↑10 ↓5/);
+  assert.match(out, /\$0\.0100/);
+  assert.equal(view.queryStartTime, 0);
+  assert.equal(view.currentText, "");
+  assert.equal(view.toolCount, 0);
+});
+
+test("tool_use flushes accumulated text and tool_result renders at verbose level", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("verbose");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({ type: "assistant_chunk", content: "Let me check" });
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "x.ts" },
+      tool_use_id: "t1",
+    });
+    assert.equal(view.toolCount, 1);
+    assert.match(output(), /Let me check/);
+
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "file contents",
+      is_error: false,
+    });
+    assert.match(output(), /file contents/);
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
+});
+
+test("tool_result is suppressed at quiet level", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("quiet");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "x.ts" },
+      tool_use_id: "t1",
+    });
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "secret-output",
+      is_error: false,
+    });
+    assert.doesNotMatch(output(), /secret-output/);
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
+});
+
+test("permission_request forwards to the injected prompt handler", () => {
+  const { view, permissions } = makeView();
+  view.handleEvent({
+    type: "permission_request",
+    tool_name: "Bash",
+    input: { command: "ls" },
+    tool_use_id: "tu-9",
+  });
+  assert.equal(permissions.length, 1);
+  assert.equal(permissions[0]?.tool_use_id, "tu-9");
+  assert.equal(permissions[0]?.tool_name, "Bash");
+});
+
+test("turn_start and turn_end render nested turn banners", () => {
+  const { view, output } = makeView();
+  view.handleEvent({
+    type: "turn_start",
+    turn_id: 1,
+    parent_turn_id: null,
+    agent_label: null,
+  });
+  view.handleEvent({
+    type: "turn_end",
+    turn_id: 1,
+    duration_ms: 2500,
+    tool_count: 2,
+    input_tokens: 100,
+    output_tokens: 50,
+  });
+  const out = output();
+  assert.match(out, /Turn 1/);
+  assert.match(out, /done/);
+  assert.match(out, /2 tools, 2\.5s, 150 tokens/);
+});
+
+test("error event renders the code and resets turn state", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "assistant_chunk", content: "partial" });
+  view.handleEvent({ type: "error", code: "E_MODEL", message: "boom" });
+
+  assert.match(output(), /E_MODEL/);
+  assert.match(output(), /boom/);
+  assert.equal(view.queryStartTime, 0);
+  assert.equal(view.currentText, "");
+  assert.equal(view.toolCount, 0);
+});
+
+test("cron_result prints the preview and re-prompts", () => {
+  const { view, output, repromptCount } = makeView();
+  view.handleEvent({
+    type: "cron_result",
+    job_id: "j1",
+    job_name: "nightly",
+    text: "done ok",
+    timestamp: "2026-01-01T00:00:00Z",
+  });
+  assert.match(output(), /Cron: nightly/);
+  assert.match(output(), /done ok/);
+  assert.equal(repromptCount(), 1);
+});
+
+test("thinking_chunk renders a thinking header and flushes on the next event", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({ type: "thinking_chunk", content: "pondering deeply" });
+  assert.match(output(), /Thinking\.\.\./);
+  view.handleEvent({ type: "assistant_chunk", content: "the answer" });
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 50,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    total_cost_usd: 0,
+  });
+  const out = output();
+  assert.match(out, /pondering deeply/);
+  assert.match(out, /the answer/);
+});
+
+test("progress compaction highlights; other progress only drives the spinner", () => {
+  const { view, output } = makeView();
+  view.handleEvent({
+    type: "progress",
+    tool_use_id: "t1",
+    data: { message: "Compacting context window" },
+  });
+  assert.match(output(), /Compacting context window/);
+
+  const before = output();
+  view.handleEvent({
+    type: "progress",
+    tool_use_id: "t1",
+    data: { message: "still working" },
+  });
+  assert.equal(output(), before, "non-compaction progress writes nothing");
+});
+
+test("model_fallback announces the switch", () => {
+  const { view, output } = makeView();
+  view.handleEvent({
+    type: "model_fallback",
+    from_model: "model-a",
+    to_model: "model-b",
+  });
+  assert.match(output(), /Model fallback: model-a → model-b/);
+});
+
+test("wake_result prints the preview and re-prompts", () => {
+  const { view, output, repromptCount } = makeView();
+  view.handleEvent({
+    type: "wake_result",
+    subscription_id: "s1",
+    subscription_name: "nightly-wake",
+    event_kind: "cron",
+    text: "wake up",
+    timestamp: "2026-01-01T00:00:00Z",
+  });
+  assert.match(output(), /Wake: nightly-wake/);
+  assert.match(output(), /wake up/);
+  assert.equal(repromptCount(), 1);
+});
+
+test("state_update warns only past the context threshold", () => {
+  const { view, output } = makeView();
+  view.handleEvent({
+    type: "state_update",
+    patch: { usage: { input_tokens: 100, output_tokens: 50 } },
+  });
+  assert.doesNotMatch(output(), /Context:/);
+  view.handleEvent({
+    type: "state_update",
+    patch: { usage: { input_tokens: 700_000, output_tokens: 0 } },
+  });
+  assert.match(output(), /Context: 700k tokens — consider \/compact/);
+});
+
+test("empty complete result shows the rephrase hint; stale result shows nothing", () => {
+  const { view, output } = makeView();
+  view.beginTurn();
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 10,
+    usage: { input_tokens: 0, output_tokens: 0 },
+    total_cost_usd: 0,
+  });
+  assert.match(output(), /empty response — try rephrasing/);
+
+  const fresh = makeView();
+  fresh.view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 10,
+    usage: { input_tokens: 5, output_tokens: 5 },
+    total_cost_usd: 0.01,
+  });
+  assert.doesNotMatch(fresh.output(), /empty response/);
+  assert.doesNotMatch(fresh.output(), /↑5 ↓5/);
+});
+
+test("tool_result at normal level suppresses success but shows errors", () => {
+  const prevLevel = getCliLogLevel();
+  setCliLogLevel("normal");
+  try {
+    const { view, output } = makeView();
+    view.beginTurn();
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "x.ts" },
+      tool_use_id: "t1",
+    });
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t1",
+      output: "all good",
+      is_error: false,
+    });
+    assert.doesNotMatch(output(), /all good/);
+    view.handleEvent({
+      type: "tool_use",
+      tool_name: "Read",
+      input: { path: "y.ts" },
+      tool_use_id: "t2",
+    });
+    view.handleEvent({
+      type: "tool_result",
+      tool_use_id: "t2",
+      output: "disk exploded",
+      is_error: true,
+    });
+    assert.match(output(), /disk exploded/);
+  } finally {
+    setCliLogLevel(prevLevel);
+  }
+});
+
+test("non-object events are ignored without throwing", () => {
+  const { view, output } = makeView();
+  for (const junk of [null, undefined, 42, "nope", true]) {
+    view.handleEvent(junk);
+  }
+  assert.equal(output(), "");
+});
+
+test("beginTurn and resetTurnState reset the turn accessors", () => {
+  const { view } = makeView();
+  view.beginTurn();
+  assert.ok(view.queryStartTime > 0);
+  view.handleEvent({ type: "assistant_chunk", content: "draft" });
+  view.handleEvent({
+    type: "tool_use",
+    tool_name: "Read",
+    input: {},
+    tool_use_id: "t1",
+  });
+  assert.equal(view.toolCount, 1);
+  view.resetTurnState();
+  assert.equal(view.currentText, "");
+  assert.equal(view.toolCount, 0);
+  assert.equal(view.queryStartTime, 0);
+  assert.equal(view.isStreaming, false);
+});
+
+test("debug mode emits the first-query timing report on result", () => {
+  const { view, output } = makeView({ debugMode: true });
+  assert.equal(view.debugMode, true);
+  view.markSubmit();
+  view.beginTurn();
+  view.handleEvent({ type: "assistant_chunk", content: "hi" });
+  view.handleEvent({
+    type: "result",
+    status: "complete",
+    num_turns: 1,
+    duration_ms: 10,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    total_cost_usd: 0,
+  });
+  assert.match(output(), /Debug Timing \(first query\)/);
+});
