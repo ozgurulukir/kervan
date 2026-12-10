@@ -430,6 +430,25 @@ describe("verify-all covers the gates that can run offline", () => {
     );
   });
 
+  test("CI force-applies the WhatsApp crypto patches (#988)", () => {
+    // On healthy runners the postinstall early-exits, so without this step
+    // a regenerated patch that no longer applies to the pinned
+    // baileys/libsignal versions stays green until it hits an operator
+    // machine. Deleting the step must fail here, not pass silently.
+    const step = stepMatching(/KERVAN_FORCE_PATCH=1/);
+    assert.ok(step, "no CI step force-applies the crypto patches");
+    assert.match(
+      step.block,
+      /apply-crypto-patch\.cjs/,
+      `${step.file}: the force-patch step must run apply-crypto-patch.cjs`,
+    );
+    const roundTrip = stepMatching(/cryptoPatchIntegration\.test\.ts/);
+    assert.ok(
+      roundTrip,
+      "no CI step round-trips the crypto patches on the patched tree",
+    );
+  });
+
   const hasShellcheck = !spawnSync("shellcheck", ["--version"]).error;
   test(
     "shellcheck over every tracked script, not just the staged ones",

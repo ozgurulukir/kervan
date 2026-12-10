@@ -320,6 +320,29 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
+      # #988: on healthy CI hardware the whatsapp postinstall early-exits
+      # (native AES works), so nothing proved the regenerated patches still
+      # apply to the pinned baileys/libsignal versions. Force the apply path
+      # on this fresh tree (the already-applied guard cannot false-green),
+      # assert both patches landed, then round-trip against the patched
+      # tree. Force mode passes --error-on-fail/--error-on-warn, so the exit
+      # code alone fails on drift; the greps catch the silent cases.
+      - name: Force-apply Baileys/libsignal crypto patches (#988)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KERVAN_FORCE_PATCH=1 node gateways/whatsapp/scripts/apply-crypto-patch.cjs 2>&1 | tee /tmp/crypto-patch.log
+          grep -q "Applying Baileys/libsignal patches" /tmp/crypto-patch.log
+          ! grep -q "already applied" /tmp/crypto-patch.log
+          ! grep -qE "[1-9][0-9]* (warning|error)" /tmp/crypto-patch.log
+          test -f node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js
+          test -f node_modules/libsignal/src/_aes_cbc_shim.js
+          grep -q "_aes_cbc_shim" node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
+          grep -q "_aes_cbc_shim" node_modules/libsignal/src/crypto.js
+
+      - name: Crypto patch round-trip on the force-patched tree (#988)
+        run: npx tsx gateways/whatsapp/src/cryptoPatchIntegration.test.ts
+
       # Dangling workspace links break typecheck and the commit hook (#473);
       # this guard runs on GNU userland in CI so it is exercised where its
       # GNU find primaries actually exist.

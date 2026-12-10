@@ -89,12 +89,16 @@ console.warn(
   "[crypto-patch] Applying Baileys/libsignal patches (root: %s)...",
   workspaceRoot,
 );
-const result = spawnSync(
-  process.execPath,
-  [patchPackage, "--patch-dir", patchDir],
-  {
-    cwd: workspaceRoot,
-    stdio: "inherit",
-  },
-);
+const patchArgs = [patchPackage, "--patch-dir", patchDir];
+if (process.env.KERVAN_FORCE_PATCH === "1") {
+  // Force mode is the CI exercise path (#988): patch-package exits 0 on
+  // warnings (and even errors, off CI) by default, so a version-drift
+  // warning would stay green. Fail on either, by exit code alone. Scoped
+  // to force mode so production installs keep today's tolerant behaviour.
+  patchArgs.push("--error-on-fail", "--error-on-warn");
+}
+const result = spawnSync(process.execPath, patchArgs, {
+  cwd: workspaceRoot,
+  stdio: "inherit",
+});
 process.exit(result.status ?? 1);
