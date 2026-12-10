@@ -54,11 +54,11 @@
     // nothing survives stripping; storage/matching stay raw.
     function safeAliasText(v, dflt) {
       const cleaned = String(v === undefined || v === null ? "" : v)
+        .trim()
         .replace(
           /[\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu,
           "",
-        )
-        .trim();
+        );
       if (cleaned === "") return dflt || "unknown-node";
       return [...cleaned].slice(0, 64).join("");
     }

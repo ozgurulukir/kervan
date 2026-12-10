@@ -37,6 +37,49 @@ test("safeAliasText strips bidi/format controls from peer aliases (#1011)", asyn
   assert.equal(safeAliasText("节点-01", "—"), "节点-01");
 });
 
+test("safeAliasText strip set stays in sync with the shared denylist (#1011)", async () => {
+  // Same first/last codepoint of every Rust format_control range as
+  // ts-ipc/tui/sanitize.test.ts, plus the caller-owned Cc/Zl/Zp
+  // spots: deleting any range from the mailbox copy must fail here,
+  // not just the sampled codepoints above.
+  const safeAliasText = await loadSafeAliasText();
+  const boundaries: Array<[number, number]> = [
+    [0x00ad, 0x00ad],
+    [0x0600, 0x0605],
+    [0x061c, 0x061c],
+    [0x06dd, 0x06dd],
+    [0x070f, 0x070f],
+    [0x0890, 0x0891],
+    [0x08e2, 0x08e2],
+    [0x180e, 0x180e],
+    [0x200b, 0x200f],
+    [0x202a, 0x202e],
+    [0x2060, 0x206f],
+    [0xfeff, 0xfeff],
+    [0xfff9, 0xfffb],
+    [0x110bd, 0x110bd],
+    [0x110cd, 0x110cd],
+    [0x13430, 0x1343f],
+    [0x1bca0, 0x1bca3],
+    [0x1d173, 0x1d17a],
+    [0xe0001, 0xe0001],
+    [0xe0020, 0xe007f],
+    [0x0000, 0x001f],
+    [0x007f, 0x009f],
+    [0x2028, 0x2029],
+  ];
+  for (const [first, last] of boundaries) {
+    for (const cp of [first, last]) {
+      const ch = String.fromCodePoint(cp);
+      assert.equal(
+        safeAliasText(`a${ch}b`, "—"),
+        "ab",
+        `U+${cp.toString(16)} must be stripped by safeAliasText`,
+      );
+    }
+  }
+});
+
 test("safeAliasText falls back when nothing survives and bounds length", async () => {
   const safeAliasText = await loadSafeAliasText();
   assert.equal(safeAliasText("\u202e\u200b", "—"), "—");

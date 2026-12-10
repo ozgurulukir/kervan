@@ -160,4 +160,26 @@ describe("/mesh gateway parity (#865)", () => {
       },
     ]);
   });
+
+  test("pair JSON fallback outcome is sanitized (#1011)", async () => {
+    const evilClient = {
+      async request(method: string) {
+        assert.equal(method, "meshPair");
+        return {
+          status: "failed",
+          peer: { alias: "bad\u202e\u200bnode" },
+        };
+      },
+    } as any;
+    const out = await handleGatewayMesh(
+      "pair 192.0.2.50:7100",
+      evilClient,
+      fmt,
+      errors,
+    );
+    assert.match(out, /Pairing outcome:/);
+    assert.ok(!out.includes("\u202e"), out);
+    assert.ok(!out.includes("\u200b"), out);
+    assert.match(out, /badnode/);
+  });
 });

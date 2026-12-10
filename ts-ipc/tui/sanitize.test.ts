@@ -194,6 +194,13 @@ describe("sanitizeAlias/sanitizeDetail (#1011, mirrors Rust alias_sanitize)", ()
     assert.equal(sanitizeAlias("gpu-node_01.local"), "gpu-node_01.local");
   });
 
+  it("coerces a malformed null field instead of throwing", () => {
+    const nullAlias = null as unknown as string;
+    const nullDetail = null as unknown as string;
+    assert.equal(sanitizeAlias(nullAlias), "unknown-node");
+    assert.equal(sanitizeDetail(nullDetail), "");
+  });
+
   it("sanitizeDetail strips only: no trim, fallback, or truncation", () => {
     assert.equal(sanitizeDetail("  a\u202eb  "), "  ab  ");
     assert.equal(sanitizeDetail(""), "");

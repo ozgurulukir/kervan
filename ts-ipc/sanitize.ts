@@ -70,7 +70,10 @@ export const MAX_ALIAS_CHARS = 64;
  * Display sites only — storage and matching keep the raw value.
  */
 export function sanitizeAlias(alias: string): string {
-  const cleaned = alias.trim().replace(DISPLAY_UNSAFE_RE, "");
+  // `?? ""` guards a malformed daemon field (null at runtime despite
+  // the typed contract) so one bad alias falls back instead of
+  // crashing the whole formatter, like sanitizeTerminalText coerces.
+  const cleaned = (alias ?? "").trim().replace(DISPLAY_UNSAFE_RE, "");
   if (cleaned === "") return "unknown-node";
   return [...cleaned].slice(0, MAX_ALIAS_CHARS).join("");
 }
@@ -81,5 +84,5 @@ export function sanitizeAlias(alias: string): string {
  * `sanitize_detail` (#1004).
  */
 export function sanitizeDetail(detail: string): string {
-  return detail.replace(DISPLAY_UNSAFE_RE, "");
+  return (detail ?? "").replace(DISPLAY_UNSAFE_RE, "");
 }

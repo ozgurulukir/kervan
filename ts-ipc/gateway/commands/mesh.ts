@@ -1,5 +1,5 @@
 import type { MeshDiscoveredPeer } from "../../protocol/payloads.js";
-import { sanitizeAlias } from "../../sanitize.js";
+import { sanitizeAlias, sanitizeDetail } from "../../sanitize.js";
 import type { IpcTarget } from "../commandBridge.js";
 import {
   findMeshCommand,
@@ -136,7 +136,7 @@ export async function handleGatewayMesh(
             `Reject with: \`/mesh reject ${res.candidate_peer.node_id}\``
           );
         }
-        return `Pairing outcome: ${JSON.stringify(res)}`;
+        return `Pairing outcome: ${sanitizeDetail(JSON.stringify(res))}`;
       }
 
       case "approve": {
