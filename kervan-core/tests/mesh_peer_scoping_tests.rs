@@ -389,3 +389,76 @@ async fn daemon_set_peer_projects_persists_and_revalidates() {
     );
     server.shutdown();
 }
+
+fn pinned_peer(id: &NodeIdentity, alias: &str, tier: TrustTier) -> MeshPeer {
+    MeshPeer {
+        node_id: id.node_id.clone(),
+        node_urn: id.node_urn.clone(),
+        alias: alias.to_string(),
+        public_key_base64: id.public_key_base64.clone(),
+        trust_tier: tier,
+        endpoints: vec![],
+        first_seen_at: 100,
+        last_seen_at: 100,
+        pinned_at: 100,
+        allowed_projects: vec![],
+        last_seen_seq: 0,
+    }
+}
+
+#[test]
+fn handshake_rejection_errors_sanitize_peer_alias() {
+    // A crafted alias must not survive into NoiseError text, which the
+    // transport/discovery paths interpolate into log lines (#997): the
+    // hello alias is unsigned, and a pinned alias was stored raw.
+    let evil = "evil\n[mesh] forged\u{001b}[31m";
+    let remote: SocketAddr = "192.168.1.44:54321".parse().unwrap();
+
+    // BlockedKey: denylisted identity key, alias carried from the hello.
+    let dir = TempDir::new().expect("tempdir");
+    let mut reg = PeerRegistry::load_or_create(dir.path().join("peers.json")).expect("reg");
+    let id = NodeIdentity::generate(Some("laptop".to_string()));
+    let (_, static_pub) = id.derive_noise_static_keypair();
+    reg.pin_peer(pinned_peer(&id, evil, TrustTier::Worker))
+        .expect("pin peer");
+    reg.block_peer(&id.node_id, None).expect("block peer");
+    let mut hello = HandshakeHello::create(&id, &static_pub).expect("hello");
+    hello.alias = evil.to_string();
+    let text = evaluate_inbound_hello(&hello, &reg, remote, &static_pub)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !text.contains('\n') && !text.contains('\u{001b}'),
+        "{text:?}"
+    );
+    assert!(text.contains("evil[mesh] forged[31m"), "{text:?}");
+
+    // BlockedPeer: pinned-but-Untrusted peer, alias carried from the registry.
+    let dir = TempDir::new().expect("tempdir");
+    let mut reg = PeerRegistry::load_or_create(dir.path().join("peers.json")).expect("reg");
+    let id = NodeIdentity::generate(Some("laptop".to_string()));
+    let (_, static_pub) = id.derive_noise_static_keypair();
+    reg.pin_peer(pinned_peer(&id, evil, TrustTier::Untrusted))
+        .expect("pin peer");
+    let hello = HandshakeHello::create(&id, &static_pub).expect("hello");
+    let text = evaluate_inbound_hello(&hello, &reg, remote, &static_pub)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !text.contains('\n') && !text.contains('\u{001b}'),
+        "{text:?}"
+    );
+    assert!(text.contains("evil[mesh] forged[31m"), "{text:?}");
+}
+
+#[test]
+fn project_denial_hint_sanitizes_peer_alias() {
+    let id = NodeIdentity::generate(Some("laptop".to_string()));
+    let peer = pinned_peer(&id, "evil\n[mesh] forged\u{001b}", TrustTier::Worker);
+    let hint = format_project_denial_hint(&peer);
+    assert!(
+        !hint.contains('\n') && !hint.contains('\u{001b}'),
+        "{hint:?}"
+    );
+    assert!(hint.contains("set-projects evil[mesh] forged"), "{hint:?}");
+}

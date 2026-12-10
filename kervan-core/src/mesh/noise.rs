@@ -4,6 +4,7 @@
 // Cryptographically binds Ed25519 sovereign node identity to Noise X25519 static keys.
 // Provides Short Authentication String (SAS) PIN generation for First-Encounter Consent Gate.
 
+use super::beacon_diagnostics::sanitize_alias;
 use super::identity::{hex_encode, NodeIdentity, NODE_URN_PREFIX};
 use super::peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
 use crate::utils::time::now_secs;
@@ -357,13 +358,13 @@ fn evaluate_remote_hello_inner(
         .unwrap_or(&hello.node_urn);
 
     if registry.is_key_blocked(&hello.public_key_base64, &hex_encode(noise_static_pub)) {
-        return Err(NoiseError::BlockedKey(hello.alias.clone()));
+        return Err(NoiseError::BlockedKey(sanitize_alias(&hello.alias)));
     }
 
     match registry.verify_peer_key(node_id, &hello.public_key_base64) {
         PeerKeyStatus::PinnedMatch(peer) => {
             if peer.trust_tier == TrustTier::Untrusted {
-                return Err(NoiseError::BlockedPeer(peer.alias));
+                return Err(NoiseError::BlockedPeer(sanitize_alias(&peer.alias)));
             }
             Ok((peer, false))
         }

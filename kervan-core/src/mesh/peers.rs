@@ -4,6 +4,7 @@
 // Consent Gate until operator approval. Pinned keys are persisted to ~/.kervan/mesh_peers.json.
 // Subsequent connections authenticate automatically (zero-touch). Key changes fail closed.
 
+use super::beacon_diagnostics::sanitize_alias;
 use crate::utils::time::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -140,7 +141,8 @@ pub fn format_project_denial_hint(peer: &MeshPeer) -> String {
     if peer.allowed_projects.is_empty() {
         format!(
             "; peer '{}' has no allowed_projects (deny-all) — run 'kervan mesh set-projects {} <project>' (or '*')",
-            peer.alias, peer.alias
+            sanitize_alias(&peer.alias),
+            sanitize_alias(&peer.alias)
         )
     } else {
         String::new()
