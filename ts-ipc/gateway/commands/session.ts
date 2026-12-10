@@ -23,7 +23,7 @@ export async function handleGatewaySession(
   if (trimmed === "list") {
     try {
       const res = await client.request("projectsList");
-      const projects = res.projects.map(toProjectInfo);
+      const projects = (res?.projects ?? []).map(toProjectInfo);
       if (projects.length === 0) {
         return "No active sessions found.";
       }

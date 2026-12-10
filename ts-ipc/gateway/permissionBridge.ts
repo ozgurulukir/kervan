@@ -9,6 +9,7 @@ import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
 import { createLogger } from "../logger.js";
 import type { PermissionResponseParams } from "../protocol/payloads.js";
+import type { IpcMethodMap } from "../protocol/methods.js";
 
 const logger = createLogger("permission-bridge");
 
@@ -37,7 +38,7 @@ export interface PermissionRpcTarget {
   request(
     method: "permissionResponse",
     params: PermissionResponseParams,
-  ): Promise<{ delivered: boolean; [key: string]: unknown }>;
+  ): Promise<IpcMethodMap["permissionResponse"]["result"]>;
 }
 
 export const PERMISSION_TIMEOUT_MS = 300_000; // 300 seconds

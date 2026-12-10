@@ -54,7 +54,7 @@ export async function handleGatewayProjects(
 
   if (sub === "list" || parts.length === 0) {
     const res = await client.request("projectsList");
-    const projects = res.projects.map(toProjectInfo);
+    const projects = (res?.projects ?? []).map(toProjectInfo);
     return formatProjectsMarkdown(projects, sessionState.currentSessionId, fmt);
   }
 

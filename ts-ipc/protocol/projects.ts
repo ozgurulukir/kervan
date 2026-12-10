@@ -140,7 +140,11 @@ export interface ProjectsRemoveResult {
  * registry branch sends ISO strings, so both spellings are admitted.
  */
 export interface ProjectsStatusResult {
-  project: Omit<ProjectSummary, "created_at" | "last_accessed"> & {
+  // `cwd` optional + legacy `path`: gateway `ProjectInfo` rows (the other
+  // `formatProjectStatus` caller) carry either spelling, neither required.
+  project: Omit<ProjectSummary, "created_at" | "last_accessed" | "cwd"> & {
+    cwd?: string;
+    path?: string;
     created_at?: string | number;
     last_accessed?: string | number | null;
   };

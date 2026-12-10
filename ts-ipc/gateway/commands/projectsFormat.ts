@@ -1,6 +1,6 @@
 import type {
   ProjectSummary,
-  RecentTeamSummary,
+  ProjectsStatusResult,
 } from "../../protocol/payloads.js";
 import type { ChannelFormatter } from "../formatters/index.js";
 import type { ProjectInfo } from "../types.js";
@@ -67,25 +67,7 @@ export function formatProjectsMarkdown(
 }
 
 export function formatProjectStatusMarkdown(
-  statusData: {
-    project: {
-      id: string;
-      name?: string;
-      cwd?: string;
-      path?: string;
-      description?: string;
-      session_id?: string;
-      /** Epoch number on the projectsStatus home branch, ISO string otherwise. */
-      last_accessed?: string | number | null;
-    };
-    active_teams?: Array<{
-      id: string;
-      task?: string;
-      mode?: string;
-      agent_count?: number;
-    }>;
-    recent_teams?: RecentTeamSummary[];
-  },
+  statusData: ProjectsStatusResult,
   fmt: ChannelFormatter,
 ): string {
   const { project } = statusData;

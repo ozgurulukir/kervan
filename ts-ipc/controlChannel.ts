@@ -35,11 +35,6 @@ export interface ControlChannel {
     timeoutMs?: number,
   ): Promise<IpcMethodMap[M]["result"]>;
   /**
-   * String-typed escape hatch for dynamic dispatch; prefer the keyed
-   * overload above.
-   */
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
-  /**
    * Send a strongly-typed RPC that must not be deferred by an in-flight turn.
    */
   call<M extends IpcMethodName>(

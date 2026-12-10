@@ -151,10 +151,10 @@ export async function handleGatewayMesh(
         };
         if (projects !== undefined) params.projects = projects;
         const res = await client.request("meshApproveConsent", params);
-        if (res.tool_consent) {
+        if (res?.tool_consent) {
           return `Consent granted for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
         }
-        const scope = res.peer
+        const scope = res?.peer
           ? ` (projects: ${formatAllowedProjects(res.peer.allowed_projects)})`
           : "";
         return `Approved and pinned peer '${targetId}' with tier '${tier}'${scope}.`;
@@ -168,7 +168,7 @@ export async function handleGatewayMesh(
         const res = await client.request("meshRejectConsent", {
           node_id: targetId,
         });
-        if (res.tool_consent) {
+        if (res?.tool_consent) {
           return `Consent denied for tool '${res.tool_consent.tool_name ?? "unknown"}' from '${targetId}'.`;
         }
         return `Rejected peer '${targetId}'.`;

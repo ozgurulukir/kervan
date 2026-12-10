@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1361,
-    "reason": "stale-gateway detection: build identity + newer-modules warning wired beside the allowed-roots log (#952)"
+    "max": 1362,
+    "reason": "keyed ConnectionControl surface via ControlChannel type import (#1005 follow-up)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1065,
