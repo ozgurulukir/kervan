@@ -17,8 +17,9 @@ checks both budgets.
   `*.cjs`, `*.sh`, `*.ps1` file from `git ls-files` (#473: the gateway
   bundles and ops scripts were previously unbounded).
 - **Excluded:** `*.test.*` (any language), Rust `#[cfg(test)]` companions
-  (`*_tests.rs` and `tests.rs`, reached via `#[path]` — #990 aligns this with
-  the per-function ratchet in [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md)),
+  (`*_tests.rs` and `tests.rs`, reached via `#[path]` or `mod tests;` —
+  #990 aligns this with the per-function ratchet in
+  [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md)),
   anything under `kervan-core/tests/`, `deploy/` (ops artifacts tracked
   separately), and `gateways/web/public/vendor/` (vendored third-party
   bundles). Test fixtures are allowed to be lists; test companions are test

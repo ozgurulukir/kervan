@@ -142,8 +142,8 @@ async fn tracker_accumulates_per_key_and_lists_sorted_by_recency() {
 
     let list = tracker.list().await;
     assert_eq!(list.len(), 3);
-    // Exact newest-first order (#989): flips to ascending, or a wrong
-    // tie-break, fail here instead of hiding behind tied timestamps.
+    // Exact newest-first order (#989): a flip to ascending fails here
+    // instead of hiding behind tied timestamps.
     let order: Vec<(String, BeaconRejectionReason, u64)> = list
         .iter()
         .map(|s| (s.fingerprint.clone(), s.reason, s.last_seen_at))
@@ -176,7 +176,7 @@ async fn tracker_accumulates_per_key_and_lists_sorted_by_recency() {
             "ev\u{0007}il ",
             "cccc3333ffff",
             BeaconRejectionReason::Parse,
-            "bad\u{0001}hex".into(),
+            "bad\u{0001}he\u{001b}x\n\u{007f}".into(),
         )
         .await;
     let parsed = tracker
@@ -209,8 +209,10 @@ async fn tracker_is_bounded_under_alias_flood() {
     }
     let list = tracker.list().await;
     assert_eq!(list.len(), MAX_BEACON_REJECTION_RECORDS);
-    // The most recently recorded alias survives the eviction of an older one.
+    // The most recently recorded alias survives; the oldest (flood-000,
+    // unique minimum timestamp) is the evicted victim.
     assert!(list
         .iter()
         .any(|s| s.alias == format!("flood-{:03}", MAX_BEACON_REJECTION_RECORDS)));
+    assert!(!list.iter().any(|s| s.alias == "flood-000"));
 }
