@@ -12,10 +12,50 @@ import {
   type TrustGrantIpc,
 } from "./trustGrant.js";
 
-/** One recorded IPC call: the method name and the params it carried. */
-interface Call {
-  method: string;
-  params?: any;
+/**
+ * One recorded IPC call, discriminated by method so recorded params are
+ * typed per method (#1030): assertion sites narrow with a type guard
+ * instead of casting `any`.
+ */
+type Call =
+  | { method: "connect"; params: string }
+  | { method: "initialize"; params?: IpcMethodMap["initialize"]["params"] }
+  | { method: "trust.add"; params?: IpcMethodMap["trust.add"]["params"] };
+
+type TrustScope = NonNullable<TrustMutationResult["entry"]>["scope"];
+
+/** Find a recorded call narrowed to its method variant (#1030). */
+function findCall<M extends Call["method"]>(
+  calls: Call[],
+  method: M,
+): Extract<Call, { method: M }> | undefined {
+  return calls.find(
+    (c): c is Extract<Call, { method: M }> => c.method === method,
+  );
+}
+
+/**
+ * The complete daemon-shaped TrustMutationResult both fakes return
+ * (#1030): one builder so the two fakes cannot drift apart on
+ * required fields (`hint`, `warning: null`, entry shape).
+ */
+function fakeTrustMutationResult(
+  scope: TrustScope | undefined,
+): TrustMutationResult {
+  return {
+    success: true,
+    enabled: true,
+    warning: null,
+    hint: "workspace trusted; new sessions in this workspace are admitted now",
+    entry: {
+      path_sha256: "a".repeat(64),
+      canonical_path: "/repo",
+      scope: scope ?? "read-only",
+      added_at: "2026-01-01T00:00:00Z",
+      via: "web",
+      trust_model_version: 1,
+    },
+  };
 }
 
 /**
@@ -40,27 +80,27 @@ function makeIpc(opts: { failOn?: string } = {}) {
       params?: IpcMethodMap[M]["params"],
     ): Promise<IpcMethodMap[M]["result"]> {
       log.push(`request:${method}`);
-      calls.push({ method, params });
+      // The keyed-generic signature erases per-method params at this
+      // boundary; cast once here so assertion sites stay cast-free.
+      if (method === "initialize") {
+        calls.push({
+          method,
+          params: params as IpcMethodMap["initialize"]["params"],
+        });
+      } else {
+        calls.push({
+          method,
+          params: params as IpcMethodMap["trust.add"]["params"],
+        });
+      }
       if (opts.failOn === method) {
         throw new Error(`${method} refused`);
       }
       if (method === "trust.add") {
         const addParams = params as IpcMethodMap["trust.add"]["params"];
-        const result: TrustMutationResult = {
-          success: true,
-          enabled: true,
-          warning: null,
-          hint: "workspace trusted; new sessions in this workspace are admitted now",
-          entry: {
-            path_sha256: "a".repeat(64),
-            canonical_path: "/repo",
-            scope: addParams.scope ?? "read-only",
-            added_at: "2026-01-01T00:00:00Z",
-            via: "web",
-            trust_model_version: 1,
-          },
-        };
-        return result as IpcMethodMap[M]["result"];
+        return fakeTrustMutationResult(
+          addParams.scope,
+        ) as IpcMethodMap[M]["result"];
       }
       const initResult: InitializeResult = {
         session_id: "home",
@@ -118,13 +158,13 @@ describe("grantWorkspaceTrust — call order (#435)", () => {
     const fake = makeIpc();
     await grantWorkspaceTrust(fake.ipc, OPTS);
 
-    const init = fake.calls.find((c) => c.method === "initialize");
-    assert.equal(init?.params.shared_session_id, TRUST_GRANT_SESSION);
-    assert.equal(init?.params.shared_session_id, "home");
-    assert.deepEqual(init?.params.settings, {});
-    assert.equal(init?.params.cwd, OPTS.cwd);
+    const init = findCall(fake.calls, "initialize");
+    assert.equal(init?.params?.shared_session_id, TRUST_GRANT_SESSION);
+    assert.equal(init?.params?.shared_session_id, "home");
+    assert.deepEqual(init?.params?.settings, {});
+    assert.equal(init?.params?.cwd, OPTS.cwd);
     assert.notEqual(
-      init?.params.cwd,
+      init?.params?.cwd,
       OPTS.path,
       "the granted path must not be the connection's cwd",
     );
@@ -136,7 +176,7 @@ describe("grantWorkspaceTrust — call order (#435)", () => {
     for (const scope of ["full", "read-only"] as const) {
       const fake = makeIpc();
       await grantWorkspaceTrust(fake.ipc, { ...OPTS, scope });
-      const add = fake.calls.find((c) => c.method === "trust.add");
+      const add = findCall(fake.calls, "trust.add");
       assert.equal(fake.methods()[1], "trust.add");
       assert.deepEqual(add?.params, {
         path: OPTS.path,
@@ -219,21 +259,9 @@ describe("grantWorkspaceTrust — daemon first-frame rule (#435 regression)", ()
         }
         if (method === "trust.add") {
           const addParams = params as IpcMethodMap["trust.add"]["params"];
-          const result: TrustMutationResult = {
-            success: true,
-            enabled: true,
-            warning: null,
-            hint: "workspace trusted; new sessions in this workspace are admitted now",
-            entry: {
-              path_sha256: "a".repeat(64),
-              canonical_path: "/repo",
-              scope: addParams.scope ?? "read-only",
-              added_at: "2026-01-01T00:00:00Z",
-              via: "web",
-              trust_model_version: 1,
-            },
-          };
-          return result as IpcMethodMap[M]["result"];
+          return fakeTrustMutationResult(
+            addParams.scope,
+          ) as IpcMethodMap[M]["result"];
         }
         throw new Error(`Unknown method: ${method}`);
       },

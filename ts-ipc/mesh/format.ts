@@ -8,6 +8,7 @@ import type {
   MeshScanResult,
   MeshStatusResult,
 } from "../protocol/payloads.js";
+import { sanitizeAlias, sanitizeDetail } from "../sanitize.js";
 
 export function normalizeMeshPeers(res: MeshPeersResult): MeshPeer[] {
   return Array.isArray(res) ? res : (res?.peers ?? []);
@@ -71,7 +72,7 @@ export function formatMeshPeersMarkdown(
   for (const peer of peers) {
     const projs = formatAllowedProjects(peer.allowed_projects);
     lines.push(
-      `- **${peer.alias}** [${peer.trust_tier.toUpperCase()}] (${formatCode(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.join(", ") || "none"} | *Projects*: ${projs}`,
+      `- **${sanitizeAlias(peer.alias)}** [${peer.trust_tier.toUpperCase()}] (${formatCode(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.join(", ") || "none"} | *Projects*: ${projs}`,
     );
   }
   return lines.join("\n");
@@ -98,14 +99,16 @@ export function formatMeshScanMarkdown(
     lines.push(`### Discovered Mesh Candidates (${discovered.length} found)`);
     for (const p of discovered) {
       const ep = formatDiscoveredEndpoints(p);
-      lines.push(`- **${p.alias}** @ \`${ep}\` (${formatCode(p.node_urn)})`);
+      lines.push(
+        `- **${sanitizeAlias(p.alias)}** @ \`${ep}\` (${formatCode(p.node_urn)})`,
+      );
     }
   }
   if (rejections.length > 0) {
     lines.push(`\n### Rejected Discovery Beacons (${rejections.length})`);
     for (const r of rejections) {
       lines.push(
-        `- **${r.alias}** (${formatCode(r.fingerprint)}) [${r.reason} x${r.count}]: ${r.detail}`,
+        `- **${sanitizeAlias(r.alias)}** (${formatCode(r.fingerprint)}) [${r.reason} x${r.count}]: ${sanitizeDetail(r.detail)}`,
       );
     }
   }
@@ -118,7 +121,7 @@ export function formatMeshStatusMarkdown(
 ): string {
   const lines = [
     `### Fleet Mesh Topology Status`,
-    `- **Node Alias**: ${formatter.code(res.alias)}`,
+    `- **Node Alias**: ${formatter.code(sanitizeAlias(res.alias))}`,
     `- **Node URN**: ${formatter.code(res.node_urn)}`,
     `- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``,
     `- **Active Peers**: ${res.active_peer_count} connected`,
@@ -138,7 +141,7 @@ export function formatMeshStatusMarkdown(
     );
     for (const req of toolConsents) {
       lines.push(
-        `  - ${formatter.code(req.tool_name)} from ${formatter.code(req.originating_node_id)} [${req.risk_tier}] ${req.command_summary} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
+        `  - ${formatter.code(req.tool_name)} from ${formatter.code(req.originating_node_id)} [${req.risk_tier}] ${sanitizeDetail(req.command_summary)} — \`/mesh approve ${req.request_id}\` / \`/mesh reject ${req.request_id}\``,
       );
     }
   }
@@ -161,7 +164,7 @@ export function formatMeshStatusMarkdown(
     );
     for (const r of rejections) {
       lines.push(
-        `  - ${formatter.code(r.alias)} (${formatter.code(r.fingerprint)}) [${r.reason} x${r.count}]: ${r.detail}`,
+        `  - ${formatter.code(sanitizeAlias(r.alias))} (${formatter.code(r.fingerprint)}) [${r.reason} x${r.count}]: ${sanitizeDetail(r.detail)}`,
       );
     }
   }
@@ -177,7 +180,7 @@ export function formatMeshPendingMarkdown(
   const lines = [`### Pending Consent Gate Authorizations`];
   for (const item of pending) {
     lines.push(
-      `- **${item.candidate_peer.alias}** (Addr: \`${item.remote_addr}\`)\n  *SAS PIN*: \`${item.sas_code}\` | *Node ID*: \`${item.candidate_peer.node_id}\`\n  Approve: \`/mesh approve ${item.candidate_peer.node_id} [worker|director|admin]\``,
+      `- **${sanitizeAlias(item.candidate_peer.alias)}** (Addr: \`${item.remote_addr}\`)\n  *SAS PIN*: \`${item.sas_code}\` | *Node ID*: \`${item.candidate_peer.node_id}\`\n  Approve: \`/mesh approve ${item.candidate_peer.node_id} [worker|director|admin]\``,
     );
   }
   return lines.join("\n");

@@ -9,6 +9,11 @@ import {
   formatToolUse,
 } from "./cli/toolFormatting.js";
 import { showHistory } from "./cli/showHistory.js";
+import {
+  handleMeshPair,
+  handleMeshStatus,
+} from "./cli/commands/meshActions.js";
+import type { CliContext } from "./cli/types.js";
 import type { IpcClient } from "./client.js";
 
 const ESC = "\x1b";
@@ -174,5 +179,85 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     assert.ok(!headerLine.includes(`${ESC}[1A`));
     assert.ok(headerLine.includes("Bash"));
     assert.ok(headerLine.includes("cmd="));
+  });
+
+  it("handleMeshStatus sanitizes a hostile tool-consent command_summary (#1011)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const ctx = {
+        startSpinner() {},
+        stopSpinner() {},
+        client: {
+          async call(method: string) {
+            assert.equal(method, "meshStatus");
+            return {
+              alias: "me",
+              node_urn: "urn:me",
+              bind_addr: "127.0.0.1",
+              listen_port: 7100,
+              active_peer_count: 0,
+              pinned_peer_count: 0,
+              pending_consent_count: 1,
+              pending_tool_consents: [
+                {
+                  tool_name: "Bash",
+                  originating_node_id: "node-1",
+                  risk_tier: "high",
+                  command_summary: `${ESC}[2J\u202e forged prompt`,
+                  request_id: "req-1",
+                },
+              ],
+              discovery_enabled: false,
+            };
+          },
+        },
+      } as unknown as CliContext;
+
+      await handleMeshStatus(ctx);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+      assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(allOutput.includes("forged prompt"), allOutput);
+    } finally {
+      console.log = origLog;
+    }
+  });
+
+  it("handleMeshPair sanitizes the JSON fallback outcome (#1011)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const ctx = {
+        startSpinner() {},
+        stopSpinner() {},
+        client: {
+          async call(method: string) {
+            assert.equal(method, "meshPair");
+            return {
+              status: "failed",
+              peer: { alias: `bad\u202e\u200b${ESC}[2Jnode` },
+            };
+          },
+        },
+      } as unknown as CliContext;
+
+      await handleMeshPair("192.0.2.50:7100", ctx);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(allOutput.includes("Pairing outcome:"), allOutput);
+      assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(!allOutput.includes("\u200b"), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+    } finally {
+      console.log = origLog;
+    }
   });
 });

@@ -8,7 +8,11 @@
  */
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { sanitizeTerminalText } from "./sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "./sanitize.js";
 
 const ESC = "\u001b";
 const BEL = "\u0007";
@@ -105,5 +109,101 @@ describe("sanitizeTerminalText (#464)", () => {
     const out = sanitizeTerminalText(hostile);
     assert.equal(hasEscapeBytes(out), false, out);
     assert.equal(out, "clicklegitimate answer");
+  });
+});
+
+describe("sanitizeAlias/sanitizeDetail (#1011, mirrors Rust alias_sanitize)", () => {
+  // First/last codepoint of every Rust format_control denylist range.
+  const BOUNDARIES: Array<[number, number]> = [
+    [0x00ad, 0x00ad],
+    [0x0600, 0x0605],
+    [0x061c, 0x061c],
+    [0x06dd, 0x06dd],
+    [0x070f, 0x070f],
+    [0x0890, 0x0891],
+    [0x08e2, 0x08e2],
+    [0x180e, 0x180e],
+    [0x200b, 0x200f],
+    [0x202a, 0x202e],
+    [0x2060, 0x206f],
+    [0xfeff, 0xfeff],
+    [0xfff9, 0xfffb],
+    [0x110bd, 0x110bd],
+    [0x110cd, 0x110cd],
+    [0x13430, 0x1343f],
+    [0x1bca0, 0x1bca3],
+    [0x1d173, 0x1d17a],
+    [0xe0001, 0xe0001],
+    [0xe0020, 0xe007f],
+  ];
+
+  it("strips every denylist boundary codepoint", () => {
+    for (const [first, last] of BOUNDARIES) {
+      for (const cp of [first, last]) {
+        const ch = String.fromCodePoint(cp);
+        assert.equal(
+          sanitizeDetail(`a${ch}b`),
+          "ab",
+          `U+${cp.toString(16)} must be stripped`,
+        );
+      }
+    }
+  });
+
+  it("keeps just-outside-boundary neighbours", () => {
+    const owned = (cp: number) =>
+      BOUNDARIES.some(([f, l]) => cp >= f && cp <= l);
+    // Caller-owned extras (Cc, Zl/Zp) are stripped by sanitizeDetail
+    // even though they sit outside the shared Cf list — the Rust
+    // predicate test pins them as not-format-controls at that layer.
+    const callerOwned = (cp: number) =>
+      cp <= 0x1f ||
+      (cp >= 0x7f && cp <= 0x9f) ||
+      cp === 0x2028 ||
+      cp === 0x2029;
+    for (const [first, last] of BOUNDARIES) {
+      for (const cp of [first - 1, last + 1]) {
+        if (cp < 0x20 || owned(cp) || callerOwned(cp)) continue;
+        const ch = String.fromCodePoint(cp);
+        assert.equal(
+          sanitizeDetail(`a${ch}b`),
+          `a${ch}b`,
+          `U+${cp.toString(16)} must survive`,
+        );
+      }
+    }
+  });
+
+  it("strips Cc controls and Zl/Zp separators", () => {
+    assert.equal(sanitizeAlias("nod\u0007e\u001b-x"), "node-x");
+    assert.equal(sanitizeDetail("a\u2028b\u2029c\u0085d"), "abcd");
+  });
+
+  it("trims, falls back to unknown-node, and truncates at 64 code points", () => {
+    assert.equal(sanitizeAlias("  gpu-node  "), "gpu-node");
+    assert.equal(sanitizeAlias("   \u202e\u200b "), "unknown-node");
+    assert.equal(sanitizeAlias(""), "unknown-node");
+    assert.equal(sanitizeAlias("x".repeat(80)).length, 64);
+    const astral = sanitizeAlias("\u{1f600}".repeat(70));
+    assert.equal([...astral].length, 64);
+  });
+
+  it("preserves legitimate unicode aliases", () => {
+    assert.equal(sanitizeAlias("n\u0153ud-01"), "n\u0153ud-01");
+    assert.equal(sanitizeAlias("\u8282\u70b9-01"), "\u8282\u70b9-01");
+    assert.equal(sanitizeAlias("gpu-node_01.local"), "gpu-node_01.local");
+  });
+
+  it("coerces a malformed null field instead of throwing", () => {
+    const nullAlias = null as unknown as string;
+    const nullDetail = null as unknown as string;
+    assert.equal(sanitizeAlias(nullAlias), "unknown-node");
+    assert.equal(sanitizeDetail(nullDetail), "");
+  });
+
+  it("sanitizeDetail strips only: no trim, fallback, or truncation", () => {
+    assert.equal(sanitizeDetail("  a\u202eb  "), "  ab  ");
+    assert.equal(sanitizeDetail(""), "");
+    assert.equal(sanitizeDetail("y".repeat(200)).length, 200);
   });
 });

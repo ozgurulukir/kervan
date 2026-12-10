@@ -20,8 +20,8 @@
     "reason": "self-contained graph/DAG subsystem moved verbatim out of app.js (#770)"
   },
   "gateways/web/public/mailboxPanel.js": {
-    "max": 543,
-    "reason": "self-contained mailbox oversight panel moved verbatim out of app.js (#770)"
+    "max": 563,
+    "reason": "peer-alias display strip mirrors ts-ipc/sanitize.ts sanitizeAlias (#1011)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2458,
