@@ -165,6 +165,18 @@ The starter shape is `{ "max_total_lines": <n>, "note": "<one line>" }`;
 
 The budget never needs to be checked by hand: CI fails if the sum exceeds it.
 
+One arithmetic trap worth naming: **splitting a file does not free budget**.
+The excluded-from-the-per-file-check list (`*.test.*` in any language,
+`kervan-core/tests/`, `deploy/`, `gateways/web/public/vendor/`) is the only
+place lines leave the sum's reach. A Rust `#[path]` companion like
+`executor_ask_rule_tests.rs` is a tracked production file to the script, so
+moving 2,000 inline test lines into one lowers the source file's cap by the
+same ~2,000 the companion's new entry adds — the sum does not move. What
+actually frees budget: `--update` (caps left stale by files that shrank),
+entries removed outright (`--update` does this for files back at ≤ 300), and
+moving tests under `kervan-core/tests/` — which is only mechanical when the
+tested surface is `pub`, not when the tests reach crate-private items.
+
 ## When you need to grow a file
 
 1. **Prefer splitting.** That is the point of the ratchet; a 900-line gateway
