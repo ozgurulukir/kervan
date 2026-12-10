@@ -612,7 +612,7 @@
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
   "kervan-core/src/shared_client/web_roots_tests.rs": {
-    "max": 310,
+    "max": 304,
     "reason": "the #952 reconciliation tests gained the launcher-default derivation, refuse-everything mirror, and default-install cases in review; one cohesive hermetic suite beside the module it tests"
   },
   "kervan-core/src/skills_cli.rs": {
@@ -756,7 +756,7 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 461,
+    "max": 436,
     "reason": "projects prune surface and shared list ordering (#869)"
   },
   "ts-ipc/cli/commands/team.ts": {
@@ -780,7 +780,7 @@
     "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 832,
+    "max": 828,
     "reason": "reviewed and merged growth from the PR stack #540 through #547; /task and /cron and /spec subcommands restored to the shared bridge (#628)"
   },
   "ts-ipc/markdownRenderer.ts": {
@@ -804,7 +804,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "ts-ipc/tui/components/App.tsx": {
-    "max": 387,
+    "max": 381,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "ts-ipc/tui/state.ts": {
