@@ -1331,8 +1331,14 @@ describe("/export argument forwarding (#471)", () => {
         seenMethod = method;
         seenParams = params;
         if (method === "mcpRefresh") {
-          // Wire shape (shared_client/mcp.rs): refreshed servers + count.
-          return { servers: [{ name: "fs-server" }], count: 1 };
+          // Wire shape (shared_client/mcp.rs): servers with runtime + count.
+          return {
+            servers: [
+              { name: "fs-server", runtime: { state: "ready" } },
+              { name: "broken", runtime: { state: "failed" } },
+            ],
+            count: 2,
+          };
         }
         return { servers: [] };
       },
@@ -1342,6 +1348,8 @@ describe("/export argument forwarding (#471)", () => {
     assert.equal(seenMethod, "mcpRefresh");
     assert.deepEqual(seenParams, { server: "fs-server" });
     assert.match(out ?? "", /MCP Refreshed/);
+    assert.match(out ?? "", /Servers: fs-server, broken/);
+    assert.match(out ?? "", /Failed: broken/);
   });
 
   it("/team run does not strip the word 'in' from task prompt (#527)", async () => {

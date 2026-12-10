@@ -12,7 +12,9 @@ use kervan_core::engine::query_engine::{
     ThinkingConfig,
 };
 use kervan_core::engine::shared_session::SessionRegistry;
-use kervan_core::ipc::protocol::{RequestId, JSONRPC_APP_ERROR, JSONRPC_INVALID_PARAMS};
+use kervan_core::ipc::protocol::{
+    RequestId, JSONRPC_APP_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_SESSION_MUTATION_BUSY,
+};
 use kervan_core::ipc::server::{IpcServer, IpcWriter};
 use kervan_core::models::message::Usage;
 use std::sync::{Arc, Mutex};
@@ -279,7 +281,7 @@ async fn switch_model_targets_idle_session_and_refuses_busy_with_current_model()
         .unwrap()
         .starts_with("session not found"));
     let r3 = next_json(lines.next_line().await.unwrap().unwrap());
-    assert_eq!(r3["error"]["code"], -32002);
+    assert_eq!(r3["error"]["code"], JSONRPC_SESSION_MUTATION_BUSY);
     assert_eq!(r3["error"]["data"]["current_model"], "hy4-flash");
     assert_eq!(r3["error"]["data"]["session_id"], "target-s");
     assert_eq!(r3["error"]["data"]["deferred"], false);
