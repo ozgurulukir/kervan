@@ -778,8 +778,15 @@ no-op on Windows, where no portable directory-fsync exists). `FileWrite`
 keeps its `.kervan/backups/` pre-write copy. The boundary-grant target
 shown in the approval prompt is the canonicalized deepest-existing-prefix
 path (#1003), so a symlinked component escaping cwd presents its true
-outside target instead of an inside-looking lexical path; approval still
-does not open the symlink spelling (re-validation fails closed).
+outside target instead of an inside-looking lexical path. Since #1010 a
+grant recorded under that canonical target also admits the invoked
+symlink spelling — by rewriting it to the approved canonical path, never
+by following the link at open time. Admission requires the canonical
+target to be covered by an explicit grant (`additional_dirs`, exact-file
+or directory-prefix semantics) and fully resolved (no live symlink
+component — a truncated overlong dangling chain or loop still refuses);
+cwd alone never admits a symlink, so an ungranted symlink still fails
+closed.
 
 ### 📎 Document Upload Hardening (`docx_extract`)
 
