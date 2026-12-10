@@ -19,6 +19,7 @@ import {
   countLines,
   getMax,
   getReason,
+  isScannedSourceFile,
   isValidReason,
   legacyNumberEntries,
   parseArgs,
@@ -833,6 +834,21 @@ describe("planning helpers", () => {
   });
 });
 
+describe("isScannedSourceFile (#990: aligned with check-function-length)", () => {
+  test("excludes *_tests.rs and tests.rs test companions", () => {
+    assert.equal(
+      isScannedSourceFile("kervan-core/src/mesh/beacon_diagnostics_tests.rs"),
+      false,
+    );
+    assert.equal(isScannedSourceFile("kervan-core/src/foo/tests.rs"), false);
+    assert.equal(isScannedSourceFile("kervan-core/src/main.rs"), true);
+    assert.equal(isScannedSourceFile("ts-ipc/cli.test.ts"), false);
+    assert.equal(isScannedSourceFile("kervan-core/tests/x.rs"), false);
+    assert.equal(isScannedSourceFile("gateways/web/src/server.ts"), true);
+    assert.equal(isScannedSourceFile("scripts/check-file-length.mjs"), true);
+  });
+});
+
 describe("shipped baseline", () => {
   test("the checked-in allowlist is well-formed and fits the checked-in budget", () => {
     const allowlist = JSON.parse(
@@ -854,6 +870,20 @@ describe("shipped baseline", () => {
       sumMaxes(allowlist) <= budget.max_total_lines,
       `allowlist total ${sumMaxes(allowlist)} exceeds budget ${budget.max_total_lines}`,
     );
+    // #990: test companions are excluded from the ratchet, so no cap may
+    // linger for one — a leftover would silently keep consuming budget.
+    for (const p of Object.keys(allowlist)) {
+      assert.equal(
+        p.endsWith("_tests.rs"),
+        false,
+        `stale test-companion cap: ${p}`,
+      );
+      assert.equal(
+        path.basename(p) === "tests.rs",
+        false,
+        `stale test-companion cap: ${p}`,
+      );
+    }
   });
 });
 
