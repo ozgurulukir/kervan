@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type {
+  InitializeResult,
+  IpcMethodMap,
+  TrustMutationResult,
+} from "kervan-ipc";
 import {
   TRUST_GRANT_SESSION,
   grantWorkspaceTrust,
@@ -26,26 +31,41 @@ function makeIpc(opts: { failOn?: string } = {}) {
       log.push("connect");
       calls.push({ method: "connect", params: socketPath });
     },
-    async request<T = unknown>(method: string, params?: unknown) {
+    // Keyed-generic like the production interface (#1024): results are
+    // built as complete protocol-shaped literals first, so a required
+    // field added to TrustMutationResult/InitializeResult fails
+    // typecheck here instead of passing silently through an `as T` cast.
+    async request<M extends "initialize" | "trust.add">(
+      method: M,
+      params?: IpcMethodMap[M]["params"],
+    ): Promise<IpcMethodMap[M]["result"]> {
       log.push(`request:${method}`);
       calls.push({ method, params });
       if (opts.failOn === method) {
         throw new Error(`${method} refused`);
       }
       if (method === "trust.add") {
-        return {
+        const addParams = params as IpcMethodMap["trust.add"]["params"];
+        const result: TrustMutationResult = {
           success: true,
-          entry: {
-            canonical_path: "/repo",
-            path_sha256: "a".repeat(64),
-            scope: (params as any).scope,
-            via: "web",
-          },
           enabled: true,
           warning: null,
-        } as T;
+          entry: {
+            path_sha256: "a".repeat(64),
+            canonical_path: "/repo",
+            scope: addParams.scope ?? "read-only",
+            added_at: "2026-01-01T00:00:00Z",
+            via: "web",
+            trust_model_version: 1,
+          },
+        };
+        return result as IpcMethodMap[M]["result"];
       }
-      return { session_id: "home" } as T;
+      const initResult: InitializeResult = {
+        session_id: "home",
+        model: "test-model",
+      };
+      return initResult as IpcMethodMap[M]["result"];
     },
     async disconnect() {
       log.push("disconnect");
@@ -176,7 +196,12 @@ describe("grantWorkspaceTrust — daemon first-frame rule (#435 regression)", ()
       async connect() {
         trace.push("connect");
       },
-      async request<T = unknown>(method: string, params?: unknown) {
+      // Keyed-generic with complete protocol-shaped results (#1024),
+      // same drift pin as makeIpc above.
+      async request<M extends "initialize" | "trust.add">(
+        method: M,
+        params?: IpcMethodMap[M]["params"],
+      ): Promise<IpcMethodMap[M]["result"]> {
         trace.push(method);
         if (!initialized && method !== "initialize") {
           initialized = false;
@@ -184,10 +209,29 @@ describe("grantWorkspaceTrust — daemon first-frame rule (#435 regression)", ()
         }
         if (method === "initialize") {
           initialized = true;
-          return { session_id: (params as any).shared_session_id } as T;
+          const initParams = params as IpcMethodMap["initialize"]["params"];
+          const initResult: InitializeResult = {
+            session_id: initParams.shared_session_id ?? "home",
+            model: "test-model",
+          };
+          return initResult as IpcMethodMap[M]["result"];
         }
         if (method === "trust.add") {
-          return { success: true, entry: { via: "web" } } as T;
+          const addParams = params as IpcMethodMap["trust.add"]["params"];
+          const result: TrustMutationResult = {
+            success: true,
+            enabled: true,
+            warning: null,
+            entry: {
+              path_sha256: "a".repeat(64),
+              canonical_path: "/repo",
+              scope: addParams.scope ?? "read-only",
+              added_at: "2026-01-01T00:00:00Z",
+              via: "web",
+              trust_model_version: 1,
+            },
+          };
+          return result as IpcMethodMap[M]["result"];
         }
         throw new Error(`Unknown method: ${method}`);
       },
