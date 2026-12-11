@@ -36,8 +36,8 @@
     "reason": "keyed-only ConnectionIpc needs the dynamicIpcRequest helper for the mailbox/rpc casts (#1014)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1082,
-    "reason": "TurnSession migration wiring plus permission-register-before-send and watchdog probe/abort parity (#959)"
+    "max": 1141,
+    "reason": "queue semantics after TurnSession migration: disconnect requeue + settleEntry wiring (#1040)"
   },
   "gateways/whatsapp/src/media.ts": {
     "max": 411,
