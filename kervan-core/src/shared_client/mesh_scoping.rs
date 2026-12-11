@@ -81,7 +81,7 @@ pub(super) async fn scm_mesh_approve_consent(
     };
     let normalized_projects = projects.map(normalize_allowed_projects);
 
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         let router = srv.state.stream_router.read().await.clone();
         if let Some(router) = router {
             match router.decide_tool_consent(&node_id, true).await {
@@ -102,13 +102,13 @@ pub(super) async fn scm_mesh_approve_consent(
         }
     }
 
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv
             .approve_consent_flexible_with_projects(&node_id, tier, normalized_projects.clone())
             .await
         {
             Ok(peer) => {
-                if let Some(ref disc) = shared.mesh_discovery {
+                if let Some(disc) = shared.mesh_discovery() {
                     disc.reevaluate_discovered().await;
                 }
                 let mut guard = writer.lock().await;
@@ -129,7 +129,7 @@ pub(super) async fn scm_mesh_approve_consent(
     }
 
     let (_, peers_path) = get_state_paths(shared);
-    let approved = if let Some(ref srv) = shared.mesh_server {
+    let approved = if let Some(srv) = shared.mesh_server() {
         refresh_registry(&srv.state.registry).await;
         let mut reg = srv.state.registry.write().await;
         pin_with_tier(&mut reg, &node_id, tier, normalized_projects.as_deref())
@@ -151,7 +151,7 @@ pub(super) async fn scm_mesh_approve_consent(
     };
 
     if let Some(peer) = approved {
-        if let Some(ref disc) = shared.mesh_discovery {
+        if let Some(disc) = shared.mesh_discovery() {
             disc.reevaluate_discovered().await;
         }
         let mut guard = writer.lock().await;
@@ -196,7 +196,7 @@ pub(super) async fn scm_mesh_set_projects(
     projects: Vec<String>,
 ) {
     let normalized = normalize_allowed_projects(projects);
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv.set_peer_projects(&identifier, normalized.clone()).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;

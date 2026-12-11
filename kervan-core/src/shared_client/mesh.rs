@@ -26,11 +26,11 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
     let identity = NodeIdentity::load_or_create(&id_path, cfg.node_alias.clone()).ok();
     let peers = PeerRegistry::load_or_create(&peers_path).ok();
 
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         refresh_registry(&srv.state.registry).await;
     }
 
-    let (node_id, node_urn, alias) = if let Some(ref srv) = shared.mesh_server {
+    let (node_id, node_urn, alias) = if let Some(srv) = shared.mesh_server() {
         (
             srv.state.identity.node_id.clone(),
             srv.state.identity.node_urn.clone(),
@@ -48,13 +48,13 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         }
     };
 
-    let pinned_peer_count = if let Some(ref srv) = shared.mesh_server {
+    let pinned_peer_count = if let Some(srv) = shared.mesh_server() {
         srv.state.registry.read().await.list_peers().len()
     } else {
         peers.map(|p| p.list_peers().len()).unwrap_or(0)
     };
 
-    let (active_peer_count, pending_consent_count) = if let Some(ref srv) = shared.mesh_server {
+    let (active_peer_count, pending_consent_count) = if let Some(srv) = shared.mesh_server() {
         let active = srv.list_active_peers().await.len();
         let pending = srv.list_pending().await.len();
         (active, pending)
@@ -63,7 +63,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
     };
 
     let (discovery_enabled, discovered_peer_count, beacon_rejections) =
-        if let Some(ref disc) = shared.mesh_discovery {
+        if let Some(disc) = shared.mesh_discovery() {
             (
                 cfg.discovery_enabled,
                 disc.list_discovered().await.len(),
@@ -73,7 +73,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
             (cfg.discovery_enabled, 0, Vec::new())
         };
 
-    let (bridge_active, bridge_fwd, bridge_recv) = if let Some(ref bridge) = shared.mesh_bridge {
+    let (bridge_active, bridge_fwd, bridge_recv) = if let Some(bridge) = shared.mesh_bridge() {
         let (active, fwd, recv) = bridge.stats().await;
         (active, fwd as u64, recv as u64)
     } else {
@@ -82,7 +82,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
 
     // Elevated inbound executions awaiting operator consent (#636), read
     // through the router's consent gate when the daemon runs one.
-    let pending_tool_consents = if let Some(ref srv) = shared.mesh_server {
+    let pending_tool_consents = if let Some(srv) = shared.mesh_server() {
         let router = srv.state.stream_router.read().await.clone();
         match router {
             Some(router) => match router.consent_gate().await {
@@ -125,7 +125,7 @@ pub(super) async fn scm_mesh_peers(
     filter: Option<String>,
     tier: Option<String>,
 ) {
-    let peers = if let Some(ref srv) = shared.mesh_server {
+    let peers = if let Some(srv) = shared.mesh_server() {
         refresh_registry(&srv.state.registry).await;
         let reg = srv.state.registry.read().await;
         let mut list = match filter.as_deref() {
@@ -164,7 +164,7 @@ pub(super) async fn scm_mesh_peers(
 }
 
 pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let pending = if let Some(ref srv) = shared.mesh_server {
+    let pending = if let Some(srv) = shared.mesh_server() {
         srv.list_pending().await
     } else {
         Vec::new()
@@ -182,7 +182,7 @@ pub(super) async fn scm_mesh_scan(
     timeout_ms: Option<u64>,
 ) {
     let should_probe = probe.unwrap_or(true);
-    let (discovered, rejections) = if let Some(ref disc) = shared.mesh_discovery {
+    let (discovered, rejections) = if let Some(disc) = shared.mesh_discovery() {
         (
             disc.scan_with_probe(should_probe, timeout_ms).await,
             disc.list_rejections().await,
@@ -208,7 +208,7 @@ pub(super) async fn scm_mesh_pair(
 ) {
     let (id_path, peers_path) = get_state_paths(shared);
 
-    let (identity, registry) = if let Some(ref srv) = shared.mesh_server {
+    let (identity, registry) = if let Some(srv) = shared.mesh_server() {
         (srv.state.identity.clone(), srv.state.registry.clone())
     } else {
         let cfg = shared.config().mesh;
@@ -240,7 +240,7 @@ pub(super) async fn scm_mesh_pair(
         (identity, registry)
     };
 
-    let local_listen_port = shared.mesh_server.as_ref().map(|s| s.local_addr.port());
+    let local_listen_port = shared.mesh_server().map(|s| s.local_addr.port());
     match MeshClient::connect_stream_with_listen_port(
         &endpoint,
         &identity,
@@ -256,7 +256,7 @@ pub(super) async fn scm_mesh_pair(
                     let peer_meta = session.remote_peer.clone();
                     let session_arc = Arc::new(session);
                     if let Some(stream) = stream_opt {
-                        if let Some(ref router) = shared.mesh_router {
+                        if let Some(router) = shared.mesh_router() {
                             router
                                 .attach(
                                     peer_meta.node_id.clone(),
@@ -318,7 +318,7 @@ pub(super) async fn scm_mesh_reject_consent(
 
     // Tool-consent requests (#636) resolve first — same precedence as the
     // approve path.
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         let router = srv.state.stream_router.read().await.clone();
         if let Some(router) = router {
             match router.decide_tool_consent(&node_id, false).await {
@@ -339,7 +339,7 @@ pub(super) async fn scm_mesh_reject_consent(
         }
     }
 
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv.reject_consent_flexible(&node_id).await {
             Ok(d) => dropped = d,
             Err(e) => {
@@ -353,7 +353,7 @@ pub(super) async fn scm_mesh_reject_consent(
     }
 
     let (_, peers_path) = get_state_paths(shared);
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         refresh_registry(&srv.state.registry).await;
         let mut reg = srv.state.registry.write().await;
         if let Some(id_found) = reg.find_peer_id(&node_id) {
@@ -382,7 +382,7 @@ pub(super) async fn scm_mesh_block(
     id: RequestId,
     identifier: String,
 ) {
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv.block_peer(&identifier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
@@ -461,7 +461,7 @@ pub(super) async fn scm_mesh_unblock(
         .and_then(|s| s.parse::<TrustTier>().ok())
         .unwrap_or(TrustTier::Worker);
 
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv.unblock_peer(&identifier, tier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
@@ -534,7 +534,7 @@ pub(super) async fn scm_mesh_remove_peer(
     id: RequestId,
     identifier: String,
 ) {
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv.remove_peer(&identifier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
@@ -608,7 +608,7 @@ pub(super) async fn scm_mesh_set_tier(
         }
     };
 
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         match srv.set_peer_tier(&identifier, tier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
@@ -685,13 +685,13 @@ fn scm_mailbox_now_secs() -> u64 {
 async fn scm_mailbox_resolve(
     shared: &SharedState,
 ) -> Option<Arc<kervan_core::mesh::mailbox::AgentMailbox>> {
-    let srv = shared.mesh_server.as_ref()?;
+    let srv = shared.mesh_server()?;
     let router = srv.state.stream_router.read().await.clone()?;
     router.mailbox().await
 }
 
 async fn scm_mailbox_peers(shared: &SharedState) -> Vec<MeshPeer> {
-    if let Some(ref srv) = shared.mesh_server {
+    if let Some(srv) = shared.mesh_server() {
         refresh_registry(&srv.state.registry).await;
         return srv.state.registry.read().await.list_peers();
     }
