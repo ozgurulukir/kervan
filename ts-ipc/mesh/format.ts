@@ -8,7 +8,19 @@ import type {
   MeshScanResult,
   MeshStatusResult,
 } from "../protocol/payloads.js";
-import { sanitizeAlias, sanitizeDetail } from "../sanitize.js";
+import {
+  sanitizeAlias,
+  sanitizeDetail,
+  sanitizeTerminalText,
+} from "../sanitize.js";
+
+/** Display-only strip for peer-advertised free text (endpoints, projects):
+ *  the mDNS no-address fallback stores the peer-announced hostname raw
+ *  (discovery.rs), so an endpoint can carry terminal escapes despite the
+ *  beacon signature. Matching/routing keeps the raw value. */
+function sanitizeDisplayText(value: string): string {
+  return sanitizeDetail(sanitizeTerminalText(value));
+}
 
 export function normalizeMeshPeers(res: MeshPeersResult): MeshPeer[] {
   return Array.isArray(res) ? res : (res?.peers ?? []);
@@ -33,7 +45,9 @@ export function resolveDiscoveredEndpoint(
 }
 
 export function formatDiscoveredEndpoints(peer: MeshDiscoveredPeer): string {
-  return peer.endpoints?.join(", ") || peer.endpoint || "unknown";
+  const joined = peer.endpoints?.map(sanitizeDisplayText).join(", ");
+  if (joined) return joined;
+  return peer.endpoint ? sanitizeDisplayText(peer.endpoint) : "unknown";
 }
 
 export function findDiscoveredPeer(
@@ -57,7 +71,7 @@ export function normalizeMeshRejections(
 
 export function formatAllowedProjects(projects?: string[]): string {
   return projects && projects.length > 0
-    ? projects.join(", ")
+    ? projects.map(sanitizeDisplayText).join(", ")
     : "none (deny-all)";
 }
 
@@ -72,7 +86,7 @@ export function formatMeshPeersMarkdown(
   for (const peer of peers) {
     const projs = formatAllowedProjects(peer.allowed_projects);
     lines.push(
-      `- **${sanitizeAlias(peer.alias)}** [${peer.trust_tier.toUpperCase()}] (${formatCode(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.join(", ") || "none"} | *Projects*: ${projs}`,
+      `- **${sanitizeAlias(peer.alias)}** [${peer.trust_tier.toUpperCase()}] (${formatCode(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.map(sanitizeDisplayText).join(", ") || "none"} | *Projects*: ${projs}`,
     );
   }
   return lines.join("\n");

@@ -191,6 +191,50 @@ describe("mesh/format", () => {
     assert.doesNotMatch(pendingMd, /\u202e|\u200b/);
   });
 
+  test("display formatters strip controls from endpoints and projects (#1034)", () => {
+    const code = (s: string) => `\`${s}\``;
+    const evilEp = "\u001b[2J\u202e10.0.0.2:7100";
+    const scanMd = formatMeshScanMarkdown(
+      [
+        {
+          alias: "beta",
+          node_id: "n2",
+          node_urn: "urn:kervan:node:2",
+          endpoints: [evilEp],
+        },
+      ],
+      code,
+    );
+    assert.doesNotMatch(scanMd, /\u001b|\u202e/);
+    assert.match(scanMd, /10\.0\.0\.2:7100/);
+
+    const peersMd = formatMeshPeersMarkdown(
+      [
+        {
+          node_id: "n1",
+          node_urn: "urn:kervan:node:1",
+          alias: "alpha",
+          trust_tier: "worker",
+          endpoints: [evilEp],
+          allowed_projects: ["good\u200bproj"],
+        },
+      ],
+      code,
+    );
+    assert.doesNotMatch(peersMd, /\u001b|\u202e|\u200b/);
+    assert.match(peersMd, /goodproj/);
+    // Routing/matching stays raw: the sanitized form is display-only.
+    assert.equal(
+      resolveDiscoveredEndpoint({
+        alias: "beta",
+        node_id: "n2",
+        node_urn: "urn:kervan:node:2",
+        endpoints: [evilEp],
+      }),
+      evilEp,
+    );
+  });
+
   test("matching stays raw: findDiscoveredPeer matches the unstripped alias (#1011)", () => {
     const evil = "bad\u202enode";
     const disc = {
