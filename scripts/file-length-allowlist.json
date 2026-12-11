@@ -316,8 +316,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4847,
-    "reason": "idempotent team rollup emission on RPC abort + regression test (#709)"
+    "max": 4896,
+    "reason": "shared mode preamble and budget-breach helpers extracted from the three executors (#958)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 743,
