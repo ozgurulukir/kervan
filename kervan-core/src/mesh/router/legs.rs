@@ -88,16 +88,20 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::RwLock;
 
-    fn test_router(alias: &str) -> Arc<MeshStreamRouter> {
+    fn test_router(alias: &str) -> (Arc<MeshStreamRouter>, tempfile::TempDir) {
         let identity = NodeIdentity::generate(Some(alias.to_string()));
-        let dir = std::env::temp_dir().join(format!("mesh-legs-test-{}", uuid::Uuid::new_v4()));
-        let registry = PeerRegistry::load_or_create(dir).expect("registry");
-        MeshStreamRouter::new(identity, Arc::new(RwLock::new(registry)), None, None)
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let registry =
+            PeerRegistry::load_or_create(dir.path().join("mesh_peers.json")).expect("registry");
+        (
+            MeshStreamRouter::new(identity, Arc::new(RwLock::new(registry)), None, None),
+            dir,
+        )
     }
 
     #[tokio::test]
     async fn install_legs_default_bundle_is_noop() {
-        let router = test_router("legs-default");
+        let (router, _dir) = test_router("legs-default");
         router.install_legs(RouterLegs::default()).await;
         assert!(router.bridge.read().await.is_none());
         assert!(router.wire_scrubber.read().await.is_none());
@@ -109,11 +113,11 @@ mod tests {
 
     #[tokio::test]
     async fn install_legs_installs_bridge_scrubber_and_consent_gate() {
-        let router = test_router("legs-bundle");
+        let (router, _router_dir) = test_router("legs-bundle");
         let identity = NodeIdentity::generate(Some("legs-bridge".to_string()));
-        let dir = std::env::temp_dir().join(format!("mesh-legs-test-{}", uuid::Uuid::new_v4()));
+        let dir = tempfile::TempDir::new().expect("tempdir");
         let registry = Arc::new(RwLock::new(
-            PeerRegistry::load_or_create(dir).expect("registry"),
+            PeerRegistry::load_or_create(dir.path().join("mesh_peers.json")).expect("registry"),
         ));
         let bridge = MeshEventBridge::start(identity, Arc::new(FleetEventBus::new(32)), registry);
         let scrubber = Arc::new(WireScrubber::new(&["legs-test-secret".to_string()]));
