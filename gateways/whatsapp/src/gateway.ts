@@ -122,7 +122,9 @@ export class WhatsAppGateway {
   private turnSession: TurnSession<string> | null = null;
   /** Socket captured by `setupStreamHandler` for `onEvent` sends. */
   private streamSock: any = null;
-  /** Attachments/image paths of the entry currently submitting. */
+  /** Attachments of the submitting entry. Invariant: `submitTurn` snapshots
+   *  this synchronously under the single active slot; a queued-mode caller
+   *  must pass the entry explicitly instead of relying on this field. */
   private currentEntry: {
     attachments?: unknown[];
     imagePaths: string[];
@@ -586,7 +588,14 @@ export class WhatsAppGateway {
             logger.error(`stream/event handler error: ${err?.message ?? err}`);
           });
         },
+        // Feishu parity: probe daemon-busy at the idle deadline so a silent
+        // long tool run survives; abort in onWatchdog (5_000 is a hint).
+        isTurnBusy: async () =>
+          (await this.control?.call("session.info", undefined, 5_000))
+            ?.turn_busy === true,
         onWatchdog: (key) => {
+          logger.warn(`Turn for sender=${key} timed out — releasing slot`);
+          void this.control?.request("abort").catch(() => {});
           void this.notifyTurnLost(key);
         },
       });
@@ -672,12 +681,16 @@ export class WhatsAppGateway {
         const imagePaths = [
           ...entry.text.matchAll(/\[Image path: ([^\]]+)\]/g),
         ].map((m) => m[1]);
-        this.currentEntry = { attachments: entry.attachments, imagePaths };
+        const turnEntry = { attachments: entry.attachments, imagePaths };
+        this.currentEntry = turnEntry;
 
         let parked = false;
         try {
           const result = await turnSession.run(sender, entry.text);
           // Slot released on settle, before this send (#470 parity).
+          // Retry parked senders now (slot is free), not after the chunked
+          // answer send; `finally` guards currentEntry by identity.
+          this.retryWaitingSenders();
           const jid = this.replyTargetFor(sender);
           if (result.text.length > 0 && jid) {
             await this.sendResultText(sock, jid, result.text);
@@ -698,16 +711,20 @@ export class WhatsAppGateway {
                   text: formatError("RPC_ERROR", (err as Error).message),
                 });
               } catch {}
-            } else if (jid && reason === "backstop") {
+            } else if (
+              jid &&
+              (reason === "backstop" || reason === "disposed")
+            ) {
+              // Disposed drops the dequeued message: notice instead of
+              // silence (best-effort; rpc_error covers the disconnect race).
               try {
                 await sock.sendMessage(jid, { text: TURN_LOST_TEXT });
               } catch {}
             }
-            // terminal/watchdog notices already sent by the hooks;
-            // disposed stays silent (reconnect path owns the notice).
+            // terminal/watchdog notices already sent by the hooks.
           }
         } finally {
-          this.currentEntry = null;
+          if (this.currentEntry === turnEntry) this.currentEntry = null;
           this.turnTargets.delete(sender);
         }
         if (parked) break;
@@ -795,9 +812,16 @@ export class WhatsAppGateway {
             timeoutSecs,
             pr.target_path,
           );
-          try {
-            await sock.sendMessage(jid, { text });
-          } catch {}
+          // Register BEFORE the send settles (Feishu parity): awaiting it
+          // would let a slow send outlive the turn and supersede the next
+          // turn's request with a stale registration.
+          void sock
+            .sendMessage(jid, { text })
+            .catch((err: unknown) =>
+              logger.error(
+                `permission prompt send failed: ${err instanceof Error ? err.message : String(err)}`,
+              ),
+            );
           this.permissionManager.registerRequest(
             sender,
             pr.tool_use_id,

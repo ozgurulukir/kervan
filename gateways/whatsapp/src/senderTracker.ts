@@ -47,7 +47,7 @@ export interface SenderState {
  *
  * Design notes:
  *  - Keyed by **phone number** (E.164, normalised by `allowlist.normalizeJid`).
- *  - Registering an existing phone preserves its accumulator & pending permission
+ *  - Registering an existing phone preserves its pending permission
  *    so that reconnects / duplicate messages don't lose in-flight state.
  *  - All public methods are synchronous — this class holds no I/O.
  */

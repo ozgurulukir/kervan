@@ -401,6 +401,50 @@ test("setupStreamHandler processes chunks, tool use, permission, error and resul
   assert.equal((gateway as any).turnSession.isProcessing, false);
 });
 
+test("permission_request registers before the prompt send settles (#1038)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+
+  // The permission prompt send hangs forever (slow Baileys); other sends
+  // behave normally. Registration must not wait for it: onEvent is
+  // fire-and-forget, so an await-first registration could land after
+  // this turn settled and supersede the NEXT turn's permission request.
+  const realSend = mockSock.sendMessage.bind(mockSock);
+  (mockSock as any).sendMessage = (jid: string, content: any) => {
+    if (String(content?.text ?? "").includes("Permission Request")) {
+      return new Promise(() => {});
+    }
+    return realSend(jid, content);
+  };
+
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue("+1234567890", "hi", 10);
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
+
+  mockIpc.emitNotification("stream/event", {
+    type: "permission_request",
+    tool_use_id: "req_hang",
+    tool_name: "bash",
+    description: "Run command ls",
+  });
+
+  // Registered synchronously, despite the hung send.
+  const pending = (gateway as any).permissionManager.getPending("+1234567890");
+  assert.ok(pending, "permission must be registered while the send hangs");
+  assert.equal(pending.tool_use_id, "req_hang");
+
+  // The turn still settles normally; the hung send must not wedge it.
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
+});
+
 test("setupStreamHandler handles error events and clears state", async () => {
   const gateway = new WhatsAppGateway();
   const mockSock = createMockSock();
