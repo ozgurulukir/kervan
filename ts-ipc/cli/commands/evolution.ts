@@ -29,8 +29,10 @@ import {
 import type {
   EvolutionExportResult,
   EvolutionStatsResult,
+  TelemetryStatsResult,
 } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { formatPromiseNudges } from "./telemetryFmt.js";
 
 /** The two RPCs this command needs — narrowed so tests need no IpcClient. */
 export interface EvolutionRpc {
@@ -191,7 +193,17 @@ export async function evolutionStats(
 ): Promise<string> {
   const stats = await rpc.request<EvolutionStatsResult>("evolution.stats");
   if (opts.json) return JSON.stringify(stats, null, 2);
-  return formatEvolutionStats(stats);
+  const text = formatEvolutionStats(stats);
+  // Promise-guard measurement (#1058 acceptance 3): `/evolution stats`
+  // also shows nudge counts by trigger and the retry-tool rate, from
+  // `telemetryStats`. Best-effort — a telemetry failure omits the block
+  // instead of failing the command.
+  try {
+    const tel = await rpc.request<TelemetryStatsResult>("telemetryStats");
+    return `${text}\n${formatPromiseNudges(tel).join("\n")}\n`;
+  } catch {
+    return text;
+  }
 }
 
 /** Write the training JSONL to `path` and render the counts. */

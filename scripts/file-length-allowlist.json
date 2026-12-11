@@ -257,11 +257,11 @@
   },
   "kervan-core/src/engine/query_engine.rs": {
     "max": 2894,
-    "reason": "pending_nudge parameter on record_query_trajectory call site in trajectory attribution test (#1058)"
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600); execute_pre_query_compact executor extracted from submit path (#964); pending_nudge parameter on record_query_trajectory call site in trajectory attribution test (#1058)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 1933,
-    "reason": "promise-guard telemetry plumbing and terminal-flush call sites (#1058, #1059)"
+    "max": 1936,
+    "reason": "promise-guard telemetry plumbing and terminal-flush call sites (#1058, #1059); todo-read gate import and comment (#1058)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,

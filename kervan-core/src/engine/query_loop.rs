@@ -29,7 +29,9 @@ mod turn_retry_state;
 mod turn_retry_state_budget;
 
 use promise_guard_types::PendingWork;
-use turn_retry_state::{BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState};
+use turn_retry_state::{
+    BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState, MAX_FIRST_TURN_TEXT_CHARS,
+};
 
 /// How many times an empty stream (turn ended with zero content blocks) is
 /// retried before the query fails with an `empty_stream` error instead of
@@ -973,9 +975,10 @@ async fn apply_promise_nudge(
         .unwrap_or(0);
     let user_is_question = last_user_message_is_question(messages);
     // Pending-work signal (#1059): consulted only on the mid-task path
-    // (turn > 0, no prior error — the state decides; reading the todo
-    // store here is one small file read, and only when tools exist).
-    let pending_work = if turn_count > 0 {
+    // (turn > 0, no prior error — the state decides). Gated on the same
+    // short-reply bound the mid-task trigger requires, so a long final
+    // answer never pays the todo-store read.
+    let pending_work = if turn_count > 0 && text_chars <= MAX_FIRST_TURN_TEXT_CHARS {
         match crate::tools::builtins::TodoWriteTool::open_todo_count(&config.cwd).await {
             Some(0) => PendingWork::Empty,
             Some(n) => PendingWork::Items(n),

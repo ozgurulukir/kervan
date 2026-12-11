@@ -82,10 +82,10 @@ pub(super) struct TurnRetryState {
     prev_turn_had_error: bool,
 }
 
-/// Upper bound on first-turn text length for the promise guard: a stalled
-/// first response is short; a legitimate opening answer usually is not.
-/// The error-followup trigger has no length bound.
-const MAX_FIRST_TURN_TEXT_CHARS: usize = 800;
+/// Upper bound on text length for the first-turn and mid-task promise
+/// triggers: a stalled reply is short; a legitimate answer usually is
+/// not. The error-followup trigger has no length bound.
+pub(super) const MAX_FIRST_TURN_TEXT_CHARS: usize = 800;
 
 impl TurnRetryState {
     pub(super) fn new(max_turns: Option<u32>) -> Self {

@@ -47,6 +47,8 @@ describe("telemetry CLI formatting and helpers", () => {
           programs: [{ program: "git", invocations: 7 }],
           shapes: [{ shape: "pipe", invocations: 3 }],
         },
+        promise_nudges_by_trigger: { error: 1, mid_task_pending: 3 },
+        promise_nudge_retry_tool_calls: 2,
       }),
     );
     assert.match(output, /12 \(2 failed, 1 aborted\)/);
@@ -55,6 +57,10 @@ describe("telemetry CLI formatting and helpers", () => {
     assert.match(output, /Top Tool:\s+Bash/);
     assert.match(output, /Shell Usage \(lifetime\)/);
     assert.match(output, /git/);
+    // Promise-guard measurement (#1058): counts by trigger + retry rate.
+    assert.match(output, /Promise Nudges: 4/);
+    assert.match(output, /mid_task_pending 3/);
+    assert.match(output, /Nudge Retry Tool: 2 \(50\.0%\)/);
   });
 
   it("omits the shell usage section when shell_usage is absent", () => {
@@ -72,6 +78,9 @@ describe("telemetry CLI formatting and helpers", () => {
       }),
     );
     assert.doesNotMatch(output, /Shell Usage/);
+    // No firings recorded: the section still renders, as 0 (#1058).
+    assert.match(output, /Promise Nudges: 0/);
+    assert.match(output, /Nudge Retry Tool: 0 \(0\.0%\)/);
   });
 
   it("formats empty and non-empty daily trends", () => {

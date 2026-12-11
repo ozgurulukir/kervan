@@ -158,12 +158,36 @@ describe("/evolution RPC wiring", () => {
     const rpc = {
       async request<T>(method: string): Promise<T> {
         calls.push(method);
+        if (method === "telemetryStats") {
+          return {
+            promise_nudges_by_trigger: { mid_task_pending: 2, error: 1 },
+            promise_nudge_retry_tool_calls: 1,
+          } as unknown as T;
+        }
         return statsFixture() as unknown as T;
       },
     };
     const out = await evolutionStats(rpc);
-    assert.deepEqual(calls, ["evolution.stats"]);
+    assert.deepEqual(calls, ["evolution.stats", "telemetryStats"]);
     assert.match(plain(out), /Trajectory Attribution/);
+    // Promise-guard measurement rides along (#1058 acceptance 3).
+    assert.match(plain(out), /Promise Nudges: 3/);
+    assert.match(plain(out), /mid_task_pending 2/);
+    assert.match(plain(out), /Nudge Retry Tool: 1 \(33\.3%\)/);
+  });
+
+  it("evolutionStats omits the nudge block when telemetryStats fails", async () => {
+    const rpc = {
+      async request<T>(method: string): Promise<T> {
+        if (method === "telemetryStats") {
+          throw new Error("telemetry unavailable");
+        }
+        return statsFixture() as unknown as T;
+      },
+    };
+    const out = await evolutionStats(rpc);
+    assert.match(plain(out), /Trajectory Attribution/);
+    assert.doesNotMatch(plain(out), /Promise Nudges/);
   });
 
   it("evolutionStats --json returns the raw wire payload", async () => {

@@ -680,11 +680,21 @@ failing the query outright.
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per
 query when the situation says work is pending — the previous tool turn
-failed, or a short first-turn reply to a non-question prompt (question
+failed, a short first-turn reply to a non-question prompt (question
 detection reads both string and text-block user turns and skips meta/tool
-continuations) — and the system prompt carries the matching self-check.
-Compaction summaries preserve unfinished commitments so the nudge context
-survives a compact.
+continuations), or a short mid-task reply while open items remain in the
+workspace todo store (`<cwd>/.kervan/todo.json`, the same store
+`TodoWriteTool` writes; no todo source on a surface fails closed to the
+first two triggers) — and the system prompt carries the matching
+self-check. Compaction summaries preserve unfinished commitments so the
+nudge context survives a compact. Every firing is measured (#1058): the
+retry turn's `turns` row carries `nudge_trigger`
+(`error`/`first_turn`/`mid_task_pending`), `nudge_text_chars`,
+`nudge_user_is_question`, and `retry_had_tool_call`, and a firing still
+pending when the query terminates flushes onto the terminal row with
+`retry_had_tool_call = false` — so `telemetryStats` aggregates firings by
+trigger and retry-tool count, shown by `kervan telemetry` and
+`/evolution stats`.
 
 ### Tool-Use / Tool-Result Pairing Hygiene
 
@@ -1729,7 +1739,7 @@ total would describe work this process did not do — and `last_prune_at` means
 archived nothing" from "never ran". Both `health` and `sessionsList` report the
 counters, and `kervan sessions` prints them once something has been archived.
 
-`telemetry.db` (`engine/telemetry/`) records P2/P3 turn and tool observability (#799, #800, #814): idempotent `ALTER TABLE` migrations extend `turns` with `outcome`, `error_code`, `model`, and serialized `tool_calls` (populated across normal completions and terminal abort/budget/timeout/error paths via `query_loop`), alongside `tool_health_state` (persisted `ToolHealthTracker` records loaded on daemon boot) and `tool_health_events`. Each `tool_calls[]` entry carries a `kind` (`normal`/`aborted`/`blocked`): aborted tools and health-blocked refusals are excluded from per-tool usage counts, while an aborted turn is recorded as `TurnOutcome::Aborted` and counts in `aborted_turns`, not `failed_turns`. `TelemetryRetentionPolicy` (`telemetry_max_rows` default `50000` clamped `100..=1000000`, `telemetry_retention_days` default `90` clamped `1..=3650`, `0` degrading to default, global `config.set`-only) prunes at daemon open and every 100 recorded turns. The `telemetryEvents` RPC merges turn and tool-health events via a SQL keyset cursor through `WireScrubber` DLP, and `RecoveryRpc` exposes `telemetryStats` (with optional `since`), `telemetryTrends`, `telemetryExport`, `telemetryEvents`, and `telemetry.setEnabled` for the sessionless `kervan telemetry` CLI.
+`telemetry.db` (`engine/telemetry/`) records P2/P3 turn and tool observability (#799, #800, #814): idempotent `ALTER TABLE` migrations extend `turns` with `outcome`, `error_code`, `model`, and serialized `tool_calls` (populated across normal completions and terminal abort/budget/timeout/error paths via `query_loop`), alongside `tool_health_state` (persisted `ToolHealthTracker` records loaded on daemon boot) and `tool_health_events`. Each `tool_calls[]` entry carries a `kind` (`normal`/`aborted`/`blocked`): aborted tools and health-blocked refusals are excluded from per-tool usage counts, while an aborted turn is recorded as `TurnOutcome::Aborted` and counts in `aborted_turns`, not `failed_turns`. `TelemetryRetentionPolicy` (`telemetry_max_rows` default `50000` clamped `100..=1000000`, `telemetry_retention_days` default `90` clamped `1..=3650`, `0` degrading to default, global `config.set`-only) prunes at daemon open and every 100 recorded turns. The `telemetryEvents` RPC merges turn and tool-health events via a SQL keyset cursor through `WireScrubber` DLP, and `RecoveryRpc` exposes `telemetryStats` (with optional `since`), `telemetryTrends`, `telemetryExport`, `telemetryEvents`, and `telemetry.setEnabled` for the sessionless `kervan telemetry` CLI. The promise guard's measurement (#1058) rides the same store: nullable `turns.nudge_trigger`/`nudge_text_chars`/`nudge_user_is_question`/`retry_had_tool_call` columns (idempotent `ALTER TABLE` migrations, no backfill — a row without a trigger is an ordinary turn) are stamped on the retry turn's row, and `telemetryStats` aggregates them into always-present `promise_nudges_by_trigger` counts and `promise_nudge_retry_tool_calls` (0 when nothing fired); the same four fields ride `telemetryEvents` turn rows, absent on ordinary turns.
 
 `telemetryStats` also carries an optional `shell_usage` aggregate (#886) sourced from the `shell_usage` table, which — unlike `turns` — is **not** `since`-filtered and is not pruned by `TelemetryRetentionPolicy`. It stores **counters only** (`program`, `shape_mask`, `invocations`, `last_used`) with no command text or arguments: programs are the basenames of every simple command in a Shell chain, derived at the tool-call boundary from the model's `tool_uses` (so `Shell` **invocation attempts** count, including calls later denied or failed — deterministic and result-independent). Program extraction strips heredoc bodies (through the terminating delimiter, or to end-of-input when unterminated — a body line's first token is never counted, because bodies routinely carry secrets), `$((...))` arithmetic and redirection clauses first, then splits segments; an unquoted `$(...)` body is still counted as its own command. Heuristic false negatives are acceptable and documented: an interpreter payload (`sudo sh -c '…'`) is recorded as `sh` without re-parsing its `-c` string, and a Windows `pwsh` command records `pwsh` with shape heuristics only. Each name is bounded to `^[a-z0-9._+-]{1,32}$` after `WireScrubber` DLP — re-applied at the store write path with the daemon's secret-aware scrubber (`KervanConfig::wire_secret_values()`, the same exact-secret list the wire scrubber uses), so a configured secret can never land in `telemetry.db` (anything else that misses the charset, including a secret-shaped argv0, collapses to `other`), and `programs[]` is capped at 50. Shape bits are non-exclusive (pipe, redirect, substitution, subshell, control_flow, background, chain); a shape's `invocations` total counts **program-occurrences**, not Shell calls (one `git status | head` call contributes 2 to `pipe`). `programs[]`/`shapes[]` totals are over the loaded rows (top-1000 by usage), not a literal lifetime sum once the store exceeds 1000 `(program, mask)` rows.
 

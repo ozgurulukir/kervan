@@ -9,7 +9,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
-import { formatTelemetryEvents } from "./telemetryFmt.js";
+import { formatPromiseNudges, formatTelemetryEvents } from "./telemetryFmt.js";
 import { sanitizeTerminalText } from "../../sanitize.js";
 import type { TelemetryEventsResult } from "../../protocol/telemetry.js";
 
@@ -70,18 +70,7 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
           `  ${FG_WHITE}Top Tool:${RESET}     ${result.most_used_tool}`,
         );
       // Promise-guard measurement (#1058): always shown, 0 when none fired.
-      {
-        const byTrigger = result.promise_nudges_by_trigger ?? {};
-        const total = Object.values(byTrigger).reduce((a, b) => a + b, 0);
-        const retryTools = result.promise_nudge_retry_tool_calls ?? 0;
-        console.log(`  ${FG_WHITE}Promise Nudges:${RESET} ${total}`);
-        for (const [trigger, count] of Object.entries(byTrigger)) {
-          console.log(
-            `    ${DIM}${sanitizeTerminalText(trigger)}${RESET} ${count}`,
-          );
-        }
-        console.log(`  ${FG_WHITE}Nudge Retry Tool:${RESET} ${retryTools}`);
-      }
+      for (const line of formatPromiseNudges(result)) console.log(line);
       if (result.shell_usage?.programs.length) {
         console.log(`  ${DIM}Shell Usage (lifetime):${RESET}`);
         for (const p of result.shell_usage.programs.slice(0, 8)) {
