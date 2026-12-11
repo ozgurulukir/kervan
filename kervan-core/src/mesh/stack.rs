@@ -2,9 +2,11 @@
 //! router + legs (mailbox, search, CAS), transport server, discovery —
 //! behind one seam instead of a ~215-line block inline in `main()`.
 //!
-//! Ordering contract (previously comments in `main()`): scrubber before
-//! bridge; every router leg before `MeshTransportServer::start`, server
-//! back-references right after. The caller loads identity/registry and
+//! Ordering contract (previously comments in `main()`): the scrubber is
+//! constructed before the bridge starts and attached to router and
+//! bridge right after `set_bridge`; every router leg is wired before
+//! `MeshTransportServer::start`, server back-references right after. The
+//! caller loads identity/registry and
 //! builds the scatter before the tool registry, and passes the
 //! sub-agent snapshot from the finished registry — this module never
 //! snapshots. Partial failure preserved: bind failure yields
