@@ -12,6 +12,7 @@ import {
   type TurnSessionOptions,
   type TurnSessionTimers,
 } from "./turnSessionTypes.js";
+import { awaitSettledHook } from "./turnSettleHook.js";
 
 // Keep the original category so log output is unchanged by the split.
 const log = createLogger("turnSession");
@@ -119,10 +120,7 @@ export class TurnRunner<TKey> {
       });
       this.settleHookAbort = abort;
       try {
-        await Promise.race([
-          this.opts.onSettled(key, { ...result }),
-          abandoned,
-        ]);
+        await awaitSettledHook(this.opts, this.timers, key, result, abandoned);
       } catch (err) {
         log.error(
           `onSettled hook threw (key=${String(key)}, reason=${result.reason}): ${
