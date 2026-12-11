@@ -26,6 +26,16 @@
 //! at record/display sites, never at rest), and `{:?}` Debug prints
 //! escape control characters themselves.
 //!
+//! `capabilities` is the one format-aware token (#1039): peer-advertised
+//! capability strings reach the scan display, where the current site
+//! prints them with `{:?}` — Debug escapes controls, so that spelling
+//! is safe and stays allowed. A raw `{}` printing (positional,
+//! capture, or through a derived name) is banned. The exemption is
+//! token-specific: an alias under `{:?}` still flags, so this guard
+//! never weakens the alias rule. Provenance is tracked per scope —
+//! names derived from `.capabilities`/`capabilities` form the
+//! caps-word set whose Debug-formatted occurrences are exempt.
+//!
 //! `node_urn` prints at identity/status/pending sites are deliberately
 //! not banned (#1020): verified discovery beacons now bind `node_urn`
 //! to `node_id` in `verify_beacon_detailed`, the Noise handshake
@@ -335,11 +345,13 @@ const PRINT_MACROS: &[&str] = &[
 ];
 const SANITIZERS: &[&str] = &["sanitize_alias(", "sanitize_detail("];
 /// Field accesses that must only appear inside a sanitizer call.
-const FIELD_TOKENS: &[&str] = &[".alias", ".detail", ".fingerprint"];
+const FIELD_TOKENS: &[&str] = &[".alias", ".detail", ".fingerprint", ".capabilities"];
 /// Bare variables holding peer/operator-controlled display text, and
 /// the daemon/transport error-text carriers `msg`/`note` (#1021:
 /// daemon rejection frames and offline notes embed peer-influenced
 /// strings, so they are display-banned exactly like aliases).
+/// `capabilities` is display-banned too, but format-aware (#1039):
+/// Debug-formatted occurrences are exempt (see module docs).
 const WORD_TOKENS: &[&str] = &[
     "reachable_endpoint",
     "endpoint",
@@ -347,7 +359,14 @@ const WORD_TOKENS: &[&str] = &[
     "alias",
     "msg",
     "note",
+    "capabilities",
 ];
+/// The format-aware capabilities tokens (#1039): occurrences of these
+/// (and of names derived from them) are exempt inside Debug-formatted
+/// positional arguments and Debug captures, banned everywhere else.
+const CAPS_FIELD_TOKEN: &str = ".capabilities";
+const CAPS_WORD_TOKEN: &str = "capabilities";
+const CAPS_FIELD_TOKENS: &[&str] = &[CAPS_FIELD_TOKEN];
 /// Error variables banned at print spans only, not as derivation
 /// seeds: `e` is the conventional name for every error in the file,
 /// so seeding derivation with it would taint any `let` whose
@@ -406,28 +425,42 @@ fn is_exempt(ranges: &[(usize, usize)], at: usize) -> bool {
 /// `exempt` carries sanitizer call ranges and, during let-derivation,
 /// receiver windows of derived-param closures (a banned receiver feeding
 /// `.map(|ep| sanitize_detail(ep))` does not taint the assigned value).
+/// `field_tokens` scopes the field check (all tokens for the main
+/// derivation, capabilities-only for caps provenance). Occurrences of
+/// the capabilities field token / caps words inside `caps_debug_exempt`
+/// (Debug-formatted arguments of the enclosing print span, #1039) do
+/// not count; every other token counts even there.
+#[allow(clippy::too_many_arguments)]
 fn contains_banned(
     code: &[u8],
     range: (usize, usize),
     banned_words: &HashSet<String>,
+    field_tokens: &[&str],
     exempt: &[(usize, usize)],
+    caps_words: &HashSet<String>,
+    caps_debug_exempt: &[(usize, usize)],
 ) -> bool {
     let (lo, hi) = range;
     let slice = &code[lo..hi];
-    for token in FIELD_TOKENS {
+    for token in field_tokens {
         let mut from = 0usize;
         while let Some(rel) = find_subslice(&slice[from..], token.as_bytes()) {
             let at = lo + from + rel;
             let after = code.get(at + token.len());
-            if after.is_none_or(|&b| !is_ident(b)) && !is_exempt(exempt, at) {
+            let caps_exempt = *token == CAPS_FIELD_TOKEN && is_exempt(caps_debug_exempt, at);
+            if after.is_none_or(|&b| !is_ident(b)) && !is_exempt(exempt, at) && !caps_exempt {
                 return true;
             }
             from += rel + token.len();
         }
     }
     for word in banned_words {
+        let caps_exempt_word = caps_words.contains(word);
         for at in lo..hi {
-            if word_at(code, at, word.as_bytes()) && !is_exempt(exempt, at) {
+            if word_at(code, at, word.as_bytes())
+                && !is_exempt(exempt, at)
+                && !(caps_exempt_word && is_exempt(caps_debug_exempt, at))
+            {
                 return true;
             }
         }
@@ -492,6 +525,7 @@ fn derive_closure_params(
     banned_words: &mut HashSet<String>,
     print_only_words: &mut HashSet<String>,
     masks: &mut Vec<(usize, usize)>,
+    field_tokens: &[&str],
 ) -> bool {
     let text = String::from_utf8_lossy(&code[scope.0..scope.1]).into_owned();
     let mut grew = false;
@@ -529,7 +563,15 @@ fn derive_closure_params(
                 .rev()
                 .find(|&p| matches!(code[p], b';' | b'{' | b'}'))
                 .map_or(lo, |p| p + 1);
-            if contains_banned(code, (win_start, at), banned_words, exempt) {
+            if contains_banned(
+                code,
+                (win_start, at),
+                banned_words,
+                field_tokens,
+                exempt,
+                &HashSet::new(),
+                &[],
+            ) {
                 if is_derivable_name(&name) {
                     banned_words.insert(name);
                     // Mask through the closing `|` too: the parameter
@@ -563,6 +605,7 @@ fn derive_let_bindings(
     masked_exempt: &[(usize, usize)],
     banned_words: &mut HashSet<String>,
     print_only_words: &mut HashSet<String>,
+    field_tokens: &[&str],
 ) -> bool {
     let text = String::from_utf8_lossy(&code[scope.0..scope.1]).into_owned();
     let mut grew = false;
@@ -600,7 +643,15 @@ fn derive_let_bindings(
             continue;
         }
         let end = let_rhs_end(code, k, scope.1);
-        if contains_banned(code, (k + 1, end), banned_words, masked_exempt) {
+        if contains_banned(
+            code,
+            (k + 1, end),
+            banned_words,
+            field_tokens,
+            masked_exempt,
+            &HashSet::new(),
+            &[],
+        ) {
             if is_derivable_name(&name) {
                 banned_words.insert(name);
             } else {
@@ -634,17 +685,31 @@ fn function_ranges(code: &[u8]) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// Per-scope banned sets: `(banned, print_only, caps, caps_print_only)`.
+type ScopeBannedSets = (
+    HashSet<String>,
+    HashSet<String>,
+    HashSet<String>,
+    HashSet<String>,
+);
+
 /// Banned names for one scope: WORD_TOKENS plus names derived within
 /// that scope only (#1022). Closures derive first in each pass so
 /// their receiver windows mask let-derivation (a banned receiver
 /// feeding `.map(|ep| sanitize_detail(ep))` must not taint the
 /// assigned value). Iterated to a fixpoint so chains
 /// (`let ab = &p.alias; let cd = ab;`) resolve within the function.
+/// Also returns the caps-provenance sets (#1039): names derived from
+/// `.capabilities`/`capabilities` only, whose Debug-formatted print
+/// occurrences are exempt. The caps derivation reuses the same helpers
+/// scoped to the capabilities field token, so a name derived from both
+/// an alias and capabilities lands in both sets — at a print span the
+/// non-caps (alias) provenance still bans it under `{:?}`.
 fn derived_banned_names_in_scope(
     code: &[u8],
     exempt: &[(usize, usize)],
     scope: (usize, usize),
-) -> (HashSet<String>, HashSet<String>) {
+) -> ScopeBannedSets {
     let mut banned_words: HashSet<String> = WORD_TOKENS.iter().map(|s| s.to_string()).collect();
     // 1-char derived names (#1029): enforced at print spans only, never
     // consulted by derivation, so chains through them stay untracked.
@@ -658,6 +723,7 @@ fn derived_banned_names_in_scope(
             &mut banned_words,
             &mut print_only_words,
             &mut masks,
+            FIELD_TOKENS,
         );
         let mut masked: Vec<(usize, usize)> = exempt.to_vec();
         masked.extend_from_slice(&masks);
@@ -667,17 +733,62 @@ fn derived_banned_names_in_scope(
             &masked,
             &mut banned_words,
             &mut print_only_words,
+            FIELD_TOKENS,
         );
         if !grew_closure && !grew_let {
             break;
         }
     }
-    (banned_words, print_only_words)
+    let (caps_words, caps_print_only) = derived_caps_names_in_scope(code, exempt, scope);
+    (banned_words, print_only_words, caps_words, caps_print_only)
 }
 
-/// Inline capture expressions in a format string: the text inside each
-/// `{...}` (before any `:format-spec`), with `{{`/`}}` escapes skipped.
-fn capture_exprs(content: &str) -> Vec<String> {
+/// Caps-provenance names for one scope (#1039): seeded with the
+/// `capabilities` word, grown by the same let/closure derivation but
+/// scoped to the `.capabilities` field token, so only names whose
+/// value traces to peer-advertised capabilities land here.
+fn derived_caps_names_in_scope(
+    code: &[u8],
+    exempt: &[(usize, usize)],
+    scope: (usize, usize),
+) -> (HashSet<String>, HashSet<String>) {
+    let mut caps_words: HashSet<String> = HashSet::from([CAPS_WORD_TOKEN.to_string()]);
+    let mut caps_print_only: HashSet<String> = HashSet::new();
+    let mut masks: Vec<(usize, usize)> = Vec::new();
+    for _ in 0..MAX_DERIVATION_PASSES {
+        let grew_closure = derive_closure_params(
+            code,
+            scope,
+            exempt,
+            &mut caps_words,
+            &mut caps_print_only,
+            &mut masks,
+            CAPS_FIELD_TOKENS,
+        );
+        let mut masked: Vec<(usize, usize)> = exempt.to_vec();
+        masked.extend_from_slice(&masks);
+        let grew_let = derive_let_bindings(
+            code,
+            scope,
+            &masked,
+            &mut caps_words,
+            &mut caps_print_only,
+            CAPS_FIELD_TOKENS,
+        );
+        if !grew_closure && !grew_let {
+            break;
+        }
+    }
+    (caps_words, caps_print_only)
+}
+
+/// Inline captures in a format string: `(expr, spec)` pairs for each
+/// `{...}`, split at the first `:` (the format-spec; empty when the
+/// capture has none), with `{{`/`}}` escapes skipped. Positional
+/// placeholders (`{}`, `{:?}`, `{0}`) are included with an empty or
+/// numeric expr — callers mapping specs onto positional arguments
+/// need them; capture-banning callers skip them via the root check.
+fn capture_parts(content: &str) -> Vec<(String, String)> {
     let bytes = content.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -708,10 +819,11 @@ fn capture_exprs(content: &str) -> Vec<String> {
                 i += 1;
             }
             let capture = &content[start..i.min(content.len())];
-            let expr = capture.split(':').next().unwrap_or("").trim();
-            if !expr.is_empty() {
-                out.push(expr.to_string());
-            }
+            let (expr, spec) = match capture.split_once(':') {
+                Some((expr, spec)) => (expr.trim(), spec.trim()),
+                None => (capture.trim(), ""),
+            };
+            out.push((expr.to_string(), spec.to_string()));
             i += 1;
             continue;
         }
@@ -720,8 +832,29 @@ fn capture_exprs(content: &str) -> Vec<String> {
     out
 }
 
-fn capture_is_banned(expr: &str, banned_words: &HashSet<String>) -> bool {
+/// Whether a format-spec selects Debug formatting (`?`, `#?`, `10?`):
+/// the type suffix is `?`. Debug escapes control characters, which is
+/// what makes the capabilities exemption sound (#1039).
+fn is_debug_spec(spec: &str) -> bool {
+    spec.trim().ends_with('?')
+}
+
+fn capture_is_banned(
+    expr: &str,
+    spec: &str,
+    banned_words: &HashSet<String>,
+    caps_words: &HashSet<String>,
+) -> bool {
+    let root: String = expr
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    // Non-caps provenance bans at any spec, Debug included: the
+    // capabilities exemption must never weaken the alias rule (#1039).
     for token in FIELD_TOKENS {
+        if *token == CAPS_FIELD_TOKEN {
+            continue;
+        }
         let mut from = 0usize;
         while let Some(rel) = expr[from..].find(token) {
             let at = from + rel;
@@ -732,11 +865,122 @@ fn capture_is_banned(expr: &str, banned_words: &HashSet<String>) -> bool {
             from = at + token.len();
         }
     }
-    let root: String = expr
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    !root.is_empty() && banned_words.contains(&root)
+    if !root.is_empty() && banned_words.contains(&root) && !caps_words.contains(&root) {
+        return true;
+    }
+    // Capabilities provenance only: banned raw, allowed under Debug.
+    if is_debug_spec(spec) {
+        return false;
+    }
+    if expr.contains(CAPS_FIELD_TOKEN) {
+        let at = expr.find(CAPS_FIELD_TOKEN).unwrap_or(0);
+        let after = expr.as_bytes().get(at + CAPS_FIELD_TOKEN.len());
+        if after.is_none_or(|&b| !is_ident(b)) {
+            return true;
+        }
+    }
+    !root.is_empty() && caps_words.contains(&root)
+}
+
+/// Blanked-code ranges of the positional/named arguments of the print
+/// span `[start, end)` that the span's format string Debug-formats
+/// (#1039). The format string is the span's first string literal;
+/// placeholders map onto arguments by position (`{}`, `{:spec}`),
+/// explicit index (`{0:?}`), or name (`{x:?}` with `x = arg`). A
+/// non-literal format string yields no ranges (fail-safe: raw caps
+/// prints stay banned).
+fn debug_arg_ranges(src: &str, code: &[u8], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let slice = &src[start..end];
+    let format_content = non_code_spans(slice)
+        .iter()
+        .find(|s| s.is_string)
+        .map(|s| slice[s.content.0..s.content.1].to_string());
+    let Some(format_content) = format_content else {
+        return Vec::new();
+    };
+    let parts = capture_parts(&format_content);
+    if !parts.iter().any(|(_, spec)| is_debug_spec(spec)) {
+        return Vec::new();
+    }
+    // Placeholder -> spec maps.
+    let mut positional_specs: HashMap<usize, String> = HashMap::new();
+    let mut named_specs: HashMap<String, String> = HashMap::new();
+    let mut next_positional = 0usize;
+    for (expr, spec) in &parts {
+        if expr.is_empty() {
+            positional_specs.insert(next_positional, spec.clone());
+            next_positional += 1;
+        } else if let Ok(idx) = expr.parse::<usize>() {
+            positional_specs.insert(idx, spec.clone());
+        } else {
+            named_specs.insert(expr.clone(), spec.clone());
+        }
+    }
+    // Argument segments of the blanked span, split at top-level commas.
+    let Some(open_rel) = code[start..end].iter().position(|&b| b == b'(') else {
+        return Vec::new();
+    };
+    let args_lo = start + open_rel + 1;
+    let args_hi = end.saturating_sub(1).max(args_lo); // drop the closing ')'
+    let mut segments: Vec<(usize, usize)> = Vec::new();
+    let (mut paren, mut bracket, mut brace) = (0i32, 0i32, 0i32);
+    let mut seg_lo = args_lo;
+    let mut i = args_lo;
+    while i < args_hi {
+        match code[i] {
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'[' => bracket += 1,
+            b']' => bracket -= 1,
+            b'{' => brace += 1,
+            b'}' => brace -= 1,
+            b',' if paren == 0 && bracket == 0 && brace == 0 => {
+                segments.push((seg_lo, i));
+                seg_lo = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    segments.push((seg_lo, args_hi));
+
+    let mut ranges = Vec::new();
+    let mut positional_index = 0usize;
+    for (skip_format, &(lo, hi)) in segments.iter().enumerate() {
+        if skip_format == 0 {
+            continue; // the format string itself
+        }
+        // Named argument? `name = expr` at the segment's top level.
+        let text = String::from_utf8_lossy(&code[lo..hi]).into_owned();
+        let named = text.split_once('=').and_then(|(lhs, rhs)| {
+            let name = lhs.trim();
+            let rhs = rhs.trim_start();
+            if !name.is_empty()
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !rhs.starts_with('=')
+            {
+                Some(name.to_string())
+            } else {
+                None
+            }
+        });
+        let debug = match &named {
+            Some(name) => named_specs
+                .get(name)
+                .is_some_and(|spec| is_debug_spec(spec)),
+            None => {
+                let debug = positional_specs
+                    .get(&positional_index)
+                    .is_some_and(|spec| is_debug_spec(spec));
+                positional_index += 1;
+                debug
+            }
+        };
+        if debug {
+            ranges.push((lo, hi));
+        }
+    }
+    ranges
 }
 
 /// Outcome of one guard pass over a source text.
@@ -760,8 +1004,8 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
     let scopes = function_ranges(&code);
     // Per-scope banned sets, computed lazily and cached by scope index
     // (`None` = outside any function: base tokens only, no derivation).
-    let mut scope_cache: HashMap<Option<usize>, (HashSet<String>, HashSet<String>)> =
-        HashMap::new();
+    // The second pair is the caps-provenance sets (#1039).
+    let mut scope_cache: HashMap<Option<usize>, ScopeBannedSets> = HashMap::new();
 
     let mut violations: Vec<String> = Vec::new();
     let mut spans_checked = 0usize;
@@ -789,12 +1033,14 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
             // Print-span banned set: scope-derived names plus the
             // print-only error words (#1021).
             let scope_idx = scopes.iter().position(|&(s, e)| start >= s && start < e);
-            let (seed_words, print_only_words) = scope_cache
+            let (seed_words, print_only_words, seed_caps, caps_print_only) = scope_cache
                 .entry(scope_idx)
                 .or_insert_with(|| match scope_idx {
                     Some(idx) => derived_banned_names_in_scope(&code, &exempt, scopes[idx]),
                     None => (
                         WORD_TOKENS.iter().map(|s| s.to_string()).collect(),
+                        HashSet::new(),
+                        HashSet::from([CAPS_WORD_TOKEN.to_string()]),
                         HashSet::new(),
                     ),
                 })
@@ -802,16 +1048,30 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
             let mut banned_words = seed_words;
             banned_words.extend(print_only_words);
             banned_words.extend(PRINT_ERROR_WORDS.iter().map(|s| s.to_string()));
+            let mut caps_words = seed_caps;
+            caps_words.extend(caps_print_only);
+            // Debug-formatted arguments of this span (#1039): caps
+            // occurrences there are exempt; all other tokens still ban.
+            let caps_debug = debug_arg_ranges(src, &code, start, end);
 
             // Positional arguments, in blanked code.
-            if contains_banned(&code, (start, end), &banned_words, &exempt) {
+            if contains_banned(
+                &code,
+                (start, end),
+                &banned_words,
+                FIELD_TOKENS,
+                &exempt,
+                &caps_words,
+                &caps_debug,
+            ) {
                 // Find the offending token for the report.
                 let slice = &code[start..end];
                 let mut what = String::new();
                 'outer: for token in FIELD_TOKENS {
                     if let Some(rel) = find_subslice(slice, token.as_bytes()) {
                         let at = start + rel;
-                        if !is_exempt(&exempt, at) {
+                        let caps_exempt = *token == CAPS_FIELD_TOKEN && is_exempt(&caps_debug, at);
+                        if !is_exempt(&exempt, at) && !caps_exempt {
                             what = token.to_string();
                             break 'outer;
                         }
@@ -819,8 +1079,11 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
                 }
                 if what.is_empty() {
                     for word in &banned_words {
+                        let caps_exempt_word = caps_words.contains(word);
                         if (start..end).any(|at| {
-                            word_at(&code, at, word.as_bytes()) && !is_exempt(&exempt, at)
+                            word_at(&code, at, word.as_bytes())
+                                && !is_exempt(&exempt, at)
+                                && !(caps_exempt_word && is_exempt(&caps_debug, at))
                         }) {
                             what = word.clone();
                             break;
@@ -835,8 +1098,8 @@ fn guard_violations(src: &str, display: &str) -> GuardOutcome {
 
             // Inline captures, in the original string literals.
             for content in string_contents(&src[start..end]) {
-                for expr in capture_exprs(&content) {
-                    if capture_is_banned(&expr, &banned_words) {
+                for (expr, spec) in capture_parts(&content) {
+                    if capture_is_banned(&expr, &spec, &banned_words, &caps_words) {
                         violations.push(format!(
                             "{}:{}: raw capture `{{{expr}}}` in {} span",
                             display, line, macro_name
@@ -1153,4 +1416,167 @@ fn show(p: &P) {
         "shadowed 1-char reuse must flag at both print forms, got: {:?}",
         outcome.violations
     );
+}
+
+#[test]
+fn capabilities_token_is_format_aware_debug_allowed_raw_banned() {
+    // #1039: the peer-advertised capabilities field is banned raw
+    // (positional, capture, word, and derived-name carriers) but
+    // allowed under `{:?}` Debug formatting, which escapes controls.
+    // The exemption is token-specific: an alias under `{:?}` still
+    // flags, so the caps rule never weakens the alias rule.
+    let cases: &[(&str, usize)] = &[
+        // Raw positional join — the regression shape from #1039.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{}", p.capabilities.join(","));
+}
+"#,
+            1,
+        ),
+        // Debug positional — the current safe mesh_cli site shape.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{:?}", p.capabilities);
+}
+"#,
+            0,
+        ),
+        // Alternate Debug positional.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{:#?}", p.capabilities);
+}
+"#,
+            0,
+        ),
+        // Raw capture.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{p.capabilities}");
+}
+"#,
+            1,
+        ),
+        // Debug capture.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{p.capabilities:?}");
+}
+"#,
+            0,
+        ),
+        // Bare word carrier, raw and Debug.
+        (
+            r#"
+fn show(capabilities: Vec<String>) {
+    println!("{}", capabilities.join(","));
+}
+"#,
+            1,
+        ),
+        (
+            r#"
+fn show(capabilities: Vec<String>) {
+    println!("{:?}", capabilities);
+}
+"#,
+            0,
+        ),
+        // Derived-name carrier, raw and Debug (positional + capture).
+        (
+            r#"
+fn show(p: &P) {
+    let caps = &p.capabilities;
+    println!("{}", caps.join(","));
+}
+"#,
+            1,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    let caps = &p.capabilities;
+    println!("{:?}", caps);
+}
+"#,
+            0,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    let caps = &p.capabilities;
+    println!("{caps:?}");
+}
+"#,
+            0,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    let caps = &p.capabilities;
+    println!("{caps}");
+}
+"#,
+            1,
+        ),
+        // Debug applies per-argument: caps exempt, alias still raw.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{:?} {}", p.capabilities, p.alias);
+}
+"#,
+            1,
+        ),
+        // Alias under Debug still flags (exemption is caps-only).
+        (
+            r#"
+fn show(p: &P) {
+    println!("{:?}", p.alias);
+}
+"#,
+            1,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    println!("{p.alias:?}");
+}
+"#,
+            1,
+        ),
+        // Explicit positional index with Debug.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{0:?}", p.capabilities);
+}
+"#,
+            0,
+        ),
+        // Sanitized caps display stays allowed at any spec.
+        (
+            r#"
+fn show(p: &P) {
+    println!("{}", sanitize_detail(p.capabilities.join(",")));
+}
+"#,
+            0,
+        ),
+    ];
+    for (src, expected) in cases {
+        let outcome = guard_violations(src, "synthetic");
+        assert_eq!(
+            outcome.violations.len(),
+            *expected,
+            "capabilities case {src:?} must yield {expected} violations, got: {:?}",
+            outcome.violations
+        );
+    }
 }
