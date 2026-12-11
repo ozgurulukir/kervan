@@ -641,6 +641,195 @@ test("daemon disconnect requeues unsubmitted messages, notices once, resumes on 
   assert.equal((gateway as any).turnSession.isProcessing, false);
 });
 
+async function waitFor(pred: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if (pred()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`timed out waiting for: ${what}`);
+}
+
+test("daemon disconnect requeue keeps the entry's image files (#1040 review)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  mockIpc.connected = false;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-image-"));
+  const imagePath = path.join(tmpDir, "img.jpg");
+  fs.writeFileSync(imagePath, "fake-image");
+  (gateway as any).mediaHandler = {
+    cleanup: (p: string) => fs.unlinkSync(p),
+  };
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue(
+    "+1234567890",
+    `look\n[Image path: ${imagePath}]`,
+    10,
+  );
+
+  await (gateway as any).processQueue("+1234567890", mockSock);
+
+  assert.equal(
+    (gateway as any).messageQueue.queueLength("+1234567890"),
+    1,
+    "unsubmitted image entry is requeued",
+  );
+  assert.equal(
+    fs.existsSync(imagePath),
+    true,
+    "image file must survive a pre-flight requeue (the prompt references it)",
+  );
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("a submitted image turn cleans up its image files (#1040)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-image-"));
+  const imagePath = path.join(tmpDir, "img.jpg");
+  fs.writeFileSync(imagePath, "fake-image");
+  (gateway as any).mediaHandler = {
+    cleanup: (p: string) => fs.unlinkSync(p),
+  };
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue(
+    "+1234567890",
+    `look\n[Image path: ${imagePath}]`,
+    10,
+  );
+
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
+
+  assert.equal(
+    fs.existsSync(imagePath),
+    false,
+    "image files are cleaned up once the request was attempted",
+  );
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("gateway holds the attachment charge across a disconnect requeue, releases on settle (#1040)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  mockIpc.connected = false;
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  const attachment = {
+    type: "document",
+    source: { type: "base64", media_type: "application/pdf", data: "AAAA" },
+  };
+  (gateway as any).messageQueue.enqueue(
+    "+1234567890",
+    "[Document uploaded: report.pdf]",
+    10,
+    [attachment],
+  );
+
+  await (gateway as any).processQueue("+1234567890", mockSock);
+  assert.equal((gateway as any).messageQueue.queueLength("+1234567890"), 1);
+  assert.ok(
+    (gateway as any).messageQueue.currentAttachmentBytes() > 0,
+    "requeued entry keeps its budget charge held",
+  );
+
+  // Reconnect on the same client and drain: settle releases the charge.
+  mockIpc.connected = true;
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
+  assert.equal(
+    (gateway as any).messageQueue.currentAttachmentBytes(),
+    0,
+    "settled entry releases its budget charge",
+  );
+});
+
+test("reconnect retry landing mid-settle is deferred, not lost (#1040 review)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  mockIpc.connected = false;
+
+  // Gate the disconnect-notice send: the sender parks, then the notice
+  // await holds this loop in `isProcessing` — the window in which a
+  // reconnect retry used to consume the marker and stall the sender.
+  let releaseNotice: () => void = () => {};
+  const noticeGate = new Promise<void>((resolve) => {
+    releaseNotice = resolve;
+  });
+  let noticeEntered = false;
+  const origSend = mockSock.sendMessage.bind(mockSock);
+  mockSock.sendMessage = async (jid: string, content: any) => {
+    if (content?.text?.includes("queued")) {
+      noticeEntered = true;
+      await noticeGate;
+    }
+    return origSend(jid, content);
+  };
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue("+1234567890", "first", 10);
+
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
+  await waitFor(() => noticeEntered, "disconnect notice send entered");
+
+  // Reconnect while the old loop is still settling: fresh client, then
+  // setupStreamHandler retries the parked sender.
+  const mockIpc2 = createMockIpcClient();
+  (gateway as any).ipcClient = mockIpc2;
+  (gateway as any).sock = mockSock;
+  (gateway as any).setupStreamHandler(mockSock);
+  assert.equal(
+    (gateway as any).deferredRetrySenders.has("+1234567890"),
+    true,
+    "mid-settle retry is deferred, not consumed",
+  );
+
+  releaseNotice();
+  await queuePromise;
+
+  // The deferred drain submitted on the new client from the old loop's
+  // finally; settle that turn and expect its answer.
+  mockIpc2.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "answer one",
+  });
+  mockIpc2.emitNotification("stream/event", { type: "result" });
+  await waitFor(
+    () =>
+      mockSock.sentMessages.some((m: any) => m.content.text === "answer one"),
+    "deferred drain answer sent",
+  );
+  assert.equal((gateway as any).messageQueue.queueLength("+1234567890"), 0);
+  assert.equal((gateway as any).waitingSenders.size, 0);
+});
+
 test("processQueue forwards queued attachment blocks to submitMessage (#967)", async () => {
   const gateway = new WhatsAppGateway();
   const mockSock = createMockSock();

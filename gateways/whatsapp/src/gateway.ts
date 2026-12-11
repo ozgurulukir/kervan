@@ -115,6 +115,11 @@ export class WhatsAppGateway {
 
   // Senders waiting for the active slot to be released (#534)
   private waitingSenders = new Set<string>();
+  // Senders whose reconnect retry arrived while their queue loop was
+  // still settling: `retryWaitingSenders` keeps their marker and the
+  // loop's `finally` drains them once `finishProcessing` clears, so a
+  // retry landing mid-settle is deferred, never lost (#1040 review).
+  private deferredRetrySenders = new Set<string>();
   // Active Baileys socket reference
   private sock: any = null;
   // This connection's shared-session client id (null = legacy daemon).
@@ -133,8 +138,9 @@ export class WhatsAppGateway {
   private streamSock: any = null;
   /**
    * Whether the current daemon outage already got its one queued-notice
-   * (#1040). Reset whenever a submit passes the connected check, so each
-   * new outage notifies exactly once instead of per queued message.
+   * (#1040). Reset only when a submit request actually resolves, so a
+   * connected-check flicker cannot re-arm a second notice for the same
+   * outage; each new outage notifies exactly once instead of per message.
    */
   private disconnectNoticeSent = false;
   /** Attachments of the submitting entry. Invariant: `submitTurn` snapshots
@@ -570,17 +576,29 @@ export class WhatsAppGateway {
 
   /** Reply target for the active turn; falls back to the tracker for legacy callers. */
   private replyTargetFor(sender: string): string | null {
+    // `pinTurnTarget` stores "" when the tracker had no jid yet; "" must
+    // fall through to the tracker, not shadow it (`??` kept the "").
     return (
-      this.turnTargets.get(sender)?.jid ?? this.senderTracker.getJid(sender)
+      this.turnTargets.get(sender)?.jid ||
+      this.senderTracker.getJid(sender) ||
+      null
     );
   }
 
   /** Retry senders that were parked while another turn held the active slot (#534). */
   private retryWaitingSenders(): void {
     if (this.waitingSenders.size === 0) return;
-    const waiters = [...this.waitingSenders];
-    this.waitingSenders.clear();
-    for (const sender of waiters) {
+    for (const sender of [...this.waitingSenders]) {
+      if (this.messageQueue.isProcessing(sender)) {
+        // This sender's loop is still settling (e.g. awaiting the
+        // disconnect notice below): consuming the marker now would
+        // lose the retry — `processQueue` early-returns on
+        // `isProcessing`. Keep the marker; the loop's `finally`
+        // drains deferred senders after `finishProcessing`.
+        this.deferredRetrySenders.add(sender);
+        continue;
+      }
+      this.waitingSenders.delete(sender);
       if (this.messageQueue.hasQueued(sender)) {
         void this.processQueue(sender, this.sock);
       }
@@ -627,26 +645,36 @@ export class WhatsAppGateway {
     this.ensureTurnSession();
   }
 
-  /** `submitMessage` RPC for one turn; cleans up its image files. */
+  /** `submitMessage` RPC for one turn; cleans up its image files once
+   *  the request was actually attempted. */
   private async submitTurn(text: string, key: string): Promise<unknown> {
     const entry = this.currentEntry;
+    let attempted = false;
     try {
       if (!this.ipcClient?.connected) {
         // Fail fast instead of parking the slot until the watchdog (#959).
         // `processQueue` recognises this pre-flight failure and requeues
-        // the entry instead of dropping it (#1040).
+        // the entry instead of dropping it (#1040) — so the image files
+        // must survive: cleanup below runs only after an attempt.
         throw new Error(NOT_CONNECTED_MESSAGE);
       }
-      // A submit reached the daemon: any earlier outage is over.
-      this.disconnectNoticeSent = false;
-      return await this.ipcClient.request("submitMessage", {
+      attempted = true;
+      const result = await this.ipcClient.request("submitMessage", {
         prompt: text,
         sender: key,
         // undefined for text-only entries; JSON drops the key (#967).
         attachments: entry?.attachments,
       });
+      // The submit reached the daemon: any earlier outage is over.
+      // Reset on resolve, not on the connected check — a flicker
+      // (check passes, request throws "Not connected") must not
+      // re-arm a second notice for the same outage.
+      this.disconnectNoticeSent = false;
+      return result;
     } finally {
-      for (const p of entry?.imagePaths ?? []) this.mediaHandler.cleanup(p);
+      if (attempted) {
+        for (const p of entry?.imagePaths ?? []) this.mediaHandler.cleanup(p);
+      }
     }
   }
 
@@ -692,23 +720,29 @@ export class WhatsAppGateway {
 
         this.messageQueue.dequeue(sender);
 
-        // Pin the reply target at turn start: an inbound group message from the
-        // same phone must NOT retarget this in-flight turn (#470).
-        const state = this.senderTracker.getState(sender);
-        this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
-
-        const imagePaths = [
-          ...entry.text.matchAll(/\[Image path: ([^\]]+)\]/g),
-        ].map((m) => m[1]);
-        const turnEntry = { attachments: entry.attachments, imagePaths };
-        this.currentEntry = turnEntry;
-
         let parked = false;
         // Entry returns to the queue (slot lost / daemon unreachable):
         // its attachment-budget charge stays held (#1040). Every other
         // path settles the charge in `finally` below.
         let requeued = false;
+        let turnEntry: {
+          attachments?: unknown[];
+          imagePaths: string[];
+        } | null = null;
+        // The try starts at dequeue: a throw from pinning/matching
+        // below must still settle the charge in `finally`, never leak
+        // it (and lose the entry) silently.
         try {
+          // Pin the reply target at turn start: an inbound group message from the
+          // same phone must NOT retarget this in-flight turn (#470).
+          const state = this.senderTracker.getState(sender);
+          this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
+
+          const imagePaths = [
+            ...entry.text.matchAll(/\[Image path: ([^\]]+)\]/g),
+          ].map((m) => m[1]);
+          turnEntry = { attachments: entry.attachments, imagePaths };
+          this.currentEntry = turnEntry;
           const result = await turnSession.run(sender, entry.text);
           // Slot released on settle, before this send (#470 parity).
           // Retry parked senders now (slot is free), not after the chunked
@@ -730,7 +764,6 @@ export class WhatsAppGateway {
             const reason = (err as Error & { turnReason?: string }).turnReason;
             const jid = this.replyTargetFor(sender);
             if (
-              jid &&
               reason === "rpc_error" &&
               (err as Error).message === NOT_CONNECTED_MESSAGE
             ) {
@@ -746,7 +779,7 @@ export class WhatsAppGateway {
               logger.warn(
                 `Daemon disconnected; message for ${sender} requeued until reconnect`,
               );
-              if (!this.disconnectNoticeSent) {
+              if (jid && !this.disconnectNoticeSent) {
                 this.disconnectNoticeSent = true;
                 try {
                   await sock.sendMessage(jid, {
@@ -776,7 +809,9 @@ export class WhatsAppGateway {
             // terminal/watchdog notices already sent by the hooks.
           }
         } finally {
-          if (this.currentEntry === turnEntry) this.currentEntry = null;
+          if (turnEntry && this.currentEntry === turnEntry) {
+            this.currentEntry = null;
+          }
           this.turnTargets.delete(sender);
           if (!requeued) this.messageQueue.settleEntry(entry);
         }
@@ -785,6 +820,16 @@ export class WhatsAppGateway {
       }
     } finally {
       this.messageQueue.finishProcessing(sender);
+      // A reconnect retry that arrived while this loop was settling
+      // (marker retained by `retryWaitingSenders`) drains now that
+      // `isProcessing` is clear; without this the parked sender stalls
+      // until the next inbound message or reconnect.
+      if (this.deferredRetrySenders.delete(sender)) {
+        this.waitingSenders.delete(sender);
+        if (this.messageQueue.hasQueued(sender)) {
+          void this.processQueue(sender, this.sock ?? sock);
+        }
+      }
     }
   }
 
@@ -801,8 +846,8 @@ export class WhatsAppGateway {
     // (Re)connect: resume senders parked across a daemon outage (#1040).
     // Entries requeued by the pre-flight disconnect path were never
     // submitted, so draining them now cannot duplicate a turn. A sender
-    // whose old turn is still settling is guarded by `isProcessing` in
-    // `processQueue` and drains from that loop's own retry instead.
+    // whose old loop is still settling keeps its marker as a deferred
+    // retry and drains from that loop's `finally` instead.
     this.retryWaitingSenders();
   }
 
