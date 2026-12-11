@@ -456,7 +456,9 @@ function dynamicIpcRequest(
   method: string,
   params: unknown,
 ): Promise<unknown> {
-  const request = ipc.request as (
+  // Bound: `request` reads `this.socket`, so extracting it unbound throws
+  // (`this` is the wrapper/undefined, never the client).
+  const request = ipc.request.bind(ipc) as unknown as (
     method: string,
     params?: unknown,
     timeoutMs?: number,
@@ -980,7 +982,11 @@ export function createConnectionHandler(
             await handleRpcAction({
               method: msg.method,
               params: msg.params,
-              ipc: { request: ipc.request as RpcIpcTarget["request"] },
+              // Bound for the same reason as dynamicIpcRequest: the wrapper
+              // object is not the client, so an unbound reference loses `this`.
+              ipc: {
+                request: ipc.request.bind(ipc) as RpcIpcTarget["request"],
+              },
               ws,
               warn: (m) => log.warn(m),
             });
