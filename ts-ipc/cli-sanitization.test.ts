@@ -11,6 +11,7 @@ import {
 import { showHistory } from "./cli/showHistory.js";
 import {
   handleMeshPair,
+  handleMeshScan,
   handleMeshStatus,
 } from "./cli/commands/meshActions.js";
 import type { CliContext } from "./cli/types.js";
@@ -223,6 +224,46 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
       assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
       assert.ok(!allOutput.includes("\u202e"), allOutput);
       assert.ok(allOutput.includes("forged prompt"), allOutput);
+    } finally {
+      console.log = origLog;
+    }
+  });
+
+  it("handleMeshScan sanitizes peer-advertised capabilities (#1034)", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+    try {
+      const ctx = {
+        startSpinner() {},
+        stopSpinner() {},
+        client: {
+          async call(method: string) {
+            assert.equal(method, "meshScan");
+            return {
+              discovered: [
+                {
+                  alias: "peer",
+                  node_id: "node-1",
+                  node_urn: "urn:peer",
+                  endpoints: ["192.0.2.1:7100"],
+                  capabilities: [`${ESC}[2J\u202e forged cap`, "linux"],
+                },
+              ],
+            };
+          },
+        },
+      } as unknown as CliContext;
+
+      await handleMeshScan(ctx);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+      assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(allOutput.includes("forged cap"), allOutput);
+      assert.ok(allOutput.includes("linux"), allOutput);
     } finally {
       console.log = origLog;
     }

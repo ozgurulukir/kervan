@@ -200,7 +200,10 @@ export async function handleMeshScan(
       `  ${FG_CYAN}${BOLD}${sanitizeAlias(sanitizeTerminalText(p.alias))}${RESET} ${reach} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
     );
     if (p.capabilities?.length) {
-      console.log(`    ${DIM}Caps:${RESET} ${p.capabilities.join(", ")}`);
+      const caps = p.capabilities
+        .map((c) => sanitizeDetail(sanitizeTerminalText(c)))
+        .join(", ");
+      console.log(`    ${DIM}Caps:${RESET} ${caps}`);
     }
   }
   logBeaconRejections(rejections, "Rejected Discovery Beacons");

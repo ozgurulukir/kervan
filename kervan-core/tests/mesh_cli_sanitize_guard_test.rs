@@ -1057,3 +1057,100 @@ fn show(p: &P) {
         outcome.violations
     );
 }
+
+#[test]
+fn single_char_and_then_param_from_banned_receiver_is_print_banned() {
+    // #1035: `.and_then(` shares the `.map(` derivation loop; pin its
+    // 1-char param so the combinator list cannot silently drop it.
+    let src = r#"
+fn show(target: Option<String>) {
+    let _ = target.and_then(|a| {
+        println!("{a}");
+        println!("{}", sanitize_detail(&a));
+        Some(a)
+    });
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        1,
+        "only the raw 1-char capture must flag, got: {:?}",
+        outcome.violations
+    );
+    assert!(
+        outcome.violations[0].contains("{a}"),
+        "violation must name the raw capture: {:?}",
+        outcome.violations
+    );
+}
+
+#[test]
+fn single_char_filter_map_param_from_banned_receiver_is_print_banned() {
+    // #1035: `.filter_map(` shares the same loop; pin it separately.
+    let src = r#"
+fn show(target: Option<String>) {
+    let _ = target.filter_map(|b| {
+        println!("{b}");
+        println!("{}", sanitize_detail(&b));
+        Some(b)
+    });
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        1,
+        "only the raw 1-char capture must flag, got: {:?}",
+        outcome.violations
+    );
+    assert!(
+        outcome.violations[0].contains("{b}"),
+        "violation must name the raw capture: {:?}",
+        outcome.violations
+    );
+}
+
+#[test]
+fn underscore_binding_does_not_ban_later_underscore_prints() {
+    // #1035: `_` is excluded from both derivation gates, so discarding
+    // a banned source must not ban unrelated `_` uses at prints.
+    let src = r#"
+fn show(p: &P) {
+    let _ = &p.alias;
+    println!("{}", _);
+    println!("{_}");
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        0,
+        "`_` prints must not flag, got: {:?}",
+        outcome.violations
+    );
+}
+
+#[test]
+fn single_char_shadowing_reuse_still_flags_at_prints() {
+    // #1035 pins the documented fail-safe trade-off (module docs): a
+    // 1-char name derived from a banned source stays print-banned for
+    // the rest of the function even after an unrelated rebinding.
+    // Exact count (positional + capture) so a future guard change
+    // notices if the trade-off shifts.
+    let src = r#"
+fn show(p: &P) {
+    let a = &p.alias;
+    let a = "local";
+    println!("{}", a);
+    println!("{a}");
+}
+"#;
+    let outcome = guard_violations(src, "synthetic");
+    assert_eq!(
+        outcome.violations.len(),
+        2,
+        "shadowed 1-char reuse must flag at both print forms, got: {:?}",
+        outcome.violations
+    );
+}
