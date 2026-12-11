@@ -1627,8 +1627,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Construction lives in `mesh::stack` (#960), whose module docs own
     // the ordering contract (scrubber before bridge, legs before start).
     // Deps (wire secrets, sub-agent snapshot) are only built when mesh
-    // is enabled — `MeshStack::start` would discard them otherwise (#960).
-    let mesh_stack = if kervan_config.mesh.enabled {
+    // can actually start — `MeshStack::start` returns `None` (discarding
+    // them) when mesh is disabled or identity/registry failed to load,
+    // and identity is `Some` only alongside a registry (#960).
+    let mesh_stack = if kervan_config.mesh.enabled && mesh_identity.is_some() {
         kervan_core::mesh::MeshStack::start(kervan_core::mesh::MeshStackDeps {
             config: kervan_config.mesh.clone(),
             wire_secrets: kervan_config.wire_secret_values(),
