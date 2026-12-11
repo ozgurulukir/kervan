@@ -967,8 +967,12 @@ describe("TurnSession onSettled awaited hook (#959)", () => {
     assert.equal(session.isProcessing, false);
   });
 
-  test("settleHookTimeoutMs 0 or Infinity means unbounded (no timer armed)", async () => {
-    for (const settleHookTimeoutMs of [0, Number.POSITIVE_INFINITY]) {
+  test("settleHookTimeoutMs 0, NaN, or Infinity means unbounded (no timer armed)", async () => {
+    for (const settleHookTimeoutMs of [
+      0,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
       const { hook, release } = gatedHook();
       const { clock, gates, session } = harness({
         onSettled: hook,
