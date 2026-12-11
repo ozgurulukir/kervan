@@ -37,6 +37,8 @@ export class TurnRunner<TKey> {
   private generation = 0;
   private probing = false;
   private eventDuringProbe = false;
+  /** Abandons the in-flight `onSettled` wait on dispose (see run()). */
+  private settleHookAbort: (() => void) | null = null;
 
   constructor(
     private readonly opts: TurnSessionOptions<TKey>,
@@ -99,6 +101,38 @@ export class TurnRunner<TKey> {
       });
 
     const result = await done;
+    // Awaited settle hook (#959): the turn is settled (pending cleared,
+    // watchdog disarmed) but `TurnSession` still holds the slot until
+    // this `run()` returns — so a gateway awaiting here sends its final
+    // answer before the next turn can submit. A throwing hook is
+    // logged and swallowed, mirroring `onEvent`: it must never
+    // misreport a send failure as the turn's own error. The hook gets a
+    // copy of the result so it cannot mutate the caller's outcome (the
+    // `error` object itself is shared), and `dispose()` abandons the
+    // wait via the race below so a gated hook cannot hang the caller
+    // on a dead session — the hook promise itself keeps running
+    // unobserved (its late rejection is absorbed by the race).
+    if (this.opts.onSettled) {
+      let abort!: () => void;
+      const abandoned = new Promise<void>((resolve) => {
+        abort = resolve;
+      });
+      this.settleHookAbort = abort;
+      try {
+        await Promise.race([
+          this.opts.onSettled(key, { ...result }),
+          abandoned,
+        ]);
+      } catch (err) {
+        log.error(
+          `onSettled hook threw (key=${String(key)}, reason=${result.reason}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      } finally {
+        if (this.settleHookAbort === abort) this.settleHookAbort = null;
+      }
+    }
     if (result.error) {
       const err = result.error as Error & { turnReason?: TurnSettleReason };
       err.turnReason = result.reason;
@@ -143,8 +177,12 @@ export class TurnRunner<TKey> {
     }
   }
 
-  /** Settle an in-flight turn so awaiting callers reject instead of hanging. */
+  /** Settle an in-flight turn so awaiting callers reject instead of hanging.
+   *  Also abandons an in-flight `onSettled` wait (the turn already settled,
+   *  so there is no pending turn to reject): the caller unblocks with its
+   *  original result/error instead of hanging on a gated hook. */
   dispose(): void {
+    this.settleHookAbort?.();
     if (this.pending) {
       // settle() clears the watchdog and bumps the generation.
       this.settle(this.pending.seq, {

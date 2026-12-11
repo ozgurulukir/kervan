@@ -56,6 +56,25 @@ export interface TurnSessionOptions<TKey> {
    * own text is in `event.content`).
    */
   onEvent?: (key: TKey, event: TurnEvent, accumulated: string) => void;
+  /**
+   * Awaited once per turn after it settles (any reason) and before
+   * `run()` resolves/throws and before the slot is released — so a
+   * gateway can send its final answer before the next turn starts
+   * (#959; Telegram's send-before-settle ordering). The turn is already
+   * settled when this runs: no watchdog covers the hook, so it must
+   * bound its own I/O (a hook that never resolves wedges the slot until
+   * `dispose()` abandons the wait — the caller then unblocks with its
+   * original result/error, and the hook promise runs on unobserved).
+   * The slot is still held while the hook runs: a re-entrant `run()`
+   * rejects `TurnBusyError` immediately, and awaiting the *completion*
+   * of a later turn from inside the hook deadlocks by construction —
+   * do neither. The hook receives a copy of the result (mutating it
+   * cannot affect the caller's outcome; the `error` object is shared).
+   * A rejection is logged (with key and reason) and swallowed; the
+   * original result/error (including `turnReason`) is preserved. Not
+   * called when `run()` is rejected with `TurnBusyError` before starting.
+   */
+  onSettled?: (key: TKey, result: TurnResult) => Promise<void>;
   /** Called when the watchdog releases a wedged turn (e.g. send abort). */
   onWatchdog?: (key: TKey) => void;
   /** Asked at each idle deadline; `true` re-arms instead of settling a live turn. */

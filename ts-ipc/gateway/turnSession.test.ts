@@ -473,3 +473,327 @@ describe("TurnSession concurrency protocol", () => {
     assert.equal(session.isProcessing, false);
   });
 });
+
+describe("TurnSession onSettled awaited hook (#959)", () => {
+  /** A hook whose first call blocks on a test-controlled gate. */
+  function gatedHook() {
+    const calls: { key: string; reason: string; text: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    const hook = async (
+      key: string,
+      result: { text: string; reason: string },
+    ) => {
+      calls.push({ key, reason: result.reason, text: result.text });
+      if (first) {
+        first = false;
+        await gate;
+      }
+    };
+    return { calls, hook, release: () => release() };
+  }
+
+  test("is awaited before run() resolves and holds the slot meanwhile", async () => {
+    const { calls, hook, release } = gatedHook();
+    const { gates, session } = harness({ onSettled: hook });
+
+    let settled = false;
+    const turn = session.run("a", "m1").then((result) => {
+      settled = true;
+      return result;
+    });
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+
+    // The terminal event settled the turn, but run() has not resolved:
+    // the hook is still in flight and the slot is still held.
+    assert.equal(settled, false);
+    assert.equal(session.activeKey, "a");
+    assert.deepEqual(calls, [{ key: "a", reason: "terminal", text: "answer" }]);
+
+    release();
+    const result = await turn;
+    assert.equal(settled, true);
+    assert.equal(result.text, "answer");
+    assert.equal(session.activeKey, null);
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("delays the next queued submit until the hook completes (queue mode)", async () => {
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let first = true;
+    const { gates, submits, session } = harness({
+      onSettled: async (key, result) => {
+        order.push(`hook:${key}:${result.reason}`);
+        if (first) {
+          first = false;
+          await firstGate;
+        }
+      },
+    });
+
+    assert.equal(session.submit("a", "m1"), true);
+    assert.equal(session.submit("a", "m2"), true);
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+
+    // m1 settled but its hook is gated: m2 must not have submitted yet.
+    assert.deepEqual(submits, ["m1"]);
+    assert.deepEqual(order, ["hook:a:terminal"]);
+
+    releaseFirst();
+    await tick();
+    assert.deepEqual(submits, ["m1", "m2"]);
+
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+    assert.deepEqual(order, ["hook:a:terminal", "hook:a:terminal"]);
+  });
+
+  test("a second run() still rejects TurnBusyError while the hook is gated", async () => {
+    const { hook, release } = gatedHook();
+    const { gates, session } = harness({ onSettled: hook });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+
+    await assert.rejects(session.run("b", "m2"), TurnBusyError);
+
+    release();
+    await turn;
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("a hook rejection on success is swallowed and the result preserved", async () => {
+    const { gates, session } = harness({
+      onSettled: async () => {
+        throw new Error("send failed");
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+
+    assert.equal((await turn).text, "answer");
+    assert.equal(session.activeKey, null);
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("a hook rejection on a terminal error preserves the original error", async () => {
+    const { gates, session } = harness({
+      onSettled: async () => {
+        throw new Error("send failed");
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent({
+      type: "error",
+      message: "daemon boom",
+      client_id: 1,
+    });
+    gates[0].resolve();
+
+    await assert.rejects(turn, (err: Error & { turnReason?: string }) => {
+      assert.equal(err.message, "daemon boom");
+      assert.equal(err.turnReason, "terminal");
+      return true;
+    });
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("fires once per settle reason: backstop, watchdog, rpc_error, disposed", async () => {
+    const reasons: string[] = [];
+    const onSettled = async (_key: string, result: { reason: string }) => {
+      reasons.push(result.reason);
+    };
+
+    // Backstop: RPC resolves, no terminal event.
+    {
+      const { gates, session } = harness({ onSettled });
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      gates[0].resolve();
+      await assert.rejects(turn, /timed out waiting/);
+    }
+    // Watchdog: idle deadline with no events and no probe.
+    {
+      const { clock, session } = harness({ onSettled, watchdogMs: 1_000 });
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      await tick();
+      clock.advance(1_000);
+      await assert.rejects(turn, /timed out waiting/);
+    }
+    // RPC error: submit rejects.
+    {
+      const { gates, session } = harness({ onSettled });
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      gates[0].reject(new Error("rpc unavailable"));
+      await assert.rejects(turn, /rpc unavailable/);
+    }
+    // Disposed mid-turn.
+    {
+      const { session } = harness({ onSettled });
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      session.dispose();
+      await assert.rejects(turn, /disposed/);
+    }
+
+    assert.deepEqual(reasons, [
+      "backstop",
+      "watchdog",
+      "rpc_error",
+      "disposed",
+    ]);
+  });
+
+  test("fires exactly once when terminal and backstop race", async () => {
+    let hookCalls = 0;
+    const { gates, session } = harness({
+      onSettled: async () => {
+        hookCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(terminal());
+    gates[0].resolve(); // backstop fires second and must be a no-op
+    await turn;
+    assert.equal(hookCalls, 1);
+  });
+
+  test("is not called when run() is rejected as busy before starting", async () => {
+    let hookCalls = 0;
+    const { gates, session } = harness({
+      onSettled: async () => {
+        hookCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    await assert.rejects(session.run("b", "m2"), TurnBusyError);
+    assert.equal(hookCalls, 0);
+
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await turn;
+    assert.equal(hookCalls, 1);
+  });
+
+  test("dispose during a gated hook unblocks the caller and reuse stays safe", async () => {
+    const { calls, hook, release } = gatedHook();
+    const { gates, session } = harness({ onSettled: hook });
+
+    const turn1 = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+    assert.equal(session.activeKey, "a"); // hook gated, slot held
+
+    session.dispose();
+    // The caller unblocks with its original terminal result even though
+    // the hook never resolved: dispose abandons the hook wait.
+    const result1 = await turn1;
+    assert.equal(result1.text, "answer");
+    assert.equal(result1.reason, "terminal");
+
+    // Reuse the same session and key (the Feishu reset pattern): m2 owns
+    // the slot now, and releasing m1's stale hook must not free it.
+    const turn2 = session.run("a", "m2");
+    assert.equal(session.activeKey, "a");
+    release();
+    await tick();
+    assert.equal(session.activeKey, "a");
+
+    session.handleStreamEvent(chunk("second"));
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    const result2 = await turn2;
+    assert.equal(result2.text, "second");
+    assert.equal(session.activeKey, null);
+    assert.equal(session.isProcessing, false);
+    assert.deepEqual(calls, [
+      { key: "a", reason: "terminal", text: "answer" },
+      { key: "a", reason: "terminal", text: "second" },
+    ]);
+  });
+
+  test("queue mode: hook rejection does not mask the turn error routed to onTurnError", async () => {
+    const turnErrors: { key: string; message: string; reason?: string }[] = [];
+    let first = true;
+    const { gates, submits, session } = harness({
+      onSettled: async () => {
+        if (first) {
+          first = false;
+          throw new Error("send failed");
+        }
+      },
+      onTurnError: (key, error) =>
+        turnErrors.push({
+          key,
+          message: error.message,
+          reason: (error as Error & { turnReason?: string }).turnReason,
+        }),
+    });
+
+    assert.equal(session.submit("a", "m1"), true);
+    assert.equal(session.submit("a", "m2"), true);
+    session.handleStreamEvent({
+      type: "error",
+      message: "daemon boom",
+      client_id: 1,
+    });
+    gates[0].resolve();
+    await tick();
+
+    // onTurnError receives the turn's own terminal error, not the hook's
+    // send failure, and the queue still drains m2.
+    assert.deepEqual(turnErrors, [
+      { key: "a", message: "daemon boom", reason: "terminal" },
+    ]);
+    assert.deepEqual(submits, ["m1", "m2"]);
+
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("hook receives a copy: mutating it cannot change the caller's result", async () => {
+    const { gates, session } = harness({
+      onSettled: async (_key, result) => {
+        result.text = "hacked";
+        result.error = new Error("hacked");
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+
+    const result = await turn;
+    assert.equal(result.text, "answer");
+    assert.equal(result.error, undefined);
+  });
+});
