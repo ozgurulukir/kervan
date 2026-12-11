@@ -686,7 +686,16 @@ continuations), or a short mid-task reply while open items remain in the
 workspace todo store (`<cwd>/.kervan/todo.json`, the same store
 `TodoWriteTool` writes; no todo source on a surface fails closed to the
 first two triggers) — and the system prompt carries the matching
-self-check. Compaction summaries preserve unfinished commitments so the
+self-check. Two precision bounds keep the heuristic triggers from
+spending the one-shot on legitimate replies (#1056, #1061): the
+first-turn trigger stays silent for trivial openers (ultra-short user
+prompt, or a short prompt answered with a question back — `hi` →
+"Hello! How can I help you today?" completes in one turn), and the
+mid-task trigger only counts todos from a store written during the
+current query (mtime at/after query start), so leftovers from an
+earlier query in the same cwd never fire it. The injected correction
+is trigger-aware: the error trigger asserts the failed call, the
+heuristic triggers use softer wording with a final-answer exit. Compaction summaries preserve unfinished commitments so the
 nudge context survives a compact. Every firing is measured (#1058): the
 retry turn's `turns` row carries `nudge_trigger`
 (`error`/`first_turn`/`mid_task_pending`), `nudge_text_chars`,

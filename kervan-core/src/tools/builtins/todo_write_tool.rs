@@ -25,15 +25,34 @@ impl TodoWriteTool {
     /// guard's mid-task path stays off), but is logged so the two cases
     /// stay distinguishable in logs — `TodoWriteTool::call` itself
     /// hard-errors on the same corruption.
-    pub async fn open_todo_count(cwd: &std::path::Path) -> Option<u32> {
-        let content = tokio::fs::read_to_string(cwd.join(".kervan").join("todo.json"))
-            .await
-            .ok()?;
+    /// Count open items, but only when the store was written at or
+    /// after `since` (#1061): a todo file untouched since before the
+    /// current query started holds an earlier query's leftovers, not
+    /// this query's pending work, so it reports `Some(0)` instead of
+    /// counting stale items into the promise guard's mid-task trigger.
+    /// A store the current query engages with (creating or updating
+    /// items) has a fresh mtime and counts normally.
+    pub async fn open_todo_count_written_since(
+        cwd: &std::path::Path,
+        since: std::time::SystemTime,
+    ) -> Option<u32> {
+        let path = cwd.join(".kervan").join("todo.json");
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) => {
+                if let Ok(mtime) = meta.modified() {
+                    if mtime < since {
+                        return Some(0);
+                    }
+                }
+            }
+            Err(_) => return None,
+        }
+        let content = tokio::fs::read_to_string(&path).await.ok()?;
         let items: Vec<TodoItem> = match serde_json::from_str(&content) {
             Ok(items) => items,
             Err(e) => {
                 tracing::warn!(
-                    "open_todo_count: todo.json is unreadable ({e}); \
+                    "open_todo_count_written_since: todo.json is unreadable ({e}); \
                      promise-guard pending-work signal unavailable"
                 );
                 return None;

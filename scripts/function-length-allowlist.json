@@ -16,8 +16,8 @@
     "reason": "keyed-only ConnectionIpc: mailbox dispatch now calls the dynamicIpcRequest helper (#1014)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
-    "max": 825,
-    "reason": "pending_nudge declaration and terminal-flush plumbing for promise-guard telemetry (#1058)"
+    "max": 830,
+    "reason": "query_started_at for freshness-scoped pending work (#1061)"
   },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {
     "max": 461,
