@@ -22,14 +22,15 @@ use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::memory::MemoryStore;
 use crate::engine::projects::ProjectRegistry;
 use crate::engine::wake::WakeManager;
-use crate::mesh::mailbox::AgentMailbox;
 use crate::mesh::search::FederatedSearchScatter;
 use crate::mesh::{
     MeshDiscoveryManager, MeshEventBridge, MeshStreamRouter, MeshTransportServer, MeshWorker,
     NodeIdentity, PeerRegistry, WireScrubber,
 };
-use crate::tools::builtins::{SubagentTaskTool, UnifiedSearchTool};
+use crate::tools::builtins::SubagentTaskTool;
 use crate::tools::trait_def::Tool;
+
+mod legs;
 
 /// Everything `MeshStack::start` needs from the daemon boot sequence.
 /// `wire_secrets` comes from `KervanConfig::wire_secret_values()` —
@@ -162,85 +163,36 @@ impl MeshStack {
             ))
             .await;
 
-        // Store-and-forward agent mailbox (Stream 0x04, issue #115):
-        // enveloped messages survive peer downtime, flush on the next
-        // connect, and drain into a wake session. Payloads are data,
-        // never instructions.
-        let mailbox =
-            Arc::new(AgentMailbox::new(identity.clone())
-                // Envelope payloads are scrubbed pre-sign with the
-                // same secret set, so the router's final wire pass
-                // stays a no-op for mailbox frames (#643).
-                .with_exact_secrets(&wire_secrets));
-        // Oversight journal persists across restarts (issue #192):
-        // JSONL in the mesh state dir, seeded back at startup.
-        mailbox
-            .set_journal_store(
-                crate::mesh::resolve_mesh_state_dir(Some(&mesh_config))
-                    .join("mailbox-journal.jsonl"),
+        // Router legs (mailbox, search, CAS) — wiring lives in
+        // `legs.rs`; all of it lands before the transport server
+        // starts below (ordering contract in the module docs).
+        legs::wire_mailbox_leg(
+            &router,
+            &identity,
+            &wire_secrets,
+            &mesh_config,
+            wake_manager,
+            headless_kit.catalog.as_ref(),
+        )
+        .await;
+        if let Some(ref scatter) = mesh_scatter {
+            legs::wire_search_leg(
+                &router,
+                &identity,
+                Arc::clone(&memory_store),
+                headless_kit.catalog.clone(),
+                headless_kit.project_registry.clone(),
+                scatter,
             )
             .await;
-        mailbox.load_journal().await;
-        mailbox.set_wake(wake_manager).await;
-        if let Some(ref catalog) = headless_kit.catalog {
-            mailbox
-                .set_artifact_resolver(Arc::new(
-                    crate::mesh::mailbox::CatalogArtifactResolver::new(Arc::clone(catalog)),
-                ))
-                .await;
         }
-        router.set_mailbox_leg(Arc::clone(&mailbox)).await;
-
-        // Federated search leg: inbound Stream 0x08 queries are
-        // answered from the same memory/catalog layers the local
-        // UnifiedSearchTool reads; outbound scatter queries reuse the
-        // router as their per-peer dispatcher.
-        if let Some(ref scatter) = mesh_scatter {
-            let handler = Arc::new(crate::mesh::search::FederatedSearchHandler::new(
-                identity.clone(),
-            ));
-            let memory_for_search = Arc::clone(&memory_store);
-            let catalog_for_search = headless_kit.catalog.clone();
-            let registry_for_search = headless_kit.project_registry.clone();
-            let local_search: crate::mesh::router::LocalFederatedSearch =
-                Arc::new(move |req: crate::mesh::search::FederatedSearchRequest| {
-                    let tool = UnifiedSearchTool::new(
-                        Arc::clone(&memory_for_search),
-                        catalog_for_search.clone(),
-                        registry_for_search.clone(),
-                    );
-                    Box::pin(async move { tool.local_federated_results(&req).await })
-                });
-            router
-                .set_search_leg(handler, Arc::clone(scatter), local_search)
-                .await;
-        }
-
-        {
-            let cas_cache_dir = crate::mesh::state::resolve_mesh_state_dir(Some(&mesh_config))
-                .join("cache")
-                .join("cas");
-            if let Ok(cas_store) =
-                crate::mesh::cas::CasStore::with_budget(cas_cache_dir, mesh_config.cas_budget_bytes)
-            {
-                let cas_store = Arc::new(cas_store);
-                mesh_worker.set_cas_store(cas_store.clone());
-                // Origin-side provenance (#208 W5): manifest-declared
-                // publications register a publisher-viewpoint entry in
-                // this node's own catalog.
-                if let Some(ref catalog) = headless_kit.catalog {
-                    mesh_worker.set_catalog_store((**catalog).clone());
-                }
-                let cas_serve = crate::mesh::cas::CasServeHandler::from_store(cas_store.clone());
-                router
-                    .set_cas_leg(
-                        cas_store,
-                        cas_serve,
-                        crate::mesh::cas::CAS_MAX_TRANSFER_BYTES,
-                    )
-                    .await;
-            }
-        }
+        legs::wire_cas_leg(
+            &router,
+            &mesh_worker,
+            &mesh_config,
+            headless_kit.catalog.as_ref(),
+        )
+        .await;
 
         let server_opt = match MeshTransportServer::start(
             identity.clone(),

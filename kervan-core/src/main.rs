@@ -1626,22 +1626,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // production RemoteToolDispatcher for outbound cross-host team tasks.
     // Construction lives in `mesh::stack` (#960), whose module docs own
     // the ordering contract (scrubber before bridge, legs before start).
-    let mesh_stack = kervan_core::mesh::MeshStack::start(kervan_core::mesh::MeshStackDeps {
-        config: kervan_config.mesh.clone(),
-        wire_secrets: kervan_config.wire_secret_values(),
-        identity: mesh_identity,
-        registry: mesh_peer_registry,
-        api_client: Arc::clone(&api_client),
-        kit: headless_kit.clone(),
-        subagent_tools: tool_registry
-            .snapshot_without(kervan_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS),
-        project_registry: Arc::clone(&project_registry),
-        fleet_event_bus: Arc::clone(&fleet_event_bus),
-        wake_manager: Arc::clone(&wake_manager),
-        memory_store: Arc::clone(&memory_store),
-        scatter: mesh_scatter,
-    })
-    .await;
+    // Deps (wire secrets, sub-agent snapshot) are only built when mesh
+    // can actually start — `MeshStack::start` returns `None` (discarding
+    // them) when mesh is disabled or identity/registry failed to load,
+    // and identity is `Some` only alongside a registry (#960).
+    let mesh_stack = if kervan_config.mesh.enabled && mesh_identity.is_some() {
+        kervan_core::mesh::MeshStack::start(kervan_core::mesh::MeshStackDeps {
+            config: kervan_config.mesh.clone(),
+            wire_secrets: kervan_config.wire_secret_values(),
+            identity: mesh_identity,
+            registry: mesh_peer_registry,
+            api_client: Arc::clone(&api_client),
+            kit: headless_kit.clone(),
+            subagent_tools: tool_registry
+                .snapshot_without(kervan_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS),
+            project_registry: Arc::clone(&project_registry),
+            fleet_event_bus: Arc::clone(&fleet_event_bus),
+            wake_manager: Arc::clone(&wake_manager),
+            memory_store: Arc::clone(&memory_store),
+            scatter: mesh_scatter,
+        })
+        .await
+    } else {
+        None
+    };
     // Cloned handles for the kit late-bind and registry watcher below;
     // the stack Arc itself threads into SharedState.
     let (mesh_server, mesh_discovery, mesh_router) = match &mesh_stack {
