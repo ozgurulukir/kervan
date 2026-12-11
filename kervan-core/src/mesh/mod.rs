@@ -37,6 +37,7 @@ mod router_cas_rx;
 mod router_saturation;
 pub mod sandbox;
 pub mod search;
+pub mod stack;
 pub mod state;
 pub mod sync;
 pub mod thread;
@@ -98,6 +99,7 @@ pub use search::{
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
     MAX_FEDERATED_SEARCH_TOP_K,
 };
+pub use stack::{MeshStack, MeshStackDeps};
 pub use state::{mesh_state_paths, resolve_mesh_state_dir, resolve_mesh_state_dir_in};
 pub use sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 pub use thread::{

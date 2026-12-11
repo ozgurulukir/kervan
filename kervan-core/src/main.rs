@@ -130,18 +130,33 @@ struct SharedState {
     mcp_manager: Arc<kervan_core::mcp::ConnectionManager>,
     /// Internal fleet event bus for cross-workspace real-time pub/sub.
     fleet_event_bus: Arc<kervan_core::engine::catalog::FleetEventBus>,
-    /// Distributed Fleet Mesh transport server.
-    pub(crate) mesh_server: Option<Arc<kervan_core::mesh::MeshTransportServer>>,
-    /// Distributed Fleet Mesh LAN discovery manager (Plan 23B).
-    pub(crate) mesh_discovery: Option<Arc<kervan_core::mesh::MeshDiscoveryManager>>,
-    /// Distributed Fleet Mesh Event Bus Bridge (Plan 23C).
-    pub(crate) mesh_bridge: Option<Arc<kervan_core::mesh::MeshEventBridge>>,
-    /// Multi-stream mesh router: inbound 0x05 worker dispatch + 0x07 aborts,
-    /// and the production outbound RemoteToolDispatcher for cross-host teams.
-    pub(crate) mesh_router: Option<Arc<kervan_core::mesh::MeshStreamRouter>>,
+    /// Distributed Fleet Mesh stack (#960): transport server, LAN
+    /// discovery, event bridge, and multi-stream router behind one
+    /// handle set. `None` when mesh is disabled or identity/registry
+    /// failed to load; individual handles may still be `None` inside
+    /// a present stack after a partial bind failure.
+    pub(crate) mesh: Option<Arc<kervan_core::mesh::MeshStack>>,
 }
 
 impl SharedState {
+    /// Mesh stack handles (#960): one accessor per handle so consumers
+    /// never re-derive "is mesh enabled?" from four parallel fields.
+    pub(crate) fn mesh_server(&self) -> Option<&Arc<kervan_core::mesh::MeshTransportServer>> {
+        self.mesh.as_ref().and_then(|m| m.server())
+    }
+
+    pub(crate) fn mesh_discovery(&self) -> Option<&Arc<kervan_core::mesh::MeshDiscoveryManager>> {
+        self.mesh.as_ref().and_then(|m| m.discovery())
+    }
+
+    pub(crate) fn mesh_bridge(&self) -> Option<&Arc<kervan_core::mesh::MeshEventBridge>> {
+        self.mesh.as_ref().and_then(|m| m.bridge())
+    }
+
+    pub(crate) fn mesh_router(&self) -> Option<&Arc<kervan_core::mesh::MeshStreamRouter>> {
+        self.mesh.as_ref().and_then(|m| m.router())
+    }
+
     pub fn config(&self) -> KervanConfig {
         self.kervan_config
             .read()
@@ -1609,220 +1624,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // sandbox), Stream 0x07 distributed aborts, and Stream 0x08 federated
     // search (inbound serve + outbound scatter). It doubles as the
     // production RemoteToolDispatcher for outbound cross-host team tasks.
-    let (mesh_server, mesh_discovery, mesh_bridge, mesh_router) = if kervan_config.mesh.enabled {
-        match (mesh_identity, mesh_peer_registry) {
-            (Some(identity), Some(registry)) => {
-                let reg_arc = Arc::new(tokio::sync::RwLock::new(registry.clone()));
-                // The wire scrubber is built with the daemon's actual secret
-                // values (#643): an empty list made the exact-secret pass a
-                // no-op and left the regex passes as the only guard, which
-                // nothing invoked on outbound payloads. The list comes from
-                // the shared helper so the telemetry store scrubs the same
-                // set (#886).
-                let wire_secrets = kervan_config.wire_secret_values();
-                let scrubber = Arc::new(kervan_core::mesh::WireScrubber::new(&wire_secrets));
-
-                // Inbound execution sandbox: remote sub-agent tasks run in
-                // an ephemeral dir under remote_worktree_base (defaulting to
-                // ~/.kervan/mesh/worktrees with 0700 permissions), never in
-                // caller paths.
-                let sandbox_base = kervan_core::mesh::sandbox::resolve_remote_worktree_base(
-                    kervan_config.mesh.remote_worktree_base.as_deref(),
-                );
-                let mesh_worker = Arc::new(
-                    kervan_core::mesh::MeshWorker::new(
-                        identity.clone(),
-                        Some(sandbox_base.clone()),
-                    )
-                    .with_exact_secrets(&wire_secrets),
-                );
-                mesh_worker
-                    .register_tool(Arc::new(
-                        kervan_core::tools::builtins::SubagentTaskTool::new(
-                            Arc::clone(&api_client),
-                            headless_kit.clone(),
-                            tool_registry.snapshot_without(
-                                kervan_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS,
-                            ),
-                            Some(Arc::clone(&project_registry)),
-                        ),
-                    ))
-                    .await;
-
-                let bridge = kervan_core::mesh::MeshEventBridge::start(
-                    identity.clone(),
-                    fleet_event_bus.clone(),
-                    reg_arc.clone(),
-                );
-                let router = kervan_core::mesh::MeshStreamRouter::new(
-                    identity.clone(),
-                    reg_arc.clone(),
-                    Some(Arc::clone(&mesh_worker)),
-                    Some(sandbox_base),
-                );
-                router.set_bridge(bridge.clone()).await;
-                router
-                    .set_inbound_concurrency(kervan_config.mesh.inbound_concurrency)
-                    .await;
-                // Egress DLP: every outbound frame is scrubbed before
-                // encryption (#643). Signed payloads were already scrubbed
-                // pre-attestation via the worker guard above, so this final
-                // pass is a no-op for healthy traffic and a fail-closed net
-                // for everything else.
-                router.set_wire_scrubber(Arc::clone(&scrubber)).await;
-                bridge.set_wire_scrubber(Arc::clone(&scrubber)).await;
-                // Cross-node Consent Gate (#636): elevated inbound tool
-                // executions suspend until the operator approves or the
-                // 120s ceiling elapses; pending requests are listed via
-                // `meshStatus` and decided via `meshApproveConsent` /
-                // `meshRejectConsent`.
-                router
-                    .set_consent_gate(Arc::new(
-                        kervan_core::permissions::distributed_gate::DistributedConsentGate::default(
-                        ),
-                    ))
-                    .await;
-
-                // Store-and-forward agent mailbox (Stream 0x04, issue #115):
-                // enveloped messages survive peer downtime, flush on the next
-                // connect, and drain into a wake session. Payloads are data,
-                // never instructions.
-                let mailbox = Arc::new(
-                    kervan_core::mesh::mailbox::AgentMailbox::new(identity.clone())
-                        // Envelope payloads are scrubbed pre-sign with the
-                        // same secret set, so the router's final wire pass
-                        // stays a no-op for mailbox frames (#643).
-                        .with_exact_secrets(&wire_secrets),
-                );
-                // Oversight journal persists across restarts (issue #192):
-                // JSONL in the mesh state dir, seeded back at startup.
-                mailbox
-                    .set_journal_store(
-                        kervan_core::mesh::resolve_mesh_state_dir(Some(&kervan_config.mesh))
-                            .join("mailbox-journal.jsonl"),
-                    )
-                    .await;
-                mailbox.load_journal().await;
-                mailbox.set_wake(Arc::clone(&wake_manager)).await;
-                if let Some(ref catalog) = headless_kit.catalog {
-                    mailbox
-                        .set_artifact_resolver(Arc::new(
-                            kervan_core::mesh::mailbox::CatalogArtifactResolver::new(Arc::clone(
-                                catalog,
-                            )),
-                        ))
-                        .await;
-                }
-                router.set_mailbox_leg(Arc::clone(&mailbox)).await;
-
-                // Federated search leg: inbound Stream 0x08 queries are
-                // answered from the same memory/catalog layers the local
-                // UnifiedSearchTool reads; outbound scatter queries reuse the
-                // router as their per-peer dispatcher.
-                if let Some(ref scatter) = mesh_scatter {
-                    let handler = Arc::new(kervan_core::mesh::search::FederatedSearchHandler::new(
-                        identity.clone(),
-                    ));
-                    let memory_for_search = Arc::clone(&memory_store);
-                    let catalog_for_search = headless_kit.catalog.clone();
-                    let registry_for_search = headless_kit.project_registry.clone();
-                    let local_search: kervan_core::mesh::router::LocalFederatedSearch = Arc::new(
-                        move |req: kervan_core::mesh::search::FederatedSearchRequest| {
-                            let tool = kervan_core::tools::builtins::UnifiedSearchTool::new(
-                                Arc::clone(&memory_for_search),
-                                catalog_for_search.clone(),
-                                registry_for_search.clone(),
-                            );
-                            Box::pin(async move { tool.local_federated_results(&req).await })
-                        },
-                    );
-                    router
-                        .set_search_leg(handler, Arc::clone(scatter), local_search)
-                        .await;
-                }
-
-                {
-                    let cas_cache_dir =
-                        kervan_core::mesh::state::resolve_mesh_state_dir(Some(&kervan_config.mesh))
-                            .join("cache")
-                            .join("cas");
-                    if let Ok(cas_store) = kervan_core::mesh::cas::CasStore::with_budget(
-                        cas_cache_dir,
-                        kervan_config.mesh.cas_budget_bytes,
-                    ) {
-                        let cas_store = Arc::new(cas_store);
-                        mesh_worker.set_cas_store(cas_store.clone());
-                        // Origin-side provenance (#208 W5): manifest-declared
-                        // publications register a publisher-viewpoint entry in
-                        // this node's own catalog.
-                        if let Some(ref catalog) = headless_kit.catalog {
-                            mesh_worker.set_catalog_store((**catalog).clone());
-                        }
-                        let cas_serve =
-                            kervan_core::mesh::cas::CasServeHandler::from_store(cas_store.clone());
-                        router
-                            .set_cas_leg(
-                                cas_store,
-                                cas_serve,
-                                kervan_core::mesh::cas::CAS_MAX_TRANSFER_BYTES,
-                            )
-                            .await;
-                    }
-                }
-
-                let server_opt = match kervan_core::mesh::MeshTransportServer::start(
-                    identity.clone(),
-                    reg_arc.clone(),
-                    &kervan_config.mesh,
-                    scrubber,
-                )
-                .await
-                {
-                    Ok(srv) => {
-                        kervan_core::log_lifecycle!(
-                            info,
-                            "[mesh] Fleet Mesh TCP listener active on {}",
-                            srv.local_addr
-                        );
-                        srv.set_event_bridge(bridge.clone()).await;
-                        srv.set_stream_router(router.clone()).await;
-                        Some(Arc::new(srv))
-                    }
-                    Err(e) => {
-                        kervan_core::log_lifecycle!(
-                            warn,
-                            "[mesh] Failed to bind mesh listener: {}",
-                            e
-                        );
-                        None
-                    }
-                };
-
-                let discovery_opt = match kervan_core::mesh::MeshDiscoveryManager::start(
-                    identity,
-                    kervan_config.mesh.clone(),
-                    reg_arc,
-                    server_opt.clone(),
-                )
-                .await
-                {
-                    Ok(disc) => Some(disc),
-                    Err(e) => {
-                        kervan_core::log_lifecycle!(
-                            warn,
-                            "[mesh-discovery] Failed to start discovery manager: {}",
-                            e
-                        );
-                        None
-                    }
-                };
-
-                (server_opt, discovery_opt, Some(bridge), Some(router))
-            }
-            _ => (None, None, None, None),
-        }
-    } else {
-        (None, None, None, None)
+    // Construction lives in `mesh::stack` (#960), whose module docs own
+    // the ordering contract (scrubber before bridge, legs before start).
+    let mesh_stack = kervan_core::mesh::MeshStack::start(kervan_core::mesh::MeshStackDeps {
+        config: kervan_config.mesh.clone(),
+        wire_secrets: kervan_config.wire_secret_values(),
+        identity: mesh_identity,
+        registry: mesh_peer_registry,
+        api_client: Arc::clone(&api_client),
+        kit: headless_kit.clone(),
+        subagent_tools: tool_registry
+            .snapshot_without(kervan_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS),
+        project_registry: Arc::clone(&project_registry),
+        fleet_event_bus: Arc::clone(&fleet_event_bus),
+        wake_manager: Arc::clone(&wake_manager),
+        memory_store: Arc::clone(&memory_store),
+        scatter: mesh_scatter,
+    })
+    .await;
+    // Cloned handles for the kit late-bind and registry watcher below;
+    // the stack Arc itself threads into SharedState.
+    let (mesh_server, mesh_discovery, mesh_router) = match &mesh_stack {
+        Some(stack) => (
+            stack.server().cloned(),
+            stack.discovery().cloned(),
+            stack.router().cloned(),
+        ),
+        None => (None, None, None),
     };
 
     // Late-bind the mesh handles onto the kit's shared cell. TeamTool (and
@@ -1893,10 +1721,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         session_id,
         mcp_manager,
         fleet_event_bus,
-        mesh_server,
-        mesh_discovery,
-        mesh_bridge,
-        mesh_router,
+        mesh_stack,
     )
     .await;
 

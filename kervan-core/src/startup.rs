@@ -1502,10 +1502,7 @@ pub(super) async fn assemble_shared_state(
     session_id: String,
     mcp_manager: Arc<kervan_core::mcp::ConnectionManager>,
     fleet_event_bus: Arc<kervan_core::engine::catalog::FleetEventBus>,
-    mesh_server: Option<Arc<kervan_core::mesh::MeshTransportServer>>,
-    mesh_discovery: Option<Arc<kervan_core::mesh::MeshDiscoveryManager>>,
-    mesh_bridge: Option<Arc<kervan_core::mesh::MeshEventBridge>>,
-    mesh_router: Option<Arc<kervan_core::mesh::MeshStreamRouter>>,
+    mesh: Option<Arc<kervan_core::mesh::MeshStack>>,
 ) -> (SharedState, Arc<AtomicBool>) {
     let state_manager = Arc::new(StateManager::new(CoreState {
         session_id: session_id.clone(),
@@ -1648,20 +1645,19 @@ pub(super) async fn assemble_shared_state(
             let kit = headless_kit;
             // Late-bind: only fill slots the kit doesn't already carry.
             if kit.mesh.server().is_none() {
-                kit.mesh.set_server(mesh_server.clone());
+                kit.mesh
+                    .set_server(mesh.as_ref().and_then(|m| m.server().cloned()));
             }
             if kit.mesh.discovery().is_none() {
-                kit.mesh.set_discovery(mesh_discovery.clone());
+                kit.mesh
+                    .set_discovery(mesh.as_ref().and_then(|m| m.discovery().cloned()));
             }
             kit
         },
         team_executor,
         mcp_manager,
         fleet_event_bus,
-        mesh_server,
-        mesh_discovery,
-        mesh_bridge,
-        mesh_router,
+        mesh,
     };
 
     let stall_secs = shared
@@ -2183,7 +2179,7 @@ async fn graceful_stop_once(shared: &SharedState) {
     shared.session_registry.persist_all().await;
     // The mesh peer seq high-water marks are debounced in memory; flush the
     // pending ones before exit so a restart does not replay processed events.
-    if let Some(ref bridge) = shared.mesh_bridge {
+    if let Some(bridge) = shared.mesh_bridge() {
         bridge.flush_peer_seqs().await;
     }
     shared.mcp_manager.shutdown_all().await;
