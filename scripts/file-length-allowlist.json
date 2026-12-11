@@ -316,8 +316,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4902,
-    "reason": "shared mode preamble and budget-breach helpers extracted from the three executors (#958); emit-before-skip ordering documented on the helper"
+    "max": 4904,
+    "reason": "shared mode preamble and budget-breach helpers extracted from the three executors (#958); emit-before-skip ordering documented on the helper; +2 for the dispatch_pinning_tests companion decl (#958 pinning tests, production code unchanged)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 743,

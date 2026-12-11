@@ -4900,3 +4900,5 @@ mod worktree_preservation_tests {
         );
     }
 }
+#[cfg(test)]
+mod dispatch_pinning_tests;
