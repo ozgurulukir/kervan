@@ -796,4 +796,233 @@ describe("TurnSession onSettled awaited hook (#959)", () => {
     assert.equal(result.text, "answer");
     assert.equal(result.error, undefined);
   });
+
+  test("settleHookTimeoutMs abandons a hung hook and releases the slot", async () => {
+    const { calls, hook, release } = gatedHook();
+    const { clock, gates, session } = harness({
+      onSettled: hook,
+      settleHookTimeoutMs: 500,
+    });
+
+    let settled = false;
+    const turn = session.run("a", "m1").then((result) => {
+      settled = true;
+      return result;
+    });
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+    assert.equal(settled, false);
+    assert.equal(session.activeKey, "a");
+    assert.deepEqual(calls, [{ key: "a", reason: "terminal", text: "answer" }]);
+
+    clock.advance(500); // the opt-in bound expires
+    await tick();
+    const result = await turn;
+    assert.equal(settled, true);
+    assert.equal(result.text, "answer");
+    assert.equal(result.reason, "terminal");
+    assert.equal(session.activeKey, null);
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+
+    // The abandoned hook keeps running unobserved; its late completion
+    // must not disturb the released slot.
+    release();
+    await tick();
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("a hook settling before the bound clears its timer", async () => {
+    const { clock, gates, session } = harness({
+      onSettled: async () => {},
+      settleHookTimeoutMs: 500,
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+
+    const result = await turn;
+    assert.equal(result.text, "answer");
+    assert.equal(clock.size, 0);
+    clock.advance(1_000); // a leaked timer would fire here; nothing may happen
+    await tick();
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("settleHookTimeoutMs preserves the terminal error and turnReason", async () => {
+    const { hook } = gatedHook();
+    const { clock, gates, session } = harness({
+      onSettled: hook,
+      settleHookTimeoutMs: 500,
+    });
+
+    const turn = session.run("a", "m1");
+    const captured = turn.catch((err: Error) => err);
+    session.handleStreamEvent({
+      type: "error",
+      message: "daemon boom",
+      client_id: 1,
+    });
+    gates[0].resolve();
+    await tick();
+
+    clock.advance(500);
+    await tick();
+    const err = (await captured) as Error & { turnReason?: string };
+    assert.match(err.message, /daemon boom/);
+    assert.equal(err.turnReason, "terminal");
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("queue mode: a timed-out hook releases the slot for the next turn", async () => {
+    const { hook } = gatedHook();
+    const { clock, gates, submits, session } = harness({
+      onSettled: hook,
+      settleHookTimeoutMs: 500,
+    });
+
+    assert.equal(session.submit("a", "m1"), true);
+    assert.equal(session.submit("a", "m2"), true);
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+    assert.deepEqual(submits, ["m1"]); // first hook still in flight
+
+    clock.advance(500);
+    await tick();
+    assert.deepEqual(submits, ["m1", "m2"]); // slot released, queue drains
+
+    session.handleStreamEvent(terminal());
+    gates[1].resolve();
+    await tick();
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("a hook rejecting after the bound expires is absorbed (never unhandled)", async () => {
+    let rejectGate!: (err: Error) => void;
+    const gate = new Promise<void>((_resolve, reject) => {
+      rejectGate = reject;
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => {
+      unhandled.push(err);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { clock, gates, session } = harness({
+        onSettled: async () => {
+          await gate;
+        },
+        settleHookTimeoutMs: 500,
+      });
+
+      const turn = session.run("a", "m1");
+      session.handleStreamEvent(chunk("answer"));
+      session.handleStreamEvent(terminal());
+      gates[0].resolve();
+      await tick();
+
+      clock.advance(500); // bound expires; the wait is abandoned
+      const result = await turn;
+      assert.equal(result.text, "answer");
+      assert.equal(result.reason, "terminal");
+
+      // The abandoned hook now rejects late: the race's handlers must
+      // absorb it — no unhandled rejection, no disturbed slot.
+      rejectGate(new Error("late send failure"));
+      await tick();
+      await tick();
+      assert.deepEqual(unhandled, []);
+      assert.equal(session.isProcessing, false);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("a hook rejecting before the bound is swallowed and clears its timer", async () => {
+    const { clock, gates, session } = harness({
+      onSettled: async () => {
+        throw new Error("send failed");
+      },
+      settleHookTimeoutMs: 500,
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+
+    const result = await turn;
+    assert.equal(result.text, "answer");
+    assert.equal(result.reason, "terminal");
+    assert.equal(clock.size, 0);
+    clock.advance(1_000); // a leaked timer would fire here; nothing may happen
+    await tick();
+    assert.equal(session.isProcessing, false);
+  });
+
+  test("settleHookTimeoutMs 0, NaN, or Infinity means unbounded (no timer armed)", async () => {
+    for (const settleHookTimeoutMs of [
+      0,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const { hook, release } = gatedHook();
+      const { clock, gates, session } = harness({
+        onSettled: hook,
+        settleHookTimeoutMs,
+      });
+
+      let settled = false;
+      const turn = session.run("a", "m1").then((result) => {
+        settled = true;
+        return result;
+      });
+      session.handleStreamEvent(terminal());
+      gates[0].resolve();
+      await tick();
+
+      clock.advance(60_000);
+      await tick();
+      assert.equal(
+        settled,
+        false,
+        `bound ${settleHookTimeoutMs} must not abandon the wait`,
+      );
+      assert.equal(clock.size, 0);
+
+      release();
+      const result = await turn;
+      assert.equal(settled, true);
+      assert.equal(result.reason, "terminal");
+    }
+  });
+
+  test("dispose during a bounded hook wait unblocks with the original result and clears the timer", async () => {
+    const { hook } = gatedHook();
+    const { clock, gates, session } = harness({
+      onSettled: hook,
+      settleHookTimeoutMs: 500,
+    });
+
+    const turn = session.run("a", "m1");
+    session.handleStreamEvent(chunk("answer"));
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+    assert.equal(session.activeKey, "a");
+
+    session.dispose();
+    const result = await turn;
+    assert.equal(result.text, "answer");
+    assert.equal(result.reason, "terminal");
+    assert.equal(clock.size, 0);
+    assert.equal(session.isProcessing, false);
+  });
 });
