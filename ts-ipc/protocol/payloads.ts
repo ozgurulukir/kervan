@@ -832,6 +832,30 @@ export interface EvolutionRateResult {
   timestamp: string;
   /** Session the rated trajectory belongs to (null for legacy rows). */
   session_id: string | null;
+  /** Pending candidate extracted from the rated trajectory, if any (#1053). */
+  candidate_name: string | null;
+  /** Total pending skill candidates after the rating (#1053). */
+  pending_candidates: number;
+}
+
+export interface EvolutionCandidatesParams {
+  /** Max candidates to return (default 20, hard cap 200). */
+  limit?: number;
+}
+
+export interface EvolutionCandidateSummary {
+  name: string;
+  created_at: string;
+  source_trajectory_id: string;
+  /** Source trajectory's rating label, or null when unrated/gone. */
+  rating: string | null;
+}
+
+export interface EvolutionCandidatesResult {
+  success: boolean;
+  candidates: EvolutionCandidateSummary[];
+  /** Total pending candidates before limiting. */
+  total: number;
 }
 
 export interface EvolutionExportParams {

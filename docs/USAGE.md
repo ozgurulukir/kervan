@@ -484,7 +484,7 @@ kervan-whatsapp         # long-running process
 /back        Return to the previous project session after /projects or /home
 /health      Tool health overview (/health all for every tracked tool)
 /rate        Rate the last interaction (good|bad|neutral) for preference data
-/evolution   (CLI-only) Trajectory attribution: /evolution [stats [--json]|export --out <path>]
+/evolution   Trajectory attribution: /evolution [stats [--json]|candidates [--limit N]|export --out <path>] (gateways: candidates only)
 /telemetry   (CLI-only) Telemetry recording: /telemetry [status|on|off|stats|trends|events|export] (local telemetry DB; also `kervan telemetry`)
 /search      Search conversation history: /search <query> [limit]
 /find        Omni-discovery across memory, decisions, and deliverables: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]
@@ -523,7 +523,7 @@ kervan model <list|set <sid> <m>>   # list models or switch any live session's m
 kervan status [--json]              # daemon uptime + last crash (pre-handshake health)
 kervan telemetry [command]          # stats [--since] | trends | events | export | on | off
 kervan mesh [command]               # fleet mesh: status|peers|scan|pending|pair|approve|…
-kervan evolution [command]          # trajectory attribution: stats [--json] | export --out <p>
+kervan evolution [command]          # trajectory attribution: stats [--json] | candidates [--limit N] | export --out <p>
 kervan skills [command]             # skills scan/install: status [--json] | install --bundled
 kervan trust add|list|revoke        # workspace trust registry (add --scope full|read-only)
 kervan config reload                # re-read the global config in a running daemon

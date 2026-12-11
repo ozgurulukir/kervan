@@ -51,7 +51,7 @@ use crate::SharedState;
 
 use self::catalog::*;
 use self::cron::*;
-use self::evolution::scm_rate_trajectory;
+use self::evolution::*;
 use self::git::*;
 use self::history::*;
 use self::mcp::*;
@@ -801,6 +801,9 @@ pub(super) async fn handle_shared_client(
                             session_id: s,
                         } => {
                             scm_rate_trajectory(&shared, &writer, id, rating, s, &session_id).await;
+                        }
+                        ClientMethod::EvolutionCandidates { limit } => {
+                            scm_evolution_candidates(&shared, &writer, id, limit).await;
                         }
                         ClientMethod::EvolutionStats => {
                             scm_evolution_stats(&shared, &writer, id).await;

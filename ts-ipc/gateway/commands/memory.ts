@@ -108,7 +108,13 @@ export async function handleGatewayRate(
     const where = result?.timestamp
       ? ` — rated ${result.timestamp} (trajectory ${String(result.trajectory_id ?? "").slice(0, 8)})`
       : "";
-    return `⭐ Rating ${fmt.bold(rating)} recorded${where}. Thank you!`;
+    let candidateNote = "";
+    if (result?.pending_candidates != null) {
+      candidateNote = result.candidate_name
+        ? ` Candidate ${fmt.code(result.candidate_name)} extracted (${result.pending_candidates} pending, cap 200).`
+        : ` No candidate extracted (${result.pending_candidates} pending).`;
+    }
+    return `⭐ Rating ${fmt.bold(rating)} recorded${where}. Thank you!${candidateNote}`;
   } catch (err) {
     return formatError(
       "Could not record rating",

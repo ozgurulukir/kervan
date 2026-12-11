@@ -156,11 +156,22 @@ export const rateCommand: CliCommand = {
         rating,
         session_id: ctx.sessionId,
       });
-      const rated = result as { timestamp?: string; trajectory_id?: string };
+      const rated = result as {
+        timestamp?: string;
+        trajectory_id?: string;
+        candidate_name?: string | null;
+        pending_candidates?: number;
+      };
       const where = rated.timestamp
         ? `Rated: ${rated.timestamp} (trajectory ${String(rated.trajectory_id ?? "").slice(0, 8)})`
         : `Rated last interaction: ${rating}`;
-      console.log(`\n${FG_GREEN}✓ ${where}${RESET}\n`);
+      let candidateNote = "";
+      if (rated.pending_candidates != null) {
+        candidateNote = rated.candidate_name
+          ? ` Candidate '${rated.candidate_name}' extracted (${rated.pending_candidates} pending, cap 200).`
+          : ` No candidate extracted (${rated.pending_candidates} pending).`;
+      }
+      console.log(`\n${FG_GREEN}✓ ${where}${candidateNote}${RESET}\n`);
     } catch (err: any) {
       console.error(
         `${FG_RED}Failed to record rating: ${err?.message || err}${RESET}\n`,

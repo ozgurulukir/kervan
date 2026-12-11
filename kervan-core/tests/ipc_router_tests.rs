@@ -218,6 +218,27 @@ fn test_parse_evolution_rate_trajectory() {
 }
 
 #[test]
+fn test_parse_evolution_candidates() {
+    let req = make_request("evolution.candidates", json!({}));
+    let method = parse_client_method(&req).unwrap();
+    match method {
+        ClientMethod::EvolutionCandidates { limit } => {
+            assert_eq!(limit, None);
+        }
+        _ => panic!("Expected EvolutionCandidates"),
+    }
+
+    let req = make_request("evolution.candidates", json!({"limit": 5}));
+    let method = parse_client_method(&req).unwrap();
+    match method {
+        ClientMethod::EvolutionCandidates { limit } => {
+            assert_eq!(limit, Some(5));
+        }
+        _ => panic!("Expected EvolutionCandidates"),
+    }
+}
+
+#[test]
 fn test_parse_permissions_set_persist_grants() {
     let req = make_request("permissions.setPersistGrants", json!({"enabled": false}));
     let method = parse_client_method(&req).unwrap();
