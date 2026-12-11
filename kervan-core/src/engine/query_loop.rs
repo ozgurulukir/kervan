@@ -1928,4 +1928,6 @@ mod context_hygiene_tests;
 mod trajectory_summary_tests;
 
 #[cfg(test)]
+mod promise_guard_flush_tests;
+#[cfg(test)]
 mod turn_loop_control_tests;

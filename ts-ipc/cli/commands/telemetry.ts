@@ -41,6 +41,8 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
           programs: { program: string; invocations: number }[];
           shapes: { shape: string; invocations: number }[];
         };
+        promise_nudges_by_trigger?: Record<string, number>;
+        promise_nudge_retry_tool_calls?: number;
       }>("telemetryStats");
       ctx.stopSpinner();
       console.log(`\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`);
@@ -67,6 +69,19 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
         console.log(
           `  ${FG_WHITE}Top Tool:${RESET}     ${result.most_used_tool}`,
         );
+      // Promise-guard measurement (#1058): always shown, 0 when none fired.
+      {
+        const byTrigger = result.promise_nudges_by_trigger ?? {};
+        const total = Object.values(byTrigger).reduce((a, b) => a + b, 0);
+        const retryTools = result.promise_nudge_retry_tool_calls ?? 0;
+        console.log(`  ${FG_WHITE}Promise Nudges:${RESET} ${total}`);
+        for (const [trigger, count] of Object.entries(byTrigger)) {
+          console.log(
+            `    ${DIM}${sanitizeTerminalText(trigger)}${RESET} ${count}`,
+          );
+        }
+        console.log(`  ${FG_WHITE}Nudge Retry Tool:${RESET} ${retryTools}`);
+      }
       if (result.shell_usage?.programs.length) {
         console.log(`  ${DIM}Shell Usage (lifetime):${RESET}`);
         for (const p of result.shell_usage.programs.slice(0, 8)) {

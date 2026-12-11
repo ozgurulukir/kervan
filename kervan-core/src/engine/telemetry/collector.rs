@@ -190,38 +190,6 @@ impl TelemetryCollector {
         )
     }
 
-    /// [`Self::record_turn`] plus a promise-guard firing this turn followed
-    /// (#1058): the guard fields ride the retry turn's own row, so trigger
-    /// and retry outcome are one atomic write.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_turn_with_nudge(
-        &self,
-        session_id: &str,
-        tokens_in: u64,
-        tokens_out: u64,
-        cost: f64,
-        response_time_ms: u64,
-        tools: Vec<String>,
-        nudge: PromiseGuardRecord,
-    ) -> Result<(), String> {
-        let calls = tools
-            .into_iter()
-            .map(|tool_name| ToolCallRecord::named(tool_name, "allow"))
-            .collect();
-        self.record_turn_detailed_with_nudge(
-            session_id,
-            tokens_in,
-            tokens_out,
-            cost,
-            response_time_ms,
-            TurnOutcome::Completed,
-            None,
-            "",
-            calls,
-            Some(nudge),
-        )
-    }
-
     /// Record a detailed turn plus the promise-guard firing it followed
     /// (#1058). `nudge_trigger` is scrubbed like every other free-text
     /// column even though the guard only ever writes its three literals.

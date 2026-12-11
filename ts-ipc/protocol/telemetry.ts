@@ -17,6 +17,10 @@ export interface TelemetryStatsResult {
   last_recorded_at?: number | null;
   failed_turns?: number;
   aborted_turns?: number;
+  /** Promise-guard firings by trigger (#1058). Always present (0 when none). */
+  promise_nudges_by_trigger?: Record<string, number>;
+  /** Firings whose retry turn produced a tool call (#1058). */
+  promise_nudge_retry_tool_calls?: number;
   enabled: boolean;
   shell_usage?: TelemetryShellUsage;
 }
@@ -92,6 +96,11 @@ export interface TelemetryEventRecord {
   tool_name: string | null;
   tool_status: string | null;
   detail: string | null;
+  /** Promise-guard firing this turn followed (#1058); absent on ordinary turns. */
+  nudge_trigger?: string;
+  nudge_text_chars?: number;
+  nudge_user_is_question?: boolean;
+  retry_had_tool_call?: boolean;
 }
 
 export interface TelemetryEventsParams {

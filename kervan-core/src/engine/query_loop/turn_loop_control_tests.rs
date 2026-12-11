@@ -8,13 +8,13 @@ use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
 /// must stay hermetic (never touch the real home). Goes through the
 /// crate-wide [`crate::brand_home::test_env`] lock so it cannot race another
 /// test's home swap; `KERVAN_HOME` is unset for the same reason.
-struct TempHome {
+pub(super) struct TempHome {
     _env: crate::brand_home::test_env::HomeEnv,
     _dir: tempfile::TempDir,
 }
 
 impl TempHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::TempDir::new().expect("temp home dir");
         let env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), None);
         Self {
@@ -79,7 +79,7 @@ fn make_loop_config() -> QueryLoopConfig {
     }
 }
 
-fn user_text_message(text: &str) -> Message {
+pub(super) fn user_text_message(text: &str) -> Message {
     Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
@@ -423,12 +423,12 @@ use crate::tools::trait_def::{
 };
 
 /// One scripted API response: an Anthropic SSE event stream.
-struct ScriptedTurns {
-    bodies: std::sync::Mutex<std::collections::VecDeque<String>>,
-    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+pub(super) struct ScriptedTurns {
+    pub(super) bodies: std::sync::Mutex<std::collections::VecDeque<String>>,
+    pub(super) requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-fn spawn_sse_server(bodies: Vec<String>) -> (String, std::sync::Arc<ScriptedTurns>) {
+pub(super) fn spawn_sse_server(bodies: Vec<String>) -> (String, std::sync::Arc<ScriptedTurns>) {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -467,12 +467,12 @@ fn spawn_sse_server(bodies: Vec<String>) -> (String, std::sync::Arc<ScriptedTurn
     (format!("http://{addr}"), script)
 }
 
-fn sse_frame(payload: &str) -> String {
+pub(super) fn sse_frame(payload: &str) -> String {
     format!("data: {payload}\n\n")
 }
 
 /// Anthropic SSE stream for a single text block + accurate usage seed.
-fn sse_text_turn(text: &str) -> String {
+pub(super) fn sse_text_turn(text: &str) -> String {
     let mut out = String::new();
     out.push_str(&sse_frame(
         r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
@@ -493,7 +493,7 @@ fn sse_text_turn(text: &str) -> String {
 }
 
 /// Anthropic SSE stream for one tool_use block (`Probe` by default).
-fn sse_tool_turn(tool: &str, tool_id: &str) -> String {
+pub(super) fn sse_tool_turn(tool: &str, tool_id: &str) -> String {
     let mut out = String::new();
     out.push_str(&sse_frame(
         r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
@@ -511,13 +511,13 @@ fn sse_tool_turn(tool: &str, tool_id: &str) -> String {
 
 /// Read-only fake tool: grants itself, succeeds (or fails when
 /// `fail_on_call` is set) — enough to drive the loop's tool path headlessly.
-struct ProbeTool {
+pub(super) struct ProbeTool {
     fail_on_call: Option<u32>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ProbeTool {
-    fn ok() -> Arc<dyn Tool> {
+    pub(super) fn ok() -> Arc<dyn Tool> {
         Arc::new(Self {
             fail_on_call: None,
             calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -590,7 +590,7 @@ impl Tool for ProbeTool {
 
 /// Loop config wired to the scripted server, a fake tool, an in-tempdir
 /// telemetry collector and a temp cwd (todo store lives there).
-fn promise_guard_config(
+pub(super) fn promise_guard_config(
     base_url: String,
     tool: Arc<dyn Tool>,
     cwd: std::path::PathBuf,
@@ -610,7 +610,7 @@ fn promise_guard_config(
     config
 }
 
-fn write_todo(cwd: &std::path::Path, items: &[(&str, bool)]) {
+pub(super) fn write_todo(cwd: &std::path::Path, items: &[(&str, bool)]) {
     let dir = cwd.join(".kervan");
     std::fs::create_dir_all(&dir).unwrap();
     // Schema mirrors `TodoItem` in todo_write_tool.rs (text/completed/

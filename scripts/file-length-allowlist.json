@@ -348,7 +348,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 660,
+    "max": 628,
     "reason": "nudge columns on record_turn and nudge aggregates in get_stats_since (#1058)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
@@ -656,7 +656,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 894,
+    "max": 392,
     "reason": "open_todo_count pending-work reader for the promise guard (#1059)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
