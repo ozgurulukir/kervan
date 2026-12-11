@@ -2,7 +2,7 @@ use futures::StreamExt;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::api::protocol::ApiStreamEvent;
+use crate::api::protocol::{ApiError, ApiStreamEvent};
 use crate::api::unified::UnifiedStream;
 use crate::engine::cost_tracker::CostTracker;
 use crate::engine::query_engine::{
@@ -30,6 +30,33 @@ pub enum StreamIngest {
     /// The stream ended before its terminal `MessageStop`/`[DONE]` event.
     /// Accumulated content is incomplete; the caller must retry the API call.
     RetryableError(EngineError),
+}
+
+/// True for provider-declared transient stream errors: rate limiting and
+/// server-side failures, whether carried as the dedicated variants or as
+/// a 5xx `HttpError` (the shape mid-stream provider errors arrive in).
+/// Auth, bad-request, parse and network errors stay fatal.
+fn is_retryable_stream_error(error: &ApiError) -> bool {
+    matches!(
+        error,
+        ApiError::RateLimited
+            | ApiError::ServerError { .. }
+            | ApiError::HttpError {
+                status: 500..=599,
+                ..
+            }
+    )
+}
+
+/// The retryable form of a stream error: nothing streamed yet, so the
+/// caller may replay the turn; `partial_output: false` is what the
+/// loop's truncated-stream streak reads to allow the retry (#560).
+fn retryable_stream_error(error: &ApiError) -> EngineError {
+    EngineError {
+        code: "stream_error".to_string(),
+        message: format!("{error}"),
+        details: Some(serde_json::json!({ "partial_output": false })),
+    }
 }
 
 /// Send the terminal `Result` event that ends a query.
@@ -430,6 +457,17 @@ pub async fn ingest_stream_events(
                 ApiStreamEvent::Ping => {}
             },
             Err(e) => {
+                // A provider-declared transient error (5xx / 429) before
+                // anything reached the client is retryable, exactly like
+                // a bare-EOF truncation (#560): the caller replays the
+                // same messages, so the user message must stay put and
+                // no Error event is sent yet — the retryable arm reports
+                // it if the retry budget runs out. Once output has been
+                // streamed, retrying would duplicate it, so the error
+                // stays fatal and honest.
+                if !emitted_output && is_retryable_stream_error(&e) {
+                    return StreamIngest::RetryableError(retryable_stream_error(&e));
+                }
                 // Stream error — clean up: if no assistant content was accumulated,
                 // remove the user message to keep history valid
                 if assistant_content_blocks.is_empty() {
@@ -638,6 +676,116 @@ mod tests {
             StreamIngest::Continue(_) => panic!("bare EOF reported as Complete"),
             StreamIngest::Aborted => panic!("bare EOF reported as Aborted"),
             StreamIngest::Fatal(_) => panic!("bare EOF reported as Fatal"),
+        }
+    }
+
+    /// A mid-stream provider error chunk (OpenRouter-style top-level
+    /// `error` on a 200 stream) before any output must be retryable —
+    /// the caller replays the turn — and must not consume the user
+    /// message from history while doing so.
+    #[tokio::test]
+    async fn mid_stream_provider_error_before_output_is_retryable() {
+        let stream = openai_stream(&[
+            r#"data: {"error":{"message":"upstream exploded","code":502},"choices":[]}"#,
+        ]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages = vec![Message {
+            uuid: "u1".to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: Value::String("hello".to_string()),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        }];
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::RetryableError(err) => {
+                assert_eq!(err.code, "stream_error");
+                assert!(
+                    err.message.contains("upstream exploded"),
+                    "provider message must survive: {}",
+                    err.message
+                );
+                assert_eq!(
+                    err.details
+                        .as_ref()
+                        .and_then(|d| d.get("partial_output"))
+                        .and_then(|v| v.as_bool()),
+                    Some(false)
+                );
+            }
+            StreamIngest::Continue(_) => panic!("provider error reported as Complete"),
+            StreamIngest::Aborted => panic!("provider error reported as Aborted"),
+            StreamIngest::Fatal(_) => panic!("provider error before output reported as Fatal"),
+        }
+        assert_eq!(messages.len(), 1, "retryable error must keep the user turn");
+    }
+
+    /// The same provider error after text already streamed stays fatal:
+    /// retrying would stream a second, complete answer after the
+    /// partial one (#560).
+    #[tokio::test]
+    async fn mid_stream_provider_error_after_output_is_fatal() {
+        let stream = openai_stream(&[
+            PARTIAL_FRAME,
+            r#"data: {"error":{"message":"upstream exploded","code":502},"choices":[]}"#,
+        ]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Fatal(err) => {
+                assert!(err.message.contains("upstream exploded"), "{}", err.message);
+            }
+            StreamIngest::Continue(_) => panic!("provider error reported as Complete"),
+            StreamIngest::Aborted => panic!("provider error reported as Aborted"),
+            StreamIngest::RetryableError(_) => {
+                panic!("provider error after output reported as retryable")
+            }
         }
     }
 

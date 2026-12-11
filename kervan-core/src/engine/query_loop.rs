@@ -1176,19 +1176,45 @@ fn inject_iteration_budget_exhaustion(
 /// True when the most recent genuine user message is phrased as a
 /// question (any script's question mark). Used by the promise guard's
 /// first-turn trigger: a short text-only reply to a question is a
-/// legitimate answer, not a stall. Tool-result user turns and injected
-/// system reminders are skipped.
+/// legitimate answer, not a stall. Tool-result user turns and meta
+/// (injected-reminder) messages are skipped, and both content shapes
+/// count: plain strings and text-block arrays (the same shapes
+/// `is_user_text_turn` accepts in `api_builder`).
 fn last_user_message_is_question(messages: &[Message]) -> bool {
     for msg in messages.iter().rev() {
-        if let MessageContent::User {
+        let MessageContent::User {
             message,
-            tool_use_result: None,
-            ..
+            is_meta,
+            tool_use_result,
         } = &msg.content
-        {
-            if let Value::String(s) = &message.content {
-                return s.contains(['?', '？', '؟', '‽']);
+        else {
+            continue;
+        };
+        if *is_meta || tool_use_result.is_some() {
+            continue;
+        }
+        match &message.content {
+            Value::String(s) => return s.contains(['?', '？', '؟', '‽']),
+            Value::Array(blocks) => {
+                // A tool_result block makes this a tool continuation,
+                // not a genuine user turn — keep scanning.
+                if blocks
+                    .iter()
+                    .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
+                {
+                    continue;
+                }
+                let text: String = blocks
+                    .iter()
+                    .filter_map(|b| {
+                        (b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                            .then(|| b.get("text").and_then(|t| t.as_str()))
+                            .flatten()
+                    })
+                    .collect();
+                return text.contains(['?', '？', '؟', '‽']);
             }
+            _ => continue,
         }
     }
     false

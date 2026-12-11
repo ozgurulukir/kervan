@@ -60,8 +60,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1086,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1122,
+    "reason": "reasoning-delta dedupe, summary-array parsing, and OpenRouter-over-DeepSeek replay precedence from the #1054 review"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,
@@ -260,8 +260,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600); execute_pre_query_compact executor extracted from submit path (#964)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 1794,
-    "reason": "shell_usage collection and recording wired into the tool turn (#897)"
+    "max": 1820,
+    "reason": "promise-guard question detection now handles array-shaped and meta user turns (#1054 review)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,
@@ -296,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 797,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 945,
+    "reason": "retryable mid-stream provider errors with before/after-output regression tests (#1054 review)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1002,

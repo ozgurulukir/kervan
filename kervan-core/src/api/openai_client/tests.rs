@@ -357,6 +357,50 @@ fn openrouter_reasoning_deltas_become_thinking() {
 }
 
 #[test]
+fn reasoning_text_is_not_emitted_twice_when_delta_carries_both_fields() {
+    // OpenRouter can send the same reasoning as plaintext `reasoning`
+    // and inside `reasoning_details` in one delta; emit it once.
+    let mut stream = OpenAiSseStream::new(futures::stream::empty());
+    let events = stream.translate_chunk(
+            r#"{"choices":[{"delta":{"reasoning":"step by step","reasoning_details":[{"type":"reasoning.text","text":"step by step"}]},"finish_reason":null}]}"#,
+        );
+    let thinking: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => delta["thinking"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thinking, vec!["step by step"]);
+}
+
+#[test]
+fn reasoning_summary_array_parts_become_thinking() {
+    let mut stream = OpenAiSseStream::new(futures::stream::empty());
+    let events = stream.translate_chunk(
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","summary":[{"type":"summary_text","text":"briefly: "},{"type":"summary_text","text":"two parts"}]}]},"finish_reason":null}]}"#,
+        );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) if delta["thinking"] == "briefly: two parts"
+    )));
+}
+
+#[test]
+fn deepseek_model_via_openrouter_replays_under_reasoning_field() {
+    // The endpoint dialect wins over the model's origin: OpenRouter
+    // serves DeepSeek models too, and expects `reasoning` there.
+    let content = json!([
+        {"type": "thinking", "thinking": "weighing options"},
+        {"type": "text", "text": "done"}
+    ]);
+    let msgs =
+        OpenAiClient::convert_assistant_message(&content, "deepseek/deepseek-reasoner", true);
+    assert_eq!(msgs[0]["reasoning"], "weighing options");
+    assert!(msgs[0].get("reasoning_content").is_none());
+}
+
+#[test]
 fn mid_stream_provider_error_surfaces_as_error_event() {
     let mut stream = OpenAiSseStream::new(futures::stream::empty());
     let events = stream

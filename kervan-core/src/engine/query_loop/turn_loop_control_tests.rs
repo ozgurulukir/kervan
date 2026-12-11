@@ -210,6 +210,56 @@ fn last_user_message_question_detection_skips_tool_results() {
     assert!(!last_user_message_is_question(&[]));
 }
 
+#[test]
+fn last_user_message_question_detection_handles_array_and_meta_shapes() {
+    let array_user = |blocks: Value, is_meta: bool| Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: blocks,
+            },
+            is_meta,
+            tool_use_result: None,
+        },
+    };
+    // Array-shaped genuine prompts (gateway/attachment turns) count.
+    let array_question = array_user(
+        serde_json::json!([{"type": "text", "text": "Why did it fail?"}]),
+        false,
+    );
+    assert!(last_user_message_is_question(std::slice::from_ref(
+        &array_question
+    )));
+    let array_task = array_user(
+        serde_json::json!([{"type": "text", "text": "Fix the parser."}]),
+        false,
+    );
+    assert!(!last_user_message_is_question(std::slice::from_ref(
+        &array_task
+    )));
+    // An array carrying a tool_result is a continuation, not a prompt:
+    // the question beneath it still decides.
+    let mixed = array_user(
+        serde_json::json!([
+            {"type": "text", "text": "stray"},
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+        ]),
+        false,
+    );
+    assert!(last_user_message_is_question(&[
+        array_question.clone(),
+        mixed
+    ]));
+    // A meta reminder on top does not hide the genuine prompt beneath.
+    let reminder = array_user(
+        serde_json::json!([{"type": "text", "text": "System reminder"}]),
+        true,
+    );
+    assert!(last_user_message_is_question(&[array_question, reminder]));
+}
+
 /// Regression (issue #414 defect 3): the loop must notice that the event
 /// consumer dropped the receiver and stop cleanly, instead of issuing
 /// billed model calls nobody will ever see. The API endpoint is a local

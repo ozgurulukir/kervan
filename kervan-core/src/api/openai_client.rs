@@ -44,6 +44,31 @@ fn is_deepseek_model(model: &str) -> bool {
     model_leaf(model).to_ascii_lowercase().contains("deepseek")
 }
 
+/// Readable text of one OpenRouter `reasoning_details` entry: the `text`
+/// of a `reasoning.text` entry, or the summary of a `reasoning.summary`
+/// entry — a plain string, or the Responses-shaped array of
+/// `{type: "summary_text", text}` parts. Encrypted entries have neither
+/// and yield an empty string.
+fn detail_text(detail: &Value) -> String {
+    if let Some(text) = detail.get("text").and_then(|t| t.as_str()) {
+        return text.to_string();
+    }
+    match detail.get("summary") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| {
+                part.as_str().map(|s| s.to_string()).or_else(|| {
+                    part.get("text")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s.to_string())
+                })
+            })
+            .collect(),
+        _ => String::new(),
+    }
+}
+
 /// OpenAI-compatible API client.
 pub struct OpenAiClient {
     http_client: reqwest::Client,
@@ -344,10 +369,12 @@ impl OpenAiClient {
     ///   whose `content` is empty even when it carries `tool_calls` or
     ///   reasoning ("must not be empty"), so a tool/reasoning-only turn
     ///   gets a single-space content instead of an omitted/empty one.
-    /// - `reasoning_content` is DeepSeek's field and DeepSeek requires it
-    ///   present (even empty) in thinking mode; other providers get it
-    ///   only when there is reasoning to replay. OpenRouter takes the
-    ///   plaintext under `reasoning` instead.
+    /// - `reasoning_content` is DeepSeek's field and a direct DeepSeek
+    ///   endpoint requires it present (even empty) in thinking mode;
+    ///   other providers get it only when there is reasoning to replay.
+    ///   OpenRouter takes the plaintext under `reasoning` instead —
+    ///   including for DeepSeek models it serves, so the endpoint check
+    ///   wins over the model check.
     fn convert_assistant_message(content: &Value, model: &str, is_openrouter: bool) -> Vec<Value> {
         let mut messages: Vec<Value> = Vec::new();
         // Convert assistant content blocks to OpenAI format
@@ -398,16 +425,17 @@ impl OpenAiClient {
                 msg["tool_calls"] = Value::Array(tool_calls);
             }
             let reasoning = reasoning_parts.join("");
-            if is_deepseek_model(model) {
-                // DeepSeek requires reasoning_content on every assistant
-                // message while thinking mode is active, even when empty.
-                msg["reasoning_content"] = Value::String(reasoning);
-            } else if !reasoning.is_empty() {
-                if is_openrouter {
+            // Field-name precedence: the endpoint's dialect wins over the
+            // model's origin. A DeepSeek model served *by OpenRouter*
+            // replays under OpenRouter's `reasoning`; only a direct
+            // DeepSeek endpoint requires `reasoning_content` present
+            // (even empty) on every assistant message.
+            if is_openrouter {
+                if !reasoning.is_empty() {
                     msg["reasoning"] = Value::String(reasoning);
-                } else {
-                    msg["reasoning_content"] = Value::String(reasoning);
                 }
+            } else if is_deepseek_model(model) || !reasoning.is_empty() {
+                msg["reasoning_content"] = Value::String(reasoning);
             }
             messages.push(msg);
         } else {
@@ -786,26 +814,34 @@ impl OpenAiSseStream {
     /// and OpenRouter's structured `reasoning_details` (`reasoning.text` /
     /// `reasoning.summary` entries; encrypted entries have no readable
     /// text and are skipped).
+    ///
+    /// A single delta can carry the same reasoning twice — once as the
+    /// plaintext field and once inside `reasoning_details` — so the
+    /// structured entries win and the plaintext field is only used when
+    /// no detail yielded text; emitting both would duplicate the
+    /// thinking text in the transcript and on replay.
     fn handle_reasoning_delta(
         &mut self,
         delta: &Value,
         events: &mut Vec<Result<ApiStreamEvent, ApiError>>,
     ) {
-        if let Some(reasoning) = delta
-            .get("reasoning_content")
-            .and_then(|c| c.as_str())
-            .or_else(|| delta.get("reasoning").and_then(|c| c.as_str()))
-        {
-            self.push_reasoning_delta(reasoning, events);
-        }
+        let mut emitted_detail = false;
         if let Some(details) = delta.get("reasoning_details").and_then(|d| d.as_array()) {
             for detail in details {
-                let text = detail
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .or_else(|| detail.get("summary").and_then(|s| s.as_str()))
-                    .unwrap_or("");
-                self.push_reasoning_delta(text, events);
+                let text = detail_text(detail);
+                if !text.is_empty() {
+                    emitted_detail = true;
+                }
+                self.push_reasoning_delta(&text, events);
+            }
+        }
+        if !emitted_detail {
+            if let Some(reasoning) = delta
+                .get("reasoning_content")
+                .and_then(|c| c.as_str())
+                .or_else(|| delta.get("reasoning").and_then(|c| c.as_str()))
+            {
+                self.push_reasoning_delta(reasoning, events);
             }
         }
     }
