@@ -111,7 +111,7 @@ describe("MessageQueue", () => {
     );
   });
 
-  test("drained entries release their budget back (#967 review)", () => {
+  test("settled entries release their budget back; dequeue alone does not (#967 review, #1040)", () => {
     const mq = new MessageQueue();
     const attachment = {
       type: "document",
@@ -130,42 +130,70 @@ describe("MessageQueue", () => {
       false,
       "two 40 MiB blobs exceed the budget while both are queued",
     );
-    mq.dequeue("+1111");
+    // #1040: dequeue alone does NOT release the charge — the entry's
+    // blobs are still in memory while its turn runs, so the budget
+    // must keep counting them until the turn settles.
+    const drained = mq.dequeue("+1111");
+    assert.ok(drained);
+    assert.ok(
+      mq.currentAttachmentBytes() > 0,
+      "the in-flight entry keeps its charge after dequeue",
+    );
+    assert.strictEqual(
+      mq.enqueue("+1111", "[Document uploaded: b.pdf]", 100, [attachment]),
+      false,
+      "the freed-by-dequeue budget cannot be reused mid-turn",
+    );
+    mq.settleEntry(drained);
     assert.strictEqual(
       mq.currentAttachmentBytes(),
       0,
-      "draining releases the charged bytes",
+      "settling the turn releases the charged bytes",
     );
     assert.strictEqual(
       mq.enqueue("+1111", "[Document uploaded: b.pdf]", 100, [attachment]),
       true,
-      "after the drain the same blob fits again",
+      "after the settle the same blob fits again",
     );
   });
 
-  test("unshift restores a dequeued entry at the head with its budget charge", () => {
+  test("unshift restores a dequeued entry at the head without double-charging (#1040)", () => {
     const mq = new MessageQueue();
     const attachment = {
       type: "document",
       source: {
         type: "base64",
-        media_type: "application/pdf",
         data: "A".repeat(1024),
+        media_type: "application/pdf",
       },
     };
     mq.enqueue("+1111", "first", 100, [attachment]);
     mq.enqueue("+1111", "second", 100);
     const entry = mq.dequeue("+1111");
     assert.ok(entry);
-    assert.strictEqual(mq.currentAttachmentBytes(), 0);
+    const charged = entry.attachmentBytes ?? 0;
+    assert.ok(charged > 0);
+    assert.strictEqual(
+      mq.currentAttachmentBytes(),
+      charged,
+      "dequeue keeps the charge held for the in-flight entry",
+    );
     mq.unshift(entry);
     assert.strictEqual(mq.peek("+1111")?.text, "first");
     assert.strictEqual(
       mq.currentAttachmentBytes(),
-      entry.attachmentBytes ?? 0,
-      "the budget charge is restored with the entry",
+      charged,
+      "unshift neither releases nor double-charges: the charge was never dropped",
     );
     assert.strictEqual(mq.dequeue("+1111")?.text, "first");
     assert.strictEqual(mq.dequeue("+1111")?.text, "second");
+    mq.settleEntry(entry);
+    assert.strictEqual(mq.currentAttachmentBytes(), 0);
+    mq.settleEntry(entry);
+    assert.strictEqual(
+      mq.currentAttachmentBytes(),
+      0,
+      "settleEntry is idempotent: a second settle releases nothing",
+    );
   });
 });
