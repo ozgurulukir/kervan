@@ -23,7 +23,10 @@ const MSG_ID_CACHE_SIZE = 1000;
  * sent while one long turn runs would accumulate up to `maxQueueSize` blobs
  * per sender (well over a gigabyte of RSS). 64 MiB gives ~4 documents of
  * headroom; an enqueue past the cap is rejected and answered, never dropped
- * silently.
+ * silently. A charge is held from enqueue until the entry's turn settles
+ * (`settleEntry`), so the in-flight entry's blobs count against the cap
+ * for as long as they occupy memory (#1040) — the budget can never be
+ * transiently exceeded by restoring a parked entry.
  */
 export const MAX_QUEUED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
@@ -105,26 +108,40 @@ export class MessageQueue {
 
   /**
    * Dequeue the next message for a sender (FIFO).
-   * Returns null if the queue is empty.
+   * Returns null if the queue is empty. The entry's attachment-budget
+   * charge stays held while the entry is in flight (#1040): its blobs
+   * are still in memory during the turn, so releasing at dequeue would
+   * let `enqueue` reuse the freed budget and transiently exceed the
+   * cap. The caller releases the charge via {@link settleEntry} once
+   * the turn settles (or keeps it by {@link unshift}-ing the entry).
    */
   dequeue(sender: string): QueueEntry | null {
     const queue = this.queues.get(sender);
     if (!queue || queue.length === 0) return null;
     const entry = queue.shift()!;
-    this.queuedAttachmentBytes -= entry.attachmentBytes ?? 0;
     return entry;
   }
 
   /**
+   * Release an in-flight entry's attachment-budget charge after its
+   * turn settled (success or failure). Idempotent: the charge is
+   * zeroed on the entry, so a second settle releases nothing.
+   */
+  settleEntry(entry: QueueEntry): void {
+    this.queuedAttachmentBytes -= entry.attachmentBytes ?? 0;
+    entry.attachmentBytes = 0;
+  }
+
+  /**
    * Put a previously dequeued entry back at the head of its sender's
-   * queue (the turn slot was lost between dequeue and submit).
-   * Restores the attachment-budget charge `dequeue` released.
+   * queue (the turn slot was lost, or the daemon was unreachable,
+   * between dequeue and submit). The budget charge was never released
+   * at dequeue, so it simply stays held — no double-count (#1040).
    */
   unshift(entry: QueueEntry): void {
     const queue = this.queues.get(entry.sender) ?? [];
     queue.unshift(entry);
     this.queues.set(entry.sender, queue);
-    this.queuedAttachmentBytes += entry.attachmentBytes ?? 0;
   }
 
   /** Attachment bytes currently held across all queues (budget accounting). */

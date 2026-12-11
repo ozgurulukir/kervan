@@ -500,6 +500,147 @@ test("processQueue handles submitMessage RPC failure", async () => {
   assert.equal((gateway as any).turnSession.isProcessing, false);
 });
 
+test("processQueue answers TURN_LOST when the RPC resolves without a terminal event (#1040 backstop)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue("+1234567890", "hi", 10);
+
+  // No terminal event is ever emitted: the mock RPC resolves, so the
+  // runner backstop settles the turn as lost after flushing events.
+  await (gateway as any).processQueue("+1234567890", mockSock);
+
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.match(mockSock.sentMessages[0].content.text, /Turn response was lost/);
+  assert.equal((gateway as any).turnSession.isProcessing, false);
+  assert.equal((gateway as any).messageQueue.queueLength("+1234567890"), 0);
+});
+
+test("reconnect dispose mid-turn drops the submitted entry with a TURN_LOST notice (#1040)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue("+1234567890", "hi", 10);
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
+
+  // Dispose synchronously while the turn is pending (the reconnect
+  // path), before the mock RPC's microtask backstop can fire. The turn
+  // WAS submitted, so its entry is dropped with a notice — requeueing
+  // could execute the prompt twice on the new connection.
+  (gateway as any).turnSession.dispose();
+  await queuePromise;
+
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.match(mockSock.sentMessages[0].content.text, /Turn response was lost/);
+  assert.equal(
+    (gateway as any).messageQueue.queueLength("+1234567890"),
+    0,
+    "a submitted-then-disposed entry is dropped, not requeued",
+  );
+  assert.equal((gateway as any).turnSession.isProcessing, false);
+});
+
+test("daemon disconnect requeues unsubmitted messages, notices once, resumes on reconnect (#1040)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+  mockIpc.connected = false;
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).messageQueue.enqueue("+1234567890", "first", 10);
+  (gateway as any).messageQueue.enqueue("+1234567890", "second", 10);
+
+  await (gateway as any).processQueue("+1234567890", mockSock);
+
+  // Nothing was submitted (pre-flight failure), both messages survive,
+  // and the outage produced exactly one queued-notice — not one
+  // RPC_ERROR per message.
+  assert.equal(
+    mockIpc.requests.filter(
+      (r: { method: string }) => r.method === "submitMessage",
+    ).length,
+    0,
+    "no submitMessage RPC may fire while disconnected",
+  );
+  assert.equal((gateway as any).messageQueue.queueLength("+1234567890"), 2);
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.match(mockSock.sentMessages[0].content.text, /queued/);
+
+  // Reconnect mirrors production: a FRESH ipc client (the old client's
+  // listeners die with it), then setupStreamHandler retries the parked
+  // sender. Its submitMessage RPC hangs so the backstop cannot settle
+  // the second turn before its events land. (`this.sock` is what the
+  // retry path sends on; production assigns it before
+  // setupStreamHandler in start()/reconnectDaemon().)
+  const mockIpc2 = createMockIpcClient();
+  const realRequest2 = mockIpc2.request.bind(mockIpc2);
+  mockIpc2.request = (method: string, params: any) => {
+    if (method === "submitMessage") {
+      mockIpc2.requests.push({ method, params });
+      return new Promise(() => {});
+    }
+    return realRequest2(method, params);
+  };
+  (gateway as any).ipcClient = mockIpc2;
+  (gateway as any).sock = mockSock;
+  (gateway as any).setupStreamHandler(mockSock);
+  // The first turn is pending synchronously, so its events land now.
+  mockIpc2.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "answer one",
+  });
+  mockIpc2.emitNotification("stream/event", { type: "result" });
+
+  // Wait until the second turn has actually been submitted, then
+  // settle it the same way.
+  for (let i = 0; i < 100; i++) {
+    const submits = mockIpc2.requests.filter(
+      (r: { method: string }) => r.method === "submitMessage",
+    ).length;
+    if (submits >= 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  mockIpc2.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "answer two",
+  });
+  mockIpc2.emitNotification("stream/event", { type: "result" });
+
+  for (let i = 0; i < 100; i++) {
+    if (
+      mockSock.sentMessages.some((m: any) => m.content.text === "answer two")
+    ) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  const texts = mockSock.sentMessages.map((m: any) => m.content.text);
+  assert.ok(texts.includes("answer one"), `first answer sent: ${texts}`);
+  assert.ok(texts.includes("answer two"), `second answer sent: ${texts}`);
+  assert.equal((gateway as any).messageQueue.queueLength("+1234567890"), 0);
+  assert.equal((gateway as any).turnSession.isProcessing, false);
+});
+
 test("processQueue forwards queued attachment blocks to submitMessage (#967)", async () => {
   const gateway = new WhatsAppGateway();
   const mockSock = createMockSock();
@@ -683,8 +824,8 @@ test("setupInboundHandler logs warning when readMessages throws an error", async
 
   // The handler awaits readMessages before enqueuing; yield so the async
   // handler reaches the queue. Processing continues past the read-receipt
-  // failure: with no daemon connection the turn now fails fast with a
-  // notice instead of wedging until the watchdog (#959).
+  // failure: with no daemon connection the turn fails fast pre-flight
+  // and the message requeues until reconnect (#1040, was #959 fail-fast).
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(
     (gateway as any).messageQueue.isProcessing("+1234567890"),
@@ -693,7 +834,12 @@ test("setupInboundHandler logs warning when readMessages throws an error", async
   );
   assert.match(
     mockSock.sentMessages.map((m: any) => m.content.text).join("\n"),
-    /Not connected to the daemon/,
+    /queued/,
+  );
+  assert.equal(
+    (gateway as any).messageQueue.queueLength("+1234567890"),
+    1,
+    "the unsubmitted message is preserved for reconnect, not dropped",
   );
 });
 
@@ -715,7 +861,7 @@ test("cross-client permission_request is ignored by the WhatsApp gateway", async
   (gateway as any).setupStreamHandler(mockSock);
   // Start a pending turn so stream events reach the session hooks.
   (gateway as any).messageQueue.enqueue("+1234567890", "hi", 10);
-  void (gateway as any).processQueue("+1234567890", mockSock);
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
 
   // Foreign client's permission request must not be posted or registered.
   mockIpc.emitNotification("stream/event", {
@@ -741,6 +887,11 @@ test("cross-client permission_request is ignored by the WhatsApp gateway", async
   });
   assert.equal(mockSock.sentMessages.length, 1);
   assert.match(mockSock.sentMessages[0].content.text, /Permission Request/);
+
+  // Settle the turn explicitly instead of leaving it to the backstop
+  // after the assertions (#1040: no dangling processQueue turns).
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
 });
 
 test("an in-flight DM turn keeps posting to the DM after a group message retargets the tracker", async () => {
@@ -945,7 +1096,7 @@ test("tool_result truncates oversized error messages (#534)", async () => {
   (gateway as any).setupStreamHandler(mockSock);
   // Start a pending turn so the event reaches the session hooks.
   (gateway as any).messageQueue.enqueue("+1234567890", "hi", 10);
-  void (gateway as any).processQueue("+1234567890", mockSock);
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
 
   const hugeError = "E".repeat(2000);
   mockIpc.emitNotification("stream/event", {
@@ -958,6 +1109,10 @@ test("tool_result truncates oversized error messages (#534)", async () => {
   const text = mockSock.sentMessages[0].content.text;
   assert.ok(text.length < 650);
   assert.match(text, /\.\.\.$/);
+
+  // Settle explicitly; a dangling turn would settle via backstop later.
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
 });
 
 test("malformed inbound payloads are contained without crashing the handler", async () => {
@@ -1051,7 +1206,7 @@ test("a throw inside stream/event processing is contained and logged", async () 
   };
   // A pending turn is required for the session to invoke the hook.
   (gateway as any).messageQueue.enqueue("+1234567890", "hi", 10);
-  void (gateway as any).processQueue("+1234567890", mockSock);
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
 
   const lines: string[] = [];
   const originalError = console.error;
@@ -1070,6 +1225,10 @@ test("a throw inside stream/event processing is contained and logged", async () 
   const joined = lines.join("\n");
   assert.match(joined, /stream\/event handler error/);
   assert.match(joined, /simulated stream bug/);
+
+  // Settle the turn explicitly instead of leaving it dangling (#1040).
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
 });
 
 // Regression (#705): resolving the credential directory used to run inside the

@@ -72,6 +72,15 @@ const TURN_WATCHDOG_MS = 10 * 60 * 1000;
 /** Notice sent when a turn is lost (watchdog release or RPC backstop). */
 const TURN_LOST_TEXT =
   "⚠️ Turn response was lost — the session has been released. Please retry.";
+/**
+ * Pre-flight submit failure when no daemon connection exists: the turn
+ * was never submitted, so its entry can safely requeue (#1040). The
+ * message is the identity check in `processQueue` — keep them in sync.
+ */
+const NOT_CONNECTED_MESSAGE = "Not connected to the daemon";
+/** One-per-outage notice for messages requeued across a disconnect (#1040). */
+const DISCONNECT_QUEUED_TEXT =
+  "⏳ Daemon connection lost — your message is queued and will be sent when it returns.";
 
 export interface GatewayOptions {
   configPath?: string;
@@ -122,6 +131,12 @@ export class WhatsAppGateway {
   private turnSession: TurnSession<string> | null = null;
   /** Socket captured by `setupStreamHandler` for `onEvent` sends. */
   private streamSock: any = null;
+  /**
+   * Whether the current daemon outage already got its one queued-notice
+   * (#1040). Reset whenever a submit passes the connected check, so each
+   * new outage notifies exactly once instead of per queued message.
+   */
+  private disconnectNoticeSent = false;
   /** Attachments of the submitting entry. Invariant: `submitTurn` snapshots
    *  this synchronously under the single active slot; a queued-mode caller
    *  must pass the entry explicitly instead of relying on this field. */
@@ -618,8 +633,12 @@ export class WhatsAppGateway {
     try {
       if (!this.ipcClient?.connected) {
         // Fail fast instead of parking the slot until the watchdog (#959).
-        throw new Error("Not connected to the daemon");
+        // `processQueue` recognises this pre-flight failure and requeues
+        // the entry instead of dropping it (#1040).
+        throw new Error(NOT_CONNECTED_MESSAGE);
       }
+      // A submit reached the daemon: any earlier outage is over.
+      this.disconnectNoticeSent = false;
       return await this.ipcClient.request("submitMessage", {
         prompt: text,
         sender: key,
@@ -685,6 +704,10 @@ export class WhatsAppGateway {
         this.currentEntry = turnEntry;
 
         let parked = false;
+        // Entry returns to the queue (slot lost / daemon unreachable):
+        // its attachment-budget charge stays held (#1040). Every other
+        // path settles the charge in `finally` below.
+        let requeued = false;
         try {
           const result = await turnSession.run(sender, entry.text);
           // Slot released on settle, before this send (#470 parity).
@@ -700,12 +723,38 @@ export class WhatsAppGateway {
             // Another sender took the slot between the check above and
             // `run()`: park without losing the entry.
             this.messageQueue.unshift(entry);
+            requeued = true;
             this.waitingSenders.add(sender);
             parked = true;
           } else {
             const reason = (err as Error & { turnReason?: string }).turnReason;
             const jid = this.replyTargetFor(sender);
-            if (jid && reason === "rpc_error") {
+            if (
+              jid &&
+              reason === "rpc_error" &&
+              (err as Error).message === NOT_CONNECTED_MESSAGE
+            ) {
+              // Pre-flight failure: the turn was never submitted, so
+              // requeueing cannot duplicate execution. Park the sender
+              // until reconnect (setupStreamHandler retries waiting
+              // senders) and notify once per outage (#1040) instead of
+              // dropping each queued message with its own RPC_ERROR.
+              this.messageQueue.unshift(entry);
+              requeued = true;
+              parked = true;
+              this.waitingSenders.add(sender);
+              logger.warn(
+                `Daemon disconnected; message for ${sender} requeued until reconnect`,
+              );
+              if (!this.disconnectNoticeSent) {
+                this.disconnectNoticeSent = true;
+                try {
+                  await sock.sendMessage(jid, {
+                    text: DISCONNECT_QUEUED_TEXT,
+                  });
+                } catch {}
+              }
+            } else if (jid && reason === "rpc_error") {
               try {
                 await sock.sendMessage(jid, {
                   text: formatError("RPC_ERROR", (err as Error).message),
@@ -715,8 +764,11 @@ export class WhatsAppGateway {
               jid &&
               (reason === "backstop" || reason === "disposed")
             ) {
-              // Disposed drops the dequeued message: notice instead of
-              // silence (best-effort; rpc_error covers the disconnect race).
+              // Backstop/disposed drops the dequeued message: notice
+              // instead of silence. Unlike the pre-flight disconnect
+              // above, the turn WAS submitted — its outcome on the dead
+              // connection is unknown, so requeueing could execute the
+              // prompt twice. Drop-and-notice is deliberate (#1040).
               try {
                 await sock.sendMessage(jid, { text: TURN_LOST_TEXT });
               } catch {}
@@ -726,6 +778,7 @@ export class WhatsAppGateway {
         } finally {
           if (this.currentEntry === turnEntry) this.currentEntry = null;
           this.turnTargets.delete(sender);
+          if (!requeued) this.messageQueue.settleEntry(entry);
         }
         if (parked) break;
         this.retryWaitingSenders();
@@ -745,6 +798,12 @@ export class WhatsAppGateway {
     this.ipcClient.onNotification("stream/event", (params: unknown) => {
       this.turnSession?.handleStreamEvent(params);
     });
+    // (Re)connect: resume senders parked across a daemon outage (#1040).
+    // Entries requeued by the pre-flight disconnect path were never
+    // submitted, so draining them now cannot duplicate a turn. A sender
+    // whose old turn is still settling is guarded by `isProcessing` in
+    // `processQueue` and drains from that loop's own retry instead.
+    this.retryWaitingSenders();
   }
 
   /** Transport notices for one turn event. Chunk/result settle in
