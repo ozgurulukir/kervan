@@ -30,6 +30,11 @@ export class TurnSession<TKey> {
   private readonly processing = new Set<TKey>();
   private readonly waiting = new Set<TKey>();
   private active: TKey | null = null;
+  /** Bumped by dispose(): stale run/drain finally blocks (e.g. a turn
+   *  whose gated `onSettled` hook outlived dispose) must not clear a
+   *  reused session's slot state by key — same-key reuse would
+   *  otherwise free the new turn's slot. */
+  private generation = 0;
   private retryCount = 0;
   private retryTimer: WatchdogHandle | null = null;
   private ownClientId: number | null;
@@ -102,17 +107,23 @@ export class TurnSession<TKey> {
   async run(key: TKey, text: string): Promise<TurnResult> {
     if (this.active !== null || this.processing.has(key))
       throw new TurnBusyError();
+    const generation = this.generation;
     this.processing.add(key);
     this.active = key;
     try {
       return await this.runner.run(key, text);
     } finally {
-      this.processing.delete(key);
-      if (this.active === key) this.active = null;
-      // Messages queued behind this direct turn drain before other keys'
-      // waiters get the slot.
-      if (this.queues.get(key)?.length) void this.drain(key);
-      this.retryWaiting();
+      // Ownership-aware: a dispose (and possible same-key reuse) while
+      // this turn was in flight already reset the slot state; only the
+      // generation that still owns it may release and wake waiters.
+      if (generation === this.generation) {
+        this.processing.delete(key);
+        if (this.active === key) this.active = null;
+        // Messages queued behind this direct turn drain before other keys'
+        // waiters get the slot.
+        if (this.queues.get(key)?.length) void this.drain(key);
+        this.retryWaiting();
+      }
     }
   }
 
@@ -123,6 +134,7 @@ export class TurnSession<TKey> {
   }
 
   dispose(): void {
+    this.generation++;
     if (this.retryTimer != null) {
       this.timers.clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -136,9 +148,13 @@ export class TurnSession<TKey> {
 
   private async drain(key: TKey): Promise<void> {
     if (this.processing.has(key)) return;
+    const generation = this.generation;
     this.processing.add(key);
     try {
       while (this.queues.get(key)?.length) {
+        // A dispose during the previous turn's hook abandons this loop:
+        // the reused session's queue is not ours to drain here.
+        if (generation !== this.generation) return;
         if (this.active !== null && this.active !== key) {
           // Park without retrying: another key owns the slot, so a retry here
           // would just re-park this key forever. The slot owner retries us.
@@ -159,16 +175,20 @@ export class TurnSession<TKey> {
         }
       }
     } finally {
-      this.processing.delete(key);
-      // Only the turn that actually held the slot may release it and wake
-      // the waiting set; a parked drain must not recurse into retryWaiting.
-      if (this.active === key) {
-        this.active = null;
-        this.retryWaiting();
+      // Generation-guarded like run(): after dispose+reuse this stale
+      // drain owns nothing — clearing by key would free the new turn.
+      if (generation === this.generation) {
+        this.processing.delete(key);
+        // Only the turn that actually held the slot may release it and wake
+        // the waiting set; a parked drain must not recurse into retryWaiting.
+        if (this.active === key) {
+          this.active = null;
+          this.retryWaiting();
+        }
+        // An enqueue racing the final empty-check must not strand its message.
+        if (this.active === null && this.queues.get(key)?.length)
+          void this.drain(key);
       }
-      // An enqueue racing the final empty-check must not strand its message.
-      if (this.active === null && this.queues.get(key)?.length)
-        void this.drain(key);
     }
   }
 
