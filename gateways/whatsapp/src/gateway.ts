@@ -27,9 +27,9 @@ import {
   attachControlChannel,
   buildDaemonInitParams,
   installGatewayErrorHandlers,
-  isOwnStreamEvent,
   type ControlChannel,
 } from "kervan-ipc";
+import { TurnBusyError, TurnSession, type TurnEvent } from "kervan-ipc/gateway";
 import {
   isWorkspaceUntrustedError,
   workspaceUntrustedMessage,
@@ -67,6 +67,11 @@ const TOOL_INPUT_PREVIEW_CHARS = 200;
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
 /** Maximum outbound message chunks sent in a single reply fan-out (#534). */
 const MAX_OUTBOUND_CHUNKS = 20;
+/** Idle-turn watchdog for the shared TurnSession (#959). */
+const TURN_WATCHDOG_MS = 10 * 60 * 1000;
+/** Notice sent when a turn is lost (watchdog release or RPC backstop). */
+const TURN_LOST_TEXT =
+  "⚠️ Turn response was lost — the session has been released. Please retry.";
 
 export interface GatewayOptions {
   configPath?: string;
@@ -99,25 +104,31 @@ export class WhatsAppGateway {
   private permissionManager: PermissionManager;
   private mediaHandler: MediaHandler;
 
-  // Active sender for stream handler (simplification for single-active-sender model)
-  private activeSender: string | null = null;
   // Senders waiting for the active slot to be released (#534)
   private waitingSenders = new Set<string>();
   // Active Baileys socket reference
   private sock: any = null;
-  // Processing flags: signals processQueue when result/error is complete
-  private processingFlags = new Set<string>();
-  /** Per-sender turn-completion deferreds, resolved by `finishTurn`. */
-  private turnResolvers = new Map<string, () => void>();
   // This connection's shared-session client id (null = legacy daemon).
   private ownClientId: number | null = null;
   // Reply target pinned at turn start so an inbound group message from the
   // same phone cannot retarget an in-flight DM turn (#470).
   private turnTargets = new Map<string, { jid: string; isGroup: boolean }>();
-  // Per-turn watchdog handles; released on any terminal path.
-  private turnWatchdogs = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Hard upper bound for a single turn before the slot is force-released. */
-  turnWatchdogMs = 10 * 60 * 1000;
+  /**
+   * Shared turn-session state machine (#959): single active turn,
+   * chunk accumulation, RPC backstop, idle watchdog. Created lazily
+   * (and reset on reconnect) so tests can drive `processQueue`
+   * without a full connect.
+   */
+  private turnSession: TurnSession<string> | null = null;
+  /** Socket captured by `setupStreamHandler` for `onEvent` sends. */
+  private streamSock: any = null;
+  /** Attachments of the submitting entry. Invariant: `submitTurn` snapshots
+   *  this synchronously under the single active slot; a queued-mode caller
+   *  must pass the entry explicitly instead of relying on this field. */
+  private currentEntry: {
+    attachments?: unknown[];
+    imagePaths: string[];
+  } | null = null;
 
   constructor(options?: GatewayOptions) {
     this.configPath = options?.configPath ?? defaultConfigPath();
@@ -532,6 +543,7 @@ export class WhatsAppGateway {
       if (typeof next === "number") {
         logger.info(`Daemon switched this connection to client_id=${next}`);
         this.ownClientId = next;
+        this.turnSession?.setClientId(next);
       }
     });
   }
@@ -548,29 +560,6 @@ export class WhatsAppGateway {
     );
   }
 
-  /** Clear the processing flag + watchdog (unblocks the queue wait). */
-  private clearProcessing(sender: string): void {
-    this.processingFlags.delete(sender);
-    const watchdog = this.turnWatchdogs.get(sender);
-    if (watchdog) clearTimeout(watchdog);
-    this.turnWatchdogs.delete(sender);
-  }
-
-  /** Full turn cleanup: flag, watchdog, pinned target and active slot. */
-  private finishTurn(sender: string): void {
-    this.clearProcessing(sender);
-    this.turnTargets.delete(sender);
-    // Release the queue's turn waiter directly instead of letting it poll the
-    // processing flag every 100ms (#609).
-    const resolve = this.turnResolvers.get(sender);
-    this.turnResolvers.delete(sender);
-    resolve?.();
-    if (this.activeSender === sender) {
-      this.activeSender = null;
-      this.retryWaitingSenders();
-    }
-  }
-
   /** Retry senders that were parked while another turn held the active slot (#534). */
   private retryWaitingSenders(): void {
     if (this.waitingSenders.size === 0) return;
@@ -583,27 +572,76 @@ export class WhatsAppGateway {
     }
   }
 
-  /** Start the hard per-turn watchdog that releases a lost slot (#470). */
-  private startWatchdog(sender: string, sock: any): void {
-    const watchdog = setTimeout(() => {
-      void (async () => {
-        if (!this.processingFlags.has(sender)) return;
-        const jid = this.replyTargetFor(sender);
-        this.finishTurn(sender);
-        if (jid) {
-          try {
-            await sock.sendMessage(jid, {
-              text: "⚠️ Turn response was lost — the session has been released. Please retry.",
-            });
-          } catch {}
-        }
-      })();
-    }, this.turnWatchdogMs);
-    watchdog.unref?.();
-    this.turnWatchdogs.set(sender, watchdog);
+  /** Shared turn session (#959), created on first use; `submit` reads
+   *  the live `ipcClient`/`currentEntry` so reconnects/tests work. */
+  private ensureTurnSession(): TurnSession<string> {
+    if (!this.turnSession) {
+      this.turnSession = new TurnSession<string>({
+        submit: (text, key) => this.submitTurn(text, key),
+        watchdogMs: TURN_WATCHDOG_MS,
+        ownClientId: this.ownClientId,
+        flushNotifications: async () => {
+          await this.ipcClient?.flushNotifications?.("stream/event");
+        },
+        onEvent: (key, event) => {
+          void this.handleTurnEvent(key, event).catch((err: any) => {
+            logger.error(`stream/event handler error: ${err?.message ?? err}`);
+          });
+        },
+        // Feishu parity: probe daemon-busy at the idle deadline so a silent
+        // long tool run survives; abort in onWatchdog (5_000 is a hint).
+        isTurnBusy: async () =>
+          (await this.control?.call("session.info", undefined, 5_000))
+            ?.turn_busy === true,
+        onWatchdog: (key) => {
+          logger.warn(`Turn for sender=${key} timed out — releasing slot`);
+          void this.control?.request("abort").catch(() => {});
+          void this.notifyTurnLost(key);
+        },
+      });
+    }
+    return this.turnSession;
   }
 
-  /** Process queued messages for a sender, one at a time (JID via tracker). */
+  /** Dispose any pending turn and start fresh on (re)connect: a turn
+   *  pending on the dead connection settles `disposed` instead of
+   *  correlating against the new daemon's events. */
+  private resetTurnSession(): void {
+    this.turnSession?.dispose();
+    this.turnSession = null;
+    this.ensureTurnSession();
+  }
+
+  /** `submitMessage` RPC for one turn; cleans up its image files. */
+  private async submitTurn(text: string, key: string): Promise<unknown> {
+    const entry = this.currentEntry;
+    try {
+      if (!this.ipcClient?.connected) {
+        // Fail fast instead of parking the slot until the watchdog (#959).
+        throw new Error("Not connected to the daemon");
+      }
+      return await this.ipcClient.request("submitMessage", {
+        prompt: text,
+        sender: key,
+        // undefined for text-only entries; JSON drops the key (#967).
+        attachments: entry?.attachments,
+      });
+    } finally {
+      for (const p of entry?.imagePaths ?? []) this.mediaHandler.cleanup(p);
+    }
+  }
+
+  /** Watchdog notification: the idle turn was released as lost. */
+  private async notifyTurnLost(sender: string): Promise<void> {
+    const jid = this.replyTargetFor(sender);
+    if (!jid || !this.streamSock) return;
+    try {
+      await this.streamSock.sendMessage(jid, { text: TURN_LOST_TEXT });
+    } catch {}
+  }
+
+  /** Process queued messages for a sender, one at a time. Admission
+   *  stays in `MessageQueue`; turn lifecycle is `TurnSession`'s (#959). */
   private async processQueue(sender: string, sock: any): Promise<void> {
     if (this.messageQueue.isProcessing(sender)) return;
     this.messageQueue.startProcessing(sender);
@@ -613,10 +651,14 @@ export class WhatsAppGateway {
         const entry = this.messageQueue.peek(sender);
         if (!entry) break;
 
+        const turnSession = this.ensureTurnSession();
         // Single-slot rule: never steal the active slot from a sender whose
         // turn is still in flight (e.g. parked on a permission prompt) — that
         // sender's stream events would be dropped and its queue wedged forever.
-        if (this.activeSender !== null && this.activeSender !== sender) {
+        if (
+          turnSession.activeKey !== null &&
+          turnSession.activeKey !== sender
+        ) {
           this.waitingSenders.add(sender);
           const busyJid = this.senderTracker.getJid(sender);
           if (busyJid) {
@@ -635,108 +677,92 @@ export class WhatsAppGateway {
         // same phone must NOT retarget this in-flight turn (#470).
         const state = this.senderTracker.getState(sender);
         this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
-        this.senderTracker.clearAccumulator(sender);
-        this.activeSender = sender;
-        this.processingFlags.add(sender);
-        this.startWatchdog(sender, sock);
 
         const imagePaths = [
           ...entry.text.matchAll(/\[Image path: ([^\]]+)\]/g),
         ].map((m) => m[1]);
-        try {
-          if (this.ipcClient?.connected) {
-            await this.ipcClient.request("submitMessage", {
-              prompt: entry.text,
-              sender: sender,
-              // undefined for text-only entries; JSON drops the key (#967).
-              attachments: entry.attachments,
-            });
-          }
-          // Keep activeSender/processingFlags until terminal result/error or watchdog (#470).
-        } catch (err: any) {
-          logger.error(`submitMessage RPC error for ${sender}: ${err.message}`);
-          const jid = this.replyTargetFor(sender);
-          if (jid) {
-            try {
-              await sock.sendMessage(jid, {
-                text: formatError("RPC_ERROR", err.message),
-              });
-            } catch {}
-          }
-          this.finishTurn(sender);
-          continue;
-        } finally {
-          for (const p of imagePaths) this.mediaHandler.cleanup(p);
-        }
+        const turnEntry = { attachments: entry.attachments, imagePaths };
+        this.currentEntry = turnEntry;
 
-        // Wait for the result event to complete before processing next
-        await this.waitForResult(sender);
-        this.finishTurn(sender);
+        let parked = false;
+        try {
+          const result = await turnSession.run(sender, entry.text);
+          // Slot released on settle, before this send (#470 parity).
+          // Retry parked senders now (slot is free), not after the chunked
+          // answer send; `finally` guards currentEntry by identity.
+          this.retryWaitingSenders();
+          const jid = this.replyTargetFor(sender);
+          if (result.text.length > 0 && jid) {
+            await this.sendResultText(sock, jid, result.text);
+          }
+        } catch (err) {
+          if (err instanceof TurnBusyError) {
+            // Another sender took the slot between the check above and
+            // `run()`: park without losing the entry.
+            this.messageQueue.unshift(entry);
+            this.waitingSenders.add(sender);
+            parked = true;
+          } else {
+            const reason = (err as Error & { turnReason?: string }).turnReason;
+            const jid = this.replyTargetFor(sender);
+            if (jid && reason === "rpc_error") {
+              try {
+                await sock.sendMessage(jid, {
+                  text: formatError("RPC_ERROR", (err as Error).message),
+                });
+              } catch {}
+            } else if (
+              jid &&
+              (reason === "backstop" || reason === "disposed")
+            ) {
+              // Disposed drops the dequeued message: notice instead of
+              // silence (best-effort; rpc_error covers the disconnect race).
+              try {
+                await sock.sendMessage(jid, { text: TURN_LOST_TEXT });
+              } catch {}
+            }
+            // terminal/watchdog notices already sent by the hooks.
+          }
+        } finally {
+          if (this.currentEntry === turnEntry) this.currentEntry = null;
+          this.turnTargets.delete(sender);
+        }
+        if (parked) break;
+        this.retryWaitingSenders();
       }
     } finally {
       this.messageQueue.finishProcessing(sender);
     }
   }
 
-  /**
-   * Wait for the daemon to emit a result/error event for the current
-   * interaction. `finishTurn` resolves the deferred directly; the watchdog is
-   * the backstop for a lost terminal event. No polling timer (#609).
-   */
-  private waitForResult(sender: string): Promise<void> {
-    if (!this.processingFlags.has(sender)) return Promise.resolve();
-    return new Promise((resolve) => {
-      // `processQueue` serialises turns per sender, so a second waiter should
-      // be unreachable; release any stale one rather than orphaning it.
-      this.turnResolvers.get(sender)?.();
-      this.turnResolvers.set(sender, resolve);
-    });
-  }
-
-  /**
-   * 4.3 — Outbound: daemon stream/event → accumulate assistant_chunk → send WhatsApp on result.
-   * Integrates SenderTracker, PermissionManager, MediaHandler.
-   */
+  /** Wire `stream/event` into the turn session (filtering,
+   *  accumulation, settle); transport notices stay in handleTurnEvent. */
   private setupStreamHandler(sock: any): void {
+    this.streamSock = sock;
+    this.resetTurnSession();
     if (!this.ipcClient) return;
 
-    this.ipcClient.onNotification("stream/event", async (params: unknown) => {
-      // Notification callbacks are invoked without awaiting, so a throw
-      // here becomes an unhandled rejection — contain the whole event and
-      // keep the gateway alive (mirrors the inbound-handler containment).
-      try {
-        await this.handleStreamEvent(sock, params);
-      } catch (err: any) {
-        logger.error(`stream/event handler error: ${err?.message ?? err}`);
-      }
+    this.ipcClient.onNotification("stream/event", (params: unknown) => {
+      this.turnSession?.handleStreamEvent(params);
     });
   }
 
-  /** Accumulate assistant_chunk → send WhatsApp on result (#470 slotting). */
-  private async handleStreamEvent(sock: any, params: unknown): Promise<void> {
-    // Shared session fans every run's stream to all clients: drop events
-    // stamped with another connection's id (#470).
-    if (!isOwnStreamEvent(params, this.ownClientId)) return;
-    const event = params as Record<string, unknown>;
-    if (!event || typeof event !== "object") return;
-
-    const sender = this.activeSender;
-    if (!sender) return;
-
+  /** Transport notices for one turn event. Chunk/result settle in
+   *  `TurnSession`; `error` is sent here (runner drops the code). */
+  private async handleTurnEvent(
+    sender: string,
+    event: TurnEvent,
+  ): Promise<void> {
+    const sock = this.streamSock;
+    if (!sock) return;
     // Use the reply target pinned at turn start, not the mutable sender
     // record (an inbound group message can overwrite the tracker's jid).
     const jid = this.replyTargetFor(sender);
 
     switch (event.type) {
-      case "assistant_chunk": {
-        const content = (event as { content: string }).content || "";
-        this.senderTracker.accumulate(sender, content);
-        break;
-      }
-
       case "tool_use": {
         const toolName =
-          (event as { tool_name: string }).tool_name || "unknown";
+          (event as unknown as { tool_name: string }).tool_name || "unknown";
         if (jid) {
           try {
             await sock.sendMessage(jid, { text: formatToolUse(toolName) });
@@ -746,7 +772,7 @@ export class WhatsAppGateway {
       }
 
       case "tool_result": {
-        const tr = event as { is_error: boolean; output: unknown };
+        const tr = event as unknown as { is_error: boolean; output: unknown };
         if (tr.is_error && jid) {
           const raw =
             typeof tr.output === "string"
@@ -766,7 +792,7 @@ export class WhatsAppGateway {
       }
 
       case "permission_request": {
-        const pr = event as {
+        const pr = event as unknown as {
           tool_use_id: string;
           tool_name: string;
           input?: unknown;
@@ -775,13 +801,7 @@ export class WhatsAppGateway {
           target_path?: string;
         };
         if (jid) {
-          // Mirror the daemon's exact auto-deny window for this ask
-          // (fallback = the daemon default, for malformed/old-daemon
-          // events).
           const timeoutSecs = Math.max(1, pr.ask_timeout_secs ?? 300);
-          // The daemon event carries the raw tool `input`, not a
-          // description — render a truncated preview so the user isn't
-          // approving blind.
           const desc =
             pr.description ||
             JSON.stringify(pr.input ?? {}).slice(0, TOOL_INPUT_PREVIEW_CHARS);
@@ -792,20 +812,22 @@ export class WhatsAppGateway {
             timeoutSecs,
             pr.target_path,
           );
-          try {
-            await sock.sendMessage(jid, { text });
-          } catch {}
+          // Register BEFORE the send settles (Feishu parity): awaiting it
+          // would let a slow send outlive the turn and supersede the next
+          // turn's request with a stale registration.
+          void sock
+            .sendMessage(jid, { text })
+            .catch((err: unknown) =>
+              logger.error(
+                `permission prompt send failed: ${err instanceof Error ? err.message : String(err)}`,
+              ),
+            );
           this.permissionManager.registerRequest(
             sender,
             pr.tool_use_id,
             pr.tool_name,
             pr.description || "",
             async (phone, toolUseId, reason) => {
-              // Timeout/supersede must deny with the daemon too — otherwise
-              // the gate stays parked until its own auto-deny and the
-              // turn hangs. The daemon's own auto-deny always fires first
-              // (its timer starts before ours), so notify the user for a
-              // real expiry regardless of whether the deny lands.
               try {
                 await this.control!.request("permissionResponse", {
                   tool_use_id: toolUseId,
@@ -830,11 +852,7 @@ export class WhatsAppGateway {
       }
 
       case "error": {
-        const err = event as { code: string; message: string };
-        // Release the slot before any network I/O: a slow/failed send must
-        // never keep the single active slot wedged.
-        this.senderTracker.clearAccumulator(sender);
-        this.finishTurn(sender);
+        const err = event as unknown as { code: string; message: string };
         if (jid) {
           try {
             await sock.sendMessage(jid, {
@@ -848,46 +866,43 @@ export class WhatsAppGateway {
         break;
       }
 
-      case "result": {
-        const accumulated = this.senderTracker.getAccumulated(sender);
-        // Snapshot + release the slot before network I/O so a slow send
-        // cannot keep the turn wedged and drop later events.
-        this.senderTracker.clearAccumulator(sender);
-        this.finishTurn(sender);
-        if (accumulated.length > 0 && jid) {
-          const formatted = formatForWhatsApp(accumulated);
-          const chunks = splitMessage(formatted);
-          const toSend = chunks.slice(0, MAX_OUTBOUND_CHUNKS);
-          if (chunks.length > MAX_OUTBOUND_CHUNKS) {
-            toSend[toSend.length - 1] +=
-              `\n\n_[Output truncated; ${MAX_OUTBOUND_CHUNKS} of ${chunks.length} chunks sent]_`;
-          }
-          let sendFailures = 0;
-          for (const chunk of toSend) {
-            try {
-              await sock.sendMessage(jid, { text: chunk });
-            } catch (err: any) {
-              sendFailures++;
-              logger.error(
-                `Failed to send result chunk: ${err?.message ?? err}`,
-              );
-            }
-          }
-          if (sendFailures > 0) {
-            // A silently gapped answer reads as a complete one — mark the
-            // loss on the last chunk that did get through.
-            try {
-              await sock.sendMessage(jid, {
-                text: `_[Failed to send ${sendFailures} of ${toSend.length} chunks]_`,
-              });
-            } catch (err: any) {
-              logger.error(
-                `Failed to deliver chunk-loss sentinel: ${err?.message ?? err}`,
-              );
-            }
-          }
-        }
+      default:
+        // assistant_chunk / result: TurnSession accumulates and settles.
         break;
+    }
+  }
+
+  /** Format and send a settled turn's answer, chunk-loss sentinel included. */
+  private async sendResultText(
+    sock: any,
+    jid: string,
+    accumulated: string,
+  ): Promise<void> {
+    const formatted = formatForWhatsApp(accumulated);
+    const chunks = splitMessage(formatted);
+    const toSend = chunks.slice(0, MAX_OUTBOUND_CHUNKS);
+    if (chunks.length > MAX_OUTBOUND_CHUNKS) {
+      toSend[toSend.length - 1] +=
+        `\n\n_[Output truncated; ${MAX_OUTBOUND_CHUNKS} of ${chunks.length} chunks sent]_`;
+    }
+    let sendFailures = 0;
+    for (const chunk of toSend) {
+      try {
+        await sock.sendMessage(jid, { text: chunk });
+      } catch (err: any) {
+        sendFailures++;
+        logger.error(`Failed to send result chunk: ${err?.message ?? err}`);
+      }
+    }
+    if (sendFailures > 0) {
+      try {
+        await sock.sendMessage(jid, {
+          text: `_[Failed to send ${sendFailures} of ${toSend.length} chunks]_`,
+        });
+      } catch (err: any) {
+        logger.error(
+          `Failed to deliver chunk-loss sentinel: ${err?.message ?? err}`,
+        );
       }
     }
   }
@@ -910,6 +925,8 @@ export class WhatsAppGateway {
 
       // Clean up PermissionManager timers
       this.permissionManager.cleanup();
+      // Settle any pending turn so its awaiter rejects instead of hanging.
+      this.turnSession?.dispose();
       // Clean up MediaHandler temp files
       this.mediaHandler.cleanupAll();
 

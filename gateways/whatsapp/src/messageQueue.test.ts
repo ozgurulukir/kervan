@@ -142,4 +142,30 @@ describe("MessageQueue", () => {
       "after the drain the same blob fits again",
     );
   });
+
+  test("unshift restores a dequeued entry at the head with its budget charge", () => {
+    const mq = new MessageQueue();
+    const attachment = {
+      type: "document",
+      source: {
+        type: "base64",
+        media_type: "application/pdf",
+        data: "A".repeat(1024),
+      },
+    };
+    mq.enqueue("+1111", "first", 100, [attachment]);
+    mq.enqueue("+1111", "second", 100);
+    const entry = mq.dequeue("+1111");
+    assert.ok(entry);
+    assert.strictEqual(mq.currentAttachmentBytes(), 0);
+    mq.unshift(entry);
+    assert.strictEqual(mq.peek("+1111")?.text, "first");
+    assert.strictEqual(
+      mq.currentAttachmentBytes(),
+      entry.attachmentBytes ?? 0,
+      "the budget charge is restored with the entry",
+    );
+    assert.strictEqual(mq.dequeue("+1111")?.text, "first");
+    assert.strictEqual(mq.dequeue("+1111")?.text, "second");
+  });
 });
