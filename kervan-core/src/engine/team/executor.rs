@@ -39,7 +39,7 @@ use crate::engine::team::remote_dispatch::{
     annotate_locality, execute_remote_subagent_task, mark_attestation_outcome, RemoteSubagentTask,
 };
 use crate::engine::team::types::{
-    AgentTeam, SubAgent, SubAgentStatus, TeamBudget, TeamMode, TeamStatus,
+    AgentTeam, SharedState, SubAgent, SubAgentStatus, TeamBudget, TeamMode, TeamStatus,
 };
 use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 use crate::tools::trait_def::Tool;
@@ -418,6 +418,23 @@ fn subagent_engine_config(
 /// that opened it would pollute every other parallel lib test's directory.
 fn rollup_event_for(team: &AgentTeam, telemetry_emit: bool, success: bool) -> Option<FeedEvent> {
     (telemetry_emit && team.emit_rollup).then(|| team_rollup_event(team, success))
+}
+
+/// Per-mode preamble shared verbatim by the parallel, sequence, and DAG
+/// executors (#958): everything each mode computed identically before
+/// its scheduling loop diverged. The caller keeps owning the
+/// `close_team` + early-return idiom on the `Err` arm, so each mode's
+/// failure semantics are untouched.
+struct TeamModePreamble {
+    shared_state: Arc<RwLock<SharedState>>,
+    team_id: String,
+    cwd: PathBuf,
+    team_policy: crate::engine::team::policy::TeamPolicy,
+    is_isolated: bool,
+    target_branch: Option<String>,
+    base_ref: Option<String>,
+    git_author: Option<crate::config::GitAuthorConfig>,
+    merge_strategy: crate::config::GitMergeStrategy,
 }
 
 impl TeamExecutor {
@@ -1082,6 +1099,72 @@ impl TeamExecutor {
         }
     }
 
+    /// The team's working directory, or the executor default when the
+    /// team carries none. Split out so the DAG path can resolve the
+    /// cwd (for its project slug) before the shared preamble runs,
+    /// preserving its original await ordering (#958).
+    fn team_cwd(&self, team: &AgentTeam) -> PathBuf {
+        team.cwd
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.default_cwd.clone())
+    }
+
+    /// Shared mode preamble (#958): shared-state handle, team policy,
+    /// worktree target resolution, and merge settings. `cwd` is passed
+    /// in (see `team_cwd`) so callers keep their original ordering of
+    /// awaits around it. `Err` carries the `resolve_worktree_target_branch`
+    /// message; the caller closes the team and returns.
+    async fn prepare_team_mode(
+        &self,
+        team: &AgentTeam,
+        cwd: PathBuf,
+    ) -> Result<TeamModePreamble, String> {
+        let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
+        let team_id = team.id.clone();
+        let team_policy = self.get_team_policy(team);
+        let is_isolated = team.is_worktree_isolated();
+        let target_branch = self.resolve_worktree_target_branch(team, &cwd).await?;
+        let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
+        let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
+        let merge_strategy = team
+            .worktree
+            .as_ref()
+            .map(|w| w.merge_strategy)
+            .unwrap_or_default();
+        Ok(TeamModePreamble {
+            shared_state,
+            team_id,
+            cwd,
+            team_policy,
+            is_isolated,
+            target_branch,
+            base_ref,
+            git_author,
+            merge_strategy,
+        })
+    }
+
+    /// Budget-breach check shared by all three modes (#958): on breach,
+    /// emits the `spawn skipped` team error and returns the reason.
+    /// Each mode keeps its own skip semantics after the check
+    /// (parallel/sequence skip the agent; DAG also fails the node and
+    /// skips dependents). The emit precedes that skip bookkeeping —
+    /// event sequence, payload, counts, and final states match the
+    /// per-mode inline versions (skip/fail emit no team events), but a
+    /// concurrent observer reacting to the error event can see
+    /// pre-skip in-memory state.
+    fn check_budget_breach_and_emit(
+        &self,
+        budget: &TeamBudgetGuard,
+        team_id: &str,
+        agent_id: &str,
+    ) -> Option<String> {
+        let reason = budget.breach_reason(0)?;
+        self.emit_team_error(team_id, Some(agent_id), format!("spawn skipped: {reason}"));
+        Some(reason)
+    }
+
     /// Execute all agents in parallel.
     ///
     /// All agents start simultaneously and execute independently.
@@ -1542,17 +1625,18 @@ impl TeamExecutor {
         abort_rx: watch::Receiver<bool>,
         budget: TeamBudgetGuard,
     ) -> TeamResult {
-        let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
-        let team_id = team.id.clone();
-        let cwd = team
-            .cwd
-            .clone()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.default_cwd.clone());
-        let team_policy = self.get_team_policy(&team);
-        let is_isolated = team.is_worktree_isolated();
-        let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
-            Ok(b) => b,
+        let TeamModePreamble {
+            shared_state,
+            team_id,
+            cwd,
+            team_policy,
+            is_isolated,
+            target_branch,
+            base_ref,
+            git_author,
+            merge_strategy,
+        } = match self.prepare_team_mode(&team, self.team_cwd(&team)).await {
+            Ok(p) => p,
             Err(err_msg) => {
                 self.close_team(&mut team, Some(&err_msg)).await;
                 return TeamResult {
@@ -1563,13 +1647,6 @@ impl TeamExecutor {
                 };
             }
         };
-        let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
-        let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
-        let merge_strategy = team
-            .worktree
-            .as_ref()
-            .map(|w| w.merge_strategy)
-            .unwrap_or_default();
 
         for agent in team.agents.iter_mut() {
             deliverables::capture_deliverable_base_version(
@@ -1641,15 +1718,10 @@ impl TeamExecutor {
         let mut any_failed = false;
 
         for (agent_idx, agent_id, prompt, role, sid) in agent_info {
-            if let Some(reason) = budget.breach_reason(0) {
+            if let Some(reason) = self.check_budget_breach_and_emit(&budget, &team_id, &agent_id) {
                 if let Some(agent) = team.get_agent_mut(&agent_id) {
                     agent.skip(reason.clone());
                 }
-                self.emit_team_error(
-                    &team_id,
-                    Some(&agent_id),
-                    format!("spawn skipped: {reason}"),
-                );
                 any_failed = true;
                 continue;
             }
@@ -1832,23 +1904,23 @@ impl TeamExecutor {
         abort_rx: watch::Receiver<bool>,
         budget: TeamBudgetGuard,
     ) -> TeamResult {
-        let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
-        let team_id = team.id.clone();
-        let cwd = team
-            .cwd
-            .clone()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.default_cwd.clone());
-        let team_policy = self.get_team_policy(&team);
-
         // Worktree isolation pre-flight, same contract as the parallel and
         // DAG paths (#641): a sequence team with `isolate_worktrees` used to
         // silently run unisolated on the operator's checkout. Local agents
         // now get a worktree each, their commits merge into the target
         // branch at the end, and an unresolvable target fails loudly here.
-        let is_isolated = team.is_worktree_isolated();
-        let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
-            Ok(b) => b,
+        let TeamModePreamble {
+            shared_state,
+            team_id,
+            cwd,
+            team_policy,
+            is_isolated,
+            target_branch,
+            base_ref,
+            git_author,
+            merge_strategy,
+        } = match self.prepare_team_mode(&team, self.team_cwd(&team)).await {
+            Ok(p) => p,
             Err(err_msg) => {
                 self.close_team(&mut team, Some(&err_msg)).await;
                 return TeamResult {
@@ -1859,13 +1931,6 @@ impl TeamExecutor {
                 };
             }
         };
-        let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
-        let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
-        let merge_strategy = team
-            .worktree
-            .as_ref()
-            .map(|w| w.merge_strategy)
-            .unwrap_or_default();
 
         let mut previous_result: Option<(String, String)> = None;
         let mut any_failed = false;
@@ -1879,13 +1944,8 @@ impl TeamExecutor {
                 any_failed = true;
                 continue;
             }
-            if let Some(reason) = budget.breach_reason(0) {
+            if let Some(reason) = self.check_budget_breach_and_emit(&budget, &team_id, &agent.id) {
                 agent.skip(reason.clone());
-                self.emit_team_error(
-                    &team_id,
-                    Some(&agent.id),
-                    format!("spawn skipped: {reason}"),
-                );
                 any_failed = true;
                 continue;
             }
@@ -2133,21 +2193,26 @@ impl TeamExecutor {
     ) -> TeamResult {
         use crate::engine::team::scheduler::{DagScheduler, NodeStatus};
 
-        let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
-        let team_id = team.id.clone();
-        let cwd = team
-            .cwd
-            .clone()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.default_cwd.clone());
-        let team_policy = self.get_team_policy(&team);
+        // Pool/slug build before target-branch resolution, as before:
+        // the cwd is resolved up front so their await ordering (and
+        // the pool builder's registry load) is unchanged (#958).
+        let cwd = self.team_cwd(&team);
         let node_pool = self.build_node_capability_pool().await;
         let project_slug =
             crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
-        let is_isolated = team.is_worktree_isolated();
-        let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
-            Ok(b) => b,
+        let TeamModePreamble {
+            shared_state,
+            team_id,
+            cwd,
+            team_policy,
+            is_isolated,
+            target_branch,
+            base_ref,
+            git_author,
+            merge_strategy,
+        } = match self.prepare_team_mode(&team, cwd).await {
+            Ok(p) => p,
             Err(err_msg) => {
                 self.close_team(&mut team, Some(&err_msg)).await;
                 return TeamResult {
@@ -2158,13 +2223,6 @@ impl TeamExecutor {
                 };
             }
         };
-        let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
-        let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
-        let merge_strategy = team
-            .worktree
-            .as_ref()
-            .map(|w| w.merge_strategy)
-            .unwrap_or_default();
 
         let mut scheduler = match DagScheduler::from_team(&team) {
             Ok(s) => s,
@@ -2231,7 +2289,9 @@ impl TeamExecutor {
             }
 
             for agent_id in ready_nodes {
-                if let Some(reason) = budget.breach_reason(0) {
+                if let Some(reason) =
+                    self.check_budget_breach_and_emit(&budget, &team_id, &agent_id)
+                {
                     let _ = scheduler.fail_node(&agent_id, Some(&reason));
                     let _ = scheduler.skip_dependents(&agent_id, &reason);
                     if let Some(agent) = team.get_agent_mut(&agent_id) {
@@ -2246,11 +2306,6 @@ impl TeamExecutor {
                             }
                         }
                     }
-                    self.emit_team_error(
-                        &team_id,
-                        Some(&agent_id),
-                        format!("spawn skipped: {reason}"),
-                    );
                     any_failed = true;
                     continue;
                 }
