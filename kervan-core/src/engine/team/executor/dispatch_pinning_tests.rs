@@ -1,8 +1,9 @@
 //! Dispatch-seam pinning tests for `TeamExecutor` (#958): per-mode
 //! preamble-failure close behavior and DAG pool-before-preamble
 //! ordering. Split into a submodule companion so the allowlist-pinned
-//! `executor.rs` does not grow (file-length ratchet); the inline
-//! `team_budget_tests` module keeps the budget-skip pins.
+//! `executor.rs` grows only by the module decl below (file-length
+//! ratchet); the inline `team_budget_tests` module keeps the
+//! budget-skip pins.
 
 use super::*;
 use crate::api::client::ApiClientConfig;
@@ -30,12 +31,17 @@ fn make_api_client() -> Arc<UnifiedClient> {
 async fn preamble_failure_closes_team_in_every_mode() {
     for mode in [TeamMode::Parallel, TeamMode::Sequence, TeamMode::Dag] {
         let gitless = tempfile::tempdir().unwrap();
+        // Hermetic: `for_test()` leaves `sessions_dir` unset, and
+        // `execute()`'s tail would otherwise fall back to the real
+        // state root and upsert registry entries there.
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.sessions_dir = Some(gitless.path().join("sessions"));
         let executor = TeamExecutor::new(
             make_api_client(),
             vec![],
             gitless.path().to_path_buf(),
             "test-model".to_string(),
-            crate::engine::kit::HeadlessEngineKit::for_test(),
+            kit,
         )
         .with_node_capability_pool(vec![]);
         assert!(
@@ -60,8 +66,16 @@ async fn preamble_failure_closes_team_in_every_mode() {
             .unwrap();
         let team_id = team.id.clone();
 
-        let result = executor.execute(team).await;
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(10), executor.execute(team))
+                .await
+                .expect("preamble failure must return promptly, not hang");
         assert!(!result.success, "{mode}: preamble failure must fail");
+        assert!(
+            matches!(result.team.status, TeamStatus::Failed),
+            "{mode}: returned team must show the terminal status, got {:?}",
+            result.team.status
+        );
         let error = result.error.clone().expect("preamble error surfaced");
         assert!(
             error.contains("is not a git repository"),
@@ -90,10 +104,16 @@ async fn preamble_failure_closes_team_in_every_mode() {
 
 /// #958 dispatch-seam pinning: DAG builds the capability pool
 /// (reading the peers registry) *before* preamble target-branch
-/// resolution, while parallel/sequence build it after. Parking the
-/// registry write lock therefore parks a DAG run mid-flight, but a
-/// parallel run on a gitless isolated team still fails fast in the
-/// preamble without ever touching the registry. The slug-before-
+/// resolution, while parallel builds it after (sequence ordering
+/// stays unpinned — only its close behavior is pinned above).
+/// Parking the registry write lock therefore stops a DAG run from
+/// finishing, but a parallel run on a gitless isolated team still
+/// fails fast in the preamble without ever touching the registry.
+/// The park assertion proves only "did not finish while the lock
+/// was held" — the safe direction (no false-fail for correct
+/// code); a preamble-first regression whose git spawn outlasts
+/// the window would false-pass until the `dispatch_agent` seam
+/// gives a deterministic pool-build hook. The slug-before-
 /// preamble half has no observable side effect and stays unpinned.
 #[tokio::test]
 async fn dag_pool_build_precedes_preamble_parallel_does_not() {
@@ -101,6 +121,13 @@ async fn dag_pool_build_precedes_preamble_parallel_does_not() {
         registry: std::sync::Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>,
     ) -> (std::sync::Arc<TeamExecutor>, tempfile::TempDir) {
         let gitless = tempfile::tempdir().unwrap();
+        assert!(
+            !crate::engine::team::worktree::WorktreeManager::is_git_repo(gitless.path()).await,
+            "tempdir must not be a git repository"
+        );
+        // Hermetic sessions dir, as in the preamble-failure test.
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.sessions_dir = Some(gitless.path().join("sessions"));
         // No capability-pool injection: that short-circuits the
         // registry read this test parks on.
         let executor = TeamExecutor::new(
@@ -108,7 +135,7 @@ async fn dag_pool_build_precedes_preamble_parallel_does_not() {
             vec![],
             gitless.path().to_path_buf(),
             "test-model".to_string(),
-            crate::engine::kit::HeadlessEngineKit::for_test(),
+            kit,
         )
         .with_mesh_peers(registry);
         (std::sync::Arc::new(executor), gitless)
@@ -158,7 +185,7 @@ async fn dag_pool_build_precedes_preamble_parallel_does_not() {
         .is_err();
     assert!(
         parked,
-        "DAG execution must park in the pool build while the registry write lock is held"
+        "DAG execution must not finish while the registry write lock is held (pool build parks on it)"
     );
     drop(guard);
     let result = handle.await.expect("DAG task panicked");
