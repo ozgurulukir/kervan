@@ -22,12 +22,14 @@ use crate::engine::query_engine::{
 use crate::engine::telemetry::types::{ToolCallRecord, TurnOutcome};
 use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_tool_uses};
 
+mod promise_guard_types;
 pub(crate) mod telemetry_record;
+mod telemetry_terminal;
 mod turn_retry_state;
+mod turn_retry_state_budget;
 
-use turn_retry_state::{
-    BudgetAction, BudgetKind, LoopAction, PendingWork, StreamOutcome, TurnRetryState,
-};
+use promise_guard_types::PendingWork;
+use turn_retry_state::{BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState};
 
 /// How many times an empty stream (turn ended with zero content blocks) is
 /// retried before the query fails with an `empty_stream` error instead of

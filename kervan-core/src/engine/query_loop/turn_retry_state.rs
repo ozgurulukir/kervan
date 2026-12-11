@@ -8,9 +8,10 @@
 //! truncated counter is incremented before a `>` check, empty uses `<`, and
 //! overflow uses `>=`).
 
+use super::promise_guard_types::{PendingWork, PromiseNudgeTrigger};
 use super::{
-    newly_crossed_budget_level, retry_budget_for, BUDGET_TELEMETRY_LEVELS,
-    MAX_EMPTY_STREAM_RETRIES, MAX_OVERFLOW_COMPACT_RETRIES, MAX_TRUNCATED_STREAM_RETRIES,
+    retry_budget_for, MAX_EMPTY_STREAM_RETRIES, MAX_OVERFLOW_COMPACT_RETRIES,
+    MAX_TRUNCATED_STREAM_RETRIES,
 };
 
 /// Which resource's telemetry level was crossed.
@@ -64,46 +65,6 @@ pub(super) enum BudgetAction {
     },
 }
 
-/// Which structural condition fired the promise guard (#1058, #1059).
-/// Recorded verbatim in telemetry so firing rates stay observable per
-/// trigger; the wire spellings are the `turns.nudge_trigger` values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PromiseNudgeTrigger {
-    /// The previous tool turn produced an error result.
-    Error,
-    /// Short first-turn reply to a non-question prompt.
-    FirstTurn,
-    /// Mid-task short text-only reply while open todo items remain.
-    MidTaskPending,
-}
-
-impl PromiseNudgeTrigger {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::FirstTurn => "first_turn",
-            Self::MidTaskPending => "mid_task_pending",
-        }
-    }
-}
-
-/// Whether unfinished work is visible to the caller (#1059). The query loop
-/// derives this from the workspace todo store; `Unavailable` means no
-/// pending-work source exists on this surface, so the mid-task path stays
-/// off (fail-closed to pre-#1059 behaviour) instead of guessing from prose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PendingWork {
-    /// Consulted only on the mid-task path; first-turn and error triggers
-    /// never look at this variant.
-    NotApplicable,
-    /// No open items — a mid-task text-only turn is a final answer.
-    Empty,
-    /// Open items remain (count is telemetry colour, not a threshold).
-    Items(u32),
-    /// No pending-work source for this surface.
-    Unavailable,
-}
-
 /// All retry, budget and grace counters for one query.
 pub(super) struct TurnRetryState {
     retry_budget: u32,
@@ -111,12 +72,12 @@ pub(super) struct TurnRetryState {
     truncated_stream_retries: u32,
     empty_stream_retries: u32,
     overflow_retries: u32,
-    budget_grace_turn: Option<u32>,
-    token_telemetry_announced: usize,
-    cost_telemetry_announced: usize,
-    budget_warned_70: bool,
-    budget_warned_90: bool,
-    budget_exhausted_injected: bool,
+    pub(super) budget_grace_turn: Option<u32>,
+    pub(super) token_telemetry_announced: usize,
+    pub(super) cost_telemetry_announced: usize,
+    pub(super) budget_warned_70: bool,
+    pub(super) budget_warned_90: bool,
+    pub(super) budget_exhausted_injected: bool,
     promise_nudge_used: bool,
     prev_turn_had_error: bool,
 }
@@ -231,73 +192,6 @@ impl TurnRetryState {
                 LoopAction::Continue
             }
         }
-    }
-
-    /// Advance a budget telemetry level, returning the newly crossed percent.
-    pub(super) fn cross_budget_level(&mut self, percent: u64, kind: BudgetKind) -> Option<u64> {
-        let announced = match kind {
-            BudgetKind::Token => &mut self.token_telemetry_announced,
-            BudgetKind::Cost => &mut self.cost_telemetry_announced,
-        };
-        let level = newly_crossed_budget_level(percent, *announced)?;
-        *announced = BUDGET_TELEMETRY_LEVELS
-            .iter()
-            .position(|&l| l == level)
-            .unwrap_or(0)
-            + 1;
-        Some(level)
-    }
-
-    /// Grace injection / hard stop for the cost+token budget.
-    pub(super) fn observe_resource_budget(
-        &mut self,
-        cost_hit: bool,
-        token_hit: bool,
-        turn_count: u32,
-    ) -> BudgetAction {
-        if !cost_hit && !token_hit {
-            return BudgetAction::None;
-        }
-        if self
-            .budget_grace_turn
-            .is_some_and(|grace| turn_count > grace)
-        {
-            return BudgetAction::Stop {
-                reason: "budget_exceeded",
-            };
-        }
-        if self.budget_grace_turn.is_none() {
-            self.budget_grace_turn = Some(turn_count);
-            return BudgetAction::InjectGrace;
-        }
-        BudgetAction::None
-    }
-
-    /// 70%/90% iteration warnings, each fired at most once per query.
-    pub(super) fn iteration_warnings(
-        &mut self,
-        attempt_count: u32,
-        max_turns: u32,
-    ) -> (bool, bool) {
-        let ratio = attempt_count as f32 / max_turns as f32;
-        let warn_70 = ratio >= 0.7 && !self.budget_warned_70;
-        if warn_70 {
-            self.budget_warned_70 = true;
-        }
-        let warn_90 = ratio >= 0.9 && !self.budget_warned_90;
-        if warn_90 {
-            self.budget_warned_90 = true;
-        }
-        (warn_70, warn_90)
-    }
-
-    /// Whether to inject the final-answer handoff at the iteration limit.
-    pub(super) fn should_inject_exhaustion(&mut self, attempt_count: u32, max_turns: u32) -> bool {
-        if attempt_count == max_turns && !self.budget_exhausted_injected {
-            self.budget_exhausted_injected = true;
-            return true;
-        }
-        false
     }
 
     /// Record whether the most recently executed tool turn produced any

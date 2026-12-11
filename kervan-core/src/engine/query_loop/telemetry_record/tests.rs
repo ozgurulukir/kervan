@@ -1,6 +1,8 @@
 //! Tests for turn recording, tool-health persistence, and shell-usage derivation.
 
+use super::super::telemetry_terminal::map_terminal_outcome;
 use super::*;
+use crate::engine::evolution::TrajectoryOutcome;
 use crate::engine::security::SHAPE_PIPE;
 use crate::engine::tool_health::ToolHealthTracker;
 use crate::tools::execution_result::ToolExecutionKind;
