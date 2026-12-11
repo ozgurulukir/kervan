@@ -9,7 +9,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
-import { formatTelemetryEvents } from "./telemetryFmt.js";
+import { formatPromiseNudges, formatTelemetryEvents } from "./telemetryFmt.js";
 import { sanitizeTerminalText } from "../../sanitize.js";
 import type { TelemetryEventsResult } from "../../protocol/telemetry.js";
 
@@ -41,6 +41,8 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
           programs: { program: string; invocations: number }[];
           shapes: { shape: string; invocations: number }[];
         };
+        promise_nudges_by_trigger?: Record<string, number>;
+        promise_nudge_retry_tool_calls?: number;
       }>("telemetryStats");
       ctx.stopSpinner();
       console.log(`\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`);
@@ -67,6 +69,8 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
         console.log(
           `  ${FG_WHITE}Top Tool:${RESET}     ${result.most_used_tool}`,
         );
+      // Promise-guard measurement (#1058): always shown, 0 when none fired.
+      for (const line of formatPromiseNudges(result)) console.log(line);
       if (result.shell_usage?.programs.length) {
         console.log(`  ${DIM}Shell Usage (lifetime):${RESET}`);
         for (const p of result.shell_usage.programs.slice(0, 8)) {

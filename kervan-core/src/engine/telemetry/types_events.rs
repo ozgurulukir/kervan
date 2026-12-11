@@ -59,6 +59,18 @@ impl ToolCallRecord {
     }
 }
 
+/// Promise-guard firing attached to the retry turn's `turns` row (#1058).
+/// Recorded on the turn AFTER the injected correction, together with that
+/// turn's outcome, so the retry-tool rate is derivable from one row.
+/// `trigger` is one of `error` | `first_turn` | `mid_task_pending`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromiseGuardRecord {
+    pub trigger: &'static str,
+    pub text_chars: usize,
+    pub user_is_question: bool,
+    pub retry_had_tool_call: bool,
+}
+
 /// One bounded, DLP-scrubbed row returned by `telemetryEvents` (#800).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TelemetryEvent {
@@ -78,6 +90,16 @@ pub struct TelemetryEvent {
     pub tool_name: Option<String>,
     pub tool_status: Option<String>,
     pub detail: Option<String>,
+    /// Promise-guard firing this turn followed (#1058). Absent on ordinary
+    /// turns; `skip_serializing_if` keeps pre-#1058 payloads byte-stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge_text_chars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge_user_is_question: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_had_tool_call: Option<bool>,
 }
 
 /// Cursor-paginated response from `telemetryEvents` (#800).

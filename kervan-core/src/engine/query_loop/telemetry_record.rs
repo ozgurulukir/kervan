@@ -1,9 +1,12 @@
-//! Telemetry turn recording & tool-health persistence helpers (#799).
+//! Telemetry turn recording & tool-health persistence helpers (#799, #1058).
+
+pub(super) use super::telemetry_terminal::{
+    record_terminal_outcome, record_terminal_outcome_with_nudge,
+};
 
 use std::sync::Arc;
 
 use crate::engine::cost_tracker::CostTracker;
-use crate::engine::evolution::TrajectoryOutcome;
 use crate::engine::query_engine::{QueryLoopConfig, EMPTY_USAGE};
 use crate::engine::security::shell_usage_of;
 use crate::engine::telemetry::collector::TelemetryCollector;
@@ -64,13 +67,14 @@ fn record_turn_blocking(
     outcome: TurnOutcome,
     error_code: Option<String>,
     tool_calls: Vec<ToolCallRecord>,
+    nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
 ) {
     let mut usage = EMPTY_USAGE;
     usage.input_tokens = input_tokens;
     usage.output_tokens = output_tokens;
     let cost = CostTracker::new().calculate_cost(&usage, &model);
     let session = session_id.as_deref().unwrap_or_default();
-    if let Err(e) = telemetry.record_turn_detailed(
+    if let Err(e) = telemetry.record_turn_detailed_with_nudge(
         session,
         input_tokens,
         output_tokens,
@@ -80,8 +84,9 @@ fn record_turn_blocking(
         error_code.as_deref(),
         &model,
         tool_calls,
+        nudge,
     ) {
-        tracing::warn!("Telemetry record_turn_detailed failed: {}", e);
+        tracing::warn!("Telemetry record_turn_detailed_with_nudge failed: {}", e);
     }
     if !tool_health_records.is_empty() {
         if let Err(e) = telemetry.save_tool_health(&tool_health_records) {
@@ -103,6 +108,58 @@ pub(super) async fn record_turn(
     error_code: Option<&str>,
     tool_calls: Vec<ToolCallRecord>,
 ) {
+    record_turn_with_nudge_inner(
+        config,
+        duration_ms,
+        input_tokens,
+        output_tokens,
+        outcome,
+        error_code,
+        tool_calls,
+        None,
+    )
+    .await;
+}
+
+/// [`record_turn`] plus a promise-guard firing this turn followed (#1058):
+/// the trigger and the retry outcome (`retry_had_tool_call`) ride this
+/// turn's own row, so the firing rate and the retry-tool rate are
+/// derivable from a single `turns` row.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn record_turn_with_nudge(
+    config: &QueryLoopConfig,
+    duration_ms: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    outcome: TurnOutcome,
+    error_code: Option<&str>,
+    tool_calls: Vec<ToolCallRecord>,
+    nudge: crate::engine::telemetry::types::PromiseGuardRecord,
+) {
+    record_turn_with_nudge_inner(
+        config,
+        duration_ms,
+        input_tokens,
+        output_tokens,
+        outcome,
+        error_code,
+        tool_calls,
+        Some(nudge),
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn record_turn_with_nudge_inner(
+    config: &QueryLoopConfig,
+    duration_ms: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    outcome: TurnOutcome,
+    error_code: Option<&str>,
+    tool_calls: Vec<ToolCallRecord>,
+    nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+) {
     let Some(telemetry) = config.telemetry.as_ref().map(Arc::clone) else {
         return;
     };
@@ -122,6 +179,7 @@ pub(super) async fn record_turn(
             outcome,
             error_code,
             tool_calls,
+            nudge,
         );
     })
     .await
@@ -205,44 +263,28 @@ pub(super) async fn record_completed_turn(
     .await;
 }
 
-fn map_terminal_outcome(outcome: &TrajectoryOutcome) -> Option<(TurnOutcome, &'static str)> {
-    match outcome {
-        TrajectoryOutcome::Completed { .. } => None,
-        TrajectoryOutcome::Aborted => Some((TurnOutcome::Aborted, "aborted")),
-        TrajectoryOutcome::MaxTurns => Some((TurnOutcome::BudgetExhausted, "max_turns")),
-        TrajectoryOutcome::Error { code, .. } => {
-            let turn_outcome = if code.contains("budget") || code == "max_turns" {
-                TurnOutcome::BudgetExhausted
-            } else {
-                TurnOutcome::Failed
-            };
-            Some((turn_outcome, ""))
-        }
-    }
-}
-
-/// Record non-completed terminal query outcomes (`Aborted`, `MaxTurns`, `Failed`,
-/// `BudgetExhausted`) even when zero tools ran (#799).
-pub(super) async fn record_terminal_outcome(
+/// [`record_completed_turn`] plus the promise-guard firing this (text-only)
+/// turn followed: `retry_had_tool_call` is false by construction — the
+/// caller is on the no-tool-calls path (#1058).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn record_completed_turn_with_nudge(
     config: &QueryLoopConfig,
-    outcome: &TrajectoryOutcome,
-    duration_ms: u64,
+    turn_start: std::time::Instant,
+    total_in: u64,
+    in_start: u64,
+    total_out: u64,
+    out_start: u64,
+    nudge: crate::engine::telemetry::types::PromiseGuardRecord,
 ) {
-    let Some((turn_outcome, fixed_code)) = map_terminal_outcome(outcome) else {
-        return;
-    };
-    let err_code = match outcome {
-        TrajectoryOutcome::Error { code, .. } => code.as_str(),
-        _ => fixed_code,
-    };
-    record_turn(
+    record_turn_with_nudge(
         config,
-        duration_ms,
-        0,
-        0,
-        turn_outcome,
-        Some(err_code),
+        turn_start.elapsed().as_millis() as u64,
+        total_in.saturating_sub(in_start),
+        total_out.saturating_sub(out_start),
+        TurnOutcome::Completed,
+        None,
         Vec::new(),
+        nudge,
     )
     .await;
 }

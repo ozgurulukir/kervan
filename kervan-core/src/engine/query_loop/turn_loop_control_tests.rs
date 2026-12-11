@@ -8,13 +8,13 @@ use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
 /// must stay hermetic (never touch the real home). Goes through the
 /// crate-wide [`crate::brand_home::test_env`] lock so it cannot race another
 /// test's home swap; `KERVAN_HOME` is unset for the same reason.
-struct TempHome {
+pub(super) struct TempHome {
     _env: crate::brand_home::test_env::HomeEnv,
     _dir: tempfile::TempDir,
 }
 
 impl TempHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::TempDir::new().expect("temp home dir");
         let env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), None);
         Self {
@@ -79,7 +79,7 @@ fn make_loop_config() -> QueryLoopConfig {
     }
 }
 
-fn user_text_message(text: &str) -> Message {
+pub(super) fn user_text_message(text: &str) -> Message {
     Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
@@ -162,17 +162,23 @@ fn promise_nudge_injects_once_per_query() {
 
     // (has_tools, is_first_turn, user_is_question, text_chars)
     // A mid-task text-only final answer never nudges.
-    assert!(!state.should_nudge_for_promise(true, false, false, 40));
+    assert!(state
+        .decide_promise_nudge(true, false, false, 40, PendingWork::NotApplicable)
+        .is_none());
     assert!(messages.is_empty());
 
     // A first-turn short reply to a task nudges exactly once.
-    assert!(state.should_nudge_for_promise(true, true, false, 40));
+    assert!(state
+        .decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable)
+        .is_some());
     inject_promise_without_tool_nudge(&mut messages);
     assert_eq!(messages.len(), 1);
     assert!(matches!(&messages[0].content, MessageContent::User { .. }));
 
     // The guard is spent: a second text-only turn completes normally.
-    assert!(!state.should_nudge_for_promise(true, true, false, 40));
+    assert!(state
+        .decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable)
+        .is_none());
     assert_eq!(messages.len(), 1, "nudge must be one-shot");
 }
 
@@ -402,4 +408,519 @@ async fn no_progress_compact_does_not_retry_forever() {
         calls <= 3,
         "no-progress compact should stop promptly, got {calls}"
     );
+}
+
+// ── Promise-guard integration harness (#1058/#1059 acceptance) ─────────────
+//
+// A scripted Anthropic SSE server: each API call pops the next queued
+// response body. Frames must be `data: {...}\n\n` events ending with
+// `message_stop`. The fake tool grants itself permission so no
+// interactive prompt is needed headlessly.
+
+use crate::engine::telemetry::collector::TelemetryCollector;
+use crate::tools::trait_def::{
+    JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolPermissionCheckResult, ToolResult,
+};
+
+/// One scripted API response: an Anthropic SSE event stream.
+pub(super) struct ScriptedTurns {
+    pub(super) bodies: std::sync::Mutex<std::collections::VecDeque<String>>,
+    pub(super) requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+pub(super) fn spawn_sse_server(bodies: Vec<String>) -> (String, std::sync::Arc<ScriptedTurns>) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let script = Arc::new(ScriptedTurns {
+        bodies: std::sync::Mutex::new(bodies.into_iter().collect()),
+        requests: Arc::new(AtomicUsize::new(0)),
+    });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    let worker = Arc::clone(&script);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            worker.requests.fetch_add(1, Ordering::SeqCst);
+            // Drain the request (headers + body) so reqwest never sees a
+            // reset mid-send; the scripted reply is independent of it.
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let body = worker
+                .bodies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| sse_text_turn("script exhausted"));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    (format!("http://{addr}"), script)
+}
+
+pub(super) fn sse_frame(payload: &str) -> String {
+    format!("data: {payload}\n\n")
+}
+
+/// Anthropic SSE stream for a single text block + accurate usage seed.
+pub(super) fn sse_text_turn(text: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    ));
+    out.push_str(&sse_frame(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
+    ));
+    let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    out.push_str(&sse_frame(&format!(
+        r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{escaped}}}}}"#
+    )));
+    out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+    out.push_str(&sse_frame(
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+    ));
+    out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+    out
+}
+
+/// Anthropic SSE stream for one tool_use block (`Probe` by default).
+pub(super) fn sse_tool_turn(tool: &str, tool_id: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    ));
+    out.push_str(&sse_frame(&format!(
+        r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","name":"{tool}","id":"{tool_id}"}}}}"#
+    )));
+    out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
+    out.push_str(&sse_frame(
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+    ));
+    out.push_str(&sse_frame(r#"{"type":"message_stop"}"#));
+    out
+}
+
+/// Read-only fake tool: grants itself, succeeds (or fails when
+/// `fail_on_call` is set) — enough to drive the loop's tool path headlessly.
+pub(super) struct ProbeTool {
+    fail_on_call: Option<u32>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ProbeTool {
+    pub(super) fn ok() -> Arc<dyn Tool> {
+        Arc::new(Self {
+            fail_on_call: None,
+            calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        })
+    }
+    fn fail_nth(
+        n: u32,
+    ) -> (
+        Arc<dyn Tool>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Arc::new(Self {
+                fail_on_call: Some(n),
+                calls: Arc::clone(&calls),
+            }),
+            calls,
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for ProbeTool {
+    fn name(&self) -> &str {
+        "Probe"
+    }
+    fn input_schema(&self) -> JsonSchema {
+        JsonSchema {
+            schema_type: "object".into(),
+            properties: None,
+            required: None,
+            description: None,
+        }
+    }
+    fn prompt(&self) -> String {
+        "Probe tool for promise-guard integration tests".into()
+    }
+    fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+    async fn call(
+        &self,
+        _input: Value,
+        _context: &ToolContext,
+        _progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if self.fail_on_call == Some(n as u32) {
+            return Err(ToolError::ExecutionFailed("probe failure".into()));
+        }
+        Ok(ToolResult {
+            data: serde_json::json!({ "ok": true }),
+            is_error: false,
+        })
+    }
+    async fn check_permissions(
+        &self,
+        _input: &Value,
+        _context: &ToolContext,
+    ) -> ToolPermissionCheckResult {
+        ToolPermissionCheckResult::Allow {
+            updated_input: Value::Null,
+        }
+    }
+}
+
+/// Loop config wired to the scripted server, a fake tool, an in-tempdir
+/// telemetry collector and a temp cwd (todo store lives there).
+pub(super) fn promise_guard_config(
+    base_url: String,
+    tool: Arc<dyn Tool>,
+    cwd: std::path::PathBuf,
+    telemetry: Arc<TelemetryCollector>,
+) -> QueryLoopConfig {
+    let mut config = make_loop_config();
+    config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: Some(base_url),
+        max_retries: None,
+        api_path: None,
+    }));
+    config.tools = vec![tool];
+    config.cwd = cwd;
+    config.telemetry = Some(telemetry);
+    config.session_id = Some("promise-guard-test".to_string());
+    config
+}
+
+pub(super) fn write_todo(cwd: &std::path::Path, items: &[(&str, bool)]) {
+    let dir = cwd.join(".kervan");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Schema mirrors `TodoItem` in todo_write_tool.rs (text/completed/
+    // priority/created_at) so `open_todo_count` parses it for real.
+    let rows: Vec<serde_json::Value> = items
+        .iter()
+        .map(|(text, completed)| {
+            serde_json::json!({
+                "text": text,
+                "completed": completed,
+                "priority": "medium",
+                "created_at": "2026-12-09T00:00:00Z",
+            })
+        })
+        .collect();
+    std::fs::write(dir.join("todo.json"), serde_json::to_string(&rows).unwrap()).unwrap();
+}
+
+/// #1059 acceptance 1+6 / #1058 acceptance 1+3: a three-turn task — tool
+/// turn, then a short text-only promise with pending todo work, then (after
+/// exactly one nudge) a tool call, then a final answer — nudges exactly
+/// once with `mid_task_pending`, and the retry turn's row carries
+/// `retry_had_tool_call = true`.
+#[tokio::test]
+async fn mid_task_promise_with_pending_work_nudges_once_and_records() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    // Turn 1: tool call. Turn 2: short promise (pending work exists).
+    // Turn 3: tool call again. Turn 4: final answer (todo completed by the
+    // script between turns — see write below is pre-seeded open, so the
+    // final answer at turn 4 would still see pending work; the guard is
+    // already spent, which is exactly the one-shot bound under test).
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_tool_turn("Probe", "tu1"),
+        sse_text_turn("I'll look into the parser next."),
+        sse_tool_turn("Probe", "tu2"),
+        sse_text_turn("Done — the parser is fixed."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    write_todo(cwd.path(), &[("fix the parser", false)]);
+
+    let config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("fix the parser")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("scripted three-turn task must terminate");
+
+    // Exactly one nudge injection in history.
+    let nudges = messages
+        .iter()
+        .filter(|m| match &m.content {
+            MessageContent::User { message, .. } => message
+                .content
+                .as_str()
+                .is_some_and(|s| s.contains("contained no tool call")),
+            _ => false,
+        })
+        .count();
+    assert_eq!(nudges, 1, "exactly one mid-task nudge injected");
+
+    // Telemetry: one mid_task_pending firing with retry tool call = true.
+    let stats = collector.get_stats().unwrap();
+    assert_eq!(
+        stats.promise_nudges_by_trigger.get("mid_task_pending"),
+        Some(&1),
+        "mid_task_pending firing recorded once, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert_eq!(
+        stats.promise_nudge_retry_tool_calls, 1,
+        "retry turn had a tool call"
+    );
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "four scripted API calls"
+    );
+    let _ = &mut rx;
+}
+
+/// #1059 acceptance 2: a mid-task final summary with pending work EMPTY
+/// never nudges; the query completes after exactly two calls.
+#[tokio::test]
+async fn mid_task_final_answer_with_empty_todo_never_nudges() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_tool_turn("Probe", "tu1"),
+        sse_text_turn("All done."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    write_todo(cwd.path(), &[("fix the parser", true)]);
+
+    let config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("fix the parser")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("completed task must terminate");
+
+    assert!(
+        messages.iter().all(|m| match &m.content {
+            MessageContent::User { message, .. } => !message
+                .content
+                .as_str()
+                .is_some_and(|s| s.contains("contained no tool call")),
+            _ => true,
+        }),
+        "no nudge injected when pending work is empty"
+    );
+    let stats = collector.get_stats().unwrap();
+    assert!(
+        stats.promise_nudges_by_trigger.is_empty(),
+        "no firing recorded, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert_eq!(stats.promise_nudge_retry_tool_calls, 0);
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "tool turn + final answer only"
+    );
+}
+
+/// #1059 acceptance 3: no todo file at all → today's behaviour exactly
+/// (no nudge, no error), even mid-task with a short promise.
+#[tokio::test]
+async fn mid_task_without_todo_source_behaves_as_before() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_tool_turn("Probe", "tu1"),
+        sse_text_turn("I'll check the parser next."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    // No todo.json written: Unavailable on this surface.
+
+    let config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("fix the parser")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("no pending source must not error or hang");
+
+    let stats = collector.get_stats().unwrap();
+    assert!(
+        stats.promise_nudges_by_trigger.is_empty(),
+        "no firing without a pending source, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "tool turn + text finish, no retry call"
+    );
+}
+
+/// #1059 acceptance 4 + #1058 acceptance 2: error-trigger nudge spent the
+/// one-shot, so a later mid-task promise in the same query does NOT inject
+/// a second nudge; the only recorded firing is `error` with
+/// `retry_had_tool_call = false` (the retry turn went text-only again).
+#[tokio::test]
+async fn error_trigger_spends_one_shot_across_triggers() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_tool_turn("Probe", "tu1"), // turn 1: tool (will fail)
+        sse_text_turn("The probe failed; retrying shortly."), // turn 2: text after error → error nudge
+        sse_text_turn("I'll investigate the parser now…"), // turn 3: text-only retry → completes, no second nudge
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    write_todo(cwd.path(), &[("fix the parser", false)]);
+    let (tool, _calls) = ProbeTool::fail_nth(1);
+
+    let config = promise_guard_config(
+        base_url,
+        tool,
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("fix the parser")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("one-shot across triggers must terminate");
+
+    let nudges = messages
+        .iter()
+        .filter(|m| match &m.content {
+            MessageContent::User { message, .. } => message
+                .content
+                .as_str()
+                .is_some_and(|s| s.contains("contained no tool call")),
+            _ => false,
+        })
+        .count();
+    assert_eq!(nudges, 1, "exactly one injection across both triggers");
+
+    let stats = collector.get_stats().unwrap();
+    assert_eq!(
+        stats.promise_nudges_by_trigger.get("error"),
+        Some(&1),
+        "error firing recorded, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert!(
+        !stats
+            .promise_nudges_by_trigger
+            .contains_key("mid_task_pending"),
+        "mid-task must not fire after the one-shot is spent"
+    );
+    assert_eq!(
+        stats.promise_nudge_retry_tool_calls, 0,
+        "retry turn had no tool call"
+    );
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "tool + error-nudge retry + text finish"
+    );
+}
+
+/// #1058 acceptance 1+5: a short first-turn reply to a greeting (the #1056
+/// false-positive shape) is encoded with `user_is_question = false` so the
+/// false-positive rate stays visible; the retry turn's row carries
+/// `first_turn` and — when the retry goes text-only — `false`.
+#[tokio::test]
+async fn first_turn_greeting_fire_records_user_is_question_false() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_text_turn("Hello! How can I help?"),
+        sse_text_turn("Ready when you are."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+
+    let config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("hi there")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("first-turn greeting retry must terminate");
+
+    let stats = collector.get_stats().unwrap();
+    assert_eq!(
+        stats.promise_nudges_by_trigger.get("first_turn"),
+        Some(&1),
+        "first_turn firing recorded, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert_eq!(stats.promise_nudge_retry_tool_calls, 0);
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "greeting + nudged retry"
+    );
+
+    // The greeting-shape encoding (#1058 acceptance 5): the telemetry event
+    // row must show user_is_question = Some(false).
+    let page = collector.query_events(Some(50), None, None).unwrap();
+    let firing = page
+        .events
+        .iter()
+        .find(|e| e.nudge_trigger.as_deref() == Some("first_turn"))
+        .expect("a first_turn telemetry event row exists");
+    assert_eq!(
+        firing.nudge_user_is_question,
+        Some(false),
+        "greeting encoded with user_is_question = false"
+    );
+    assert_eq!(firing.retry_had_tool_call, Some(false));
 }

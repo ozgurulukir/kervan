@@ -2415,6 +2415,7 @@ mod tests {
                 final_text_preview: "ok".to_string(),
             },
             12,
+            None,
         )
         .await;
 

@@ -45,6 +45,30 @@ export function parseSinceFlag(raw: string, nowMs = Date.now()): number | null {
   return Number.isNaN(parsed) ? null : Math.floor(parsed / 1000);
 }
 
+/**
+ * Promise-guard measurement lines (#1058): total firings, per-trigger
+ * breakdown, and the retry-tool count with its rate. Always rendered —
+ * a session with no firings shows 0, never an absent section. Shared by
+ * `kervan telemetry`, the REPL `/telemetry`, and `/evolution stats`.
+ */
+export function formatPromiseNudges(
+  result: Pick<
+    TelemetryStatsResult,
+    "promise_nudges_by_trigger" | "promise_nudge_retry_tool_calls"
+  >,
+): string[] {
+  const byTrigger = result.promise_nudges_by_trigger ?? {};
+  const total = Object.values(byTrigger).reduce((a, b) => a + b, 0);
+  const retryTools = result.promise_nudge_retry_tool_calls ?? 0;
+  const rate = total > 0 ? ((retryTools / total) * 100).toFixed(1) : "0.0";
+  const lines = [`  ${FG_WHITE}Promise Nudges:${RESET} ${total}`];
+  for (const [trigger, count] of Object.entries(byTrigger)) {
+    lines.push(`    ${DIM}${sanitizeTerminalText(trigger)}${RESET} ${count}`);
+  }
+  lines.push(`  ${FG_WHITE}Nudge Retry Tool:${RESET} ${retryTools} (${rate}%)`);
+  return lines;
+}
+
 export function formatTelemetryStats(result: TelemetryStatsResult): string {
   const lines = [
     `\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`,
@@ -63,6 +87,7 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
   if (result.most_used_tool) {
     lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
   }
+  lines.push(...formatPromiseNudges(result));
   if (result.shell_usage?.programs.length) {
     lines.push(`  ${DIM}Shell Usage (lifetime):${RESET}`);
     for (const p of result.shell_usage.programs.slice(0, 8)) {
