@@ -141,33 +141,38 @@ impl MeshStack {
             Some(Arc::clone(&mesh_worker)),
             Some(sandbox_base),
         );
-        router.set_bridge(bridge.clone()).await;
+        // Genuinely late knob: stays a setter outside the bundle (#960).
         router
             .set_inbound_concurrency(mesh_config.inbound_concurrency)
             .await;
+
+        // Router legs (mailbox, search, CAS) are constructed in
+        // `legs.rs` and installed as one `RouterLegs` bundle below —
+        // two-phase because mailbox↔router wiring is cyclic. Legs that
+        // are legitimately absent (CAS store failure, missing search
+        // scatter) stay `None` in the bundle; their missing-leg
+        // fail-closed branches are pinned semantics. All of it lands
+        // before the transport server starts (ordering contract in
+        // the module docs). Bridge/scrubber/consent therefore install
+        // after the mailbox journal load and CAS open above — safe
+        // because no peer can attach or dial before the transport
+        // server starts below, so the bridge's peer set is still
+        // empty and no frame can arrive unscrubbed or ungated while
+        // `start()` is still wiring.
+        //
         // Egress DLP: every outbound frame is scrubbed before
         // encryption (#643). Signed payloads were already scrubbed
         // pre-attestation via the worker guard above, so this final
         // pass is a no-op for healthy traffic and a fail-closed net
-        // for everything else.
-        router.set_wire_scrubber(Arc::clone(&scrubber)).await;
-        bridge.set_wire_scrubber(Arc::clone(&scrubber)).await;
+        // for everything else. The scrubber is attached right after
+        // the bridge (`install_legs` propagates it there).
+        //
         // Cross-node Consent Gate (#636): elevated inbound tool
         // executions suspend until the operator approves or the
         // 120s ceiling elapses; pending requests are listed via
         // `meshStatus` and decided via `meshApproveConsent` /
         // `meshRejectConsent`.
-        router
-            .set_consent_gate(Arc::new(
-                crate::permissions::distributed_gate::DistributedConsentGate::default(),
-            ))
-            .await;
-
-        // Router legs (mailbox, search, CAS) — wiring lives in
-        // `legs.rs`; all of it lands before the transport server
-        // starts below (ordering contract in the module docs).
-        legs::wire_mailbox_leg(
-            &router,
+        let mailbox = legs::wire_mailbox_leg(
             &identity,
             &wire_secrets,
             &mesh_config,
@@ -175,24 +180,28 @@ impl MeshStack {
             headless_kit.catalog.as_ref(),
         )
         .await;
-        if let Some(ref scatter) = mesh_scatter {
+        let search = mesh_scatter.as_ref().map(|scatter| {
             legs::wire_search_leg(
-                &router,
                 &identity,
                 Arc::clone(&memory_store),
                 headless_kit.catalog.clone(),
                 headless_kit.project_registry.clone(),
                 scatter,
             )
+        });
+        let cas = legs::wire_cas_leg(&mesh_worker, &mesh_config, headless_kit.catalog.as_ref());
+        router
+            .install_legs(crate::mesh::RouterLegs {
+                bridge: Some(bridge.clone()),
+                wire_scrubber: Some(Arc::clone(&scrubber)),
+                consent_gate: Some(Arc::new(
+                    crate::permissions::distributed_gate::DistributedConsentGate::default(),
+                )),
+                search,
+                cas,
+                mailbox: Some(mailbox),
+            })
             .await;
-        }
-        legs::wire_cas_leg(
-            &router,
-            &mesh_worker,
-            &mesh_config,
-            headless_kit.catalog.as_ref(),
-        )
-        .await;
 
         let server_opt = match MeshTransportServer::start(
             identity.clone(),

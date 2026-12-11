@@ -87,6 +87,7 @@ pub use peers::{
     parse_projects_value, refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload,
     TrustTier,
 };
+pub(crate) use router::legs::{CasLeg, RouterLegs, SearchLeg};
 pub use router::{
     MeshStreamRouter, MeshToolDispatcher, DEFAULT_INBOUND_HANDLER_CONCURRENCY,
     DEFAULT_META_TOOL_TIMEOUT_SECS, MAX_PENDING_CAS_PER_PEER, MIN_INBOUND_SEARCH_TIER,
