@@ -367,6 +367,11 @@ const WORD_TOKENS: &[&str] = &[
 const CAPS_FIELD_TOKEN: &str = ".capabilities";
 const CAPS_WORD_TOKEN: &str = "capabilities";
 const CAPS_FIELD_TOKENS: &[&str] = &[CAPS_FIELD_TOKEN];
+/// Field tokens minus the caps token: seeds the non-caps provenance
+/// derivation that strips dual-derived names from the caps exemption
+/// (a name tracing to both `.alias` and `.capabilities` must stay
+/// banned under `{:?}`, exactly like a direct alias).
+const NON_CAPS_FIELD_TOKENS: &[&str] = &[".alias", ".detail", ".fingerprint"];
 /// Error variables banned at print spans only, not as derivation
 /// seeds: `e` is the conventional name for every error in the file,
 /// so seeding derivation with it would taint any `let` whose
@@ -739,31 +744,61 @@ fn derived_banned_names_in_scope(
             break;
         }
     }
-    let (caps_words, caps_print_only) = derived_caps_names_in_scope(code, exempt, scope);
+    let (mut caps_words, mut caps_print_only) = derived_names_in_scope(
+        code,
+        exempt,
+        scope,
+        HashSet::from([CAPS_WORD_TOKEN.to_string()]),
+        CAPS_FIELD_TOKENS,
+    );
+    // Dual provenance (#1039 review): a name derived from both a
+    // non-caps token and `.capabilities` lands in both sets, and the
+    // caps exemption keys on caps membership alone — so strip every
+    // non-caps-derived name from the exemption sets. Pure caps names
+    // never enter the non-caps derivation (its seeds and field tokens
+    // exclude the caps token), so their Debug exemption is untouched.
+    let (non_caps_words, non_caps_print_only) = derived_names_in_scope(
+        code,
+        exempt,
+        scope,
+        WORD_TOKENS
+            .iter()
+            .filter(|t| **t != CAPS_WORD_TOKEN)
+            .map(|s| s.to_string())
+            .collect(),
+        NON_CAPS_FIELD_TOKENS,
+    );
+    caps_words.retain(|w| !non_caps_words.contains(w));
+    caps_print_only.retain(|w| !non_caps_words.contains(w) && !non_caps_print_only.contains(w));
     (banned_words, print_only_words, caps_words, caps_print_only)
 }
 
-/// Caps-provenance names for one scope (#1039): seeded with the
-/// `capabilities` word, grown by the same let/closure derivation but
-/// scoped to the `.capabilities` field token, so only names whose
-/// value traces to peer-advertised capabilities land here.
-fn derived_caps_names_in_scope(
+/// Provenance names for one scope under one token family (#1039):
+/// seeded with `seed_words`, grown by the same let/closure derivation
+/// used for the main banned set but scoped to `field_tokens`, so only
+/// names whose value traces to that family land here. Called for the
+/// caps family (seed `capabilities`, token `.capabilities`) and for
+/// the non-caps family (all other seeds/tokens), whose result strips
+/// dual-derived names from the caps Debug exemption.
+fn derived_names_in_scope(
     code: &[u8],
     exempt: &[(usize, usize)],
     scope: (usize, usize),
+    seed_words: HashSet<String>,
+    field_tokens: &[&str],
 ) -> (HashSet<String>, HashSet<String>) {
-    let mut caps_words: HashSet<String> = HashSet::from([CAPS_WORD_TOKEN.to_string()]);
-    let mut caps_print_only: HashSet<String> = HashSet::new();
+    let mut words: HashSet<String> = seed_words;
+    let mut print_only: HashSet<String> = HashSet::new();
     let mut masks: Vec<(usize, usize)> = Vec::new();
     for _ in 0..MAX_DERIVATION_PASSES {
         let grew_closure = derive_closure_params(
             code,
             scope,
             exempt,
-            &mut caps_words,
-            &mut caps_print_only,
+            &mut words,
+            &mut print_only,
             &mut masks,
-            CAPS_FIELD_TOKENS,
+            field_tokens,
         );
         let mut masked: Vec<(usize, usize)> = exempt.to_vec();
         masked.extend_from_slice(&masks);
@@ -771,15 +806,15 @@ fn derived_caps_names_in_scope(
             code,
             scope,
             &masked,
-            &mut caps_words,
-            &mut caps_print_only,
-            CAPS_FIELD_TOKENS,
+            &mut words,
+            &mut print_only,
+            field_tokens,
         );
         if !grew_closure && !grew_let {
             break;
         }
     }
-    (caps_words, caps_print_only)
+    (words, print_only)
 }
 
 /// Inline captures in a format string: `(expr, spec)` pairs for each
@@ -891,29 +926,38 @@ fn capture_is_banned(
 /// prints stay banned).
 fn debug_arg_ranges(src: &str, code: &[u8], start: usize, end: usize) -> Vec<(usize, usize)> {
     let slice = &src[start..end];
-    let format_content = non_code_spans(slice)
-        .iter()
-        .find(|s| s.is_string)
-        .map(|s| slice[s.content.0..s.content.1].to_string());
-    let Some(format_content) = format_content else {
+    let spans = non_code_spans(slice);
+    let format_span = spans.iter().find(|s| s.is_string);
+    let Some(format_span) = format_span else {
         return Vec::new();
     };
+    let format_content = slice[format_span.content.0..format_span.content.1].to_string();
+    // Absolute offset of the format literal: segments at or before it
+    // (the format string itself, plus a `writeln!`/`write!` writer
+    // argument) are not positional arguments.
+    let format_abs_start = start + format_span.start;
     let parts = capture_parts(&format_content);
     if !parts.iter().any(|(_, spec)| is_debug_spec(spec)) {
         return Vec::new();
     }
-    // Placeholder -> spec maps.
-    let mut positional_specs: HashMap<usize, String> = HashMap::new();
-    let mut named_specs: HashMap<String, String> = HashMap::new();
+    // Placeholder -> is-Debug maps, AND-merged per key: an argument
+    // used both raw and Debug (`{0} {0:?}`) is not Debug-only, so a
+    // repeated explicit index must never let the last spec win.
+    let mut positional_specs: HashMap<usize, bool> = HashMap::new();
+    let mut named_specs: HashMap<String, bool> = HashMap::new();
     let mut next_positional = 0usize;
     for (expr, spec) in &parts {
+        let debug = is_debug_spec(spec);
         if expr.is_empty() {
-            positional_specs.insert(next_positional, spec.clone());
+            let entry = positional_specs.entry(next_positional).or_insert(debug);
+            *entry &= debug;
             next_positional += 1;
         } else if let Ok(idx) = expr.parse::<usize>() {
-            positional_specs.insert(idx, spec.clone());
+            let entry = positional_specs.entry(idx).or_insert(debug);
+            *entry &= debug;
         } else {
-            named_specs.insert(expr.clone(), spec.clone());
+            let entry = named_specs.entry(expr.clone()).or_insert(debug);
+            *entry &= debug;
         }
     }
     // Argument segments of the blanked span, split at top-level commas.
@@ -946,9 +990,9 @@ fn debug_arg_ranges(src: &str, code: &[u8], start: usize, end: usize) -> Vec<(us
 
     let mut ranges = Vec::new();
     let mut positional_index = 0usize;
-    for (skip_format, &(lo, hi)) in segments.iter().enumerate() {
-        if skip_format == 0 {
-            continue; // the format string itself
+    for &(lo, hi) in segments.iter() {
+        if lo <= format_abs_start {
+            continue; // format string (and any `writeln!` writer before it)
         }
         // Named argument? `name = expr` at the segment's top level.
         let text = String::from_utf8_lossy(&code[lo..hi]).into_owned();
@@ -965,13 +1009,12 @@ fn debug_arg_ranges(src: &str, code: &[u8], start: usize, end: usize) -> Vec<(us
             }
         });
         let debug = match &named {
-            Some(name) => named_specs
-                .get(name)
-                .is_some_and(|spec| is_debug_spec(spec)),
+            Some(name) => named_specs.get(name).copied().unwrap_or(false),
             None => {
                 let debug = positional_specs
                     .get(&positional_index)
-                    .is_some_and(|spec| is_debug_spec(spec));
+                    .copied()
+                    .unwrap_or(false);
                 positional_index += 1;
                 debug
             }
@@ -1556,6 +1599,85 @@ fn show(p: &P) {
             r#"
 fn show(p: &P) {
     println!("{0:?}", p.capabilities);
+}
+"#,
+            0,
+        ),
+        // Dual provenance: a name derived from both alias and caps
+        // stays banned under Debug, positional and capture alike —
+        // the caps exemption must not launder alias provenance.
+        (
+            r#"
+fn show(p: &P) {
+    let both = (p.alias.clone(), p.capabilities.clone());
+    println!("{:?}", both);
+}
+"#,
+            1,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    let both = (p.alias.clone(), p.capabilities.clone());
+    println!("{both:?}");
+}
+"#,
+            1,
+        ),
+        // Repeated explicit index: raw use slips through if the last
+        // spec wins, so specs AND-merge per index.
+        (
+            r#"
+fn show(p: &P) {
+    let caps = p.capabilities.join(",");
+    println!("{0} {0:?}", caps);
+}
+"#,
+            1,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    let caps = p.capabilities.join(",");
+    println!("{} {0:?}", caps);
+}
+"#,
+            1,
+        ),
+        (
+            r#"
+fn show(p: &P) {
+    let caps = p.capabilities.join(",");
+    println!("{0:?} {0:?}", caps);
+}
+"#,
+            0,
+        ),
+        // `writeln!` writer argument is not positional 0: Debug caps
+        // after a writer stays exempt, raw caps stays banned.
+        (
+            r#"
+fn show(p: &P, w: &mut W) {
+    writeln!(w, "{:?}", p.capabilities).unwrap();
+}
+"#,
+            0,
+        ),
+        (
+            r#"
+fn show(p: &P, w: &mut W) {
+    writeln!(w, "{}", p.capabilities.join(",")).unwrap();
+}
+"#,
+            1,
+        ),
+        // Documented non-goal (module docs): struct destructuring is
+        // not tracked, for caps-derived names exactly as for alias.
+        (
+            r#"
+fn show(p: P) {
+    let P { capabilities: caps, .. } = p;
+    println!("{}", caps.join(","));
 }
 "#,
             0,
