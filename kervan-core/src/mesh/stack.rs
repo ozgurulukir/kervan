@@ -64,6 +64,24 @@ pub struct MeshStack {
 }
 
 impl MeshStack {
+    /// Test seam (#960): assemble a stack from pre-built handles
+    /// without starting listeners, so handle-derivation at bind sites
+    /// is unit-testable. Production code always goes through `start`.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        server: Option<Arc<MeshTransportServer>>,
+        discovery: Option<Arc<MeshDiscoveryManager>>,
+        bridge: Option<Arc<MeshEventBridge>>,
+        router: Option<Arc<MeshStreamRouter>>,
+    ) -> Self {
+        Self {
+            server,
+            discovery,
+            bridge,
+            router,
+        }
+    }
+
     pub fn server(&self) -> Option<&Arc<MeshTransportServer>> {
         self.server.as_ref()
     }

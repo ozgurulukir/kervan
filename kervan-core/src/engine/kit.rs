@@ -25,80 +25,7 @@ use crate::engine::telemetry::collector::TelemetryCollector;
 use crate::engine::tool_health::ToolHealthTracker;
 use crate::engine::tool_result_store::ToolResultStore;
 
-/// Late-binding slot set for the daemon's fleet-mesh handles.
-///
-/// The mesh transport server, discovery manager, peer registry and remote
-/// dispatcher start AFTER the tool registry in `main` (the inbound worker
-/// sandbox must snapshot the registry first). Tools like [`TeamTool`]
-/// clone [`HeadlessEngineKit`] at construction — before the mesh exists —
-/// so plain `Option<Arc<..>>` fields froze as `None` forever: remote-pinned
-/// dispatch then resolved reachability against a server it could never see
-/// (`active_peer_ids` always empty ⇒ `reachable=false` despite live ESTAB
-/// sessions). [`MeshHandleSet`] puts the four handles behind one shared
-/// cell: every kit clone holds the same inner `Arc`, so a handle bound at
-/// any time is visible to all clones when read at call time.
-///
-/// [`TeamTool`]: crate::tools::builtins::team_tool::TeamTool
-#[derive(Clone, Default)]
-pub struct MeshHandleSet {
-    inner: Arc<std::sync::RwLock<MeshHandleSetInner>>,
-}
-
-#[derive(Default)]
-struct MeshHandleSetInner {
-    server: Option<Arc<crate::mesh::MeshTransportServer>>,
-    discovery: Option<Arc<crate::mesh::MeshDiscoveryManager>>,
-    peers: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>,
-    remote_dispatcher: Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
-}
-
-impl MeshHandleSet {
-    fn write(&self, f: impl FnOnce(&mut MeshHandleSetInner)) {
-        if let Ok(mut guard) = self.inner.write() {
-            f(&mut guard);
-        }
-    }
-
-    pub fn set_server(&self, server: Option<Arc<crate::mesh::MeshTransportServer>>) {
-        self.write(|i| i.server = server);
-    }
-
-    pub fn server(&self) -> Option<Arc<crate::mesh::MeshTransportServer>> {
-        self.inner.read().ok().and_then(|i| i.server.clone())
-    }
-
-    pub fn set_discovery(&self, discovery: Option<Arc<crate::mesh::MeshDiscoveryManager>>) {
-        self.write(|i| i.discovery = discovery);
-    }
-
-    pub fn discovery(&self) -> Option<Arc<crate::mesh::MeshDiscoveryManager>> {
-        self.inner.read().ok().and_then(|i| i.discovery.clone())
-    }
-
-    pub fn set_peers(&self, peers: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>) {
-        self.write(|i| i.peers = peers);
-    }
-
-    pub fn peers(&self) -> Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>> {
-        self.inner.read().ok().and_then(|i| i.peers.clone())
-    }
-
-    pub fn set_remote_dispatcher(
-        &self,
-        dispatcher: Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
-    ) {
-        self.write(|i| i.remote_dispatcher = dispatcher);
-    }
-
-    pub fn remote_dispatcher(
-        &self,
-    ) -> Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>> {
-        self.inner
-            .read()
-            .ok()
-            .and_then(|i| i.remote_dispatcher.clone())
-    }
-}
+pub use super::mesh_handle_set::MeshHandleSet;
 
 /// Cloneable bundle of shared engine resources for headless engines.
 #[derive(Clone)]
@@ -264,5 +191,78 @@ mod tests {
         assert!(clone.mesh.server().is_none());
         assert!(clone.mesh.discovery().is_none());
         assert!(clone.mesh.peers().is_none());
+    }
+
+    /// Router-only test stack (bind-failure shape: no server).
+    fn router_only_stack() -> (crate::mesh::MeshStack, std::path::PathBuf) {
+        let identity = crate::mesh::NodeIdentity::generate(Some("kit-bind-test".to_string()));
+        let reg_path =
+            std::env::temp_dir().join(format!("kervan-kit-bind-{}.json", uuid::Uuid::new_v4()));
+        let registry = crate::mesh::PeerRegistry::load_or_create(&reg_path).unwrap();
+        let router = crate::mesh::MeshStreamRouter::new(
+            identity,
+            Arc::new(tokio::sync::RwLock::new(registry)),
+            None,
+            None,
+        );
+        (
+            crate::mesh::MeshStack::for_test(None, None, None, Some(router)),
+            reg_path,
+        )
+    }
+
+    /// (#960) A partial stack binds only the handles it has: the
+    /// dispatcher derived from the router, with server/discovery/peers
+    /// left `None` — visible to a pre-bind clone.
+    #[test]
+    fn bind_stack_partial_stack_binds_dispatcher_only() {
+        let (stack, reg_path) = router_only_stack();
+        let kit = HeadlessEngineKit::for_test();
+        let clone = kit.clone();
+
+        kit.mesh.bind_stack(Some(&stack));
+
+        assert!(clone.mesh.remote_dispatcher().is_some());
+        assert!(clone.mesh.server().is_none());
+        assert!(clone.mesh.discovery().is_none());
+        assert!(clone.mesh.peers().is_none());
+        let _ = std::fs::remove_file(reg_path);
+    }
+
+    /// (#960) `bind_stack(None)` is a no-op, and `bind_stack_if_empty`
+    /// never overwrites a handle that is already bound.
+    #[test]
+    fn bind_stack_none_noop_and_if_empty_preserves_preset() {
+        use async_trait::async_trait;
+        struct NoopDispatcher;
+        #[async_trait]
+        impl crate::tools::builtins::remote_proxy::RemoteToolDispatcher for NoopDispatcher {
+            async fn dispatch(
+                &self,
+                _target_node_urn: &str,
+                _request: crate::tools::builtins::remote_proxy::MetaToolRpcRequest,
+            ) -> Result<
+                crate::tools::builtins::remote_proxy::MetaToolRpcResponse,
+                crate::tools::trait_def::ToolError,
+            > {
+                Err(crate::tools::trait_def::ToolError::ExecutionFailed(
+                    "noop test dispatcher".to_string(),
+                ))
+            }
+        }
+
+        let (stack, reg_path) = router_only_stack();
+        let kit = HeadlessEngineKit::for_test();
+
+        kit.mesh.bind_stack(None);
+        assert!(kit.mesh.remote_dispatcher().is_none());
+
+        let preset: Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher> =
+            Arc::new(NoopDispatcher);
+        kit.mesh.set_remote_dispatcher(Some(Arc::clone(&preset)));
+        kit.mesh.bind_stack_if_empty(Some(&stack));
+        let bound = kit.mesh.remote_dispatcher().expect("preset preserved");
+        assert!(Arc::ptr_eq(&preset, &bound));
+        let _ = std::fs::remove_file(reg_path);
     }
 }
