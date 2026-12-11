@@ -99,6 +99,21 @@ export class TurnRunner<TKey> {
       });
 
     const result = await done;
+    // Awaited settle hook (#959): the turn is settled (pending cleared,
+    // watchdog disarmed) but `TurnSession` still holds the slot until
+    // this `run()` returns — so a gateway awaiting here sends its final
+    // answer before the next turn can submit. A throwing hook is
+    // logged and swallowed, mirroring `onEvent`: it must never
+    // misreport a send failure as the turn's own error.
+    if (this.opts.onSettled) {
+      try {
+        await this.opts.onSettled(key, result);
+      } catch (err) {
+        log.error(
+          `onSettled hook threw: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     if (result.error) {
       const err = result.error as Error & { turnReason?: TurnSettleReason };
       err.turnReason = result.reason;
