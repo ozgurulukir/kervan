@@ -17,6 +17,17 @@ impl TodoWriteTool {
     pub fn new() -> Self {
         Self
     }
+
+    /// Count open (not completed) items in `<cwd>/.kervan/todo.json`, the
+    /// store this tool writes (#1059). `None` when no file exists — the
+    /// caller reads that as "no pending-work source on this surface".
+    pub async fn open_todo_count(cwd: &std::path::Path) -> Option<u32> {
+        let content = tokio::fs::read_to_string(cwd.join(".kervan").join("todo.json"))
+            .await
+            .ok()?;
+        let items: Vec<TodoItem> = serde_json::from_str(&content).ok()?;
+        Some(items.iter().filter(|i| !i.completed).count() as u32)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

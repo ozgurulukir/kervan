@@ -150,7 +150,8 @@ fn collect_turn_events(
     out: &mut Vec<(CursorKey, TelemetryEvent)>,
 ) -> Result<(), String> {
     const BASE: &str = "SELECT id, session_id, timestamp, tokens_in, tokens_out, cost_usd, \
-         response_time_ms, outcome, error_code, model, tool_calls, tools_used FROM turns";
+         response_time_ms, outcome, error_code, model, tool_calls, tools_used, \
+         nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call FROM turns";
     let (sql, bound) = build_paged_sql(BASE, 0, true, since_ts, fetch_limit, cursor);
     let mut stmt = conn
         .prepare(&sql)
@@ -170,6 +171,10 @@ fn collect_turn_events(
                 row.get::<_, String>(9)?,
                 row.get::<_, String>(10)?,
                 row.get::<_, String>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, Option<i64>>(13)?,
+                row.get::<_, Option<i64>>(14)?,
+                row.get::<_, Option<i64>>(15)?,
             ))
         })
         .map_err(|e| format!("Failed to map turn events: {e}"))?;
@@ -210,6 +215,12 @@ fn collect_turn_events(
                 tool_name: None,
                 tool_status: None,
                 detail: None,
+                // Promise-guard firing (#1058): scrubbed trigger, plain
+                // counters/flags; absent (None) on ordinary turns.
+                nudge_trigger: scrub_opt(scrubber, row.12),
+                nudge_text_chars: row.13.map(|v| v.max(0) as u64),
+                nudge_user_is_question: row.14.map(|v| v != 0),
+                retry_had_tool_call: row.15.map(|v| v != 0),
             },
         ));
     }
@@ -267,6 +278,10 @@ fn collect_health_events(
                 tool_status: Some(scrubber.scrub_text(&row.3)),
                 detail: scrub_opt(scrubber, row.5)
                     .or_else(|| Some(format!("consecutive_failures={}", row.4.max(0)))),
+                nudge_trigger: None,
+                nudge_text_chars: None,
+                nudge_user_is_question: None,
+                retry_had_tool_call: None,
             },
         ));
     }

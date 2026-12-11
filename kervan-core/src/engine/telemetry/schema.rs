@@ -17,7 +17,11 @@ CREATE TABLE IF NOT EXISTS turns (
     outcome TEXT NOT NULL DEFAULT 'completed',
     error_code TEXT,
     model TEXT NOT NULL DEFAULT '',
-    tool_calls TEXT NOT NULL DEFAULT '[]'
+    tool_calls TEXT NOT NULL DEFAULT '[]',
+    nudge_trigger TEXT,
+    nudge_text_chars INTEGER,
+    nudge_user_is_question INTEGER,
+    retry_had_tool_call INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -81,6 +85,24 @@ const TURN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "tool_calls",
         "ALTER TABLE turns ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]'",
+    ),
+    // Promise-guard measurement (#1058): nullable, no backfill — a row
+    // without a trigger is an ordinary turn, never an error.
+    (
+        "nudge_trigger",
+        "ALTER TABLE turns ADD COLUMN nudge_trigger TEXT",
+    ),
+    (
+        "nudge_text_chars",
+        "ALTER TABLE turns ADD COLUMN nudge_text_chars INTEGER",
+    ),
+    (
+        "nudge_user_is_question",
+        "ALTER TABLE turns ADD COLUMN nudge_user_is_question INTEGER",
+    ),
+    (
+        "retry_had_tool_call",
+        "ALTER TABLE turns ADD COLUMN retry_had_tool_call INTEGER",
     ),
 ];
 

@@ -34,6 +34,14 @@ pub struct UsageStats {
     /// Turns that were aborted (`outcome = 'aborted'`).
     #[serde(default)]
     pub aborted_turns: u64,
+    /// Promise-guard firings by trigger (`error` | `first_turn` |
+    /// `mid_task_pending`, #1058). Always present (0 when none) so the
+    /// stats surface never reads "missing" for "never fired".
+    #[serde(default)]
+    pub promise_nudges_by_trigger: std::collections::BTreeMap<String, u64>,
+    /// Firings whose retry turn produced a tool call (#1058).
+    #[serde(default)]
+    pub promise_nudge_retry_tool_calls: u64,
 }
 
 impl Default for UsageStats {
@@ -51,11 +59,15 @@ impl Default for UsageStats {
             last_recorded_at: None,
             failed_turns: 0,
             aborted_turns: 0,
+            promise_nudges_by_trigger: Default::default(),
+            promise_nudge_retry_tool_calls: 0,
         }
     }
 }
 
-pub use super::types_events::{TelemetryEvent, TelemetryEventsPage, ToolCallRecord, TurnOutcome};
+pub use super::types_events::{
+    PromiseGuardRecord, TelemetryEvent, TelemetryEventsPage, ToolCallRecord, TurnOutcome,
+};
 
 /// Per-tool usage statistics.
 #[derive(Clone, Debug, Serialize, Deserialize)]

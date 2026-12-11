@@ -64,6 +64,46 @@ pub(super) enum BudgetAction {
     },
 }
 
+/// Which structural condition fired the promise guard (#1058, #1059).
+/// Recorded verbatim in telemetry so firing rates stay observable per
+/// trigger; the wire spellings are the `turns.nudge_trigger` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromiseNudgeTrigger {
+    /// The previous tool turn produced an error result.
+    Error,
+    /// Short first-turn reply to a non-question prompt.
+    FirstTurn,
+    /// Mid-task short text-only reply while open todo items remain.
+    MidTaskPending,
+}
+
+impl PromiseNudgeTrigger {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::FirstTurn => "first_turn",
+            Self::MidTaskPending => "mid_task_pending",
+        }
+    }
+}
+
+/// Whether unfinished work is visible to the caller (#1059). The query loop
+/// derives this from the workspace todo store; `Unavailable` means no
+/// pending-work source exists on this surface, so the mid-task path stays
+/// off (fail-closed to pre-#1059 behaviour) instead of guessing from prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingWork {
+    /// Consulted only on the mid-task path; first-turn and error triggers
+    /// never look at this variant.
+    NotApplicable,
+    /// No open items — a mid-task text-only turn is a final answer.
+    Empty,
+    /// Open items remain (count is telemetry colour, not a threshold).
+    Items(u32),
+    /// No pending-work source for this surface.
+    Unavailable,
+}
+
 /// All retry, budget and grace counters for one query.
 pub(super) struct TurnRetryState {
     retry_budget: u32,
@@ -266,25 +306,40 @@ impl TurnRetryState {
         self.prev_turn_had_error = had_error;
     }
 
-    /// Whether a text-only turn should be nudged back into execution
-    /// instead of completing the query. Triggers are structural, not
-    /// textual, so they work in any language: the previous tool turn
-    /// failed, or a short first-turn reply to a non-question prompt.
-    /// One-shot per query, only when tools exist — a second text-only
-    /// turn completes normally, never a nudge loop.
-    pub(super) fn should_nudge_for_promise(
+    /// Decide whether a text-only turn should be nudged back into execution
+    /// instead of completing the query, and which trigger fired. Triggers
+    /// are structural, not textual, so they work in any language, in
+    /// priority order: the previous tool turn failed (`Error`, no shape
+    /// bound), a short first-turn reply to a non-question prompt
+    /// (`FirstTurn`), or a short mid-task reply while open todo items
+    /// remain (`MidTaskPending`, #1059 — `pending_work` is consulted only
+    /// here). One-shot per query across ALL triggers, only when tools
+    /// exist — a second text-only turn completes normally, never a nudge
+    /// loop.
+    pub(super) fn decide_promise_nudge(
         &mut self,
         has_tools: bool,
         is_first_turn: bool,
         user_is_question: bool,
         text_chars: usize,
-    ) -> bool {
+        pending_work: PendingWork,
+    ) -> Option<PromiseNudgeTrigger> {
         if self.promise_nudge_used || !has_tools {
-            return false;
+            return None;
         }
-        let trigger = self.prev_turn_had_error
-            || (is_first_turn && !user_is_question && text_chars <= MAX_FIRST_TURN_TEXT_CHARS);
-        if trigger {
+        let trigger = if self.prev_turn_had_error {
+            Some(PromiseNudgeTrigger::Error)
+        } else if is_first_turn && !user_is_question && text_chars <= MAX_FIRST_TURN_TEXT_CHARS {
+            Some(PromiseNudgeTrigger::FirstTurn)
+        } else if !is_first_turn
+            && text_chars <= MAX_FIRST_TURN_TEXT_CHARS
+            && matches!(pending_work, PendingWork::Items(n) if n > 0)
+        {
+            Some(PromiseNudgeTrigger::MidTaskPending)
+        } else {
+            None
+        };
+        if trigger.is_some() {
             self.promise_nudge_used = true;
         }
         trigger

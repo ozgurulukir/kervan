@@ -40,6 +40,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
             timed_out: true,
             kind: ToolExecutionKind::Normal,
         }],
+        None,
     );
     for outcome in [
         TrajectoryOutcome::Completed {
@@ -74,6 +75,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
             turn_outcome,
             Some(err_code),
             Vec::new(),
+            None,
         );
     }
 

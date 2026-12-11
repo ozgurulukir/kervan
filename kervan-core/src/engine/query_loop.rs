@@ -25,7 +25,9 @@ use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_
 pub(crate) mod telemetry_record;
 mod turn_retry_state;
 
-use turn_retry_state::{BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState};
+use turn_retry_state::{
+    BudgetAction, BudgetKind, LoopAction, PendingWork, StreamOutcome, TurnRetryState,
+};
 
 /// How many times an empty stream (turn ended with zero content blocks) is
 /// retried before the query fails with an `empty_stream` error instead of
@@ -148,6 +150,12 @@ pub async fn run_query_loop(
     // All retry/budget/grace counters live in one pure state object (see
     // `turn_retry_state`); the loop body below only performs side effects.
     let mut state = TurnRetryState::new(config.max_turns);
+
+    // Promise-guard firing awaiting its retry turn's telemetry row (#1058):
+    // set when the guard injects, consumed (stamped) by the next recorded
+    // turn — a tool turn stamps retry_had_tool_call = true, a text-only
+    // finish stamps false.
+    let mut pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord> = None;
 
     // Per-turn tracking for TurnStart/TurnEnd events
     let mut turn_id_counter: u32 = 0;
@@ -295,6 +303,7 @@ pub async fn run_query_loop(
                 std::mem::take(&mut traj_actions),
                 crate::engine::evolution::TrajectoryOutcome::Aborted,
                 start_time.elapsed().as_millis() as u64,
+                pending_nudge.take(),
             )
             .await;
             return;
@@ -328,6 +337,7 @@ pub async fn run_query_loop(
                 std::mem::take(&mut traj_actions),
                 crate::engine::evolution::TrajectoryOutcome::Aborted,
                 start_time.elapsed().as_millis() as u64,
+                pending_nudge.take(),
             )
             .await;
             send_terminal_result(
@@ -367,6 +377,7 @@ pub async fn run_query_loop(
                     message: err.message.clone(),
                 },
                 start_time.elapsed().as_millis() as u64,
+                pending_nudge.take(),
             )
             .await;
             send_terminal_result(
@@ -415,6 +426,7 @@ pub async fn run_query_loop(
                         std::mem::take(&mut traj_actions),
                         crate::engine::evolution::TrajectoryOutcome::MaxTurns,
                         start_time.elapsed().as_millis() as u64,
+                        pending_nudge.take(),
                     )
                     .await;
                     send_terminal_result(
@@ -491,6 +503,7 @@ pub async fn run_query_loop(
                             message: err.message.clone(),
                         },
                         start_time.elapsed().as_millis() as u64,
+                        pending_nudge.take(),
                     )
                     .await;
                     send_terminal_result(
@@ -521,6 +534,7 @@ pub async fn run_query_loop(
                         message: err.message.clone(),
                     },
                     start_time.elapsed().as_millis() as u64,
+                    pending_nudge.take(),
                 )
                 .await;
                 // Terminal Result mirroring the Error event — downstream
@@ -595,6 +609,7 @@ pub async fn run_query_loop(
                         message: err.message.clone(),
                     },
                     start_time.elapsed().as_millis() as u64,
+                    pending_nudge.take(),
                 )
                 .await;
                 send_terminal_result(
@@ -639,6 +654,7 @@ pub async fn run_query_loop(
                             message: err.message.clone(),
                         },
                         start_time.elapsed().as_millis() as u64,
+                        pending_nudge.take(),
                     )
                     .await;
                     send_terminal_result(
@@ -677,6 +693,7 @@ pub async fn run_query_loop(
                     std::mem::take(&mut traj_actions),
                     crate::engine::evolution::TrajectoryOutcome::Aborted,
                     start_time.elapsed().as_millis() as u64,
+                    pending_nudge.take(),
                 )
                 .await;
                 return;
@@ -692,6 +709,7 @@ pub async fn run_query_loop(
                         message: err.message.clone(),
                     },
                     start_time.elapsed().as_millis() as u64,
+                    pending_nudge.take(),
                 )
                 .await;
                 // Terminal Result mirroring the Error event (see the
@@ -755,6 +773,7 @@ pub async fn run_query_loop(
                             message: err.message.clone(),
                         },
                         start_time.elapsed().as_millis() as u64,
+                        pending_nudge.take(),
                     )
                     .await;
                     send_terminal_result(
@@ -818,6 +837,7 @@ pub async fn run_query_loop(
                         message: err.message.clone(),
                     },
                     start_time.elapsed().as_millis() as u64,
+                    pending_nudge.take(),
                 )
                 .await;
                 send_terminal_result(
@@ -835,8 +855,10 @@ pub async fn run_query_loop(
                 return;
             }
 
-            // Promise-without-tool guard (see `apply_promise_nudge`).
-            if apply_promise_nudge(
+            // Promise-without-tool guard (see `apply_promise_nudge`). On a
+            // firing, the pending record rides the NEXT turn's telemetry
+            // row (#1058) — `retry_had_tool_call` is stamped there.
+            if let Some(pending) = apply_promise_nudge(
                 &mut state,
                 messages,
                 &config,
@@ -851,10 +873,13 @@ pub async fn run_query_loop(
             )
             .await
             {
+                pending_nudge = Some(pending);
                 continue;
             }
 
             // No tools → query complete (see `finish_query_without_tools`).
+            // `pending_nudge` stamps this text-only retry turn with the
+            // guard firing it followed, retry_had_tool_call = false (#1058).
             finish_query_without_tools(
                 &assistant_msg,
                 &assistant_content_blocks,
@@ -875,6 +900,7 @@ pub async fn run_query_loop(
                 messages,
                 turn_count,
                 stop_reason,
+                pending_nudge.take(),
             )
             .await;
             return;
@@ -905,6 +931,9 @@ pub async fn run_query_loop(
                 turn_start_time,
                 turn_input_tokens_at_start,
                 turn_output_tokens_at_start,
+                // This tool turn IS the guard's retry turn when one is
+                // pending: stamp retry_had_tool_call = true (#1058).
+                pending_nudge.take(),
             )
             .await,
         );
@@ -933,22 +962,33 @@ async fn apply_promise_nudge(
     cost_tracker: &CostTracker,
     total_usage: &Usage,
     turn_count: u32,
-) -> bool {
+) -> Option<crate::engine::telemetry::types::PromiseGuardRecord> {
     if config.tools.is_empty() {
-        return false;
+        return None;
     }
     let text_chars = extract_text(assistant_content_blocks)
         .map(|t| t.chars().count())
         .unwrap_or(0);
-    let should_nudge = state.should_nudge_for_promise(
+    let user_is_question = last_user_message_is_question(messages);
+    // Pending-work signal (#1059): consulted only on the mid-task path
+    // (turn > 0, no prior error — the state decides; reading the todo
+    // store here is one small file read, and only when tools exist).
+    let pending_work = if turn_count > 0 {
+        match crate::tools::builtins::TodoWriteTool::open_todo_count(&config.cwd).await {
+            Some(0) => PendingWork::Empty,
+            Some(n) => PendingWork::Items(n),
+            None => PendingWork::Unavailable,
+        }
+    } else {
+        PendingWork::NotApplicable
+    };
+    let trigger = state.decide_promise_nudge(
         true,
         turn_count == 0,
-        last_user_message_is_question(messages),
+        user_is_question,
         text_chars,
-    );
-    if !should_nudge {
-        return false;
-    }
+        pending_work,
+    )?;
     record_assistant_turn(
         assistant_msg,
         assistant_content_blocks,
@@ -961,7 +1001,15 @@ async fn apply_promise_nudge(
     )
     .await;
     inject_promise_without_tool_nudge(messages);
-    true
+    // retry_had_tool_call is filled in by the retry turn's own recorder
+    // (#1058): today it is the guard's *next* turn, which does not yet
+    // exist — the loop stamps it when that turn is recorded.
+    Some(crate::engine::telemetry::types::PromiseGuardRecord {
+        trigger: trigger.as_str(),
+        text_chars,
+        user_is_question,
+        retry_had_tool_call: false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -988,6 +1036,7 @@ async fn finish_query_without_tools(
     messages: &[Message],
     turn_count: u32,
     stop_reason: Option<String>,
+    pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
 ) {
     record_assistant_turn(
         assistant_msg,
@@ -1015,15 +1064,31 @@ async fn finish_query_without_tools(
                 .saturating_sub(turn_output_tokens_at_start),
         })
         .await;
-    telemetry_record::record_completed_turn(
-        config,
-        turn_start_time,
-        total_usage.input_tokens,
-        turn_input_tokens_at_start,
-        total_usage.output_tokens,
-        turn_output_tokens_at_start,
-    )
-    .await;
+    match pending_nudge {
+        Some(nudge) => {
+            telemetry_record::record_completed_turn_with_nudge(
+                config,
+                turn_start_time,
+                total_usage.input_tokens,
+                turn_input_tokens_at_start,
+                total_usage.output_tokens,
+                turn_output_tokens_at_start,
+                nudge,
+            )
+            .await;
+        }
+        None => {
+            telemetry_record::record_completed_turn(
+                config,
+                turn_start_time,
+                total_usage.input_tokens,
+                turn_input_tokens_at_start,
+                total_usage.output_tokens,
+                turn_output_tokens_at_start,
+            )
+            .await;
+        }
+    }
     record_query_trajectory(
         config,
         traj_prompt,
@@ -1032,6 +1097,7 @@ async fn finish_query_without_tools(
             final_text_preview: text.clone().unwrap_or_default(),
         },
         start_time.elapsed().as_millis() as u64,
+        None,
     )
     .await;
     maybe_spawn_session_memory_update(messages, config);
@@ -1497,6 +1563,7 @@ async fn execute_tool_turn(
     turn_start_time: std::time::Instant,
     turn_input_tokens_at_start: u64,
     turn_output_tokens_at_start: u64,
+    pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
 ) -> bool {
     let mut turn_tool_count: u32 = 0;
 
@@ -1703,20 +1770,45 @@ async fn execute_tool_turn(
 
     telemetry_record::record_shell_usage(config, shell_usage_entries).await;
 
-    telemetry_record::record_turn(
-        config,
-        turn_start_time.elapsed().as_millis() as u64,
-        total_usage
-            .input_tokens
-            .saturating_sub(turn_input_tokens_at_start),
-        total_usage
-            .output_tokens
-            .saturating_sub(turn_output_tokens_at_start),
-        TurnOutcome::Completed,
-        None,
-        tool_calls,
-    )
-    .await;
+    match pending_nudge {
+        Some(mut nudge) => {
+            // This turn carried tool calls by construction — it IS the
+            // guard's retry turn (#1058 acceptance 1/3), so the outcome
+            // is stamped true here, not at fire time.
+            nudge.retry_had_tool_call = true;
+            telemetry_record::record_turn_with_nudge(
+                config,
+                turn_start_time.elapsed().as_millis() as u64,
+                total_usage
+                    .input_tokens
+                    .saturating_sub(turn_input_tokens_at_start),
+                total_usage
+                    .output_tokens
+                    .saturating_sub(turn_output_tokens_at_start),
+                TurnOutcome::Completed,
+                None,
+                tool_calls,
+                nudge,
+            )
+            .await;
+        }
+        None => {
+            telemetry_record::record_turn(
+                config,
+                turn_start_time.elapsed().as_millis() as u64,
+                total_usage
+                    .input_tokens
+                    .saturating_sub(turn_input_tokens_at_start),
+                total_usage
+                    .output_tokens
+                    .saturating_sub(turn_output_tokens_at_start),
+                TurnOutcome::Completed,
+                None,
+                tool_calls,
+            )
+            .await;
+        }
+    }
 
     had_error
 }
@@ -1765,8 +1857,25 @@ pub(crate) async fn record_query_trajectory(
     actions: Vec<crate::engine::evolution::TrajectoryAction>,
     outcome: crate::engine::evolution::TrajectoryOutcome,
     duration_ms: u64,
+    pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
 ) {
-    telemetry_record::record_terminal_outcome(config, &outcome, duration_ms).await;
+    // A still-pending guard firing (#1058) flushes here when the retry
+    // turn never produced a recordable turn — the terminal row carries
+    // it with retry_had_tool_call = false. Completed outcomes skip this
+    // (map_terminal_outcome → None): the retry turn already rode its own
+    // completed row.
+    match pending_nudge {
+        Some(nudge) => {
+            telemetry_record::record_terminal_outcome_with_nudge(
+                config,
+                &outcome,
+                duration_ms,
+                nudge,
+            )
+            .await;
+        }
+        None => telemetry_record::record_terminal_outcome(config, &outcome, duration_ms).await,
+    }
     use crate::engine::evolution::{Trajectory, TRAJECTORY_SCHEMA_VERSION};
     let Some(evolution) = config.evolution.as_ref() else {
         return;

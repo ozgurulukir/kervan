@@ -119,6 +119,8 @@ fn test_usage_stats_serialization() {
         last_recorded_at: Some(1700086400),
         failed_turns: 0,
         aborted_turns: 0,
+        promise_nudges_by_trigger: Default::default(),
+        promise_nudge_retry_tool_calls: 0,
     };
     let json = serde_json::to_string(&stats).unwrap();
     let deserialized: UsageStats = serde_json::from_str(&json).unwrap();

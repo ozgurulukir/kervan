@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 use super::retention::{self, TelemetryRetentionPolicy, PRUNE_EVERY_N_TURNS};
 use super::types::{
-    DailyStats, SessionSnapshot, ShellUsageEntry, TelemetryEventsPage, ToolCallRecord,
-    ToolUsageStat, TurnOutcome, UsageStats,
+    DailyStats, PromiseGuardRecord, SessionSnapshot, ShellUsageEntry, TelemetryEventsPage,
+    ToolCallRecord, ToolUsageStat, TurnOutcome, UsageStats,
 };
 use crate::engine::tool_health::ToolHealthRecord;
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -176,6 +176,69 @@ impl TelemetryCollector {
         model: &str,
         tool_calls: Vec<ToolCallRecord>,
     ) -> Result<(), String> {
+        self.record_turn_detailed_with_nudge(
+            session_id,
+            tokens_in,
+            tokens_out,
+            cost,
+            response_time_ms,
+            outcome,
+            error_code,
+            model,
+            tool_calls,
+            None,
+        )
+    }
+
+    /// [`Self::record_turn`] plus a promise-guard firing this turn followed
+    /// (#1058): the guard fields ride the retry turn's own row, so trigger
+    /// and retry outcome are one atomic write.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_with_nudge(
+        &self,
+        session_id: &str,
+        tokens_in: u64,
+        tokens_out: u64,
+        cost: f64,
+        response_time_ms: u64,
+        tools: Vec<String>,
+        nudge: PromiseGuardRecord,
+    ) -> Result<(), String> {
+        let calls = tools
+            .into_iter()
+            .map(|tool_name| ToolCallRecord::named(tool_name, "allow"))
+            .collect();
+        self.record_turn_detailed_with_nudge(
+            session_id,
+            tokens_in,
+            tokens_out,
+            cost,
+            response_time_ms,
+            TurnOutcome::Completed,
+            None,
+            "",
+            calls,
+            Some(nudge),
+        )
+    }
+
+    /// Record a detailed turn plus the promise-guard firing it followed
+    /// (#1058). `nudge_trigger` is scrubbed like every other free-text
+    /// column even though the guard only ever writes its three literals.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_detailed_with_nudge(
+        &self,
+        session_id: &str,
+        tokens_in: u64,
+        tokens_out: u64,
+        cost: f64,
+        response_time_ms: u64,
+        outcome: TurnOutcome,
+        error_code: Option<&str>,
+        model: &str,
+        tool_calls: Vec<ToolCallRecord>,
+        nudge: Option<PromiseGuardRecord>,
+    ) -> Result<(), String> {
         if !self.is_enabled() {
             return Ok(());
         }
@@ -193,9 +256,20 @@ impl TelemetryCollector {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
+        // Promise-guard fields (#1058): scrubbed trigger, plain numbers/flags.
+        let (nudge_trigger, nudge_text_chars, nudge_user_is_question, nudge_retry_had_tool_call) =
+            match nudge {
+                Some(n) => (
+                    Some(scrubber.scrub_text(n.trigger)),
+                    Some(n.text_chars as i64),
+                    Some(n.user_is_question as i64),
+                    Some(n.retry_had_tool_call as i64),
+                ),
+                None => (None, None, None, None),
+            };
         conn.execute(
-            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls, nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 session_id,
                 now,
@@ -208,6 +282,10 @@ impl TelemetryCollector {
                 scrubbed_err,
                 scrubbed_model,
                 calls_json,
+                nudge_trigger,
+                nudge_text_chars,
+                nudge_user_is_question,
+                nudge_retry_had_tool_call,
             ],
         )
         .map_err(|e| format!("Failed to record turn: {}", e))?;
@@ -350,6 +428,35 @@ impl TelemetryCollector {
         stats.last_recorded_at = row.5;
         stats.failed_turns = row.6.max(0) as u64;
         stats.aborted_turns = row.7.max(0) as u64;
+
+        // Promise-guard aggregate (#1058): counts by trigger and how many
+        // retry turns produced a tool call. NULL-trigger rows (ordinary
+        // turns) are excluded by the WHERE; an empty window reads as 0,
+        // never as a missing field.
+        let mut nudge_stmt = conn
+            .prepare(
+                "SELECT nudge_trigger, COUNT(*), \
+                        COALESCE(SUM(CASE WHEN retry_had_tool_call = 1 THEN 1 ELSE 0 END), 0) \
+                 FROM turns \
+                 WHERE timestamp >= ?1 AND nudge_trigger IS NOT NULL \
+                 GROUP BY nudge_trigger",
+            )
+            .map_err(|e| format!("Query error: {}", e))?;
+        let nudge_rows = nudge_stmt
+            .query_map(params![since_ts], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| format!("Query error: {}", e))?;
+        for entry in nudge_rows {
+            let (trigger, count, retry_tool_calls) =
+                entry.map_err(|e| format!("Query error: {}", e))?;
+            *stats.promise_nudges_by_trigger.entry(trigger).or_insert(0) = count.max(0) as u64;
+            stats.promise_nudge_retry_tool_calls += retry_tool_calls.max(0) as u64;
+        }
 
         let mut tool_stmt = conn
             .prepare("SELECT tools_used FROM turns WHERE timestamp >= ?1")

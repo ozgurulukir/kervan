@@ -185,20 +185,30 @@ fn telemetry_levels_fire_once_per_resource() {
 fn promise_nudge_first_turn_short_nonquestion_fires_once() {
     let mut s = state();
     // (has_tools, is_first_turn, user_is_question, text_chars)
-    assert!(s.should_nudge_for_promise(true, true, false, 40));
+    assert!(s
+        .decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable)
+        .is_some());
     // One-shot: a second text-only turn completes normally.
-    assert!(!s.should_nudge_for_promise(true, true, false, 40));
+    assert!(s
+        .decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable)
+        .is_none());
 }
 
 #[test]
 fn promise_nudge_skips_questions_long_answers_and_later_turns() {
     let mut s = state();
     // A short answer to a question is legitimate.
-    assert!(!s.should_nudge_for_promise(true, true, true, 40));
+    assert!(s
+        .decide_promise_nudge(true, true, true, 40, PendingWork::NotApplicable)
+        .is_none());
     // A long opening answer is a final answer, not a stall.
-    assert!(!s.should_nudge_for_promise(true, true, false, 900));
+    assert!(s
+        .decide_promise_nudge(true, true, false, 900, PendingWork::NotApplicable)
+        .is_none());
     // Mid-task text-only turns are usually the final answer.
-    assert!(!s.should_nudge_for_promise(true, false, false, 40));
+    assert!(s
+        .decide_promise_nudge(true, false, false, 40, PendingWork::NotApplicable)
+        .is_none());
 }
 
 #[test]
@@ -207,14 +217,93 @@ fn promise_nudge_after_tool_error_fires_regardless_of_shape() {
     s.note_tool_turn_had_error(true);
     // Even long, even answering a question: explaining a failure instead
     // of retrying is the stall this trigger exists for.
-    assert!(s.should_nudge_for_promise(true, false, true, 5000));
+    assert!(s
+        .decide_promise_nudge(true, false, true, 5000, PendingWork::NotApplicable)
+        .is_some());
 }
 
 #[test]
 fn promise_nudge_requires_tools() {
     let mut s = state();
     s.note_tool_turn_had_error(true);
-    assert!(!s.should_nudge_for_promise(false, true, false, 40));
+    assert!(s
+        .decide_promise_nudge(false, true, false, 40, PendingWork::NotApplicable)
+        .is_none());
+}
+
+#[test]
+fn promise_nudge_decide_reports_distinct_triggers() {
+    let mut s = state();
+    // (has_tools, is_first_turn, user_is_question, text_chars, pending_work)
+    assert_eq!(
+        s.decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable),
+        Some(PromiseNudgeTrigger::FirstTurn)
+    );
+    // One-shot across all triggers: spent.
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Items(2)),
+        None
+    );
+
+    let mut s = state();
+    s.note_tool_turn_had_error(true);
+    assert_eq!(
+        s.decide_promise_nudge(true, false, true, 5000, PendingWork::NotApplicable),
+        Some(PromiseNudgeTrigger::Error)
+    );
+
+    let mut s = state();
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Items(1)),
+        Some(PromiseNudgeTrigger::MidTaskPending)
+    );
+    // One-shot holds across triggers in the same query.
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Items(1)),
+        None
+    );
+}
+
+#[test]
+fn promise_nudge_mid_task_requires_pending_work_and_short_reply() {
+    let mut s = state();
+    // Mid-task final summary: no open items -> never nudges.
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Empty),
+        None
+    );
+    // No pending-work source on this surface -> today's behaviour, fail-closed.
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Unavailable),
+        None
+    );
+    // A long mid-task reply is a final answer, not a stall promise.
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 900, PendingWork::Items(1)),
+        None
+    );
+    // First-turn path does not consult pending work (items are irrelevant).
+    assert_eq!(
+        s.decide_promise_nudge(true, true, false, 40, PendingWork::Unavailable),
+        Some(PromiseNudgeTrigger::FirstTurn)
+    );
+
+    let mut s = state();
+    // Without tools nothing fires, pending work or not.
+    assert_eq!(
+        s.decide_promise_nudge(false, false, false, 40, PendingWork::Items(1)),
+        None
+    );
+    // Error trigger outranks mid-task: same query, only the error is recorded.
+    s.note_tool_turn_had_error(true);
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Items(1)),
+        Some(PromiseNudgeTrigger::Error)
+    );
+    assert_eq!(
+        s.decide_promise_nudge(true, false, false, 40, PendingWork::Items(1)),
+        None
+    );
 }
 
 #[test]
