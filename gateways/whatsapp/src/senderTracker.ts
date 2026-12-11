@@ -7,9 +7,11 @@
  * Each sender (identified by normalized E.164 phone) tracks:
  *   - reply-target JID (direct or group)
  *   - whether the conversation is in a group chat
- *   - accumulated assistant response text
  *   - pending permission request (if any)
  *   - total messages processed
+ *
+ * Assistant-text accumulation moved to `TurnSession` (#959); this
+ * tracker owns identity and permission state only.
  */
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -32,8 +34,6 @@ export interface SenderState {
   jid: string;
   /** `true` when the JID is a group chat (`@g.us`). */
   isGroup: boolean;
-  /** Incrementally built response text from assistant_chunk events. */
-  responseAccumulator: string;
   /** Non-null when the daemon paused for user approval of a tool call. */
   pendingPermission: PermissionRequest | null;
   /** Running count of messages processed for this sender. */
@@ -60,11 +60,11 @@ export class SenderTracker {
   /**
    * Register a sender or update an existing entry.
    *
-   * - **New sender**: creates a fresh `SenderState` with an empty accumulator
-   *   and `messageCount = 1`.
+   * - **New sender**: creates a fresh `SenderState` with
+   *   `messageCount = 1`.
    * - **Existing sender**: updates `jid` / `isGroup` (the sender may have
-   *   moved between DM and group), preserves `responseAccumulator` and
-   *   `pendingPermission`, and increments `messageCount`.
+   *   moved between DM and group), preserves `pendingPermission`, and
+   *   increments `messageCount`.
    *
    * @param phone  Normalised E.164 phone number (e.g. `"8613800138000"`).
    * @param jid    WhatsApp JID to reply to.
@@ -80,7 +80,6 @@ export class SenderTracker {
       this.senders.set(phone, {
         jid,
         isGroup,
-        responseAccumulator: "",
         pendingPermission: null,
         messageCount: 1,
       });
@@ -110,42 +109,6 @@ export class SenderTracker {
    */
   hasSender(phone: string): boolean {
     return this.senders.has(phone);
-  }
-
-  // ── Response accumulator ──────────────────────────────────────────────────
-
-  /**
-   * Append `content` to the sender's response accumulator.
-   *
-   * If the sender is not registered the call is silently ignored.
-   */
-  accumulate(phone: string, content: string): void {
-    const state = this.senders.get(phone);
-    if (state) {
-      state.responseAccumulator += content;
-    }
-  }
-
-  /**
-   * Return the accumulated response text for `phone`.
-   *
-   * Returns `''` if the sender is not registered.
-   */
-  getAccumulated(phone: string): string {
-    return this.senders.get(phone)?.responseAccumulator ?? "";
-  }
-
-  /**
-   * Clear the response accumulator without removing the sender entry.
-   *
-   * Typically called after the full response has been sent to WhatsApp.
-   * If the sender is not registered the call is silently ignored.
-   */
-  clearAccumulator(phone: string): void {
-    const state = this.senders.get(phone);
-    if (state) {
-      state.responseAccumulator = "";
-    }
   }
 
   // ── Permission requests ──────────────────────────────────────────────────
@@ -190,20 +153,14 @@ export class SenderTracker {
   // ── Statistics ────────────────────────────────────────────────────────────
 
   /**
-   * Count senders that currently have a non-empty accumulator **or** a
-   * pending permission request — i.e. senders in the middle of an active
-   * interaction with the daemon.
+   * Count senders with a pending permission request — i.e. senders in
+   * the middle of an active interaction with the daemon. (Assistant
+   * accumulation now lives in `TurnSession`, #959.)
    */
   getActiveSenderCount(): number {
     let count = 0;
-    const states = Array.from(this.senders.values());
-    for (const state of states) {
-      if (
-        state.responseAccumulator.length > 0 ||
-        state.pendingPermission !== null
-      ) {
-        count += 1;
-      }
+    for (const state of this.senders.values()) {
+      if (state.pendingPermission !== null) count += 1;
     }
     return count;
   }

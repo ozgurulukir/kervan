@@ -115,6 +115,18 @@ export class MessageQueue {
     return entry;
   }
 
+  /**
+   * Put a previously dequeued entry back at the head of its sender's
+   * queue (the turn slot was lost between dequeue and submit).
+   * Restores the attachment-budget charge `dequeue` released.
+   */
+  unshift(entry: QueueEntry): void {
+    const queue = this.queues.get(entry.sender) ?? [];
+    queue.unshift(entry);
+    this.queues.set(entry.sender, queue);
+    this.queuedAttachmentBytes += entry.attachmentBytes ?? 0;
+  }
+
   /** Attachment bytes currently held across all queues (budget accounting). */
   currentAttachmentBytes(): number {
     return this.queuedAttachmentBytes;
