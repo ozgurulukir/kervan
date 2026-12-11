@@ -1145,12 +1145,16 @@ impl TeamExecutor {
         })
     }
 
-    /// Budget-breach check shared by all three modes (#958): returns
-    /// the breach reason and emits the `spawn skipped` team error.
+    /// Budget-breach check shared by all three modes (#958): on breach,
+    /// emits the `spawn skipped` team error and returns the reason.
     /// Each mode keeps its own skip semantics after the check
     /// (parallel/sequence skip the agent; DAG also fails the node and
-    /// skips dependents).
-    fn budget_breach_reason(
+    /// skips dependents). The emit precedes that skip bookkeeping —
+    /// event sequence, payload, counts, and final states match the
+    /// per-mode inline versions (skip/fail emit no team events), but a
+    /// concurrent observer reacting to the error event can see
+    /// pre-skip in-memory state.
+    fn check_budget_breach_and_emit(
         &self,
         budget: &TeamBudgetGuard,
         team_id: &str,
@@ -1714,7 +1718,7 @@ impl TeamExecutor {
         let mut any_failed = false;
 
         for (agent_idx, agent_id, prompt, role, sid) in agent_info {
-            if let Some(reason) = self.budget_breach_reason(&budget, &team_id, &agent_id) {
+            if let Some(reason) = self.check_budget_breach_and_emit(&budget, &team_id, &agent_id) {
                 if let Some(agent) = team.get_agent_mut(&agent_id) {
                     agent.skip(reason.clone());
                 }
@@ -1940,7 +1944,7 @@ impl TeamExecutor {
                 any_failed = true;
                 continue;
             }
-            if let Some(reason) = self.budget_breach_reason(&budget, &team_id, &agent.id) {
+            if let Some(reason) = self.check_budget_breach_and_emit(&budget, &team_id, &agent.id) {
                 agent.skip(reason.clone());
                 any_failed = true;
                 continue;
@@ -2285,7 +2289,9 @@ impl TeamExecutor {
             }
 
             for agent_id in ready_nodes {
-                if let Some(reason) = self.budget_breach_reason(&budget, &team_id, &agent_id) {
+                if let Some(reason) =
+                    self.check_budget_breach_and_emit(&budget, &team_id, &agent_id)
+                {
                     let _ = scheduler.fail_node(&agent_id, Some(&reason));
                     let _ = scheduler.skip_dependents(&agent_id, &reason);
                     if let Some(agent) = team.get_agent_mut(&agent_id) {
