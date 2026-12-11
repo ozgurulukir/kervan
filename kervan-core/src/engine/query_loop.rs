@@ -149,11 +149,6 @@ pub async fn run_query_loop(
     // `turn_retry_state`); the loop body below only performs side effects.
     let mut state = TurnRetryState::new(config.max_turns);
 
-    // Whether the most recently executed tool turn produced any error
-    // result. The promise guard reads this to catch "explain the failure
-    // instead of retrying" stalls without inspecting reply text.
-    let mut prev_turn_had_error = false;
-
     // Per-turn tracking for TurnStart/TurnEnd events
     let mut turn_id_counter: u32 = 0;
     let mut turn_start_time;
@@ -840,44 +835,27 @@ pub async fn run_query_loop(
                 return;
             }
 
-            // Promise-without-tool guard: a text-only turn that executed
-            // nothing yet reads as completion forces the user to spend a
-            // turn nudging. Give the model one corrected turn (one-shot,
-            // see TurnRetryState) when the situation — not the reply
-            // wording — says work is pending: either the previous tool
-            // turn failed, or this is the query's first turn, the reply
-            // is short, and the user did not ask a question. The turn is
-            // recorded first so the transcript keeps the full exchange.
-            if !config.tools.is_empty() {
-                let text_chars = extract_text(&assistant_content_blocks)
-                    .map(|t| t.chars().count())
-                    .unwrap_or(0);
-                let should_nudge = state.should_nudge_for_promise(
-                    true,
-                    turn_count == 0,
-                    prev_turn_had_error,
-                    last_user_message_is_question(messages),
-                    text_chars,
-                );
-                if should_nudge {
-                    record_assistant_turn(
-                        &assistant_msg,
-                        &assistant_content_blocks,
-                        &config,
-                        &mut transcript_writer,
-                        &cross_db,
-                        &tx,
-                        &cost_tracker,
-                        &total_usage,
-                    )
-                    .await;
-                    inject_promise_without_tool_nudge(messages);
-                    continue;
-                }
+            // Promise-without-tool guard (see `apply_promise_nudge`).
+            if apply_promise_nudge(
+                &mut state,
+                messages,
+                &config,
+                &assistant_msg,
+                &assistant_content_blocks,
+                &mut transcript_writer,
+                &cross_db,
+                &tx,
+                &cost_tracker,
+                &total_usage,
+                turn_count,
+            )
+            .await
+            {
+                continue;
             }
 
-            // No tools → query complete
-            record_assistant_turn(
+            // No tools → query complete (see `finish_query_without_tools`).
+            finish_query_without_tools(
                 &assistant_msg,
                 &assistant_content_blocks,
                 &config,
@@ -885,53 +863,17 @@ pub async fn run_query_loop(
                 &cross_db,
                 &tx,
                 &cost_tracker,
-                &total_usage,
-            )
-            .await;
-            let text = extract_text(&assistant_content_blocks);
-            // Emit TurnEnd for the final turn (no tools)
-            let _ = tx
-                .send(EngineEvent::TurnEnd {
-                    turn_id: turn_id_counter,
-                    duration_ms: turn_start_time.elapsed().as_millis() as u64,
-                    tool_count: turn_tool_count,
-                    input_tokens: total_usage
-                        .input_tokens
-                        .saturating_sub(turn_input_tokens_at_start),
-                    output_tokens: total_usage
-                        .output_tokens
-                        .saturating_sub(turn_output_tokens_at_start),
-                })
-                .await;
-            telemetry_record::record_completed_turn(
-                &config,
-                turn_start_time,
-                total_usage.input_tokens,
-                turn_input_tokens_at_start,
-                total_usage.output_tokens,
-                turn_output_tokens_at_start,
-            )
-            .await;
-            record_query_trajectory(
-                &config,
-                &traj_prompt,
-                std::mem::take(&mut traj_actions),
-                crate::engine::evolution::TrajectoryOutcome::Completed {
-                    final_text_preview: text.clone().unwrap_or_default(),
-                },
-                start_time.elapsed().as_millis() as u64,
-            )
-            .await;
-            maybe_spawn_session_memory_update(messages, &config);
-            send_terminal_result(
-                &tx,
-                start_time,
-                &cost_tracker,
                 total_usage,
+                turn_id_counter,
+                turn_start_time,
+                turn_tool_count,
+                turn_input_tokens_at_start,
+                turn_output_tokens_at_start,
+                &traj_prompt,
+                &mut traj_actions,
+                start_time,
+                messages,
                 turn_count,
-                QueryStatus::Complete,
-                None,
-                text,
                 stop_reason,
             )
             .await;
@@ -950,27 +892,161 @@ pub async fn run_query_loop(
             &total_usage,
         )
         .await;
-        let actions_before = traj_actions.len();
-        execute_tool_turn(
-            messages,
-            &tool_uses,
-            &config,
-            &tx,
-            &mut transcript_writer,
-            &total_usage,
-            &mut traj_actions,
-            turn_id_counter,
-            turn_start_time,
-            turn_input_tokens_at_start,
-            turn_output_tokens_at_start,
-        )
-        .await;
-        prev_turn_had_error = traj_actions[actions_before..].iter().any(|a| a.is_error);
+        state.note_tool_turn_had_error(
+            execute_tool_turn(
+                messages,
+                &tool_uses,
+                &config,
+                &tx,
+                &mut transcript_writer,
+                &total_usage,
+                &mut traj_actions,
+                turn_id_counter,
+                turn_start_time,
+                turn_input_tokens_at_start,
+                turn_output_tokens_at_start,
+            )
+            .await,
+        );
 
         turn_count += 1;
 
         maybe_spawn_session_memory_update(messages, &config);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Promise-without-tool guard for a text-only turn: when the situation —
+/// not the reply wording — says work is pending (previous tool turn
+/// failed, or a short first-turn reply to a non-question prompt), record
+/// the turn, inject the one-shot correction, and return true so the
+/// caller continues the loop instead of completing the query.
+async fn apply_promise_nudge(
+    state: &mut TurnRetryState,
+    messages: &mut Vec<Message>,
+    config: &QueryLoopConfig,
+    assistant_msg: &Message,
+    assistant_content_blocks: &[ContentBlock],
+    transcript_writer: &mut Option<TranscriptWriter>,
+    cross_db: &Option<Arc<crate::engine::cross_session_db::CrossSessionDb>>,
+    tx: &mpsc::Sender<EngineEvent>,
+    cost_tracker: &CostTracker,
+    total_usage: &Usage,
+    turn_count: u32,
+) -> bool {
+    if config.tools.is_empty() {
+        return false;
+    }
+    let text_chars = extract_text(assistant_content_blocks)
+        .map(|t| t.chars().count())
+        .unwrap_or(0);
+    let should_nudge = state.should_nudge_for_promise(
+        true,
+        turn_count == 0,
+        last_user_message_is_question(messages),
+        text_chars,
+    );
+    if !should_nudge {
+        return false;
+    }
+    record_assistant_turn(
+        assistant_msg,
+        assistant_content_blocks,
+        config,
+        transcript_writer,
+        cross_db,
+        tx,
+        cost_tracker,
+        total_usage,
+    )
+    .await;
+    inject_promise_without_tool_nudge(messages);
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Record a tools-free final turn and emit the terminal Complete result:
+/// TurnEnd, completed-turn telemetry, query trajectory, session-memory
+/// update, and the terminal result event.
+async fn finish_query_without_tools(
+    assistant_msg: &Message,
+    assistant_content_blocks: &[ContentBlock],
+    config: &QueryLoopConfig,
+    transcript_writer: &mut Option<TranscriptWriter>,
+    cross_db: &Option<Arc<crate::engine::cross_session_db::CrossSessionDb>>,
+    tx: &mpsc::Sender<EngineEvent>,
+    cost_tracker: &CostTracker,
+    total_usage: Usage,
+    turn_id_counter: u32,
+    turn_start_time: std::time::Instant,
+    turn_tool_count: u32,
+    turn_input_tokens_at_start: u64,
+    turn_output_tokens_at_start: u64,
+    traj_prompt: &str,
+    traj_actions: &mut Vec<crate::engine::evolution::TrajectoryAction>,
+    start_time: std::time::Instant,
+    messages: &[Message],
+    turn_count: u32,
+    stop_reason: Option<String>,
+) {
+    record_assistant_turn(
+        assistant_msg,
+        assistant_content_blocks,
+        config,
+        transcript_writer,
+        cross_db,
+        tx,
+        cost_tracker,
+        &total_usage,
+    )
+    .await;
+    let text = extract_text(assistant_content_blocks);
+    // Emit TurnEnd for the final turn (no tools)
+    let _ = tx
+        .send(EngineEvent::TurnEnd {
+            turn_id: turn_id_counter,
+            duration_ms: turn_start_time.elapsed().as_millis() as u64,
+            tool_count: turn_tool_count,
+            input_tokens: total_usage
+                .input_tokens
+                .saturating_sub(turn_input_tokens_at_start),
+            output_tokens: total_usage
+                .output_tokens
+                .saturating_sub(turn_output_tokens_at_start),
+        })
+        .await;
+    telemetry_record::record_completed_turn(
+        config,
+        turn_start_time,
+        total_usage.input_tokens,
+        turn_input_tokens_at_start,
+        total_usage.output_tokens,
+        turn_output_tokens_at_start,
+    )
+    .await;
+    record_query_trajectory(
+        config,
+        traj_prompt,
+        std::mem::take(traj_actions),
+        crate::engine::evolution::TrajectoryOutcome::Completed {
+            final_text_preview: text.clone().unwrap_or_default(),
+        },
+        start_time.elapsed().as_millis() as u64,
+    )
+    .await;
+    maybe_spawn_session_memory_update(messages, config);
+    send_terminal_result(
+        tx,
+        start_time,
+        cost_tracker,
+        total_usage,
+        turn_count,
+        QueryStatus::Complete,
+        None,
+        text,
+        stop_reason,
+    )
+    .await;
 }
 
 /// Report newly crossed token/cost budget levels and decide whether the
@@ -1382,6 +1458,7 @@ async fn record_assistant_turn(
 #[allow(clippy::too_many_arguments)]
 /// Execute one tool-call turn: emit ToolUse events, run the tools, emit
 /// ToolResult events, append the tool-result message, and emit TurnEnd.
+/// Returns true when any tool result in the turn was an error.
 async fn execute_tool_turn(
     messages: &mut Vec<Message>,
     tool_uses: &[ToolUseRequest],
@@ -1394,7 +1471,7 @@ async fn execute_tool_turn(
     turn_start_time: std::time::Instant,
     turn_input_tokens_at_start: u64,
     turn_output_tokens_at_start: u64,
-) {
+) -> bool {
     let mut turn_tool_count: u32 = 0;
 
     // Emit ToolUse events
@@ -1556,6 +1633,8 @@ async fn execute_tool_turn(
         }
     }
 
+    let had_error = tool_results.iter().any(|r| r.is_error);
+
     // Collect per-tool actions for the query trajectory.
     //
     // Secrets are masked **before** the 300-char truncation: truncating first
@@ -1612,6 +1691,8 @@ async fn execute_tool_turn(
         tool_calls,
     )
     .await;
+
+    had_error
 }
 
 use crate::engine::session_memory_bg::maybe_spawn_session_memory_update;
@@ -1698,798 +1779,16 @@ pub use crate::engine::tool_repair::{
 };
 
 #[cfg(test)]
-mod session_summary_tests {
-    use super::*;
-
-    #[test]
-    fn test_tail_chars_short_input_passthrough() {
-        assert_eq!(tail_chars("hello", 100), "hello");
-        assert_eq!(tail_chars("", 10), "");
-    }
-
-    #[test]
-    fn test_tail_chars_keeps_tail_and_marks_omission() {
-        let text = "a".repeat(300);
-        let out = tail_chars(&text, 100);
-        assert!(out.starts_with("[...earlier conversation omitted...]\n"));
-        let body = out.lines().nth(1).unwrap();
-        assert_eq!(body.len(), 100);
-        assert!(text.ends_with(body));
-    }
-
-    #[test]
-    fn test_tail_chars_cuts_at_char_boundary() {
-        // 'é' is two bytes; a naive byte cut would split it.
-        let text = "é".repeat(150);
-        let out = tail_chars(&text, 100);
-        let body = out.lines().nth(1).unwrap();
-        assert_eq!(body.chars().count(), 50);
-        assert!(text.ends_with(body));
-    }
-}
+mod session_summary_tests;
 
 #[cfg(test)]
-mod adaptive_compact_tests {
-    use super::*;
-    use crate::engine::query_engine::{AdaptiveCompactTracker, CompactResult};
-
-    #[test]
-    fn initial_recommendation_matches_historical_default() {
-        // The tracker starts at 10 — identical to the pre-adaptive hardcoded
-        // KEEP_RECENT — so the first compact of a session is unchanged.
-        let tracker = AdaptiveCompactTracker::new();
-        assert_eq!(adaptive_keep_recent(&tracker), 10);
-    }
-
-    #[test]
-    fn keep_recent_is_clamped_to_safe_band() {
-        let mut tracker = AdaptiveCompactTracker::new();
-        tracker.keep_recent = 2;
-        assert_eq!(adaptive_keep_recent(&tracker), 8);
-        tracker.keep_recent = 500;
-        assert_eq!(adaptive_keep_recent(&tracker), 30);
-    }
-
-    #[test]
-    fn good_compression_lets_tracker_shrink_keep() {
-        // Sustained good compression + no repeated topics should trend the
-        // tracker's keep_recent down (floor 8 via the policy clamp).
-        let mut tracker = AdaptiveCompactTracker::new();
-        for _ in 0..5 {
-            tracker.record_compact(
-                &CompactResult {
-                    tokens_saved: 900,
-                    summary_tokens: 0,
-                    tokens_before: 1000,
-                    tokens_after: 100,
-                },
-                false,
-            );
-        }
-        assert!(tracker.recommended_keep_recent() < 10);
-        assert_eq!(adaptive_keep_recent(&tracker), 8);
-    }
-
-    #[test]
-    fn feedback_records_estimated_tokens() {
-        let mut tracker = AdaptiveCompactTracker::new();
-        // Empty message list -> tokens_after 0, all "before" tokens saved.
-        record_compact_feedback(&mut tracker, &[], 1234);
-        assert_eq!(tracker.compact_count, 1);
-        assert_eq!(tracker.history.len(), 1);
-        assert_eq!(tracker.history[0].tokens_before, 1234);
-        assert_eq!(tracker.history[0].tokens_after, 0);
-        assert!(!tracker.history[0].user_repeated_topic);
-    }
-}
+mod adaptive_compact_tests;
 
 #[cfg(test)]
-mod context_hygiene_tests {
-    use super::*;
-    use crate::engine::query_engine::MicroCompactConfig;
-    use crate::models::message::{ApiAssistantMessage, ApiUserMessage, ContentBlock};
-
-    fn old_ts() -> String {
-        (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339()
-    }
-
-    fn assistant_with_tool_use(id: &str, name: &str) -> Message {
-        Message {
-            uuid: uuid::Uuid::new_v4().to_string(),
-            timestamp: old_ts(),
-            content: MessageContent::Assistant {
-                message: ApiAssistantMessage {
-                    role: "assistant".to_string(),
-                    content: vec![ContentBlock::ToolUse {
-                        id: id.to_string(),
-                        name: name.to_string(),
-                        input: serde_json::json!({}),
-                    }],
-                    stop_reason: None,
-                    usage: None,
-                },
-                cost_usd: 0.0,
-                duration_ms: 0,
-            },
-        }
-    }
-
-    fn user_with_result(id: &str, content_len: usize) -> Message {
-        Message {
-            uuid: uuid::Uuid::new_v4().to_string(),
-            timestamp: old_ts(),
-            content: MessageContent::User {
-                message: ApiUserMessage {
-                    role: "user".to_string(),
-                    content: Value::Array(vec![serde_json::json!({
-                        "type": "tool_result",
-                        "tool_use_id": id,
-                        "content": "x".repeat(content_len),
-                    })]),
-                },
-                is_meta: false,
-                tool_use_result: None,
-            },
-        }
-    }
-
-    fn result_content(msg: &Message) -> String {
-        match &msg.content {
-            MessageContent::User { message, .. } => match &message.content {
-                Value::Array(arr) => arr[0]
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-                _ => panic!("expected array content"),
-            },
-            _ => panic!("expected user message"),
-        }
-    }
-
-    fn aggressive() -> MicroCompactConfig {
-        MicroCompactConfig {
-            min_age_secs: 0,
-            min_chars: 10,
-        }
-    }
-
-    fn pad_to_five(messages: &mut Vec<Message>) {
-        while messages.len() < 5 {
-            messages.push(Message {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                timestamp: old_ts(),
-                content: MessageContent::User {
-                    message: ApiUserMessage {
-                        role: "user".to_string(),
-                        content: Value::String("filler".to_string()),
-                    },
-                    is_meta: false,
-                    tool_use_result: None,
-                },
-            });
-        }
-    }
-
-    #[test]
-    fn micro_compact_names_the_cleared_tool() {
-        let mut messages = vec![
-            user_with_result("tu_1", 100),
-            assistant_with_tool_use("tu_1", "Bash"),
-        ];
-        pad_to_five(&mut messages);
-        micro_compact(&mut messages, aggressive());
-        let content = result_content(&messages[0]);
-        assert!(
-            content.starts_with("[Old tool result cleared — Bash output, "),
-            "{}",
-            content
-        );
-        assert!(content.ends_with("chars]"), "{}", content);
-    }
-
-    #[test]
-    fn micro_compact_unknown_tool_uses_generic_placeholder() {
-        let mut messages = vec![user_with_result("tu_missing", 100)];
-        pad_to_five(&mut messages);
-        micro_compact(&mut messages, aggressive());
-        let content = result_content(&messages[0]);
-        // The reported size is the JSON-serialized form (string + quotes).
-        let serialized_len = serde_json::json!("x".repeat(100)).to_string().len();
-        assert_eq!(
-            content,
-            format!(
-                "[Old tool result cleared — originally {} chars]",
-                serialized_len
-            )
-        );
-    }
-
-    #[test]
-    fn micro_compact_respects_both_thresholds() {
-        // Large but young → untouched.
-        let mut messages = vec![user_with_result("tu_1", 100)];
-        pad_to_five(&mut messages);
-        micro_compact(
-            &mut messages,
-            MicroCompactConfig {
-                min_age_secs: 86_400,
-                min_chars: 10,
-            },
-        );
-        assert_eq!(result_content(&messages[0]).len(), 100);
-
-        // Old but small → untouched.
-        let mut messages = vec![user_with_result("tu_1", 5)];
-        pad_to_five(&mut messages);
-        micro_compact(&mut messages, aggressive());
-        assert_eq!(result_content(&messages[0]).len(), 5);
-    }
-
-    #[test]
-    fn micro_compact_never_touches_recent_messages() {
-        let mut messages = vec![user_with_result("tu_1", 100)];
-        pad_to_five(&mut messages);
-        micro_compact(&mut messages, MicroCompactConfig::disabled());
-        assert_eq!(result_content(&messages[0]).len(), 100);
-    }
-
-    #[test]
-    fn micro_compact_skips_last_four_messages() {
-        let old = user_with_result("tu_1", 100);
-        let mut messages = vec![
-            assistant_with_tool_use("tu_1", "Bash"),
-            old,
-            Message {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                timestamp: old_ts(),
-                content: MessageContent::User {
-                    message: ApiUserMessage {
-                        role: "user".to_string(),
-                        content: Value::Array(vec![serde_json::json!({
-                            "type": "tool_result",
-                            "tool_use_id": "tu_1",
-                            "content": "x".repeat(100),
-                        })]),
-                    },
-                    is_meta: false,
-                    tool_use_result: None,
-                },
-            },
-        ];
-        // len == 3 → start == 0 → wait, skip_recent=4 > len → start == 0,
-        // everything is "recent" relative to the window cap. Add padding to
-        // push the duplicate result outside the last four.
-        pad_to_five(&mut messages);
-        // Now len == 5, start == 1 → index 0 processed, index 2 (in last 4) not.
-        micro_compact(&mut messages, aggressive());
-        let content = result_content(&messages[2]);
-        assert_eq!(content.len(), 100, "result inside last 4 must stay intact");
-    }
-
-    /// #324: Skill tool_results are exempt from micro-compaction — the
-    /// payload survives verbatim even when old and oversized.
-    #[test]
-    fn micro_compact_spares_skill_tool_results() {
-        let mut messages = vec![
-            user_with_result("tu_skill", 100),
-            assistant_with_tool_use("tu_skill", "Skill"),
-        ];
-        pad_to_five(&mut messages);
-        micro_compact(&mut messages, aggressive());
-        assert_eq!(
-            result_content(&messages[0]).len(),
-            100,
-            "Skill result must survive micro_compact (#324)"
-        );
-    }
-
-    /// #324: the exemption is per-tool — in the same old window a Skill
-    /// result survives while a Bash result is still placeholdered.
-    #[test]
-    fn micro_compact_spares_skill_but_placeholders_other_tools() {
-        let mut messages = vec![
-            user_with_result("tu_s", 100),
-            assistant_with_tool_use("tu_s", "Skill"),
-            user_with_result("tu_b", 100),
-            assistant_with_tool_use("tu_b", "Bash"),
-        ];
-        // Both results must sit before the last-4 window: pad to 9 so
-        // start == 5 covers index 0 (tu_s) and index 2 (tu_b).
-        pad_to_five(&mut messages);
-        for _ in 0..4 {
-            messages.push(Message {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                timestamp: old_ts(),
-                content: MessageContent::User {
-                    message: ApiUserMessage {
-                        role: "user".to_string(),
-                        content: Value::String("filler".to_string()),
-                    },
-                    is_meta: false,
-                    tool_use_result: None,
-                },
-            });
-        }
-        micro_compact(&mut messages, aggressive());
-        assert_eq!(
-            result_content(&messages[0]).len(),
-            100,
-            "Skill result untouched"
-        );
-        assert!(
-            result_content(&messages[2]).starts_with("[Old tool result cleared — Bash output, "),
-            "non-exempt tools still placeholdered"
-        );
-    }
-
-    #[test]
-    fn strip_orphan_blocks_drops_emptied_user_messages() {
-        let mut messages = vec![
-            assistant_with_tool_use("tu_1", "Bash"),
-            user_with_result("tu_orphan", 50),
-        ];
-        let (use_ids, result_ids) = collect_tool_ids(&messages);
-        let orphans: std::collections::HashSet<String> =
-            result_ids.difference(&use_ids).cloned().collect();
-        assert_eq!(orphans.len(), 1);
-        let removed = strip_orphan_tool_result_blocks(&mut messages, &orphans);
-        assert_eq!(removed, 1);
-        assert_eq!(messages.len(), 1, "emptied user message must be dropped");
-    }
-
-    #[test]
-    fn validate_strips_orphan_blocks_but_keeps_valid_and_text() {
-        use crate::models::message::ApiUserMessage;
-        let mixed_user = Message {
-            uuid: uuid::Uuid::new_v4().to_string(),
-            timestamp: old_ts(),
-            content: MessageContent::User {
-                message: ApiUserMessage {
-                    role: "user".to_string(),
-                    content: Value::Array(vec![
-                        serde_json::json!({"type": "text", "text": "the tool says:"}),
-                        serde_json::json!({"type": "tool_result", "tool_use_id": "tu_1", "content": "valid"}),
-                        serde_json::json!({"type": "tool_result", "tool_use_id": "tu_orphan", "content": "orphan"}),
-                    ]),
-                },
-                is_meta: false,
-                tool_use_result: None,
-            },
-        };
-        let messages = vec![assistant_with_tool_use("tu_1", "Bash"), mixed_user];
-        let fixed = validate_and_fix_tool_messages(&messages);
-        assert_eq!(fixed.len(), 2);
-        match &fixed[1].content {
-            MessageContent::User { message, .. } => match &message.content {
-                Value::Array(arr) => {
-                    assert_eq!(arr.len(), 2, "orphan block must be stripped");
-                    assert_eq!(arr[0]["type"], "text");
-                    assert_eq!(arr[1]["tool_use_id"], "tu_1");
-                }
-                _ => panic!("expected array"),
-            },
-            _ => panic!("expected user message"),
-        }
-    }
-
-    #[test]
-    fn budget_telemetry_fires_each_level_once_in_order() {
-        // Nothing announced: only the first crossed threshold fires even if
-        // usage jumps straight past 90%.
-        assert_eq!(newly_crossed_budget_level(0, 0), None);
-        assert_eq!(newly_crossed_budget_level(49, 0), None);
-        assert_eq!(newly_crossed_budget_level(50, 0), Some(50));
-        assert_eq!(newly_crossed_budget_level(95, 0), Some(50));
-
-        // After 50% is announced, 75% is next; then 90%; then nothing new.
-        assert_eq!(newly_crossed_budget_level(95, 1), Some(75));
-        assert_eq!(newly_crossed_budget_level(95, 2), Some(90));
-        assert_eq!(newly_crossed_budget_level(95, 3), None);
-        // Once every level is announced, even a saturated percentage is quiet
-        // (percent math uses saturating_mul, so it cannot overflow).
-        assert_eq!(newly_crossed_budget_level(u64::MAX, 3), None);
-    }
-}
+mod context_hygiene_tests;
 
 #[cfg(test)]
-mod trajectory_summary_tests {
-    use super::trajectory_summary;
-
-    /// #381.2 — a tool input carrying a credential is masked *before* the
-    /// 300-char cap, so a token straddling the cut cannot leak a prefix.
-    #[test]
-    fn trajectory_summary_masks_before_truncating() {
-        // The `sk-` key starts at ~char 290: truncating first would leave
-        // `sk-aaaaaaa` (~10 chars of key material), which no pattern matches.
-        let prefix = "p".repeat(289);
-        let key = format!("sk-{}", "a".repeat(200));
-        let value = serde_json::Value::String(format!("{prefix} {key}"));
-        let summary = trajectory_summary(Some(&value));
-
-        assert!(!summary.contains("sk-"), "leaked key material: {summary}");
-        assert!(
-            summary.contains("[REDACTED"),
-            "expected masking marker: {summary}"
-        );
-    }
-
-    /// The 300-char cap is applied to the masked text, so truncation can no
-    /// longer cut a token below the length its pattern requires.
-    #[test]
-    fn trajectory_summary_caps_at_300_chars() {
-        let value = serde_json::Value::String("z".repeat(2_000));
-        let summary = trajectory_summary(Some(&value));
-        assert_eq!(summary.chars().count(), 300);
-        // A credential near the cut is masked away rather than left partial.
-        let key = format!("Bearer {}", "b".repeat(40));
-        let value = serde_json::Value::String(format!("{} {key}", "y".repeat(280)));
-        assert!(!trajectory_summary(Some(&value)).contains("Bearer"));
-    }
-
-    #[test]
-    fn trajectory_summary_of_missing_input_is_empty() {
-        assert_eq!(trajectory_summary(None), "");
-    }
-}
+mod trajectory_summary_tests;
 
 #[cfg(test)]
-mod turn_loop_control_tests {
-    use super::*;
-    use crate::api::protocol::ApiClientConfig;
-    use crate::api::unified::UnifiedClient;
-    use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
-
-    /// Swap HOME to a tempdir for the duration of the test: `run_query_loop`
-    /// opens the cross-session DB at `~/.kervan/cross_session.db`, and tests
-    /// must stay hermetic (never touch the real home). Goes through the
-    /// crate-wide [`crate::brand_home::test_env`] lock so it cannot race another
-    /// test's home swap; `KERVAN_HOME` is unset for the same reason.
-    struct TempHome {
-        _env: crate::brand_home::test_env::HomeEnv,
-        _dir: tempfile::TempDir,
-    }
-
-    impl TempHome {
-        fn new() -> Self {
-            let dir = tempfile::TempDir::new().expect("temp home dir");
-            let env = crate::brand_home::test_env::HomeEnv::new(Some(dir.path()), None);
-            Self {
-                _env: env,
-                _dir: dir,
-            }
-        }
-    }
-
-    /// Minimal `QueryLoopConfig` for loop-control tests. No network use: the
-    /// closed-channel test exits before the first API call is built.
-    fn make_loop_config() -> QueryLoopConfig {
-        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
-        QueryLoopConfig {
-            expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-            api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
-                api_key: "test".to_string(),
-                base_url: None,
-                max_retries: None,
-                api_path: None,
-            })),
-            tools: vec![],
-            model: "test-model".to_string(),
-            max_turns: Some(8),
-            cwd: std::path::PathBuf::from("/tmp"),
-            custom_system_prompt: None,
-            append_system_prompt: None,
-            project_instructions: None,
-            git_info: None,
-            thinking_config: crate::engine::query_engine::ThinkingConfig::Disabled,
-            abort_rx,
-            session_id: None,
-            fallback_models: vec![],
-            max_retries_per_model: 2,
-            token_counter: Arc::new(tokio::sync::Mutex::new(
-                crate::engine::token_counter::TokenCounter::new(200_000, 0.7),
-            )),
-            parent_turn_id: None,
-            agent_label: None,
-            team_id: None,
-            task_id: None,
-            session_memory: None,
-            compact_fail_count: 0,
-            recent_messages_for_rules: vec![],
-            file_cache: None,
-            tool_result_store: None,
-            initial_budget: None,
-            cached_rules_raw: vec![],
-            adaptive_compact: AdaptiveCompactTracker::new(),
-            tool_health: Arc::new(crate::engine::tool_health::ToolHealthTracker::new()),
-            permission: None,
-            telemetry: None,
-            evolution: None,
-            max_budget_usd: None,
-            max_tokens_budget: None,
-            max_tokens: 16_384,
-            micro_compact: MicroCompactConfig::default(),
-            context_window: 200_000,
-            auto_compact_threshold_ratio: 0.7,
-            sessions_dir: None,
-            api_timeout_secs: 300,
-        }
-    }
-
-    fn user_text_message(text: &str) -> Message {
-        Message {
-            uuid: uuid::Uuid::new_v4().to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            content: MessageContent::User {
-                message: ApiUserMessage {
-                    role: "user".to_string(),
-                    content: Value::String(text.to_string()),
-                },
-                is_meta: false,
-                tool_use_result: None,
-            },
-        }
-    }
-
-    /// Minimal local server that drains each request before answering with a
-    /// fixed 400 body. Returns its base URL and a request counter.
-    fn spawn_400_server(
-        body: &'static str,
-    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use std::io::{Read, Write};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
-        let addr = listener.local_addr().expect("local addr");
-        let count = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::clone(&count);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                seen.fetch_add(1, Ordering::SeqCst);
-                // Drain the request so reqwest never sees a reset mid-send.
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
-                let resp = format!(
-                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-        });
-        (format!("http://{addr}"), count)
-    }
-
-    /// Regression (issue #414 defect 2): the 100% grace injection is
-    /// flag-guarded like the 70%/90% warnings. `turn_count` only advances
-    /// after a tool turn, so a 429/5xx retry re-enters the loop at the same
-    /// `turn_count == max` and an unguarded injection would append a
-    /// duplicate `user` message on every retry.
-    #[test]
-    fn budget_exhaustion_injection_fires_once_per_query() {
-        let mut messages: Vec<Message> = Vec::new();
-        let mut state = TurnRetryState::new(None);
-
-        // Below the limit: nothing.
-        assert!(!state.should_inject_exhaustion(7, 10));
-        assert!(messages.is_empty(), "no injection below the limit");
-
-        // At the limit: exactly one injection.
-        assert!(state.should_inject_exhaustion(10, 10));
-        inject_iteration_budget_exhaustion(&mut messages, 10, 10);
-        assert_eq!(messages.len(), 1);
-        assert!(matches!(&messages[0].content, MessageContent::User { .. }));
-
-        // A retry re-enters at the same turn_count: no duplicate copy.
-        assert!(!state.should_inject_exhaustion(10, 10));
-        assert_eq!(messages.len(), 1, "injection must be flag-guarded");
-
-        // Past the limit the hard stop handles it; the helper stays quiet.
-        assert!(!state.should_inject_exhaustion(11, 10));
-        assert_eq!(messages.len(), 1);
-    }
-
-    #[test]
-    fn promise_nudge_injects_once_per_query() {
-        let mut messages: Vec<Message> = Vec::new();
-        let mut state = TurnRetryState::new(None);
-
-        // (has_tools, is_first_turn, after_tool_error, user_is_question, text_chars)
-        // A mid-task text-only final answer never nudges.
-        assert!(!state.should_nudge_for_promise(true, false, false, false, 40));
-        assert!(messages.is_empty());
-
-        // A first-turn short reply to a task nudges exactly once.
-        assert!(state.should_nudge_for_promise(true, true, false, false, 40));
-        inject_promise_without_tool_nudge(&mut messages);
-        assert_eq!(messages.len(), 1);
-        assert!(matches!(&messages[0].content, MessageContent::User { .. }));
-
-        // The guard is spent: a second text-only turn completes normally.
-        assert!(!state.should_nudge_for_promise(true, true, false, false, 40));
-        assert_eq!(messages.len(), 1, "nudge must be one-shot");
-    }
-
-    #[test]
-    fn last_user_message_question_detection_skips_tool_results() {
-        let user =
-            |content: &str, tool_use_result: Option<crate::models::message::ToolUseResult>| {
-                Message {
-                    uuid: uuid::Uuid::new_v4().to_string(),
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                    content: MessageContent::User {
-                        message: ApiUserMessage {
-                            role: "user".to_string(),
-                            content: Value::String(content.to_string()),
-                        },
-                        is_meta: false,
-                        tool_use_result,
-                    },
-                }
-            };
-        let question = user("What is the capital?", None);
-        let task = user("Fix the parser.", None);
-        assert!(last_user_message_is_question(std::slice::from_ref(
-            &question
-        )));
-        assert!(!last_user_message_is_question(std::slice::from_ref(&task)));
-        // A tool-result turn after the question does not hide it.
-        let tool_turn = user(
-            "ok",
-            Some(crate::models::message::ToolUseResult {
-                tool_use_id: "t1".to_string(),
-                output: serde_json::json!({"stdout": "done"}),
-                is_error: false,
-            }),
-        );
-        assert!(last_user_message_is_question(&[question, tool_turn]));
-        assert!(!last_user_message_is_question(&[]));
-    }
-
-    /// Regression (issue #414 defect 3): the loop must notice that the event
-    /// consumer dropped the receiver and stop cleanly, instead of issuing
-    /// billed model calls nobody will ever see. The API endpoint is a local
-    /// socket that accepts but never answers, so without the loop-top
-    /// liveness check the first API call would hang and this test would time
-    /// out.
-    #[tokio::test]
-    async fn query_loop_stops_when_event_channel_is_closed() {
-        let _home = TempHome::new();
-
-        // A never-answering endpoint: any API attempt hangs past the test
-        // timeout, making the regression observable.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
-        let addr = listener.local_addr().expect("local addr");
-        std::thread::spawn(move || {
-            // Accept one connection and hold it open without responding.
-            let _ = listener.accept();
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        });
-
-        let (tx, rx) = mpsc::channel(64);
-        drop(rx); // consumer gone before the first turn
-
-        let mut messages = vec![user_text_message("hello")];
-        let mut config = make_loop_config();
-        config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
-            api_key: "test".to_string(),
-            base_url: Some(format!("http://{addr}")),
-            max_retries: None,
-            api_path: None,
-        }));
-
-        // The liveness check sits at the very top of the first iteration, so
-        // the loop must return long before any API call could be attempted.
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            run_query_loop(&mut messages, config, tx),
-        )
-        .await
-        .expect("loop must not hang when the event channel is closed");
-    }
-
-    /// The retry budget is bounded by both a hard cap and `max_turns`, so a
-    /// retry storm cannot outlive the configured turn limit (issue #438).
-    #[test]
-    fn retry_budget_never_exceeds_max_turns() {
-        assert_eq!(retry_budget_for(Some(3)), 3);
-        assert_eq!(retry_budget_for(Some(100)), MAX_API_RETRY_ATTEMPTS);
-        assert_eq!(retry_budget_for(None), MAX_API_RETRY_ATTEMPTS);
-    }
-
-    /// A provider that returns the same classified 400 forever must make a
-    /// bounded number of calls and terminate with a distinct error, even when
-    /// the compact circuit breaker keeps returning `Retry` (issue #438).
-    #[tokio::test]
-    async fn repeated_context_overflow_400_terminates_within_retry_budget() {
-        let _home = TempHome::new();
-
-        let (base_url, requests) = spawn_400_server(
-            r#"{"type":"error","error":{"type":"bad_request","message":"maximum context length exceeded"}}"#,
-        );
-
-        let (tx, mut rx) = mpsc::channel(256);
-        let mut messages = vec![user_text_message("hello")];
-        let mut config = make_loop_config();
-        config.max_turns = Some(20);
-        // Force the circuit-breaker branch so every 400 maps to `Retry`.
-        config.compact_fail_count = crate::engine::failover::MAX_COMPACT_FAILURES;
-        config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
-            api_key: "test".to_string(),
-            base_url: Some(base_url),
-            max_retries: None,
-            api_path: None,
-        }));
-
-        tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            run_query_loop(&mut messages, config, tx),
-        )
-        .await
-        .expect("retry storm must terminate");
-
-        let mut errors = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            if let EngineEvent::Error(err) = event {
-                errors.push((err.code, err.message));
-            }
-        }
-        assert!(
-            errors
-                .iter()
-                .any(|(code, _)| code == "retry_limit_exceeded"),
-            "expected retry_limit_exceeded, got {errors:?}"
-        );
-        let calls = requests.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            calls <= 20,
-            "must not exceed the configured turn limit, got {calls}"
-        );
-    }
-
-    /// A short history with an oversized message makes `compact_messages` a
-    /// no-op. That must not reset the breaker into another retry: the loop
-    /// terminates instead of spinning (issue #438).
-    #[tokio::test]
-    async fn no_progress_compact_does_not_retry_forever() {
-        let _home = TempHome::new();
-
-        let (base_url, requests) = spawn_400_server(
-            r#"{"type":"error","error":{"type":"bad_request","message":"maximum context length exceeded"}}"#,
-        );
-
-        let (tx, mut rx) = mpsc::channel(256);
-        let mut messages = vec![user_text_message("hello")];
-        let mut config = make_loop_config();
-        config.compact_fail_count = 0;
-        config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
-            api_key: "test".to_string(),
-            base_url: Some(base_url),
-            max_retries: None,
-            api_path: None,
-        }));
-
-        tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            run_query_loop(&mut messages, config, tx),
-        )
-        .await
-        .expect("no-progress compact must not spin");
-
-        let mut saw_error = false;
-        while let Ok(event) = rx.try_recv() {
-            if matches!(event, EngineEvent::Error(_)) {
-                saw_error = true;
-            }
-        }
-        assert!(saw_error, "expected a terminal error event");
-        let calls = requests.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            calls <= 3,
-            "no-progress compact should stop promptly, got {calls}"
-        );
-    }
-}
+mod turn_loop_control_tests;

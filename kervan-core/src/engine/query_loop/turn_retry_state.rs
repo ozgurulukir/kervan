@@ -78,13 +78,12 @@ pub(super) struct TurnRetryState {
     budget_warned_90: bool,
     budget_exhausted_injected: bool,
     promise_nudge_used: bool,
+    prev_turn_had_error: bool,
 }
 
 /// Upper bound on first-turn text length for the promise guard: a stalled
-/// first response ("Baştan araştırıyorum…") is short, while a legitimate
-/// opening answer that needs no tools is usually longer. The error-followup
-/// trigger has no length bound — explaining a failure instead of retrying
-/// is a stall at any length.
+/// first response is short; a legitimate opening answer usually is not.
+/// The error-followup trigger has no length bound.
 const MAX_FIRST_TURN_TEXT_CHARS: usize = 800;
 
 impl TurnRetryState {
@@ -102,6 +101,7 @@ impl TurnRetryState {
             budget_warned_90: false,
             budget_exhausted_injected: false,
             promise_nudge_used: false,
+            prev_turn_had_error: false,
         }
     }
 
@@ -260,30 +260,29 @@ impl TurnRetryState {
         false
     }
 
+    /// Record whether the most recently executed tool turn produced any
+    /// error result. Read by the promise guard's error-followup trigger.
+    pub(super) fn note_tool_turn_had_error(&mut self, had_error: bool) {
+        self.prev_turn_had_error = had_error;
+    }
+
     /// Whether a text-only turn should be nudged back into execution
     /// instead of completing the query. Triggers are structural, not
-    /// textual, so they work in any language the model answers in:
-    ///
-    /// - `after_tool_error`: the previous tool turn failed and the model
-    ///   replied with an explanation instead of fixing and retrying.
-    /// - `is_first_turn` with a short reply to a non-question prompt: the
-    ///   classic opening stall ("I'll investigate…") before any tool ran.
-    ///
-    /// One-shot per query and only when tools exist to call — a second
-    /// text-only turn completes normally, so a legitimate answer is
-    /// never trapped in a nudge loop.
+    /// textual, so they work in any language: the previous tool turn
+    /// failed, or a short first-turn reply to a non-question prompt.
+    /// One-shot per query, only when tools exist — a second text-only
+    /// turn completes normally, never a nudge loop.
     pub(super) fn should_nudge_for_promise(
         &mut self,
         has_tools: bool,
         is_first_turn: bool,
-        after_tool_error: bool,
         user_is_question: bool,
         text_chars: usize,
     ) -> bool {
         if self.promise_nudge_used || !has_tools {
             return false;
         }
-        let trigger = after_tool_error
+        let trigger = self.prev_turn_had_error
             || (is_first_turn && !user_is_question && text_chars <= MAX_FIRST_TURN_TEXT_CHARS);
         if trigger {
             self.promise_nudge_used = true;

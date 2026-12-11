@@ -67,10 +67,8 @@ pub async fn compact_messages(
         raw_summary
     };
     let summary_instruction = format!(
-        "Summarize the following conversation history concisely, \
-         preserving key context, decisions, file changes, and any unfinished \
-         work or commitments made to the user (what was promised or started \
-         but not yet done):\n\n{}",
+        "Summarize concisely, preserving key context, decisions, file changes, \
+         and unfinished work or commitments to the user:\n\n{}",
         truncated_summary
     );
 
