@@ -79,7 +79,10 @@ export interface TurnSessionOptions<TKey> {
   /**
    * Opt-in bound on every `onSettled` wait, in ms (mirrors
    * `probeTimeoutMs`). Default unset/0 = unbounded (back-compat: the
-   * only bound is then per-gateway discipline plus `dispose()`).
+   * only bound is then per-gateway discipline plus `dispose()`);
+   * non-finite values (NaN/Infinity) also mean unbounded. Note the
+   * `0` divergence: `probeTimeoutMs: 0` instead times out
+   * immediately — the two options' `0` meanings differ.
    * On expiry the wait is abandoned — `run()` unblocks with the turn's
    * original result/error (including `turnReason`), the slot is
    * released, and the timeout is logged with key and reason — but the
@@ -95,7 +98,9 @@ export interface TurnSessionOptions<TKey> {
   /** Asked at each idle deadline; `true` re-arms instead of settling a live turn. */
   isTurnBusy?: () => Promise<boolean>;
   /** AUTHORITATIVE bound on every `isTurnBusy` call; a timeout counts as not busy.
-   *  Default 5000. Transport-level timeouts are only a hint (see §4.4). */
+   *  Default 5000. Transport-level timeouts are only a hint (see §4.4).
+   *  `0` times out immediately — unlike `settleHookTimeoutMs`, whose
+   *  `0` means unbounded. */
   probeTimeoutMs?: number;
   /** Called when a key is parked because another key holds the slot. */
   onBusy?: (key: TKey) => void;

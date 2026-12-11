@@ -6,16 +6,12 @@
  */
 
 import { createLogger } from "../logger.js";
-import type {
-  TurnResult,
-  TurnSessionOptions,
-  TurnSessionTimers,
-} from "./turnSessionTypes.js";
+import type { TurnResult, TurnSessionTimers } from "./turnSessionTypes.js";
 
 // Keep the original category so log output is unchanged by the split.
 const log = createLogger("turnSession");
 
-type WatchdogHandle = ReturnType<TurnSessionTimers["setTimeout"]>;
+type SettleTimerHandle = ReturnType<TurnSessionTimers["setTimeout"]>;
 
 /**
  * Await the `onSettled` hook. A timeout logs and returns normally so
@@ -23,30 +19,33 @@ type WatchdogHandle = ReturnType<TurnSessionTimers["setTimeout"]>;
  * keeps running unobserved (the race holds handlers on it, so a late
  * rejection is absorbed, never unhandled). A hook rejection before
  * the bound (or with no bound set) propagates to the caller's
- * log-and-swallow.
+ * log-and-swallow. Non-positive or non-finite bounds (0, negative,
+ * NaN, Infinity) mean unbounded — raw NaN/Infinity would otherwise
+ * reach `setTimeout` and clamp to ~1ms in Node.
  */
 export async function awaitSettledHook<TKey>(
-  opts: TurnSessionOptions<TKey>,
+  hook: (key: TKey, result: TurnResult) => Promise<void>,
+  settleHookTimeoutMs: number | undefined,
   timers: TurnSessionTimers,
   key: TKey,
   result: TurnResult,
   abandoned: Promise<void>,
 ): Promise<void> {
-  const hook = opts.onSettled!(key, { ...result });
-  const timeoutMs = opts.settleHookTimeoutMs ?? 0;
-  if (timeoutMs <= 0) {
-    await Promise.race([hook, abandoned]);
+  const hookPromise = hook(key, { ...result });
+  const timeoutMs = settleHookTimeoutMs ?? 0;
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+    await Promise.race([hookPromise, abandoned]);
     return;
   }
   // Local bound: a stale timer from an earlier turn cannot fire into
   // this wait (the handle is cleared in `finally`).
-  const timer: { handle?: WatchdogHandle } = {};
+  const timer: { handle?: SettleTimerHandle } = {};
   const timedOut = new Promise<"timeout">((resolve) => {
     timer.handle = timers.setTimeout(() => resolve("timeout"), timeoutMs);
   });
   try {
     const winner = await Promise.race([
-      hook.then(() => "hook" as const),
+      hookPromise.then(() => "hook" as const),
       abandoned.then(() => "abandoned" as const),
       timedOut,
     ]);

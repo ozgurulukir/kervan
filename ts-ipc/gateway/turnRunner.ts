@@ -113,14 +113,22 @@ export class TurnRunner<TKey> {
     // wait via the race below so a gated hook cannot hang the caller
     // on a dead session — the hook promise itself keeps running
     // unobserved (its late rejection is absorbed by the race).
-    if (this.opts.onSettled) {
+    const onSettled = this.opts.onSettled;
+    if (onSettled) {
       let abort!: () => void;
       const abandoned = new Promise<void>((resolve) => {
         abort = resolve;
       });
       this.settleHookAbort = abort;
       try {
-        await awaitSettledHook(this.opts, this.timers, key, result, abandoned);
+        await awaitSettledHook(
+          onSettled,
+          this.opts.settleHookTimeoutMs,
+          this.timers,
+          key,
+          result,
+          abandoned,
+        );
       } catch (err) {
         log.error(
           `onSettled hook threw (key=${String(key)}, reason=${result.reason}): ${
