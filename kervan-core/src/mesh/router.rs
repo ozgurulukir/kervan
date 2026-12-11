@@ -1,5 +1,3 @@
-//
-
 use super::abort::{DistributedAbortHandler, DistributedAbortSignal};
 use super::attestation::ToolAttestationEnvelope;
 use super::bridge::{MeshEventBridge, MeshSubscriptionFilter};
@@ -44,6 +42,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch, Notify, RwLock, Semaphore};
 use tokio_util::codec::Framed;
 use tracing::{debug, info, warn};
+pub(super) mod legs;
 
 /// Default wall-clock ceiling for one cross-host meta-tool call (sub-agent
 /// runs are long; the caller-side abort frame is the early-exit path).
