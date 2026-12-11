@@ -661,6 +661,12 @@ QueryEngine.submit_message_with_attachments()
                 └── 适当时提取技能
 ```
 
+**网关路由：** 当解析后的 base URL 主机为 `opencode.ai`（或其子域）时，`UnifiedClient` 会以查询的会话 ID 盖上 `x-opencode-session` 头，使网关能将对话固定到单个上游并保持其提示缓存预热。无对话的辅助调用（例如连接预热）复用客户端稳定的 UUID。该 ID 仅出现在请求头中，绝不序列化进请求体；其他提供商永远不会收到它。
+
+**提供商方言（`api/protocol.rs` + 各提供商适配器）：** 共享协议类型位于 `api/protocol.rs`；`api/anthropic_client.rs` 原样发送，`api/openai_client.rs` 则转换为 OpenAI 兼容的线上格式，并按端点与模型门控方言细节：推理模型（o 系列、GPT-5）使用 `max_completion_tokens` 与 `developer` 角色，DeepSeek 模型在直连端点上回放 `reasoning_content`（即使为空也要出现），OpenRouter 回放纯文本 `reasoning`——端点检查优先于模型检查，因此经 OpenRouter 服务的 DeepSeek 模型使用 `reasoning`——Anthropic 形状的 `thinking` 预算映射为 `reasoning.max_tokens`（OpenRouter）或按预算分档的 `reasoning_effort`（OpenAI 推理模型）。仅含工具调用的助手轮次为严格提供商携带单个空格的 `content`，工具结果失败以带内标记（`[Tool execution failed]`）呈现，因为 OpenAI 的 `tool` 角色没有 `is_error` 标志。流中顶层的提供商 `error` 块作为流错误浮现；当尚未流出任何内容时，摄取层将 5xx/429 流错误归类为可重试（#560 截断流路径），而不是直接终止查询。
+
+**承诺守护：** 纯文本轮次若未执行任何操作，以前会直接完成查询，让用户困在“继续”上。现在当情形表明仍有待办工作时，循环每查询最多提醒一次——上一工具轮次失败、非问题提示的简短首轮回复（问题检测读取字符串与文本块两种用户轮次形态，并跳过 meta/工具延续消息），或工作区 todo 商店（`<cwd>/.kervan/todo.json`，与 `TodoWriteTool` 写入的同一商店；无 todo 来源的界面 fail-closed 到前两种触发）中仍有未完成项时的简短中途回复——系统提示词也携带对应的自检。压缩摘要保留未完成承诺，使提醒上下文在压缩后存活。每次触发都被度量（#1058）：重试轮次的 `turns` 行携带 `nudge_trigger`（`error`/`first_turn`/`mid_task_pending`）、`nudge_text_chars`、`nudge_user_is_question` 与 `retry_had_tool_call`，查询终止时仍待定的触发会刷新到终止行并记 `retry_had_tool_call = false`——因此 `telemetryStats` 按触发器与重试工具调用数聚合，在 `kervan telemetry` 与 `/evolution stats` 中展示。
+
 ## 安装
 
 ### 前置条件
