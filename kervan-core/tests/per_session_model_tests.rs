@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::query_engine::{
     EngineServices, MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,

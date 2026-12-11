@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use super::client::{ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest};
+use super::protocol::{ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest};
 
 const DEFAULT_OPENAI_URL: &str = "https://api.openai.com";
 
@@ -21,6 +21,29 @@ const OPENAI_POOL_IDLE_TIMEOUT_SECS: u64 = 90;
 /// separator must not grow this without bound (issue #437).
 const MAX_SSE_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// Model-id leaf after the last `/` (OpenRouter ids are `vendor/model`).
+fn model_leaf(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
+/// True for OpenAI reasoning models that reject `max_tokens` (400
+/// "Unsupported parameter") and expect `developer` instead of `system`
+/// messages: the o-series and GPT-5 family. Works for OpenRouter ids too
+/// (`openai/o3` → leaf `o3`).
+fn is_reasoning_model(model: &str) -> bool {
+    let leaf = model_leaf(model).to_ascii_lowercase();
+    leaf.starts_with("o1")
+        || leaf.starts_with("o3")
+        || leaf.starts_with("o4")
+        || leaf.starts_with("gpt-5")
+}
+
+/// True for DeepSeek models, which require `reasoning_content` to be
+/// present on every replayed assistant message while thinking mode is on.
+fn is_deepseek_model(model: &str) -> bool {
+    model_leaf(model).to_ascii_lowercase().contains("deepseek")
+}
+
 /// OpenAI-compatible API client.
 pub struct OpenAiClient {
     http_client: reqwest::Client,
@@ -28,6 +51,8 @@ pub struct OpenAiClient {
     base_url: String,
     /// True when the endpoint requires `x-opencode-session`.
     requires_session_header: bool,
+    /// True when the endpoint is OpenRouter (its own reasoning dialect).
+    is_openrouter: bool,
     /// Client-stable id used when a request carries no session id.
     session_header_fallback: String,
 }
@@ -51,6 +76,7 @@ impl OpenAiClient {
             http_client,
             api_key: config.api_key,
             requires_session_header: super::is_opencode_endpoint(&base_url),
+            is_openrouter: super::is_openrouter_endpoint(&base_url),
             session_header_fallback: uuid::Uuid::new_v4().to_string(),
             base_url,
         }
@@ -100,10 +126,17 @@ impl OpenAiClient {
     /// Convert Anthropic-format request to OpenAI chat completion request.
     fn convert_request(&self, req: &CreateMessageRequest) -> Value {
         let mut messages: Vec<Value> = Vec::new();
+        let reasoning_model = is_reasoning_model(&req.model);
 
-        // System prompt
+        // System prompt. Reasoning models (o-series, GPT-5) take it as a
+        // `developer` message; `system` is rejected or ignored there.
         if let Some(system_blocks) = &req.system {
-            messages.extend(Self::convert_system_message(system_blocks));
+            let role = if reasoning_model {
+                "developer"
+            } else {
+                "system"
+            };
+            messages.extend(Self::convert_system_message(system_blocks, role));
         }
 
         // Conversation messages
@@ -113,7 +146,11 @@ impl OpenAiClient {
 
             match role {
                 "user" => messages.extend(Self::convert_user_message(content)),
-                "assistant" => messages.extend(Self::convert_assistant_message(content)),
+                "assistant" => messages.extend(Self::convert_assistant_message(
+                    content,
+                    &req.model,
+                    self.is_openrouter,
+                )),
                 _ => messages.push(Self::convert_other_message(role, content)),
             }
         }
@@ -121,13 +158,20 @@ impl OpenAiClient {
         // Tools
         let tools = Self::convert_tools(&req.tools);
 
+        // Reasoning models reject `max_tokens` outright (400); the
+        // replacement parameter covers reasoning tokens too.
+        let token_field = if reasoning_model {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
         let mut body = json!({
             "model": req.model,
             "messages": messages,
-            "max_tokens": req.max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},
         });
+        body[token_field] = json!(req.max_tokens);
 
         if let Some(tools) = tools {
             if !tools.is_empty() {
@@ -135,11 +179,36 @@ impl OpenAiClient {
             }
         }
 
+        // Thinking dialect: the protocol `thinking` field is
+        // Anthropic-shaped ({"type":"enabled","budget_tokens":N}).
+        // Translate it where an equivalent knob exists instead of
+        // silently dropping it: OpenRouter takes reasoning.max_tokens,
+        // OpenAI reasoning models take a budget-mapped reasoning_effort.
+        // Other providers have no equivalent and ignore the field, as
+        // before.
+        if let Some(thinking) = &req.thinking {
+            let budget = thinking.get("budget_tokens").and_then(|v| v.as_u64());
+            if self.is_openrouter {
+                if let Some(budget) = budget {
+                    body["reasoning"] = json!({"max_tokens": budget});
+                }
+            } else if reasoning_model {
+                let effort = match budget {
+                    Some(b) if b >= 10000 => "high",
+                    Some(b) if b >= 4000 => "medium",
+                    _ => "low",
+                };
+                body["reasoning_effort"] = json!(effort);
+            }
+        }
+
         body
     }
 
-    /// Convert Anthropic system blocks into an OpenAI system message (if non-empty).
-    fn convert_system_message(system_blocks: &[Value]) -> Vec<Value> {
+    /// Convert Anthropic system blocks into one system/developer message
+    /// (if non-empty). `role` is caller-chosen: `developer` for reasoning
+    /// models, `system` otherwise.
+    fn convert_system_message(system_blocks: &[Value], role: &str) -> Vec<Value> {
         let mut messages: Vec<Value> = Vec::new();
         let system_text: String = system_blocks
             .iter()
@@ -147,7 +216,7 @@ impl OpenAiClient {
             .collect::<Vec<_>>()
             .join("\n\n");
         if !system_text.is_empty() {
-            messages.push(json!({"role": "system", "content": system_text}));
+            messages.push(json!({"role": role, "content": system_text}));
         }
         messages
     }
@@ -178,11 +247,22 @@ impl OpenAiClient {
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
                         let output = block.get("content").cloned().unwrap_or(Value::Null);
-                        let output_str = if output.is_string() {
+                        let mut output_str = if output.is_string() {
                             output.as_str().unwrap_or("").to_string()
                         } else {
                             serde_json::to_string(&output).unwrap_or_default()
                         };
+                        // Anthropic carries failure in the block's `is_error`
+                        // flag; the OpenAI `tool` role has no equivalent, so
+                        // mark it in-band or the model cannot tell a failed
+                        // call from a successful one.
+                        let is_error = block
+                            .get("is_error")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if is_error && !output_str.starts_with("[Tool execution failed]") {
+                            output_str = format!("[Tool execution failed]\n{}", output_str);
+                        }
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
@@ -258,7 +338,17 @@ impl OpenAiClient {
     }
 
     /// Convert an Anthropic assistant message into an OpenAI assistant message.
-    fn convert_assistant_message(content: &Value) -> Vec<Value> {
+    ///
+    /// Dialect rules encoded here:
+    /// - Strict OpenAI-compatible providers reject an assistant message
+    ///   whose `content` is empty even when it carries `tool_calls` or
+    ///   reasoning ("must not be empty"), so a tool/reasoning-only turn
+    ///   gets a single-space content instead of an omitted/empty one.
+    /// - `reasoning_content` is DeepSeek's field and DeepSeek requires it
+    ///   present (even empty) in thinking mode; other providers get it
+    ///   only when there is reasoning to replay. OpenRouter takes the
+    ///   plaintext under `reasoning` instead.
+    fn convert_assistant_message(content: &Value, model: &str, is_openrouter: bool) -> Vec<Value> {
         let mut messages: Vec<Value> = Vec::new();
         // Convert assistant content blocks to OpenAI format
         if let Some(arr) = content.as_array() {
@@ -298,16 +388,27 @@ impl OpenAiClient {
 
             let mut msg = json!({"role": "assistant"});
             let text = text_parts.join("");
-            if !text.is_empty() || tool_calls.is_empty() {
-                msg["content"] = Value::String(text);
-            }
+            // Single-space guard for tool/reasoning-only turns (see above).
+            msg["content"] = Value::String(if text.is_empty() {
+                " ".to_string()
+            } else {
+                text
+            });
             if !tool_calls.is_empty() {
                 msg["tool_calls"] = Value::Array(tool_calls);
             }
-            // DeepSeek requires reasoning_content to be passed back on all assistant messages
-            // when thinking mode is active. Include it even if empty.
             let reasoning = reasoning_parts.join("");
-            msg["reasoning_content"] = Value::String(reasoning);
+            if is_deepseek_model(model) {
+                // DeepSeek requires reasoning_content on every assistant
+                // message while thinking mode is active, even when empty.
+                msg["reasoning_content"] = Value::String(reasoning);
+            } else if !reasoning.is_empty() {
+                if is_openrouter {
+                    msg["reasoning"] = Value::String(reasoning);
+                } else {
+                    msg["reasoning_content"] = Value::String(reasoning);
+                }
+            }
             messages.push(msg);
         } else {
             messages.push(json!({"role": "assistant", "content": content}));
@@ -499,6 +600,25 @@ impl OpenAiSseStream {
             }
         };
 
+        // Mid-stream provider errors arrive as a top-level `error` object
+        // on an otherwise-200 stream (OpenRouter does this). Surface them
+        // as a stream error instead of silently truncating the turn.
+        if let Some(err) = chunk.get("error") {
+            if !err.is_null() {
+                let raw = err
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("provider stream error");
+                let truncated: String = raw.chars().take(200).collect();
+                self.finished = true;
+                events.push(Err(ApiError::HttpError {
+                    status: 502,
+                    message: format!("provider stream error: {}", truncated),
+                }));
+                return events;
+            }
+        }
+
         // Emit message_start on first chunk
         if !self.sent_message_start {
             self.handle_message_start(&chunk, &mut events);
@@ -639,26 +759,53 @@ impl OpenAiSseStream {
         }
     }
 
-    /// Handle a DeepSeek reasoning_content delta (thinking/chain-of-thought).
+    /// Emit one thinking delta, opening the thinking block on first use.
+    fn push_reasoning_delta(
+        &mut self,
+        reasoning: &str,
+        events: &mut Vec<Result<ApiStreamEvent, ApiError>>,
+    ) {
+        if reasoning.is_empty() {
+            return;
+        }
+        if !self.in_thinking {
+            events.push(Ok(ApiStreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: json!({"type": "thinking", "thinking": ""}),
+            }));
+            self.in_thinking = true;
+        }
+        events.push(Ok(ApiStreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: json!({"type": "thinking_delta", "thinking": reasoning}),
+        }));
+    }
+
+    /// Handle reasoning deltas across OpenAI-compatible dialects:
+    /// DeepSeek's `reasoning_content`, OpenRouter's plaintext `reasoning`,
+    /// and OpenRouter's structured `reasoning_details` (`reasoning.text` /
+    /// `reasoning.summary` entries; encrypted entries have no readable
+    /// text and are skipped).
     fn handle_reasoning_delta(
         &mut self,
         delta: &Value,
         events: &mut Vec<Result<ApiStreamEvent, ApiError>>,
     ) {
-        // DeepSeek reasoning_content (thinking/chain-of-thought)
-        if let Some(reasoning) = delta.get("reasoning_content").and_then(|c| c.as_str()) {
-            if !reasoning.is_empty() {
-                if !self.in_thinking {
-                    events.push(Ok(ApiStreamEvent::ContentBlockStart {
-                        index: 0,
-                        content_block: json!({"type": "thinking", "thinking": ""}),
-                    }));
-                    self.in_thinking = true;
-                }
-                events.push(Ok(ApiStreamEvent::ContentBlockDelta {
-                    index: 0,
-                    delta: json!({"type": "thinking_delta", "thinking": reasoning}),
-                }));
+        if let Some(reasoning) = delta
+            .get("reasoning_content")
+            .and_then(|c| c.as_str())
+            .or_else(|| delta.get("reasoning").and_then(|c| c.as_str()))
+        {
+            self.push_reasoning_delta(reasoning, events);
+        }
+        if let Some(details) = delta.get("reasoning_details").and_then(|d| d.as_array()) {
+            for detail in details {
+                let text = detail
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .or_else(|| detail.get("summary").and_then(|s| s.as_str()))
+                    .unwrap_or("");
+                self.push_reasoning_delta(text, events);
             }
         }
     }
@@ -1179,5 +1326,132 @@ mod tests {
             .expect("text delta");
         assert_eq!(text, "é😀");
         assert!(!text.contains('\u{FFFD}'));
+    }
+
+    fn dialect_client(base_url: &str) -> OpenAiClient {
+        OpenAiClient::new(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: Some(base_url.to_string()),
+            max_retries: None,
+            api_path: None,
+        })
+    }
+
+    fn sample_request(model: &str) -> CreateMessageRequest {
+        CreateMessageRequest {
+            model: model.to_string(),
+            messages: vec![json!({"role": "user", "content": "hi"})],
+            system: Some(vec![json!({"type": "text", "text": "be helpful"})]),
+            tools: None,
+            max_tokens: 4096,
+            stream: true,
+            thinking: None,
+            metadata: None,
+            session_id: None,
+        }
+    }
+
+    #[test]
+    fn reasoning_model_uses_completion_tokens_and_developer_role() {
+        let client = dialect_client("https://api.openai.com");
+        let body = client.convert_request(&sample_request("o3-mini"));
+        assert_eq!(body["max_completion_tokens"], 4096);
+        assert!(body.get("max_tokens").is_none());
+        assert_eq!(body["messages"][0]["role"], "developer");
+    }
+
+    #[test]
+    fn regular_model_keeps_max_tokens_and_system_role() {
+        let client = dialect_client("https://api.openai.com");
+        let body = client.convert_request(&sample_request("gpt-4o"));
+        assert_eq!(body["max_tokens"], 4096);
+        assert!(body.get("max_completion_tokens").is_none());
+        assert_eq!(body["messages"][0]["role"], "system");
+    }
+
+    #[test]
+    fn thinking_budget_maps_to_reasoning_effort_for_openai_reasoning_models() {
+        let client = dialect_client("https://api.openai.com");
+        let mut req = sample_request("o3-mini");
+        req.thinking = Some(json!({"type": "enabled", "budget_tokens": 10240}));
+        let body = client.convert_request(&req);
+        assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn thinking_budget_maps_to_reasoning_max_tokens_for_openrouter() {
+        let client = dialect_client("https://openrouter.ai/api/v1");
+        let mut req = sample_request("anthropic/claude-sonnet-4.5");
+        req.thinking = Some(json!({"type": "enabled", "budget_tokens": 2048}));
+        let body = client.convert_request(&req);
+        assert_eq!(body["reasoning"]["max_tokens"], 2048);
+    }
+
+    #[test]
+    fn tool_only_assistant_turn_gets_single_space_content() {
+        let content = json!([
+            {"type": "tool_use", "id": "c1", "name": "Grep", "input": {"pattern": "x"}}
+        ]);
+        let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", false);
+        assert_eq!(msgs[0]["content"], " ");
+        assert_eq!(msgs[0]["tool_calls"][0]["function"]["name"], "Grep");
+    }
+
+    #[test]
+    fn empty_reasoning_content_is_deepseek_only() {
+        let content = json!([{"type": "text", "text": "done"}]);
+        let plain = OpenAiClient::convert_assistant_message(&content, "gpt-4o", false);
+        assert!(plain[0].get("reasoning_content").is_none());
+        let deepseek =
+            OpenAiClient::convert_assistant_message(&content, "deepseek/deepseek-chat", false);
+        assert_eq!(deepseek[0]["reasoning_content"], "");
+    }
+
+    #[test]
+    fn openrouter_replays_reasoning_as_plaintext_field() {
+        let content = json!([
+            {"type": "thinking", "thinking": "weighing options"},
+            {"type": "text", "text": "done"}
+        ]);
+        let msgs =
+            OpenAiClient::convert_assistant_message(&content, "anthropic/claude-sonnet-4.5", true);
+        assert_eq!(msgs[0]["reasoning"], "weighing options");
+        assert!(msgs[0].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn tool_result_error_is_marked_in_band_for_openai_role() {
+        let content = json!([
+            {"type": "tool_result", "tool_use_id": "c1", "content": "Validation error: bad input", "is_error": true}
+        ]);
+        let msgs = OpenAiClient::convert_user_message(&content);
+        assert_eq!(msgs[0]["role"], "tool");
+        assert!(msgs[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Tool execution failed]"));
+    }
+
+    #[test]
+    fn openrouter_reasoning_deltas_become_thinking() {
+        let mut stream = OpenAiSseStream::new(futures::stream::empty());
+        let events = stream.translate_chunk(
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"step by step"}]},"finish_reason":null}]}"#,
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) if delta["thinking"] == "step by step"
+        )));
+    }
+
+    #[test]
+    fn mid_stream_provider_error_surfaces_as_error_event() {
+        let mut stream = OpenAiSseStream::new(futures::stream::empty());
+        let events = stream.translate_chunk(
+            r#"{"error":{"message":"upstream exploded","code":502},"choices":[]}"#,
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Err(ApiError::HttpError { status: 502, .. }))));
     }
 }

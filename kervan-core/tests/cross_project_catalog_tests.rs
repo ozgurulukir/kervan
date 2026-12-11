@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::tempdir;
 
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::catalog::entry::{IndexCategory, IndexEntry, Provenance};
 use kervan_core::engine::catalog::federation::{FederatedCatalog, FleetStatusReport};

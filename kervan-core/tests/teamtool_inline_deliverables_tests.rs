@@ -13,7 +13,7 @@
 // rides that established session.
 
 use async_trait::async_trait;
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::catalog::store::{
     CatalogStore, PERSPECTIVE_LANDING, PERSPECTIVE_PUBLISHER,

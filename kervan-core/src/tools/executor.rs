@@ -2114,7 +2114,7 @@ mod tests {
         ));
         let executor = crate::engine::team::TeamExecutor::new(
             Arc::new(crate::api::unified::UnifiedClient::new_anthropic(
-                crate::api::client::ApiClientConfig {
+                crate::api::protocol::ApiClientConfig {
                     // Dummy config for an engine that is never driven here.
                     api_key: String::new(),
                     base_url: None,

@@ -71,7 +71,7 @@ fn release_daemon_singleton() {
     drop(guard);
 }
 
-use api::{client::ApiClientConfig, unified::UnifiedClient};
+use api::{protocol::ApiClientConfig, unified::UnifiedClient};
 use config::KervanConfig;
 use engine::query_engine::{
     EngineEvent, EngineServices, QueryEngine, QueryEngineConfig, QueryStatus, ThinkingConfig,

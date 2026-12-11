@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 
-use crate::api::client::{ApiStreamEvent, CreateMessageRequest};
+use crate::api::protocol::{ApiStreamEvent, CreateMessageRequest};
 use crate::api::unified::UnifiedClient;
 use crate::engine::compact::tail_chars;
 use crate::engine::query_engine::{format_messages_for_summary, QueryLoopConfig};
@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn new_unified_client() -> UnifiedClient {
-        use crate::api::client::ApiClientConfig;
+        use crate::api::protocol::ApiClientConfig;
         UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test".to_string(),
             base_url: None,

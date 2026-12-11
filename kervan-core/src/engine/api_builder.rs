@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::api::client::CreateMessageRequest;
+use crate::api::protocol::CreateMessageRequest;
 use crate::engine::query_engine::{CachedRule, QueryLoopConfig, ThinkingConfig};
 use crate::engine::query_loop::validate_and_fix_tool_messages;
 use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
@@ -806,6 +806,17 @@ pub fn build_system_prompt(config: &QueryLoopConfig) -> Option<Vec<Value>> {
         parts.push("You are a helpful AI coding assistant.".to_string());
     }
 
+    // 1b. Execution teaching (always present, custom prompt or not): models
+    // otherwise end turns with a promise ("I'll look into it") and no tool
+    // call, which the query loop reads as completion — the user must then
+    // spend a turn saying "continue" to get the work done. Same-turn
+    // execution plus fix-and-retry on tool errors closes that stall path
+    // at the prompt level; the loop's one-shot promise nudge is the backstop.
+    parts.push(
+        "Before ending your turn, check your last paragraph: if it is a plan or a promise, do the work now with a tool call instead of ending the turn. If a tool returned an error, fix its inputs and call it again rather than only describing the error."
+            .to_string(),
+    );
+
     // 2. Current working directory (stable within a session)
     parts.push(format!(
         "Current working directory: {}\n\nWhen the user asks to display or show a file's content, output the full content directly in your response. Do not summarize or describe the file — show the actual text.",
@@ -1019,7 +1030,7 @@ mod reminder_tests {
 #[cfg(test)]
 mod compact_boundary_tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
     use std::path::PathBuf;

@@ -1,7 +1,7 @@
 use tokio::sync::mpsc;
 
-use crate::api::client::ApiError;
 use crate::api::fallback::{FallbackAction, FallbackController};
+use crate::api::protocol::ApiError;
 use crate::api::unified::UnifiedStream;
 use crate::engine::api_builder::build_api_request;
 use crate::engine::compact::{

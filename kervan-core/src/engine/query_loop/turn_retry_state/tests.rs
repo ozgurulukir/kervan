@@ -182,6 +182,40 @@ fn telemetry_levels_fire_once_per_resource() {
 }
 
 #[test]
+fn promise_nudge_first_turn_short_nonquestion_fires_once() {
+    let mut s = state();
+    // (has_tools, is_first_turn, after_tool_error, user_is_question, text_chars)
+    assert!(s.should_nudge_for_promise(true, true, false, false, 40));
+    // One-shot: a second text-only turn completes normally.
+    assert!(!s.should_nudge_for_promise(true, true, false, false, 40));
+}
+
+#[test]
+fn promise_nudge_skips_questions_long_answers_and_later_turns() {
+    let mut s = state();
+    // A short answer to a question is legitimate.
+    assert!(!s.should_nudge_for_promise(true, true, false, true, 40));
+    // A long opening answer is a final answer, not a stall.
+    assert!(!s.should_nudge_for_promise(true, true, false, false, 900));
+    // Mid-task text-only turns are usually the final answer.
+    assert!(!s.should_nudge_for_promise(true, false, false, false, 40));
+}
+
+#[test]
+fn promise_nudge_after_tool_error_fires_regardless_of_shape() {
+    let mut s = state();
+    // Even long, even answering a question: explaining a failure instead
+    // of retrying is the stall this trigger exists for.
+    assert!(s.should_nudge_for_promise(true, false, true, true, 5000));
+}
+
+#[test]
+fn promise_nudge_requires_tools() {
+    let mut s = state();
+    assert!(!s.should_nudge_for_promise(false, true, true, false, 40));
+}
+
+#[test]
 fn warnings_and_exhaustion_fire_once() {
     let mut s = state();
     assert_eq!(s.iteration_warnings(7, 10), (true, false));

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-use crate::api::client::CreateMessageRequest;
+use crate::api::protocol::CreateMessageRequest;
 use crate::api::unified::UnifiedClient;
 use crate::engine::compact::pre_query::{
     plan_pre_query_compact, CompactPlan, SessionMemoryState, API_COMPACT_MAX_MESSAGES,
@@ -915,13 +915,13 @@ impl QueryEngine {
             };
             match event_result {
                 Ok(event) => match event {
-                    crate::api::client::ApiStreamEvent::ContentBlockDelta { delta, .. } => {
+                    crate::api::protocol::ApiStreamEvent::ContentBlockDelta { delta, .. } => {
                         if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
                             summary_text.push_str(text);
                         }
                     }
-                    crate::api::client::ApiStreamEvent::MessageStop => break,
-                    crate::api::client::ApiStreamEvent::Error { error } => {
+                    crate::api::protocol::ApiStreamEvent::MessageStop => break,
+                    crate::api::protocol::ApiStreamEvent::Error { error } => {
                         return Err(EngineError {
                             code: error.error_type,
                             message: error.message,
@@ -1415,7 +1415,7 @@ pub fn format_messages_for_summary(messages: &[Message]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::models::message::{ApiAssistantMessage, ContentBlock};
     use serde_json::json;
 
@@ -2710,7 +2710,7 @@ mod cleanup_pass0_tests {
             tools: vec![],
             excluded_tools: vec![],
             api_client: Arc::new(crate::api::unified::UnifiedClient::new_anthropic(
-                crate::api::client::ApiClientConfig {
+                crate::api::protocol::ApiClientConfig {
                     api_key: "test-key".to_string(),
                     base_url: None,
                     max_retries: None,

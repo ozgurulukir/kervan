@@ -149,6 +149,11 @@ pub async fn run_query_loop(
     // `turn_retry_state`); the loop body below only performs side effects.
     let mut state = TurnRetryState::new(config.max_turns);
 
+    // Whether the most recently executed tool turn produced any error
+    // result. The promise guard reads this to catch "explain the failure
+    // instead of retrying" stalls without inspecting reply text.
+    let mut prev_turn_had_error = false;
+
     // Per-turn tracking for TurnStart/TurnEnd events
     let mut turn_id_counter: u32 = 0;
     let mut turn_start_time;
@@ -835,6 +840,42 @@ pub async fn run_query_loop(
                 return;
             }
 
+            // Promise-without-tool guard: a text-only turn that executed
+            // nothing yet reads as completion forces the user to spend a
+            // turn nudging. Give the model one corrected turn (one-shot,
+            // see TurnRetryState) when the situation — not the reply
+            // wording — says work is pending: either the previous tool
+            // turn failed, or this is the query's first turn, the reply
+            // is short, and the user did not ask a question. The turn is
+            // recorded first so the transcript keeps the full exchange.
+            if !config.tools.is_empty() {
+                let text_chars = extract_text(&assistant_content_blocks)
+                    .map(|t| t.chars().count())
+                    .unwrap_or(0);
+                let should_nudge = state.should_nudge_for_promise(
+                    true,
+                    turn_count == 0,
+                    prev_turn_had_error,
+                    last_user_message_is_question(messages),
+                    text_chars,
+                );
+                if should_nudge {
+                    record_assistant_turn(
+                        &assistant_msg,
+                        &assistant_content_blocks,
+                        &config,
+                        &mut transcript_writer,
+                        &cross_db,
+                        &tx,
+                        &cost_tracker,
+                        &total_usage,
+                    )
+                    .await;
+                    inject_promise_without_tool_nudge(messages);
+                    continue;
+                }
+            }
+
             // No tools → query complete
             record_assistant_turn(
                 &assistant_msg,
@@ -909,6 +950,7 @@ pub async fn run_query_loop(
             &total_usage,
         )
         .await;
+        let actions_before = traj_actions.len();
         execute_tool_turn(
             messages,
             &tool_uses,
@@ -923,6 +965,7 @@ pub async fn run_query_loop(
             turn_output_tokens_at_start,
         )
         .await;
+        prev_turn_had_error = traj_actions[actions_before..].iter().any(|a| a.is_error);
 
         turn_count += 1;
 
@@ -1046,6 +1089,50 @@ fn inject_iteration_budget_exhaustion(
                 role: "user".to_string(),
                 content: Value::String(
                     "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF: (1) files you created or modified, (2) the exact remaining steps, (3) findings that must not be lost.]".to_string()
+                ),
+            },
+            is_meta: false,
+            tool_use_result: None,
+        },
+    });
+}
+
+/// True when the most recent genuine user message is phrased as a
+/// question (any script's question mark). Used by the promise guard's
+/// first-turn trigger: a short text-only reply to a question is a
+/// legitimate answer, not a stall. Tool-result user turns and injected
+/// system reminders are skipped.
+fn last_user_message_is_question(messages: &[Message]) -> bool {
+    for msg in messages.iter().rev() {
+        if let MessageContent::User {
+            message,
+            tool_use_result: None,
+            ..
+        } = &msg.content
+        {
+            if let Value::String(s) = &message.content {
+                return s.contains(['?', '？', '؟', '‽']);
+            }
+        }
+    }
+    false
+}
+
+/// Push the one-shot correction for a text-only turn that promised action
+/// ("I'll investigate…") without any tool call. The query loop would
+/// otherwise read that turn as completion and the user has to spend a
+/// turn saying "continue" to get the work done.
+fn inject_promise_without_tool_nudge(messages: &mut Vec<Message>) {
+    warn!("Text-only turn promised action without a tool call — nudging into execution");
+    messages.push(Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::String(
+                    "[System: Your last message said you would do the work, but it contained no tool call, so nothing was executed. Make the tool call now in this response. If a previous tool call failed, fix its inputs and call it again instead of describing the failure.]"
+                        .to_string(),
                 ),
             },
             is_meta: false,
@@ -2049,7 +2136,7 @@ mod trajectory_summary_tests {
 #[cfg(test)]
 mod turn_loop_control_tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
 
@@ -2203,6 +2290,63 @@ mod turn_loop_control_tests {
         // Past the limit the hard stop handles it; the helper stays quiet.
         assert!(!state.should_inject_exhaustion(11, 10));
         assert_eq!(messages.len(), 1);
+    }
+
+    #[test]
+    fn promise_nudge_injects_once_per_query() {
+        let mut messages: Vec<Message> = Vec::new();
+        let mut state = TurnRetryState::new(None);
+
+        // (has_tools, is_first_turn, after_tool_error, user_is_question, text_chars)
+        // A mid-task text-only final answer never nudges.
+        assert!(!state.should_nudge_for_promise(true, false, false, false, 40));
+        assert!(messages.is_empty());
+
+        // A first-turn short reply to a task nudges exactly once.
+        assert!(state.should_nudge_for_promise(true, true, false, false, 40));
+        inject_promise_without_tool_nudge(&mut messages);
+        assert_eq!(messages.len(), 1);
+        assert!(matches!(&messages[0].content, MessageContent::User { .. }));
+
+        // The guard is spent: a second text-only turn completes normally.
+        assert!(!state.should_nudge_for_promise(true, true, false, false, 40));
+        assert_eq!(messages.len(), 1, "nudge must be one-shot");
+    }
+
+    #[test]
+    fn last_user_message_question_detection_skips_tool_results() {
+        let user =
+            |content: &str, tool_use_result: Option<crate::models::message::ToolUseResult>| {
+                Message {
+                    uuid: uuid::Uuid::new_v4().to_string(),
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    content: MessageContent::User {
+                        message: ApiUserMessage {
+                            role: "user".to_string(),
+                            content: Value::String(content.to_string()),
+                        },
+                        is_meta: false,
+                        tool_use_result,
+                    },
+                }
+            };
+        let question = user("What is the capital?", None);
+        let task = user("Fix the parser.", None);
+        assert!(last_user_message_is_question(std::slice::from_ref(
+            &question
+        )));
+        assert!(!last_user_message_is_question(std::slice::from_ref(&task)));
+        // A tool-result turn after the question does not hide it.
+        let tool_turn = user(
+            "ok",
+            Some(crate::models::message::ToolUseResult {
+                tool_use_id: "t1".to_string(),
+                output: serde_json::json!({"stdout": "done"}),
+                is_error: false,
+            }),
+        );
+        assert!(last_user_message_is_question(&[question, tool_turn]));
+        assert!(!last_user_message_is_question(&[]));
     }
 
     /// Regression (issue #414 defect 3): the loop must notice that the event

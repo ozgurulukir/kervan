@@ -2,7 +2,7 @@ use futures::StreamExt;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::api::client::ApiStreamEvent;
+use crate::api::protocol::ApiStreamEvent;
 use crate::api::unified::UnifiedStream;
 use crate::engine::cost_tracker::CostTracker;
 use crate::engine::query_engine::{
@@ -521,8 +521,8 @@ mod tests {
         assert!(snippet.ends_with('…'));
     }
 
-    use crate::api::client::ApiClientConfig;
     use crate::api::openai_client::OpenAiSseStream;
+    use crate::api::protocol::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig, ThinkingConfig};
     use bytes::Bytes;
@@ -681,9 +681,9 @@ mod tests {
             .iter()
             .map(|f| Ok(Bytes::from(format!("{f}\n\n"))))
             .collect();
-        UnifiedStream::Anthropic(crate::api::client::SseStream::new(futures::stream::iter(
-            items,
-        )))
+        UnifiedStream::Anthropic(crate::api::anthropic_client::SseStream::new(
+            futures::stream::iter(items),
+        ))
     }
 
     fn sse(payload: &str) -> String {
