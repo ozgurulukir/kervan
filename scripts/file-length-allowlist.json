@@ -504,7 +504,7 @@
     "reason": "set_peer_projects clones under lock and persists off-lock via spawn_blocking (#945); sanitize alias in project denial hint (#997)"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 3592,
+    "max": 3591,
     "reason": "deny-all remediation hint only for genuinely empty allowed_projects (#945)"
   },
   "kervan-core/src/mesh/router_cas_rx.rs": {

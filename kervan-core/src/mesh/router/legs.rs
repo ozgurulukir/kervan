@@ -14,7 +14,7 @@ use crate::permissions::distributed_gate::DistributedConsentGate;
 
 /// Federated search leg bundle (Stream 0x08): all three slots are
 /// required for the leg to be active.
-pub struct SearchLeg {
+pub(crate) struct SearchLeg {
     pub(crate) handler: Arc<FederatedSearchHandler>,
     pub(crate) scatter: Arc<FederatedSearchScatter>,
     pub(crate) local: LocalFederatedSearch,
@@ -22,7 +22,7 @@ pub struct SearchLeg {
 
 /// CAS deliverable-transfer leg bundle (Stream 0x06): all slots are
 /// required for the leg to be active.
-pub struct CasLeg {
+pub(crate) struct CasLeg {
     pub(crate) store: Arc<CasStore>,
     pub(crate) serve: Arc<CasServeHandler>,
     pub(crate) max_bytes: usize,
@@ -39,7 +39,7 @@ pub struct CasLeg {
 /// The individual setters remain for test constructions that install
 /// legs incrementally.
 #[derive(Default)]
-pub struct RouterLegs {
+pub(crate) struct RouterLegs {
     pub(crate) bridge: Option<Arc<MeshEventBridge>>,
     pub(crate) wire_scrubber: Option<Arc<WireScrubber>>,
     pub(crate) consent_gate: Option<Arc<DistributedConsentGate>>,
@@ -56,7 +56,7 @@ impl MeshStreamRouter {
     /// branches are pinned production semantics, not construction
     /// errors. Genuinely late knobs (`set_inbound_concurrency`) and the
     /// bin-facing `consent_gate()` accessor stay outside the bundle.
-    pub async fn install_legs(self: &Arc<Self>, legs: RouterLegs) {
+    pub(crate) async fn install_legs(self: &Arc<Self>, legs: RouterLegs) {
         if let Some(bridge) = legs.bridge {
             self.set_bridge(bridge).await;
         }
@@ -76,5 +76,75 @@ impl MeshStreamRouter {
         if let Some(mailbox) = legs.mailbox {
             self.set_mailbox_leg(mailbox).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::catalog::event_bus::FleetEventBus;
+    use crate::mesh::identity::NodeIdentity;
+    use crate::mesh::peers::PeerRegistry;
+    use std::time::Duration;
+    use tokio::sync::RwLock;
+
+    fn test_router(alias: &str) -> Arc<MeshStreamRouter> {
+        let identity = NodeIdentity::generate(Some(alias.to_string()));
+        let dir = std::env::temp_dir().join(format!("mesh-legs-test-{}", uuid::Uuid::new_v4()));
+        let registry = PeerRegistry::load_or_create(dir).expect("registry");
+        MeshStreamRouter::new(identity, Arc::new(RwLock::new(registry)), None, None)
+    }
+
+    #[tokio::test]
+    async fn install_legs_default_bundle_is_noop() {
+        let router = test_router("legs-default");
+        router.install_legs(RouterLegs::default()).await;
+        assert!(router.bridge.read().await.is_none());
+        assert!(router.wire_scrubber.read().await.is_none());
+        assert!(router.consent_gate().await.is_none());
+        assert!(router.search_handler.read().await.is_none());
+        assert!(router.cas_store.read().await.is_none());
+        assert!(router.mailbox.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn install_legs_installs_bridge_scrubber_and_consent_gate() {
+        let router = test_router("legs-bundle");
+        let identity = NodeIdentity::generate(Some("legs-bridge".to_string()));
+        let dir = std::env::temp_dir().join(format!("mesh-legs-test-{}", uuid::Uuid::new_v4()));
+        let registry = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir).expect("registry"),
+        ));
+        let bridge = MeshEventBridge::start(identity, Arc::new(FleetEventBus::new(32)), registry);
+        let scrubber = Arc::new(WireScrubber::new(&["legs-test-secret".to_string()]));
+        let gate = Arc::new(DistributedConsentGate::new(Duration::from_millis(50)));
+
+        router
+            .install_legs(RouterLegs {
+                bridge: Some(Arc::clone(&bridge)),
+                wire_scrubber: Some(Arc::clone(&scrubber)),
+                consent_gate: Some(Arc::clone(&gate)),
+                ..Default::default()
+            })
+            .await;
+
+        assert!(Arc::ptr_eq(
+            router.bridge.read().await.as_ref().unwrap(),
+            &bridge
+        ));
+        assert!(Arc::ptr_eq(
+            router.wire_scrubber.read().await.as_ref().unwrap(),
+            &scrubber
+        ));
+        assert!(Arc::ptr_eq(
+            router.consent_gate().await.as_ref().unwrap(),
+            &gate
+        ));
+        // Legs absent from the bundle stay absent: their missing-leg
+        // fail-closed branches are unchanged production semantics.
+        assert!(router.search_handler.read().await.is_none());
+        assert!(router.cas_store.read().await.is_none());
+        assert!(router.mailbox.read().await.is_none());
+        bridge.shutdown();
     }
 }

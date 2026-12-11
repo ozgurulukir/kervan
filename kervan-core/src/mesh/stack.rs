@@ -153,7 +153,12 @@ impl MeshStack {
         // scatter) stay `None` in the bundle; their missing-leg
         // fail-closed branches are pinned semantics. All of it lands
         // before the transport server starts (ordering contract in
-        // the module docs).
+        // the module docs). Bridge/scrubber/consent therefore install
+        // after the mailbox journal load and CAS open above — safe
+        // because no peer can attach or dial before the transport
+        // server starts below, so the bridge's peer set is still
+        // empty and no frame can arrive unscrubbed or ungated while
+        // `start()` is still wiring.
         //
         // Egress DLP: every outbound frame is scrubbed before
         // encryption (#643). Signed payloads were already scrubbed
