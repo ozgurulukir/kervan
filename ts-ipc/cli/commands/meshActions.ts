@@ -149,10 +149,10 @@ export async function handleMeshPeers(
             : FG_GRAY;
     const projs = formatAllowedProjects(peer.allowed_projects);
     console.log(
-      `  ${FG_WHITE}${BOLD}${sanitizeAlias(sanitizeTerminalText(peer.alias))}${RESET} [${tierColor}${String(peer.trust_tier).toUpperCase()}${RESET}] ${DIM}(${peer.node_urn})${RESET}`,
+      `  ${FG_WHITE}${BOLD}${sanitizeAlias(sanitizeTerminalText(peer.alias))}${RESET} [${tierColor}${String(peer.trust_tier).toUpperCase()}${RESET}] ${DIM}(${sanitizeDetail(sanitizeTerminalText(peer.node_urn))})${RESET}`,
     );
     console.log(
-      `    ${DIM}Endpoints:${RESET} ${peer.endpoints?.join(", ") || "none"} | ${DIM}Projects:${RESET} ${projs}`,
+      `    ${DIM}Endpoints:${RESET} ${peer.endpoints?.map((e) => sanitizeDetail(sanitizeTerminalText(e))).join(", ") || "none"} | ${DIM}Projects:${RESET} ${projs}`,
     );
   }
   console.log();
@@ -197,7 +197,7 @@ export async function handleMeshScan(
       unchecked: `${DIM}[UNCHECKED]${RESET}`,
     });
     console.log(
-      `  ${FG_CYAN}${BOLD}${sanitizeAlias(sanitizeTerminalText(p.alias))}${RESET} ${reach} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
+      `  ${FG_CYAN}${BOLD}${sanitizeAlias(sanitizeTerminalText(p.alias))}${RESET} ${reach} @ ${ep} ${DIM}(${sanitizeDetail(sanitizeTerminalText(p.node_urn))})${RESET}`,
     );
     if (p.capabilities?.length) {
       const caps = p.capabilities

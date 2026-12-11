@@ -229,7 +229,7 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     }
   });
 
-  it("handleMeshScan sanitizes peer-advertised capabilities (#1034)", async () => {
+  it("handleMeshScan sanitizes peer-advertised capabilities and endpoints (#1034)", async () => {
     const loggedLines: string[] = [];
     const origLog = console.log;
     console.log = (...args: unknown[]) => {
@@ -248,8 +248,13 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
                   alias: "peer",
                   node_id: "node-1",
                   node_urn: "urn:peer",
-                  endpoints: ["192.0.2.1:7100"],
-                  capabilities: [`${ESC}[2J\u202e forged cap`, "linux"],
+                  // Hostile mDNS hostname fallback endpoint: peer free text.
+                  endpoints: [`${ESC}[2J\u202e192.0.2.1:7100`],
+                  capabilities: [
+                    `${ESC}[2J\u202e forged cap`,
+                    `${ESC}]52;c;AAAA\u0007osc\u200b\ufeff\nforged line`,
+                    "linux",
+                  ],
                 },
               ],
             };
@@ -261,8 +266,17 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
 
       const allOutput = loggedLines.join("\n");
       assert.ok(!allOutput.includes(`${ESC}[2J`), allOutput);
+      assert.ok(!allOutput.includes(`${ESC}]52`), allOutput);
       assert.ok(!allOutput.includes("\u202e"), allOutput);
+      assert.ok(!allOutput.includes("\u200b"), allOutput);
+      assert.ok(!allOutput.includes("\ufeff"), allOutput);
+      // The embedded newline must not split the cap onto its own log line.
+      assert.ok(
+        loggedLines.every((l) => !l.startsWith("forged line")),
+        allOutput,
+      );
       assert.ok(allOutput.includes("forged cap"), allOutput);
+      assert.ok(allOutput.includes("192.0.2.1:7100"), allOutput);
       assert.ok(allOutput.includes("linux"), allOutput);
     } finally {
       console.log = origLog;
