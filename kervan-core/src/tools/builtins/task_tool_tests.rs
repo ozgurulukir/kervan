@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::task_tool::TaskTool;
-use crate::api::client::ApiClientConfig;
+use crate::api::protocol::ApiClientConfig;
 use crate::api::unified::UnifiedClient;
 use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::task_manager::{BgTaskStatus, TaskManager};

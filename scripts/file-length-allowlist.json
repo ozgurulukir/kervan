@@ -55,17 +55,13 @@
     "max": 316,
     "reason": "lowered from 347 by #773, then raised by the #952 running-gateway restart notice (best-effort pgrep + unconditional print)"
   },
-  "kervan-core/src/api/client.rs": {
-    "max": 925,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
-  },
   "kervan-core/src/api/fallback.rs": {
     "max": 370,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1183,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1122,
+    "reason": "reasoning-delta dedupe, summary-array parsing, and OpenRouter-over-DeepSeek replay precedence from the #1054 review"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,
@@ -88,7 +84,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1334,
+    "max": 1295,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
@@ -264,8 +260,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600); execute_pre_query_compact executor extracted from submit path (#964)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2351,
-    "reason": "shell_usage collection and recording wired into the tool turn (#897)"
+    "max": 1820,
+    "reason": "promise-guard question detection now handles array-shaped and meta user turns (#1054 review)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,
@@ -300,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 797,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 945,
+    "reason": "retryable mid-stream provider errors with before/after-output regression tests (#1054 review)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1002,
@@ -432,7 +428,7 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 2000,
+    "max": 1833,
     "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969); EngineServices import for grouped services bundle (#962)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -600,7 +596,7 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3425,
+    "max": 3421,
     "reason": "combined growth: FixtureRegistry::load offloaded to spawn_blocking on the async startup path, awaited from start_background_tasks (#979)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {

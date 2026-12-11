@@ -4,10 +4,9 @@ use futures::stream::Stream;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use super::client::{
-    AnthropicClient, ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest, SseStream,
-};
+use super::anthropic_client::{AnthropicClient, SseStream};
 use super::openai_client::{OpenAiClient, OpenAiSseStream};
+use super::protocol::{ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest};
 
 /// Unified stream that wraps either Anthropic SseStream or OpenAI stream.
 pub enum UnifiedStream {

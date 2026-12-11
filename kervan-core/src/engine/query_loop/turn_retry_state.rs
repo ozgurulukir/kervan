@@ -77,7 +77,14 @@ pub(super) struct TurnRetryState {
     budget_warned_70: bool,
     budget_warned_90: bool,
     budget_exhausted_injected: bool,
+    promise_nudge_used: bool,
+    prev_turn_had_error: bool,
 }
+
+/// Upper bound on first-turn text length for the promise guard: a stalled
+/// first response is short; a legitimate opening answer usually is not.
+/// The error-followup trigger has no length bound.
+const MAX_FIRST_TURN_TEXT_CHARS: usize = 800;
 
 impl TurnRetryState {
     pub(super) fn new(max_turns: Option<u32>) -> Self {
@@ -93,6 +100,8 @@ impl TurnRetryState {
             budget_warned_70: false,
             budget_warned_90: false,
             budget_exhausted_injected: false,
+            promise_nudge_used: false,
+            prev_turn_had_error: false,
         }
     }
 
@@ -249,6 +258,36 @@ impl TurnRetryState {
             return true;
         }
         false
+    }
+
+    /// Record whether the most recently executed tool turn produced any
+    /// error result. Read by the promise guard's error-followup trigger.
+    pub(super) fn note_tool_turn_had_error(&mut self, had_error: bool) {
+        self.prev_turn_had_error = had_error;
+    }
+
+    /// Whether a text-only turn should be nudged back into execution
+    /// instead of completing the query. Triggers are structural, not
+    /// textual, so they work in any language: the previous tool turn
+    /// failed, or a short first-turn reply to a non-question prompt.
+    /// One-shot per query, only when tools exist — a second text-only
+    /// turn completes normally, never a nudge loop.
+    pub(super) fn should_nudge_for_promise(
+        &mut self,
+        has_tools: bool,
+        is_first_turn: bool,
+        user_is_question: bool,
+        text_chars: usize,
+    ) -> bool {
+        if self.promise_nudge_used || !has_tools {
+            return false;
+        }
+        let trigger = self.prev_turn_had_error
+            || (is_first_turn && !user_is_question && text_chars <= MAX_FIRST_TURN_TEXT_CHARS);
+        if trigger {
+            self.promise_nudge_used = true;
+        }
+        trigger
     }
 }
 

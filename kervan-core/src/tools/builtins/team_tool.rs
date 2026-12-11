@@ -1416,7 +1416,7 @@ mod tests {
 
     fn make_api_client() -> Arc<UnifiedClient> {
         Arc::new(UnifiedClient::new_anthropic(
-            crate::api::client::ApiClientConfig {
+            crate::api::protocol::ApiClientConfig {
                 api_key: "test-key".to_string(),
                 base_url: None,
                 max_retries: None,

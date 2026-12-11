@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::api::client::CreateMessageRequest;
+use crate::api::protocol::CreateMessageRequest;
 use crate::engine::query_engine::{CachedRule, QueryLoopConfig, ThinkingConfig};
 use crate::engine::query_loop::validate_and_fix_tool_messages;
 use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
@@ -806,6 +806,17 @@ pub fn build_system_prompt(config: &QueryLoopConfig) -> Option<Vec<Value>> {
         parts.push("You are a helpful AI coding assistant.".to_string());
     }
 
+    // 1b. Execution teaching (always present, custom prompt or not): models
+    // otherwise end turns with a promise ("I'll look into it") and no tool
+    // call, which the query loop reads as completion — the user must then
+    // spend a turn saying "continue" to get the work done. Same-turn
+    // execution plus fix-and-retry on tool errors closes that stall path
+    // at the prompt level; the loop's one-shot promise nudge is the backstop.
+    parts.push(
+        "Before ending your turn, check your last paragraph: if it is a plan or a promise, do the work now with a tool call instead of ending the turn. If a tool returned an error, fix its inputs and call it again rather than only describing the error."
+            .to_string(),
+    );
+
     // 2. Current working directory (stable within a session)
     parts.push(format!(
         "Current working directory: {}\n\nWhen the user asks to display or show a file's content, output the full content directly in your response. Do not summarize or describe the file — show the actual text.",
@@ -964,62 +975,12 @@ fn is_user_text_turn(msg: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod reminder_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn test_user_text_turn_detection() {
-        assert!(is_user_text_turn(&json!({
-            "role": "user",
-            "content": "fix the bug"
-        })));
-        assert!(is_user_text_turn(&json!({
-            "role": "user",
-            "content": [{"type": "text", "text": "fix the bug"}]
-        })));
-    }
-
-    #[test]
-    fn test_summary_freshness_note_states() {
-        // Unknown freshness (restored session) → no note.
-        assert!(summary_freshness_note(None).is_none());
-        // Recent summary → no note.
-        assert!(summary_freshness_note(Some(5)).is_none());
-        // Stale summary → note with the age spelled out.
-        let note = summary_freshness_note(Some(25)).unwrap();
-        assert!(note.contains("# Summary Freshness"));
-        assert!(note.contains("25 messages ago"));
-    }
-
-    #[test]
-    fn test_tool_result_turn_is_not_a_user_turn() {
-        assert!(!is_user_text_turn(&json!({
-            "role": "user",
-            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]
-        })));
-        assert!(!is_user_text_turn(&json!({
-            "role": "user",
-            "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
-                {"type": "text", "text": "stray text"}
-            ]
-        })));
-    }
-
-    #[test]
-    fn test_assistant_role_is_not_a_user_turn() {
-        assert!(!is_user_text_turn(&json!({
-            "role": "assistant",
-            "content": [{"type": "text", "text": "hi"}]
-        })));
-    }
-}
+mod reminder_tests;
 
 #[cfg(test)]
 mod compact_boundary_tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
     use std::path::PathBuf;

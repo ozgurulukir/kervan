@@ -376,7 +376,7 @@ async fn test_web_search_and_image_tools_config_resolution() {
 
 #[tokio::test]
 async fn test_team_wall_clock_timeout_enforcement() {
-    use kervan_core::api::client::ApiClientConfig;
+    use kervan_core::api::protocol::ApiClientConfig;
     use kervan_core::api::unified::UnifiedClient;
     use kervan_core::engine::team::executor::TeamExecutor;
     use kervan_core::engine::team::types::{SubAgent, TeamBudget, TeamMode};

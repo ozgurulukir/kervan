@@ -1,8 +1,10 @@
-// API client - Anthropic API communication
+// API clients - shared provider protocol plus one adapter module per
+// provider dialect (Anthropic passthrough, OpenAI-compatible translation).
 
-pub mod client;
+pub mod anthropic_client;
 pub mod fallback;
 pub mod openai_client;
+pub mod protocol;
 pub mod retry;
 pub mod unified;
 
@@ -19,11 +21,9 @@ pub(crate) fn debug_logging_enabled() -> bool {
     is_debug_logging_enabled(std::env::var_os("KERVAN_DEBUG").as_deref())
 }
 
-/// True when `base_url` targets the OpenCode managed-inference gateway
-/// (`opencode.ai` or a subdomain). That gateway requires every request to
-/// carry a stable `x-opencode-session` header for routing and prompt-cache
-/// affinity; requests without it fail with `400 MissingSessionID`.
-pub(crate) fn is_opencode_endpoint(base_url: &str) -> bool {
+/// Lowercased host portion of `base_url` (userinfo and port stripped), or
+/// the whole string's authority when no scheme is present.
+pub(crate) fn url_host(base_url: &str) -> String {
     let rest = base_url
         .split_once("://")
         .map_or(base_url, |(_, rest)| rest);
@@ -31,8 +31,26 @@ pub(crate) fn is_opencode_endpoint(base_url: &str) -> bool {
     // Strip optional userinfo and port before comparing the host.
     let host = authority.rsplit('@').next().unwrap_or(authority);
     let host = host.split(':').next().unwrap_or(host);
-    let host = host.to_ascii_lowercase();
+    host.to_ascii_lowercase()
+}
+
+/// True when `base_url` targets the OpenCode managed-inference gateway
+/// (`opencode.ai` or a subdomain). That gateway requires every request to
+/// carry a stable `x-opencode-session` header for routing and prompt-cache
+/// affinity; requests without it fail with `400 MissingSessionID`.
+pub(crate) fn is_opencode_endpoint(base_url: &str) -> bool {
+    let host = url_host(base_url);
     host == "opencode.ai" || host.ends_with(".opencode.ai")
+}
+
+/// True when `base_url` targets OpenRouter (`openrouter.ai` or a subdomain).
+/// OpenRouter speaks its own reasoning dialect (`reasoning` /
+/// `reasoning_details` on assistant replay) distinct from both the OpenAI
+/// and DeepSeek wire shapes, so the OpenAI-compatible client gates those
+/// fields on this check.
+pub(crate) fn is_openrouter_endpoint(base_url: &str) -> bool {
+    let host = url_host(base_url);
+    host == "openrouter.ai" || host.ends_with(".openrouter.ai")
 }
 
 /// Pick the value for `x-opencode-session`: the request's session id when it
@@ -63,6 +81,15 @@ mod tests {
         assert!(!is_opencode_endpoint("https://notopencode.ai/v1"));
         assert!(!is_opencode_endpoint("https://api.openai.com/v1"));
         assert!(!is_opencode_endpoint("https://example.com/opencode.ai"));
+    }
+
+    #[test]
+    fn recognizes_openrouter_hosts_only() {
+        assert!(is_openrouter_endpoint("https://openrouter.ai/api/v1"));
+        assert!(is_openrouter_endpoint("https://api.openrouter.ai/v1"));
+        assert!(!is_openrouter_endpoint("https://notopenrouter.ai/v1"));
+        assert!(!is_openrouter_endpoint("https://api.openai.com/v1"));
+        assert!(!is_openrouter_endpoint("https://example.com/openrouter.ai"));
     }
 
     #[test]

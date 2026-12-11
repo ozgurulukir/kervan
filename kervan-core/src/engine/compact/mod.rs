@@ -11,7 +11,7 @@ pub use strategies::{
     record_compact_feedback, session_memory_compact, tail_chars,
 };
 
-use crate::api::client::{ApiStreamEvent, CreateMessageRequest};
+use crate::api::protocol::{ApiStreamEvent, CreateMessageRequest};
 use crate::engine::api_builder::build_api_request;
 use crate::engine::query_engine::{
     format_messages_for_summary, EngineError, EngineEvent, QueryLoopConfig,
@@ -67,8 +67,8 @@ pub async fn compact_messages(
         raw_summary
     };
     let summary_instruction = format!(
-        "Summarize the following conversation history concisely, \
-         preserving key context, decisions, and file changes:\n\n{}",
+        "Summarize concisely, preserving key context, decisions, file changes, \
+         and unfinished work or commitments to the user:\n\n{}",
         truncated_summary
     );
 

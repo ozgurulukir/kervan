@@ -585,7 +585,7 @@ async fn test_mesh_worker_execution_and_abort_handling() {
 
 fn make_test_api_client() -> Arc<kervan_core::api::unified::UnifiedClient> {
     Arc::new(kervan_core::api::unified::UnifiedClient::new_anthropic(
-        kervan_core::api::client::ApiClientConfig {
+        kervan_core::api::protocol::ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
             max_retries: None,

@@ -67,7 +67,7 @@ pub(crate) fn spawn_shared_broadcast(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kervan_core::api::client::ApiClientConfig;
+    use kervan_core::api::protocol::ApiClientConfig;
     use kervan_core::api::unified::UnifiedClient as Unified;
     use kervan_core::engine::query_engine::{
         EngineServices, MicroCompactConfig, QueryEngine, QueryEngineConfig, ThinkingConfig,

@@ -1,4 +1,4 @@
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::config::{modify_config_file, reload_config_from_path_with_cwd};
 use kervan_core::engine::api_builder::build_dynamic_reminder;

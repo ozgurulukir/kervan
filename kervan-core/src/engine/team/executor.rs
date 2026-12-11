@@ -3119,7 +3119,7 @@ impl TeamExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
 
     #[test]
     fn rollup_gate_requires_both_flags() {
@@ -4231,7 +4231,7 @@ mod select_subagent_append_prompt_tests {
 #[cfg(test)]
 mod team_budget_tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::test_support::CanonTestDir;
 
     fn make_executor() -> TeamExecutor {
@@ -4456,7 +4456,7 @@ mod team_budget_tests {
 #[cfg(test)]
 mod worktree_preservation_tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::config::GitMergeStrategy;
     use crate::engine::team::policy::AgentResult;
     use crate::engine::team::worktree::{WorktreeInfo, WorktreeManager};

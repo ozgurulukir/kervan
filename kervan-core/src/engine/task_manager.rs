@@ -464,7 +464,7 @@ impl TaskManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
 
     fn make_api_client() -> Arc<UnifiedClient> {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {

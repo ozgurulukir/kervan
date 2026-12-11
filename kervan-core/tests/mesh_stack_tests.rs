@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::config::MeshConfig;
 use kervan_core::engine::catalog::FleetEventBus;

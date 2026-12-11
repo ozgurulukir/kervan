@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::client::ApiClientConfig;
+use crate::api::protocol::ApiClientConfig;
 use crate::api::unified::UnifiedClient;
 use crate::brand_home::test_env::HomeEnv;
 use crate::engine::memory::{MemoryCategory, MemoryStore};

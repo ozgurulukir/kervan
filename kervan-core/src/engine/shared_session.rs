@@ -857,7 +857,7 @@ impl Default for SessionRegistry {
 pub(crate) mod tests {
     use super::super::query_engine::MicroCompactConfig;
     use super::*;
-    use crate::api::client::ApiClientConfig;
+    use crate::api::protocol::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::{EngineServices, ThinkingConfig};
     use crate::test_support::CanonTestDir;

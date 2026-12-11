@@ -1,0 +1,130 @@
+use super::sse_stream::parse_next_sse_event;
+use super::*;
+use crate::api::protocol::{ApiError, ApiStreamEvent};
+
+// --- SSE parsing tests ---
+
+#[test]
+fn test_parse_sse_event_basic() {
+    let mut buffer = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n".to_string();
+    let result = parse_next_sse_event(&mut buffer);
+    assert!(result.is_some());
+    let event = result.unwrap().unwrap();
+    match event {
+        ApiStreamEvent::MessageStart { message } => {
+            assert_eq!(message["id"], "msg_1");
+        }
+        _ => panic!("Expected MessageStart"),
+    }
+    assert!(buffer.is_empty());
+}
+
+#[test]
+fn test_parse_sse_event_data_only() {
+    let mut buffer = "data: {\"type\":\"ping\"}\n\n".to_string();
+    let result = parse_next_sse_event(&mut buffer);
+    assert!(result.is_some());
+    let event = result.unwrap().unwrap();
+    assert!(matches!(event, ApiStreamEvent::Ping));
+}
+
+#[test]
+fn test_parse_sse_event_done_sentinel() {
+    let mut buffer = "data: [DONE]\n\n".to_string();
+    let result = parse_next_sse_event(&mut buffer);
+    assert!(result.is_none());
+}
+
+#[test]
+fn test_parse_sse_event_incomplete_buffer() {
+    let mut buffer = "event: ping\ndata: {\"type\":\"pi".to_string();
+    let result = parse_next_sse_event(&mut buffer);
+    assert!(result.is_none());
+    // Buffer should be unchanged
+    assert_eq!(buffer, "event: ping\ndata: {\"type\":\"pi");
+}
+
+#[test]
+fn test_parse_sse_event_multiple_events() {
+    let mut buffer =
+        "data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"message_stop\"}\n\n".to_string();
+
+    let first = parse_next_sse_event(&mut buffer);
+    assert!(first.is_some());
+    assert!(matches!(first.unwrap().unwrap(), ApiStreamEvent::Ping));
+
+    let second = parse_next_sse_event(&mut buffer);
+    assert!(second.is_some());
+    assert!(matches!(
+        second.unwrap().unwrap(),
+        ApiStreamEvent::MessageStop
+    ));
+
+    assert!(buffer.is_empty());
+}
+
+#[test]
+fn test_parse_sse_event_invalid_json() {
+    let mut buffer = "data: {not valid json}\n\n".to_string();
+    let result = parse_next_sse_event(&mut buffer);
+    assert!(result.is_some());
+    let err = result.unwrap().unwrap_err();
+    assert!(matches!(err, ApiError::ParseError(_)));
+}
+
+#[test]
+fn test_parse_sse_event_empty_lines_skipped() {
+    let mut buffer = "\n\nevent: ping\n\ndata: {\"type\":\"ping\"}\n\n".to_string();
+    // First double-newline produces an event block with no data line -> None
+    let first = parse_next_sse_event(&mut buffer);
+    assert!(first.is_none());
+    // The "event: ping" block also has no data line
+    let second = parse_next_sse_event(&mut buffer);
+    assert!(second.is_none());
+    // Now the actual data event
+    let third = parse_next_sse_event(&mut buffer);
+    assert!(third.is_some());
+    assert!(matches!(third.unwrap().unwrap(), ApiStreamEvent::Ping));
+}
+
+// --- Client construction tests ---
+
+#[test]
+fn test_client_default_config() {
+    let client = AnthropicClient::new(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: None,
+        max_retries: None,
+        api_path: None,
+    });
+    assert_eq!(client.base_url, DEFAULT_BASE_URL);
+    assert_eq!(client.max_retries, DEFAULT_MAX_RETRIES);
+}
+
+#[test]
+fn opencode_endpoint_sends_session_header() {
+    let client = AnthropicClient::new(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: Some("https://opencode.ai/inference/go/anthropic".to_string()),
+        max_retries: None,
+        api_path: None,
+    });
+    let headers = client.session_headers(Some("conv-42"));
+    assert_eq!(headers.get("x-opencode-session").unwrap(), "conv-42");
+    assert!(client
+        .session_headers(None)
+        .get("x-opencode-session")
+        .is_some());
+}
+
+#[test]
+fn test_client_custom_config() {
+    let client = AnthropicClient::new(ApiClientConfig {
+        api_key: "sk-ant-test".to_string(),
+        base_url: Some("https://custom.api.com".to_string()),
+        max_retries: Some(5),
+        api_path: None,
+    });
+    assert_eq!(client.base_url, "https://custom.api.com");
+    assert_eq!(client.max_retries, 5);
+}

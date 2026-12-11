@@ -4,7 +4,7 @@ mod lock_tests;
 
 use super::drain_submit_events;
 use crate::SharedSession;
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::model_router::budget::BudgetManager;
 use kervan_core::engine::query_engine::{

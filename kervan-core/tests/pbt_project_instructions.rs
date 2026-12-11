@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kervan_core::api::client::ApiClientConfig;
+use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::query_engine::{
     build_system_prompt, load_project_instructions, QueryLoopConfig, ThinkingConfig,

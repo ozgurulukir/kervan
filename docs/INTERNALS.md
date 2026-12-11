@@ -659,6 +659,33 @@ its prompt cache warm. Auxiliary calls without a conversation (for example
 connection pre-warm) reuse a client-stable UUID. The id is header-only and is
 never serialized into the request body; other providers never receive it.
 
+**Provider dialects (`api/protocol.rs` + per-provider adapters):** the shared
+protocol types live in `api/protocol.rs`; `api/anthropic_client.rs` sends them
+as-is and `api/openai_client.rs` translates to the OpenAI-compatible wire
+shape, gating dialect details on the endpoint and model: reasoning models
+(o-series, GPT-5) get `max_completion_tokens` and the `developer` role,
+DeepSeek models replay `reasoning_content` (present even when empty) on
+direct endpoints, OpenRouter replays plaintext `reasoning` — endpoint checks
+win over model checks, so a DeepSeek model served by OpenRouter uses
+`reasoning` — and the Anthropic-shaped `thinking` budget maps to
+`reasoning.max_tokens` (OpenRouter) or a budget-banded `reasoning_effort`
+(OpenAI reasoning models). Tool-only assistant turns carry a single-space
+`content` for strict providers, and tool-result failures are marked in-band
+(`[Tool execution failed]`) because the OpenAI `tool` role has no `is_error`
+flag. A mid-stream top-level provider `error` chunk surfaces as a stream
+error; when nothing has streamed yet the ingest layer classifies 5xx/429
+stream errors as retryable (the #560 truncated-stream path) instead of
+failing the query outright.
+
+**Promise guard:** a text-only turn that executed nothing used to complete
+the query, stranding the user at "continue". The loop now nudges once per
+query when the situation says work is pending — the previous tool turn
+failed, or a short first-turn reply to a non-question prompt (question
+detection reads both string and text-block user turns and skips meta/tool
+continuations) — and the system prompt carries the matching self-check.
+Compaction summaries preserve unfinished commitments so the nudge context
+survives a compact.
+
 ### Tool-Use / Tool-Result Pairing Hygiene
 
 A user message whose `tool_result` has no matching assistant `tool_use` (and
