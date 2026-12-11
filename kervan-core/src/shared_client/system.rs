@@ -429,42 +429,6 @@ pub(super) async fn scm_config_set(
     }
 }
 
-pub(super) async fn scm_evolution_rate_trajectory(
-    shared: &SharedState,
-    writer: WriterRef<'_>,
-    id: RequestId,
-    rating: String,
-) {
-    use kervan_core::engine::evolution::TrajectoryRating;
-    let parsed = match rating.to_ascii_lowercase().as_str() {
-        "good" => TrajectoryRating::Good,
-        "bad" => TrajectoryRating::Bad,
-        "neutral" => TrajectoryRating::Neutral,
-        other => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("invalid rating '{}': expected good, bad, or neutral", other),
-                )
-                .await;
-            return;
-        }
-    };
-    shared.evolution_engine.rate_last_trajectory(parsed).await;
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "message": "rating recorded for the last trajectory",
-            }),
-        )
-        .await;
-}
-
 /// `evolution.stats` (#382): read-only aggregate over the trajectory store.
 /// A missing/empty store returns zeroes, never an error — the panel exists to
 /// answer "is attribution happening at all?".

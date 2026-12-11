@@ -30,6 +30,10 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+mod rate;
+use self::rate::rate_last_trajectory_blocking;
+pub use self::rate::{EvolutionError, RatedTrajectory};
+
 // ── Session Summary (for session-close hook) ──
 
 /// Structured summary of a completed session, extracted on session close.
@@ -647,46 +651,30 @@ impl EvolutionEngine {
         Ok(skill_path.to_string_lossy().to_string())
     }
 
-    /// Record a user rating for the most recent trajectory.
-    pub async fn rate_last_trajectory(&self, rating: TrajectoryRating) {
+    /// Record a user rating for the most recent trajectory, optionally
+    /// scoped to one session (#1052).
+    ///
+    /// With `session_id = Some`, only trajectories recorded by that
+    /// session match — the most recent one wins — so a `/rate` typed in
+    /// one surface can never stamp another surface's turn. With `None`,
+    /// the most recent trajectory overall is rated (legacy callers
+    /// without a session). Every failure is a typed [`EvolutionError`]
+    /// the caller relays to the operator; nothing is swallowed.
+    pub async fn rate_last_trajectory(
+        &self,
+        session_id: Option<&str>,
+        rating: TrajectoryRating,
+    ) -> Result<RatedTrajectory, EvolutionError> {
         let traj_path = self.base_dir.join(TRAJECTORY_FILE);
+        let session_id = session_id.map(str::to_string);
 
-        // Read all trajectories, update the last one, rewrite — the rewrite
+        // Read all trajectories, update the match, rewrite — the rewrite
         // touches the whole store, so run it off the async runtime (#953).
         tokio::task::spawn_blocking(move || {
-            if let Ok(content) = std::fs::read_to_string(&traj_path) {
-                let mut lines: Vec<String> = content
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|l| l.to_string())
-                    .collect();
-
-                if let Some(last) = lines.last_mut() {
-                    if let Ok(mut traj) = serde_json::from_str::<Trajectory>(last) {
-                        traj.user_rating = Some(rating);
-                        if let Ok(updated) = serde_json::to_string(&traj) {
-                            *last = updated;
-                            if let Err(e) = std::fs::write(&traj_path, lines.join("\n") + "\n") {
-                                crate::log_lifecycle!(
-                                    warn,
-                                    "[evolution] WARNING: could not update trajectory {}: {}",
-                                    traj_path.display(),
-                                    e
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            rate_last_trajectory_blocking(&traj_path, session_id.as_deref(), rating)
         })
         .await
-        .unwrap_or_else(|e| {
-            crate::log_lifecycle!(
-                warn,
-                "[evolution] WARNING: trajectory rating task failed: {}",
-                e
-            );
-        });
+        .map_err(|e| EvolutionError::TaskFailed(format!("trajectory rating task failed: {e}")))?
     }
 
     /// List pending skill candidates, newest first.
@@ -2068,7 +2056,10 @@ mod tests {
             })
             .await;
 
-        engine.rate_last_trajectory(TrajectoryRating::Bad).await;
+        engine
+            .rate_last_trajectory(None, TrajectoryRating::Bad)
+            .await
+            .unwrap();
 
         let content = std::fs::read_to_string(base.join(TRAJECTORY_FILE)).unwrap();
         let last = content.lines().last().unwrap();
@@ -2633,7 +2624,10 @@ mod tests {
                 ))
                 .await;
         }
-        engine.rate_last_trajectory(TrajectoryRating::Good).await;
+        engine
+            .rate_last_trajectory(None, TrajectoryRating::Good)
+            .await
+            .unwrap();
 
         let (rows, summary) = engine.export_training_data_with_summary().await;
         assert_eq!(rows.len(), 3);

@@ -338,6 +338,8 @@ The experimental self-evolution engine records interaction data and can create o
 | Candidate name max         | 60 chars     | Slugified from user prompt                                   |
 | Topic truncation           | 200 chars    | Per topic in session summary                                 |
 
+`/rate <good|bad|neutral>` (`evolution.rateTrajectory`, #1052) stamps the rating on the most recent trajectory **of the caller's session** — an explicit `session_id` param wins, otherwise the daemon scopes to the connection's session — and returns the rated trajectory's id and timestamp so every surface names what was rated. A scoped miss (nothing completed in that session yet), an empty store, or a store read/write failure is a typed RPC error, never a success reply: the operator's feedback is never silently discarded or attached to another surface's turn.
+
 #### Evolution Lifecycle
 
 **During interaction** (`record_trajectory`):

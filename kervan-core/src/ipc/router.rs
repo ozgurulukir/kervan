@@ -373,7 +373,11 @@ pub enum ClientMethod {
     #[serde(rename = "trust.revoke")]
     TrustRevoke { target: String },
     #[serde(rename = "evolution.rateTrajectory")]
-    EvolutionRateTrajectory { rating: String },
+    EvolutionRateTrajectory {
+        rating: String,
+        #[serde(default)]
+        session_id: Option<String>,
+    },
     /// Aggregate view over the trajectory store (#382). Read-only.
     #[serde(rename = "evolution.stats")]
     EvolutionStats,

@@ -172,7 +172,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2993,
+    "max": 2987,
     "reason": "regression test pinning the stats_write_lock serialize+write ordering, the save_stats cancellation caveat, and the review-accurate coverage boundary of what the ordering test can and cannot observe (#979)"
   },
   "kervan-core/src/engine/failover.rs": {
@@ -420,8 +420,8 @@
     "reason": "named JSON-RPC application error-code constants and swept raw send sites to them (#956)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 630,
-    "reason": "MeshApproveConsent projects field and MeshSetProjects ClientMethod variant (#918)"
+    "max": 634,
+    "reason": "evolution.rateTrajectory session_id param for session-scoped rating (#1052)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 505,
@@ -556,8 +556,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1029,
-    "reason": "crate re-export of the application error-code constants for child modules (#956); +1 for the web_roots submodule declared by #952"
+    "max": 1034,
+    "reason": "rate dispatch arm gains session_id and evolution module wiring (#1052)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 323,
@@ -572,7 +572,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 763,
+    "max": 727,
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
   "kervan-core/src/shared_client/team.rs": {
@@ -700,16 +700,16 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
-    "max": 927,
-    "reason": "wire kervan diag subcommand (#806)"
+    "max": 928,
+    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
   },
   "ts-ipc/cli/commandTable.ts": {
     "max": 301,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/model.ts": {
-    "max": 443,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 450,
+    "reason": "/rate prints the rated trajectory id and timestamp (#1052)"
   },
   "ts-ipc/cli/commands/permissions.ts": {
     "max": 361,
@@ -752,12 +752,12 @@
     "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 390,
-    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777); concrete projects/spec/team/config/catalog result wiring (#1005)"
+    "max": 392,
+    "reason": "evolution.rateTrajectory typed params and result (#1052)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1015,
-    "reason": "wire-true payloads split out of the monolith; anticipates the memory archive family moving in from results.ts (#976, #966)"
+    "max": 1034,
+    "reason": "EvolutionRateParams and EvolutionRateResult payload types (#1052)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,

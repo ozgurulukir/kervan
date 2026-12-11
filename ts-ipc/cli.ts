@@ -625,6 +625,7 @@ async function main() {
       control,
       socketPath,
       rl,
+      sessionId: initResult.session_id,
       get thinkingEnabled() {
         return thinkingEnabled;
       },

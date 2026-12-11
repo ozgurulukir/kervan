@@ -10,6 +10,7 @@ pub(crate) use crate::ipc::protocol::{
 };
 pub(crate) mod catalog;
 pub(crate) mod cron;
+pub(crate) mod evolution;
 pub(crate) mod git;
 pub(crate) mod history;
 pub(crate) mod mcp;
@@ -50,6 +51,7 @@ use crate::SharedState;
 
 use self::catalog::*;
 use self::cron::*;
+use self::evolution::scm_rate_trajectory;
 use self::git::*;
 use self::history::*;
 use self::mcp::*;
@@ -794,8 +796,11 @@ pub(super) async fn handle_shared_client(
                             scm_trust_revoke(&shared, &writer, id, target).await;
                         }
 
-                        ClientMethod::EvolutionRateTrajectory { rating } => {
-                            scm_evolution_rate_trajectory(&shared, &writer, id, rating).await;
+                        ClientMethod::EvolutionRateTrajectory {
+                            rating,
+                            session_id: s,
+                        } => {
+                            scm_rate_trajectory(&shared, &writer, id, rating, s, &session_id).await;
                         }
                         ClientMethod::EvolutionStats => {
                             scm_evolution_stats(&shared, &writer, id).await;
