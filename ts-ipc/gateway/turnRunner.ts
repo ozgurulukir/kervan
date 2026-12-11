@@ -6,6 +6,7 @@
 
 import { createLogger } from "../logger.js";
 import {
+  MAX_TIMEOUT_MS,
   type TurnEvent,
   type TurnResult,
   type TurnSettleReason,
@@ -223,11 +224,20 @@ export class TurnRunner<TKey> {
       .then(fn)
       .catch(() => false);
     // Local bound: overlapping probes cannot clobber a shared timer handle.
+    // Non-finite values fall back to the default and oversize finite
+    // values clamp to MAX_TIMEOUT_MS: raw NaN/Infinity/>2^31-1 would
+    // reach `setTimeout` and clamp to ~1 ms, instantly counting every
+    // probe as not busy and letting the watchdog settle a live turn
+    // (#1051, mirroring the settle-hook hardening in #1050).
+    const requested = this.opts.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    const probeTimeoutMs = Number.isFinite(requested)
+      ? Math.min(requested, MAX_TIMEOUT_MS)
+      : DEFAULT_PROBE_TIMEOUT_MS;
     const timer: { handle?: WatchdogHandle } = {};
     const timeout = new Promise<boolean>((resolve) => {
       timer.handle = this.timers.setTimeout(
         () => resolve(false),
-        this.opts.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+        probeTimeoutMs,
       );
     });
     try {
