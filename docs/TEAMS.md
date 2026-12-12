@@ -587,6 +587,16 @@ blast radius stays limited to ephemeral worktrees. Boundary extension
 (out-of-cwd reads/writes beyond the configured dirs) always requires an
 interactive decision and remains impossible for sub-agents in every mode.
 
+**Background tasks inherit the same bridge (#1087):** `TaskTool` starts
+(`operation: "start"`, and their `on_completion` wake follow-ups) used to
+run with the kit's permission bridge stripped out, so every mutating call
+failed closed even under `inherit` and the work fell back to the
+interactive session. They now carry the kit's headless bridge like team
+sub-agents: the operator's allow rules apply, and an Ask no rule covers
+still fails closed immediately (never a prompt, never a stall). The
+cron/wake engine deliberately keeps no bridge — its prompts can never be
+answered at all.
+
 **Headless toolbelt seeds (#164):** a headless engine cannot answer an Ask,
 so a tool its harness mandates (e.g. `mailbox` on fixture runs) was denied
 even under `inherit` when no interactive grant had ever covered it. When

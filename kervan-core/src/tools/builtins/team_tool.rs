@@ -424,7 +424,7 @@ impl Tool for TeamTool {
             if count as usize > self.config.max_subagents_per_team {
                 return ValidationResult::Invalid {
                     message: format!(
-                        "Sub-agent count ({}) exceeds maximum allowed per team ({}).",
+                        "Sub-agent count ({}) exceeds maximum allowed per team ({}); raise teams.max_subagents_per_team in the global config to allow larger teams.",
                         count, self.config.max_subagents_per_team
                     ),
                     code: Some("exceeds_max_subagents".to_string()),
@@ -436,7 +436,7 @@ impl Tool for TeamTool {
             if agents.len() > self.config.max_subagents_per_team {
                 return ValidationResult::Invalid {
                     message: format!(
-                        "Defined sub-agents ({}) exceed maximum allowed per team ({}).",
+                        "Defined sub-agents ({}) exceed maximum allowed per team ({}); raise teams.max_subagents_per_team in the global config to allow larger teams.",
                         agents.len(),
                         self.config.max_subagents_per_team
                     ),

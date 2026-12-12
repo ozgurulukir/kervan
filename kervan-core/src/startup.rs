@@ -1434,8 +1434,16 @@ pub(super) async fn build_team_permission_bridge(
 /// grants. `home == None` (no `KERVAN_HOME`/`HOME`/`USERPROFILE`) seeds no home
 /// root at all — config grants still apply. Pure over its inputs so the
 /// HOME-unset case is testable without mutating process-wide env vars (#572).
-fn seed_granted_dirs(
+///
+/// `temp_root` is the OS temp dir (`std::env::temp_dir()` at the call site)
+/// and `allow_temp_scratch_writes` the config knob, both injected so tests
+/// never depend on the real temp dir and never mutate `TMPDIR` (#1082). The
+/// temp root is a WRITE-only grant (the read side never gains it), gated by
+/// the knob — `false` restores the cwd + state-root boundary exactly.
+fn seed_granted_dirs_in(
     home: Option<PathBuf>,
+    temp_root: &Path,
+    allow_temp_scratch_writes: bool,
     granted_dirs: &permissions::GrantedSearchDirs,
     granted_write_dirs: &permissions::GrantedWriteDirs,
     additional_search_dirs: &[String],
@@ -1456,6 +1464,9 @@ fn seed_granted_dirs(
             .unwrap_or_else(|e| e.into_inner());
         if let Some(home) = home {
             dirs.push(home);
+        }
+        if allow_temp_scratch_writes {
+            dirs.push(temp_root.to_path_buf());
         }
         for d in additional_write_dirs {
             dirs.push(PathBuf::from(d));
@@ -1538,17 +1549,21 @@ pub(super) async fn assemble_shared_state(
     // never a /tmp fallback that any local process could pre-create.
     let granted_dirs = Arc::clone(&granted_search_dirs);
     {
-        let (additional_search, additional_write) = if let Ok(ctx) = permission_manager.try_read() {
-            let c = ctx.get_context();
-            (
-                c.additional_search_dirs.clone(),
-                c.additional_write_dirs.clone(),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        seed_granted_dirs(
+        let (additional_search, additional_write, allow_temp) =
+            if let Ok(ctx) = permission_manager.try_read() {
+                let c = ctx.get_context();
+                (
+                    c.additional_search_dirs.clone(),
+                    c.additional_write_dirs.clone(),
+                    c.allow_temp_scratch_writes,
+                )
+            } else {
+                (Vec::new(), Vec::new(), true)
+            };
+        seed_granted_dirs_in(
             kervan_core::brand::home_opt(),
+            std::env::temp_dir().as_path(),
+            allow_temp,
             &granted_dirs,
             &granted_write_dirs,
             &additional_search,
@@ -3372,24 +3387,36 @@ mod daemon_lifecycle_tests {
     }
 
     #[test]
-    fn seeding_with_no_home_adds_no_tmp_root() {
+    fn seeding_knob_off_seeds_nothing_beyond_home_and_config() {
         let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         // HOME unset → brand::home_opt() is None → no home root is seeded,
-        // and specifically no /tmp fallback (#572).
-        seed_granted_dirs(None, &search, &write, &[], &[]);
+        // and with the scratch knob off specifically no temp root (#572:
+        // no invented fallback; #1082: the knob restores the old boundary).
+        seed_granted_dirs_in(None, Path::new("/tmp"), false, &search, &write, &[], &[]);
         assert!(search.read().unwrap_or_else(|e| e.into_inner()).is_empty());
         assert!(write.read().unwrap_or_else(|e| e.into_inner()).is_empty());
-        assert!(!search
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p.starts_with("/tmp")));
-        assert!(!write
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p.starts_with("/tmp")));
+    }
+
+    #[test]
+    fn seeding_knob_on_grants_temp_root_write_only() {
+        let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        seed_granted_dirs_in(
+            None,
+            Path::new("/var/folders/xyz/T"),
+            true,
+            &search,
+            &write,
+            &[],
+            &[],
+        );
+        // Write-only: the read side never gains the temp root.
+        assert!(search.read().unwrap_or_else(|e| e.into_inner()).is_empty());
+        assert_eq!(
+            write.read().unwrap_or_else(|e| e.into_inner()).as_slice(),
+            &[PathBuf::from("/var/folders/xyz/T")]
+        );
     }
 
     #[test]
@@ -3397,8 +3424,10 @@ mod daemon_lifecycle_tests {
         let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         let home = PathBuf::from("/relocated/.kervan");
-        seed_granted_dirs(
+        seed_granted_dirs_in(
             Some(home.clone()),
+            Path::new("/tmp"),
+            true,
             &search,
             &write,
             &["/extra/search".into()],
@@ -3410,7 +3439,7 @@ mod daemon_lifecycle_tests {
         );
         assert_eq!(
             write.read().unwrap_or_else(|e| e.into_inner()).as_slice(),
-            &[home, PathBuf::from("/extra/write")]
+            &[home, PathBuf::from("/tmp"), PathBuf::from("/extra/write")]
         );
     }
 }

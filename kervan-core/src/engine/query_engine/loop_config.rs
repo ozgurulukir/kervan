@@ -40,9 +40,12 @@ pub struct EngineServices {
 }
 
 impl EngineServices {
-    /// Bundle the shared daemon services out of a headless kit. Callers
-    /// that must run permission-less (cron, background tasks) override
-    /// `permission` with `None` via struct-update syntax.
+    /// Bundle the shared daemon services out of a headless kit. The kit's
+    /// headless permission bridge (present with `teams.tool_permissions`
+    /// inherit/bypass) flows through: an Ask it cannot resolve still fails
+    /// closed immediately, never an interactive prompt. Callers that must
+    /// run fully permission-less (cron, wakes) override `permission` with
+    /// `None` via struct-update syntax.
     pub fn from_kit(kit: &HeadlessEngineKit) -> Self {
         Self {
             telemetry: kit.telemetry.clone(),

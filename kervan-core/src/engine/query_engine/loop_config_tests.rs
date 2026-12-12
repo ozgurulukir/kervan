@@ -151,6 +151,7 @@ fn test_bridge(interactive: bool) -> PermissionBridge {
             always_ask_rules: std::collections::HashMap::new(),
             auto_allow_channels: std::collections::HashMap::new(),
             ask_timeout_secs: 300,
+            allow_temp_scratch_writes: true,
             // Must stay false: never write rules into the real config.
             persist_grants: false,
         },

@@ -300,8 +300,8 @@
     "reason": "open-block stack ingest for interleaved reasoning_details/tool blocks + regression tests (#1078); leftover-block drain at message_stop + tests (PR #1079 review fix)"
   },
   "kervan-core/src/engine/task_manager.rs": {
-    "max": 1002,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 1042,
+    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
   },
   "kervan-core/src/engine/team/budget.rs": {
     "max": 643,
@@ -544,8 +544,8 @@
     "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 716,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 729,
+    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 724,
@@ -600,8 +600,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3421,
-    "reason": "combined growth: FixtureRegistry::load offloaded to spawn_blocking on the async startup path, awaited from start_background_tasks (#979)"
+    "max": 3445,
+    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,
@@ -684,12 +684,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3420,
-    "reason": "tempdir cwd in the auto-proceed test (#829)"
+    "max": 3451,
+    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
   },
   "kervan-core/src/tools/trait_def.rs": {
-    "max": 335,
-    "reason": "BoundaryAccess and Tool::boundary_target contract (#963)"
+    "max": 344,
+    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
   },
   "kervan-core/src/trust_gate.rs": {
     "max": 565,

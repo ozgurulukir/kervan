@@ -136,10 +136,13 @@ fn task_engine_config(
         team_id: None,
         task_id: Some(task_id.to_string()),
         session_memory: None,
-        services: EngineServices {
-            permission: None,
-            ..EngineServices::from_kit(kit)
-        },
+        // from_kit carries the kit's headless permission bridge: with
+        // `teams.tool_permissions = inherit` the daemon's bridge shares the
+        // live rule context, so the operator's allow rules apply to
+        // background tasks exactly as they do to team sub-agents (#1087).
+        // An Ask the rules cannot resolve still fails closed immediately —
+        // a headless bridge never parks on an interactive prompt.
+        services: EngineServices::from_kit(kit),
         api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
     }
 }
@@ -496,6 +499,43 @@ mod tests {
 
         assert!(!task_id.is_empty());
         assert_eq!(task_id.len(), 8); // UUID first 8 chars
+    }
+
+    /// #1087: background tasks inherit the kit's headless permission
+    /// bridge — with `teams.tool_permissions = inherit` the operator's
+    /// allow rules apply to TaskTool tasks exactly as to team sub-agents.
+    /// A kit without a bridge (read_only default) keeps `None`.
+    #[test]
+    fn test_task_engine_config_inherits_kit_permission_bridge() {
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        assert!(kit.permission.is_none(), "test kit ships without a bridge");
+
+        let manager = Arc::new(tokio::sync::RwLock::new(
+            crate::permissions::manager::PermissionManager::new(Default::default()),
+        ));
+        kit.permission = Some(crate::permissions::PermissionBridge::headless(
+            Arc::clone(&manager),
+            Arc::new(std::sync::RwLock::new(Vec::new())),
+            Arc::new(std::sync::RwLock::new(Vec::new())),
+        ));
+
+        let config = task_engine_config(
+            "task-1",
+            &kit,
+            vec![],
+            make_api_client(),
+            "claude-sonnet-4-20250514".to_string(),
+            std::path::PathBuf::from("/tmp"),
+        );
+        let carried = config
+            .services
+            .permission
+            .expect("kit bridge must flow into background tasks");
+        assert!(
+            !carried.interactive,
+            "headless bridge stays non-interactive"
+        );
+        assert!(Arc::ptr_eq(&carried.manager, &manager), "same manager");
     }
 
     #[tokio::test]
