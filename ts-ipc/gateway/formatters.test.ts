@@ -602,6 +602,33 @@ describe("SmartUI text degradation (#889)", () => {
       assert.doesNotMatch(out, /\{"type"/);
     });
 
+    it("smartuiToText throws RangeError on the same DAG instead of OOM (#889 review)", () => {
+      // Regression: node memoization alone left the rendered TEXT unbounded —
+      // a 60-element diamond rendered 2^30 leaf paths and aborted the
+      // process with an uncatchable V8 heap crash before any budget fired.
+      // The output-char budget makes the direct caller see the same
+      // RangeError the fence path degrades on, never a dead process.
+      const elements: Record<string, unknown> = {};
+      const layers = 30;
+      for (let layer = 0; layer < layers; layer++) {
+        for (let col = 0; col < 2; col++) {
+          const id = `n${layer}-${col}`;
+          const next =
+            layer + 1 < layers ? [`n${layer + 1}-0`, `n${layer + 1}-1`] : [];
+          elements[id] = {
+            type: "card",
+            props: { title: `L${layer}${col}` },
+            children: next,
+          };
+        }
+      }
+      assert.throws(
+        () => smartuiToText({ root: "n0-0", elements }),
+        RangeError,
+        "direct callers get the documented RangeError, not a heap abort",
+      );
+    });
+
     it("a moderate shared-subtree DAG renders its content", () => {
       // Sharing that stays small enough to print must keep printing: 4 layers
       // x 2-wide duplicates each leaf a bounded number of times.

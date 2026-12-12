@@ -202,6 +202,13 @@ function renderNode(node: unknown, depth: number): string {
  * happen is work proportional to the number of root-to-leaf PATHS. */
 const MAX_FLAT_NODES = 2000;
 
+/** Budget on rendered TEXT, in characters. Node memoization bounds the walk,
+ * not the output: a 30-layer x 2-wide diamond has 60 elements but 2^30 leaf
+ * paths, so its text doubles every layer and the join would grow past the
+ * V8 heap (an uncatchable abort, not the RangeError `convertFence` degrades
+ * on) long before `MAX_FLAT_NODES` fires. Exceeding it throws that RangeError. */
+const MAX_RENDERED_CHARS = 100_000;
+
 /** Render a flat `{root, elements}` graph to text.
  *
  * Memoized per element id and cycle-guarded: each element's text is computed
@@ -216,6 +223,7 @@ function renderFlat(spec: Node): string {
   const memo = new Map<string, string>();
   const visiting = new Set<string>();
   let budget = MAX_FLAT_NODES;
+  let renderedChars = 0;
   const resolve = (id: unknown): string => {
     const key = asString(id);
     if (memo.has(key)) return memo.get(key) as string;
@@ -237,6 +245,10 @@ function renderFlat(spec: Node): string {
     }
     budget -= 1;
     const text = renderNode(node, 0);
+    renderedChars += text.length;
+    if (renderedChars > MAX_RENDERED_CHARS) {
+      throw new RangeError("SmartUI rendered output budget exceeded");
+    }
     memo.set(key, text);
     return text;
   };
