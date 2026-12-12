@@ -75,7 +75,16 @@ pub enum ContentBlock {
         input: Value,
     },
     #[serde(rename = "thinking")]
-    Thinking { thinking: String },
+    Thinking {
+        thinking: String,
+        /// Provider-native reasoning detail entries (OpenRouter
+        /// `reasoning_details`: text/summary/encrypted + signature)
+        /// preserved verbatim for replay on the same provider (#1055).
+        /// `None` on every other path; the Anthropic adapter strips
+        /// it before sending (unknown field on its wire shape).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_details: Option<Value>,
+    },
     #[serde(rename = "image")]
     Image { source: ImageSource },
     #[serde(rename = "document")]
@@ -430,9 +439,32 @@ mod tests {
 
         let thinking = ContentBlock::Thinking {
             thinking: "let me think".to_string(),
+            reasoning_details: None,
         };
         let json = serde_json::to_string(&thinking).unwrap();
         assert!(json.contains("\"type\":\"thinking\""));
+        // Absent details stay absent on the wire (no null field).
+        assert!(!json.contains("reasoning_details"));
+
+        // Present details round-trip verbatim (#1055 passthrough).
+        let with_details = ContentBlock::Thinking {
+            thinking: "let me think".to_string(),
+            reasoning_details: Some(serde_json::json!([
+                {"type": "reasoning.encrypted", "data": "gAAAA", "id": "r1"},
+            ])),
+        };
+        let json = serde_json::to_string(&with_details).unwrap();
+        let parsed: ContentBlock = serde_json::from_str(&json).unwrap();
+        match parsed {
+            ContentBlock::Thinking {
+                reasoning_details, ..
+            } => {
+                let details = reasoning_details.expect("details preserved");
+                assert_eq!(details[0]["type"], "reasoning.encrypted");
+                assert_eq!(details[0]["data"], "gAAAA");
+            }
+            _ => panic!("thinking block must round-trip as thinking"),
+        }
     }
 
     #[test]

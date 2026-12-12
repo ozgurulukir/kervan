@@ -5,9 +5,10 @@
  * also carries `agent_label` / `team_id` / `session_id` / `task_id`. This
  * command is the only surface that answers the question the attribution
  * exists for: *did a given team/agent run actually happen, and how did it
- * go?* It is a thin renderer over two read-mostly RPCs:
+ * go?* It is a thin renderer over three RPCs:
  *
  *   evolution.stats              → TrajectoryStats  (aggregate, read-only)
+ *   evolution.candidates {limit} → pending skill candidates (#1053)
  *   evolution.export { path }    → writes the training JSONL
  *
  * No aggregation and no row building happen here: `evolution.stats` counts
@@ -33,6 +34,12 @@ import type {
 } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
 import { formatPromiseNudges } from "./telemetryFmt.js";
+import { evolutionCandidates } from "./evolutionCandidates.js";
+
+export {
+  evolutionCandidates,
+  formatEvolutionCandidates,
+} from "./evolutionCandidates.js";
 
 /** The two RPCs this command needs — narrowed so tests need no IpcClient. */
 export interface EvolutionRpc {
@@ -42,6 +49,7 @@ export interface EvolutionRpc {
 export type EvolutionInvocation =
   | { sub: "stats"; json: boolean }
   | { sub: "export"; path: string }
+  | { sub: "candidates"; limit?: number }
   | { sub: "help" }
   | { sub: "error"; message: string };
 
@@ -64,6 +72,20 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
     return { sub: "stats", json: parts.includes("--json") };
   }
 
+  if (sub === "candidates") {
+    const limitIdx = parts.findIndex((p) => p === "--limit");
+    if (limitIdx < 0) return { sub: "candidates" };
+    const n = Number.parseInt(parts[limitIdx + 1] ?? "", 10);
+    if (!Number.isFinite(n) || n <= 0) {
+      return {
+        sub: "error",
+        message:
+          "candidates --limit needs a positive number: /evolution candidates [--limit N]",
+      };
+    }
+    return { sub: "candidates", limit: n };
+  }
+
   if (sub === "export") {
     const rest = parts.slice(1);
     // Accept `--out <path>` (canonical) and a bare positional path.
@@ -80,7 +102,7 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
 
   return {
     sub: "error",
-    message: `unknown subcommand '${parts[0]}' — use /evolution [stats|export]`,
+    message: `unknown subcommand '${parts[0]}' — use /evolution [stats|candidates|export]`,
   };
 }
 
@@ -221,14 +243,16 @@ export const evolutionHelp =
   `\n${FG_ORANGE}${BOLD}Kervan — trajectory attribution${RESET}\n\n` +
   `${BOLD}USAGE:${RESET}\n` +
   `  /evolution stats [--json]     Aggregate the trajectory store by outcome/agent/team/session\n` +
+  `  /evolution candidates [--limit N]  List pending skill candidates (newest first)\n` +
   `  /evolution export --out <p>   Write the (redacted) training JSONL to <p>\n`;
 
 export const evolutionCommand: CliCommand = {
   name: "/evolution",
   section: "Session & Info",
   description:
-    "Trajectory attribution: /evolution [stats [--json]|export --out <path>]",
-  usage: "/evolution [stats [--json]|export --out <path>]",
+    "Trajectory attribution: /evolution [stats [--json]|candidates [--limit N]|export --out <path>]",
+  usage:
+    "/evolution [stats [--json]|candidates [--limit N]|export --out <path>]",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const invocation = parseEvolutionArgs(args);
     switch (invocation.sub) {
@@ -255,6 +279,15 @@ export const evolutionCommand: CliCommand = {
         } catch (err: any) {
           console.error(
             `${FG_RED}Failed to export training data: ${err?.message || err}${RESET}\n`,
+          );
+        }
+        break;
+      case "candidates":
+        try {
+          console.log(await evolutionCandidates(ctx.client, invocation.limit));
+        } catch (err: any) {
+          console.error(
+            `${FG_RED}Failed to list skill candidates: ${err?.message || err}${RESET}\n`,
           );
         }
         break;

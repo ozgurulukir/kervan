@@ -1652,33 +1652,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     // Cloned handles for the kit late-bind and registry watcher below;
     // the stack Arc itself threads into SharedState.
-    let (mesh_server, mesh_discovery, mesh_router) = match &mesh_stack {
-        Some(stack) => (
-            stack.server().cloned(),
-            stack.discovery().cloned(),
-            stack.router().cloned(),
-        ),
-        None => (None, None, None),
+    let (mesh_server, mesh_discovery) = match &mesh_stack {
+        Some(stack) => (stack.server().cloned(), stack.discovery().cloned()),
+        None => (None, None),
     };
 
     // Late-bind the mesh handles onto the kit's shared cell. TeamTool (and
     // any other tool) cloned this kit BEFORE the mesh server started; every
     // clone holds the same cell, so binding here is visible to all of them
     // at call time — the frozen-None clone bug is gone.
-    if let Some(ref srv) = mesh_server {
-        headless_kit.mesh.set_server(Some(Arc::clone(srv)));
-        headless_kit
-            .mesh
-            .set_peers(Some(Arc::clone(&srv.state.registry)));
-    }
-    if let Some(ref disc) = mesh_discovery {
-        headless_kit.mesh.set_discovery(Some(Arc::clone(disc)));
-    }
-    if let Some(ref router) = mesh_router {
-        headless_kit.mesh.set_remote_dispatcher(Some(Arc::new(
-            kervan_core::mesh::MeshToolDispatcher::new(Arc::clone(router)),
-        )));
-    }
+    headless_kit.mesh.bind_stack(mesh_stack.as_deref());
 
     // Spawn periodic background registry reload watcher so external changes
     // (CLI pinning, edits) are observed without restarting daemon.

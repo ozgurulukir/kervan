@@ -195,10 +195,46 @@ fn test_parse_evolution_rate_trajectory() {
     let req = make_request("evolution.rateTrajectory", json!({"rating": "good"}));
     let method = parse_client_method(&req).unwrap();
     match method {
-        ClientMethod::EvolutionRateTrajectory { rating } => {
+        ClientMethod::EvolutionRateTrajectory { rating, session_id } => {
             assert_eq!(rating, "good");
+            // Absent session_id deserializes as None (#1052).
+            assert_eq!(session_id, None);
         }
         _ => panic!("Expected EvolutionRateTrajectory"),
+    }
+
+    let req = make_request(
+        "evolution.rateTrajectory",
+        json!({"rating": "bad", "session_id": "sess-1"}),
+    );
+    let method = parse_client_method(&req).unwrap();
+    match method {
+        ClientMethod::EvolutionRateTrajectory { rating, session_id } => {
+            assert_eq!(rating, "bad");
+            assert_eq!(session_id.as_deref(), Some("sess-1"));
+        }
+        _ => panic!("Expected EvolutionRateTrajectory"),
+    }
+}
+
+#[test]
+fn test_parse_evolution_candidates() {
+    let req = make_request("evolution.candidates", json!({}));
+    let method = parse_client_method(&req).unwrap();
+    match method {
+        ClientMethod::EvolutionCandidates { limit } => {
+            assert_eq!(limit, None);
+        }
+        _ => panic!("Expected EvolutionCandidates"),
+    }
+
+    let req = make_request("evolution.candidates", json!({"limit": 5}));
+    let method = parse_client_method(&req).unwrap();
+    match method {
+        ClientMethod::EvolutionCandidates { limit } => {
+            assert_eq!(limit, Some(5));
+        }
+        _ => panic!("Expected EvolutionCandidates"),
     }
 }
 

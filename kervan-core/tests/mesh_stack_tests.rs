@@ -69,3 +69,37 @@ async fn enabled_mesh_without_registry_yields_no_stack() {
     let stack = MeshStack::start(deps(dir.path(), true, Some(identity), None)).await;
     assert!(stack.is_none());
 }
+
+/// (#960) `bind_stack` binds every handle derived from a live stack
+/// onto a pre-bind kit clone, with `peers` being the server's own
+/// registry Arc (identity, not a copy) so dispatch reads and registry
+/// reloads cannot diverge. Loopback + ephemeral port + discovery off
+/// keep the test hermetic.
+#[tokio::test]
+async fn bind_stack_binds_full_stack_handles() {
+    let dir = TempDir::new().unwrap();
+    let identity = NodeIdentity::generate(Some("bind-test".to_string()));
+    let registry = PeerRegistry::load_or_create(dir.path().join("mesh_peers.json")).unwrap();
+    let mut d = deps(dir.path(), true, Some(identity), Some(registry));
+    d.config.bind_addr = "127.0.0.1".to_string();
+    d.config.listen_port = 0;
+    d.config.discovery_enabled = false;
+    d.config.remote_worktree_base =
+        Some(dir.path().join("worktrees").to_string_lossy().into_owned());
+    let stack = MeshStack::start(d)
+        .await
+        .expect("enabled stack with identity+registry starts");
+
+    let kit = HeadlessEngineKit::for_test();
+    let clone = kit.clone();
+    kit.mesh.bind_stack(Some(&stack));
+
+    assert!(clone.mesh.server().is_some(), "server bound");
+    assert!(clone.mesh.peers().is_some(), "peers bound");
+    assert!(clone.mesh.remote_dispatcher().is_some(), "dispatcher bound");
+    let server = stack.server().expect("stack has a server");
+    assert!(
+        Arc::ptr_eq(&clone.mesh.peers().unwrap(), &server.state.registry),
+        "peers must be the server's own registry Arc"
+    );
+}

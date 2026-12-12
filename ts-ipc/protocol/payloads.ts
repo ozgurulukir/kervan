@@ -815,6 +815,49 @@ export interface EvolutionStatsResult {
   newest_timestamp: string | null;
 }
 
+export interface EvolutionRateParams {
+  rating: string;
+  /**
+   * Session whose most recent trajectory to rate (#1052). When absent,
+   * the daemon falls back to the connection's session.
+   */
+  session_id?: string;
+}
+
+export interface EvolutionRateResult {
+  success: boolean;
+  /** Id of the trajectory the rating landed on. */
+  trajectory_id: string;
+  /** Timestamp of the rated trajectory. */
+  timestamp: string;
+  /** Session the rated trajectory belongs to (null for legacy rows). */
+  session_id: string | null;
+  /** Pending candidate extracted from the rated trajectory, if any (#1053). */
+  candidate_name: string | null;
+  /** Total pending skill candidates after the rating (#1053). */
+  pending_candidates: number;
+}
+
+export interface EvolutionCandidatesParams {
+  /** Max candidates to return (default 20, hard cap 200). */
+  limit?: number;
+}
+
+export interface EvolutionCandidateSummary {
+  name: string;
+  created_at: string;
+  source_trajectory_id: string;
+  /** Source trajectory's rating label, or null when unrated/gone. */
+  rating: string | null;
+}
+
+export interface EvolutionCandidatesResult {
+  success: boolean;
+  candidates: EvolutionCandidateSummary[];
+  /** Total pending candidates before limiting. */
+  total: number;
+}
+
 export interface EvolutionExportParams {
   /** Destination path for the training JSONL; parent dirs are created. */
   path: string;

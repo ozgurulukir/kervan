@@ -21,6 +21,7 @@ pub mod git_info;
 pub mod kit;
 pub mod log_sink;
 pub mod memory;
+pub mod mesh_handle_set;
 pub mod process_stats;
 pub mod projects;
 pub mod query_engine;

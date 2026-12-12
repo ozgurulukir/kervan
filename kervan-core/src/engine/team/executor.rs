@@ -290,6 +290,39 @@ fn describe_unsuccessful_agents(team: &AgentTeam, fallback: &str) -> String {
     }
 }
 
+/// Everything [`TeamExecutor::dispatch_spawned_agent`] needs to run
+/// one agent remotely or locally (#958). `cwd` is the local execution
+/// directory; `remote_cwd` is the precomputed display string sent to
+/// the peer (sequence mode reports the team cwd remotely — preserved
+/// deliberately, see the helper).
+struct SpawnDispatch {
+    remote_target: Option<crate::engine::team::remote::RemoteNodeCapability>,
+    remote_dispatcher: Option<crate::engine::team::remote_dispatch::RemoteDispatcherHandle>,
+    mesh_peers: Option<crate::engine::team::remote_dispatch::PeerRegistryHandle>,
+    mesh_server: Option<Arc<crate::mesh::MeshTransportServer>>,
+    agent: Option<SubAgent>,
+    agent_id: String,
+    prompt: String,
+    role: Option<String>,
+    team_task: Option<String>,
+    session_id: String,
+    team_id: String,
+    model: String,
+    cwd: PathBuf,
+    remote_cwd: String,
+    project_slug: String,
+    isolate_worktrees: bool,
+    policy: crate::engine::team::policy::AgentPolicy,
+    deliverables: Vec<String>,
+    catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
+    api_client: Arc<UnifiedClient>,
+    tools: Vec<Arc<dyn Tool>>,
+    abort_rx: watch::Receiver<bool>,
+    kit: crate::engine::kit::HeadlessEngineKit,
+    event_tx: Option<broadcast::Sender<TeamEvent>>,
+    budget: TeamBudgetGuard,
+}
+
 /// Manages teams of sub-agents and their execution.
 pub struct TeamExecutor {
     /// API client for creating sub-agent engines.
@@ -1783,52 +1816,34 @@ impl TeamExecutor {
             let budget_guard = budget.clone();
 
             join_set.spawn(async move {
-                let result = if let Some(peer) = remote_target {
-                    let res = execute_remote_subagent_task(
-                        remote_dispatcher,
-                        mesh_peers,
-                        mesh_server,
-                        RemoteSubagentTask {
-                            peer,
-                            agent: agent_ref,
-                            prompt,
-                            role,
-                            team_task: team_task_clone,
-                            session_id: sid,
-                            team_id: team_id_clone,
-                            model,
-                            cwd: cwd_clone.to_string_lossy().to_string(),
-                            project_slug: agent_project_slug,
-                            isolate_worktrees: is_isolated,
-                            policy: Some(agent_policy.clone()),
-                            deliverables: agent_deliverables,
-                            catalog: kit.catalog.clone(),
-                        },
-                        abort_rx_clone,
-                    )
-                    .await;
-                    record_agent_spend(&budget_guard, &res);
-                    res
-                } else {
-                    Self::execute_single_agent(
-                        api_client,
-                        tools,
-                        cwd_clone,
-                        model,
-                        prompt,
-                        abort_rx_clone,
-                        Some(agent_policy),
-                        agent_id_clone.clone(),
-                        kit,
-                        role,
-                        team_task_clone,
-                        Some(sid),
-                        Some(team_id_clone),
-                        event_tx_clone,
-                        Some(&budget_guard),
-                    )
-                    .await
-                };
+                let result = Self::dispatch_spawned_agent(SpawnDispatch {
+                    remote_target,
+                    remote_dispatcher,
+                    mesh_peers,
+                    mesh_server,
+                    agent: Some(agent_ref),
+                    agent_id: agent_id_clone.clone(),
+                    prompt,
+                    role,
+                    team_task: team_task_clone,
+                    session_id: sid,
+                    team_id: team_id_clone,
+                    model,
+                    remote_cwd: cwd_clone.to_string_lossy().to_string(),
+                    cwd: cwd_clone,
+                    project_slug: agent_project_slug,
+                    isolate_worktrees: is_isolated,
+                    policy: agent_policy,
+                    deliverables: agent_deliverables,
+                    catalog: kit.catalog.clone(),
+                    api_client,
+                    tools,
+                    abort_rx: abort_rx_clone,
+                    kit,
+                    event_tx: event_tx_clone,
+                    budget: budget_guard,
+                })
+                .await;
                 (agent_idx, agent_id_clone, result)
             });
         }
@@ -2035,52 +2050,34 @@ impl TeamExecutor {
             };
 
             let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
-            let result = if let Some(peer) = remote_target {
-                let res = execute_remote_subagent_task(
-                    remote_dispatcher,
-                    mesh_peers,
-                    mesh_server,
-                    RemoteSubagentTask {
-                        peer,
-                        agent: agent.clone(),
-                        prompt,
-                        role,
-                        team_task,
-                        session_id,
-                        team_id: team_id.clone(),
-                        model: self.default_model.clone(),
-                        cwd: cwd.to_string_lossy().to_string(),
-                        project_slug: project_slug.clone(),
-                        isolate_worktrees: is_isolated,
-                        policy: Some(agent_policy.clone()),
-                        deliverables: agent.deliverables.clone(),
-                        catalog: self.kit.catalog.clone(),
-                    },
-                    abort_rx.clone(),
-                )
-                .await;
-                record_agent_spend(&budget, &res);
-                res
-            } else {
-                Self::execute_single_agent(
-                    Arc::clone(&self.api_client),
-                    self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS),
-                    agent_cwd.clone(),
-                    self.default_model.clone(),
-                    prompt,
-                    abort_rx.clone(),
-                    Some(agent_policy),
-                    agent.id.clone(),
-                    self.kit_with_trust_scope(),
-                    role,
-                    team_task,
-                    Some(session_id),
-                    Some(team_id.clone()),
-                    self.event_tx.clone(),
-                    Some(&budget),
-                )
-                .await
-            };
+            let result = Self::dispatch_spawned_agent(SpawnDispatch {
+                remote_target,
+                remote_dispatcher,
+                mesh_peers,
+                mesh_server,
+                agent: Some(agent.clone()),
+                agent_id: agent.id.clone(),
+                prompt,
+                role,
+                team_task,
+                session_id,
+                team_id: team_id.clone(),
+                model: self.default_model.clone(),
+                cwd: agent_cwd.clone(),
+                remote_cwd: cwd.to_string_lossy().to_string(),
+                project_slug: project_slug.clone(),
+                isolate_worktrees: is_isolated,
+                policy: agent_policy,
+                deliverables: agent.deliverables.clone(),
+                catalog: self.kit.catalog.clone(),
+                api_client: Arc::clone(&self.api_client),
+                tools: self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS),
+                abort_rx: abort_rx.clone(),
+                kit: self.kit_with_trust_scope(),
+                event_tx: self.event_tx.clone(),
+                budget: budget.clone(),
+            })
+            .await;
 
             let (mut success, tokens, duration, text_opt) = self
                 .apply_agent_outcome(
@@ -2434,60 +2431,34 @@ impl TeamExecutor {
                 let budget_guard = budget.clone();
 
                 join_set.spawn(async move {
-                    let result = if let Some(peer) = remote_target {
-                        let res = if let Some(sub_agent) = sub_agent_for_remote {
-                            execute_remote_subagent_task(
-                                remote_dispatcher,
-                                mesh_peers,
-                                mesh_server,
-                                RemoteSubagentTask {
-                                    peer,
-                                    agent: sub_agent,
-                                    prompt,
-                                    role,
-                                    team_task,
-                                    session_id,
-                                    team_id: team_id_clone,
-                                    model,
-                                    cwd: agent_cwd.to_string_lossy().to_string(),
-                                    project_slug: node_project_slug,
-                                    isolate_worktrees: is_isolated,
-                                    policy: Some(agent_policy),
-                                    deliverables: agent_deliverables,
-                                    catalog: kit.catalog.clone(),
-                                },
-                                agent_abort_rx,
-                            )
-                            .await
-                        } else {
-                            Err(TeamError::with_agent(
-                                "missing_agent",
-                                &agent_id_for_result,
-                                "Agent not found in team",
-                            ))
-                        };
-                        record_agent_spend(&budget_guard, &res);
-                        res
-                    } else {
-                        Self::execute_single_agent(
-                            api_client,
-                            tools,
-                            agent_cwd,
-                            model,
-                            prompt,
-                            agent_abort_rx,
-                            Some(agent_policy),
-                            agent_id_for_result.clone(),
-                            kit,
-                            role,
-                            team_task,
-                            Some(session_id),
-                            Some(team_id_clone),
-                            event_tx_clone,
-                            Some(&budget_guard),
-                        )
-                        .await
-                    };
+                    let result = Self::dispatch_spawned_agent(SpawnDispatch {
+                        remote_target,
+                        remote_dispatcher,
+                        mesh_peers,
+                        mesh_server,
+                        agent: sub_agent_for_remote,
+                        agent_id: agent_id_for_result.clone(),
+                        prompt,
+                        role,
+                        team_task,
+                        session_id,
+                        team_id: team_id_clone,
+                        model,
+                        remote_cwd: agent_cwd.to_string_lossy().to_string(),
+                        cwd: agent_cwd,
+                        project_slug: node_project_slug,
+                        isolate_worktrees: is_isolated,
+                        policy: agent_policy,
+                        deliverables: agent_deliverables,
+                        catalog: kit.catalog.clone(),
+                        api_client,
+                        tools,
+                        abort_rx: agent_abort_rx,
+                        kit,
+                        event_tx: event_tx_clone,
+                        budget: budget_guard,
+                    })
+                    .await;
                     (agent_id_for_result, result, shared_state_clone)
                 });
             }
@@ -2645,6 +2616,73 @@ impl TeamExecutor {
     /// Extract artifact content from the agent's textual response.
     /// Execute a single sub-agent.
     ///
+    /// Dispatch one spawned agent remotely or locally (#958): the
+    /// remote-vs-local branch previously open-coded in all three mode
+    /// loops (parallel/sequence/DAG) now lives here once — remote
+    /// dispatch records spend, local execution runs the single-agent
+    /// loop. `remote_cwd` is passed precomputed because the sequence
+    /// mode intentionally reports the team cwd remotely while running
+    /// locally in the per-agent cwd.
+    async fn dispatch_spawned_agent(
+        p: SpawnDispatch,
+    ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
+        if let Some(peer) = p.remote_target {
+            let res = match p.agent {
+                Some(agent) => {
+                    execute_remote_subagent_task(
+                        p.remote_dispatcher,
+                        p.mesh_peers,
+                        p.mesh_server,
+                        RemoteSubagentTask {
+                            peer,
+                            agent,
+                            prompt: p.prompt,
+                            role: p.role,
+                            team_task: p.team_task,
+                            session_id: p.session_id,
+                            team_id: p.team_id,
+                            model: p.model,
+                            cwd: p.remote_cwd,
+                            project_slug: p.project_slug,
+                            isolate_worktrees: p.isolate_worktrees,
+                            policy: Some(p.policy),
+                            deliverables: p.deliverables,
+                            catalog: p.catalog,
+                        },
+                        p.abort_rx,
+                    )
+                    .await
+                }
+                None => Err(TeamError::with_agent(
+                    "missing_agent",
+                    &p.agent_id,
+                    "Agent not found in team",
+                )),
+            };
+            record_agent_spend(&p.budget, &res);
+            res
+        } else {
+            Self::execute_single_agent(
+                p.api_client,
+                p.tools,
+                p.cwd,
+                p.model,
+                p.prompt,
+                p.abort_rx,
+                Some(p.policy),
+                p.agent_id,
+                p.kit,
+                p.role,
+                p.team_task,
+                Some(p.session_id),
+                Some(p.team_id),
+                p.event_tx,
+                Some(&p.budget),
+            )
+            .await
+        }
+    }
+
     /// Creates a QueryEngine and runs the prompt, returning the result.
     /// Applies policy restrictions on tools, budget, and turns. Also the
     /// execution backend for inbound remote `subagent_task` dispatches

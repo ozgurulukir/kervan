@@ -3,6 +3,12 @@ use crate::api::protocol::ApiClientConfig;
 use crate::api::unified::UnifiedClient;
 use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
 
+/// Question shape over the production text extractor (the prod
+/// helper was removed with its last caller in #1056).
+fn last_user_message_is_question(messages: &[Message]) -> bool {
+    last_user_message_text(messages).is_some_and(|s| s.contains(QUESTION_CHARS))
+}
+
 /// Swap HOME to a tempdir for the duration of the test: `run_query_loop`
 /// opens the cross-session DB at `~/.kervan/cross_session.db`, and tests
 /// must stay hermetic (never touch the real home). Goes through the
@@ -163,21 +169,21 @@ fn promise_nudge_injects_once_per_query() {
     // (has_tools, is_first_turn, user_is_question, text_chars)
     // A mid-task text-only final answer never nudges.
     assert!(state
-        .decide_promise_nudge(true, false, false, 40, PendingWork::NotApplicable)
+        .decide_promise_nudge(true, false, false, false, 40, PendingWork::NotApplicable)
         .is_none());
     assert!(messages.is_empty());
 
     // A first-turn short reply to a task nudges exactly once.
     assert!(state
-        .decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable)
+        .decide_promise_nudge(true, true, false, false, 40, PendingWork::NotApplicable)
         .is_some());
-    inject_promise_without_tool_nudge(&mut messages);
+    inject_promise_without_tool_nudge(&mut messages, PromiseNudgeTrigger::FirstTurn);
     assert_eq!(messages.len(), 1);
     assert!(matches!(&messages[0].content, MessageContent::User { .. }));
 
     // The guard is spent: a second text-only turn completes normally.
     assert!(state
-        .decide_promise_nudge(true, true, false, 40, PendingWork::NotApplicable)
+        .decide_promise_nudge(true, true, false, false, 40, PendingWork::NotApplicable)
         .is_none());
     assert_eq!(messages.len(), 1, "nudge must be one-shot");
 }
@@ -264,6 +270,34 @@ fn last_user_message_question_detection_handles_array_and_meta_shapes() {
         true,
     );
     assert!(last_user_message_is_question(&[array_question, reminder]));
+}
+
+#[test]
+fn trivial_opener_shapes_are_structural_only() {
+    // Ultra-short prompts are openers regardless of the reply (#1056).
+    assert!(is_trivial_opener(Some("hi"), Some("Hello!")));
+    assert!(is_trivial_opener(
+        Some("你好"),
+        Some("你好！有什么可以帮你？")
+    ));
+    assert!(is_trivial_opener(Some("  hey  "), None));
+    // Short prompt answered with a question back is an opener exchange.
+    assert!(is_trivial_opener(
+        Some("hello there"),
+        Some("Hello! How can I help you today?")
+    ));
+    // Terse tasks stay actionable: over the ultra-short bound, or not
+    // answered with a question.
+    assert!(!is_trivial_opener(
+        Some("run tests"),
+        Some("I'll run the tests now.")
+    ));
+    assert!(!is_trivial_opener(
+        Some("fix the parser"),
+        Some("I'll investigate the parser next.")
+    ));
+    // No genuine user prompt: never trivial (other triggers decide).
+    assert!(!is_trivial_opener(None, Some("Hello!")));
 }
 
 /// Regression (issue #414 defect 3): the loop must notice that the event
@@ -614,7 +648,7 @@ pub(super) fn write_todo(cwd: &std::path::Path, items: &[(&str, bool)]) {
     let dir = cwd.join(".kervan");
     std::fs::create_dir_all(&dir).unwrap();
     // Schema mirrors `TodoItem` in todo_write_tool.rs (text/completed/
-    // priority/created_at) so `open_todo_count` parses it for real.
+    // priority/created_at) so the pending-work count parses it for real.
     let rows: Vec<serde_json::Value> = items
         .iter()
         .map(|(text, completed)| {
@@ -627,6 +661,21 @@ pub(super) fn write_todo(cwd: &std::path::Path, items: &[(&str, bool)]) {
         })
         .collect();
     std::fs::write(dir.join("todo.json"), serde_json::to_string(&rows).unwrap()).unwrap();
+    // Freshness (#1061): the guard only counts a store written during
+    // this query. Stamp the mtime just ahead of the loop's start
+    // instant to simulate the model writing todos mid-query.
+    set_todo_mtime(
+        cwd,
+        std::time::SystemTime::now() + std::time::Duration::from_secs(2),
+    );
+}
+
+/// Set the todo store's mtime (#1061 stale-store simulation).
+pub(super) fn set_todo_mtime(cwd: &std::path::Path, when: std::time::SystemTime) {
+    let path = cwd.join(".kervan").join("todo.json");
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    let times = std::fs::FileTimes::new().set_modified(when);
+    file.set_times(times).unwrap();
 }
 
 /// #1059 acceptance 1+6 / #1058 acceptance 1+3: a three-turn task — tool
@@ -796,6 +845,93 @@ async fn mid_task_without_todo_source_behaves_as_before() {
     );
 }
 
+/// #1061: open todos from an earlier query (store mtime before this
+/// query started) are not this query's pending work — a short mid-task
+/// reply completes without a nudge even though items remain open.
+#[tokio::test]
+async fn mid_task_with_stale_todo_store_never_nudges() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_tool_turn("Probe", "tu1"),
+        sse_text_turn("I'll check the parser next."),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    write_todo(cwd.path(), &[("fix the parser", false)]);
+    // Age the store to before this query started: leftovers, not work.
+    set_todo_mtime(
+        cwd.path(),
+        std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+    );
+
+    let config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("fix the parser")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("stale todo store must not hang the query");
+
+    let stats = collector.get_stats().unwrap();
+    assert!(
+        stats.promise_nudges_by_trigger.is_empty(),
+        "no firing from a stale todo store, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "tool turn + text finish, no retry call"
+    );
+}
+
+/// #1056: a greeting exchange completes in one turn — the first-turn
+/// trigger stays silent for a trivial opener answered with a question.
+#[tokio::test]
+async fn greeting_first_turn_never_nudges() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) =
+        spawn_sse_server(vec![sse_text_turn("Hello! How can I help you today?")]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+
+    let config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("hi")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("greeting must terminate");
+
+    let stats = collector.get_stats().unwrap();
+    assert!(
+        stats.promise_nudges_by_trigger.is_empty(),
+        "no firing on a greeting opener, got {:?}",
+        stats.promise_nudges_by_trigger
+    );
+    assert_eq!(
+        script.requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one API call, no nudge retry"
+    );
+}
+
 /// #1059 acceptance 4 + #1058 acceptance 2: error-trigger nudge spent the
 /// one-shot, so a later mid-task promise in the same query does NOT inject
 /// a second nudge; the only recorded firing is `error` with
@@ -865,16 +1001,19 @@ async fn error_trigger_spends_one_shot_across_triggers() {
     );
 }
 
-/// #1058 acceptance 1+5: a short first-turn reply to a greeting (the #1056
-/// false-positive shape) is encoded with `user_is_question = false` so the
-/// false-positive rate stays visible; the retry turn's row carries
-/// `first_turn` and — when the retry goes text-only — `false`.
+/// #1058 acceptance 1+5 (shape updated by #1056): a short first-turn
+/// stall reply to a task prompt is encoded with
+/// `user_is_question = false`; the retry turn's row carries
+/// `first_turn` and — when the retry goes text-only — `false`. The
+/// greeting shape this test originally pinned no longer fires at all
+/// (#1056 trivial-opener suppression; see
+/// `greeting_first_turn_never_nudges`).
 #[tokio::test]
-async fn first_turn_greeting_fire_records_user_is_question_false() {
+async fn first_turn_stall_records_user_is_question_false() {
     let _home = TempHome::new();
     let cwd = tempfile::tempdir().unwrap();
     let (base_url, script) = spawn_sse_server(vec![
-        sse_text_turn("Hello! How can I help?"),
+        sse_text_turn("I'll look into the parser next."),
         sse_text_turn("Ready when you are."),
     ]);
     let tele_dir = tempfile::tempdir().unwrap();
@@ -887,13 +1026,13 @@ async fn first_turn_greeting_fire_records_user_is_question_false() {
         Arc::clone(&collector),
     );
     let (tx, _rx) = mpsc::channel(256);
-    let mut messages = vec![user_text_message("hi there")];
+    let mut messages = vec![user_text_message("fix the parser")];
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         run_query_loop(&mut messages, config, tx),
     )
     .await
-    .expect("first-turn greeting retry must terminate");
+    .expect("first-turn stall retry must terminate");
 
     let stats = collector.get_stats().unwrap();
     assert_eq!(
@@ -906,7 +1045,7 @@ async fn first_turn_greeting_fire_records_user_is_question_false() {
     assert_eq!(
         script.requests.load(std::sync::atomic::Ordering::SeqCst),
         2,
-        "greeting + nudged retry"
+        "stall + nudged retry"
     );
 
     // The greeting-shape encoding (#1058 acceptance 5): the telemetry event

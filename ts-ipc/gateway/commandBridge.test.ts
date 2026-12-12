@@ -81,6 +81,116 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /src\/b\.ts/);
   });
 
+  it("dispatches /rate and names the rated trajectory (#1052)", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "evolution.rateTrajectory");
+        assert.deepEqual(params, { rating: "good" });
+        return {
+          success: true,
+          message:
+            "rating recorded for trajectory abc12345-x at 2026-12-11T10:00:00Z",
+          trajectory_id: "abc12345-x",
+          timestamp: "2026-12-11T10:00:00Z",
+          session_id: "sess-1",
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("good");
+    assert.match(output, /Rating .*good.* recorded/);
+    assert.match(output, /2026-12-11T10:00:00Z/);
+    assert.match(output, /trajectory abc12345/);
+  });
+
+  it("names the extracted candidate after /rate (#1053)", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "evolution.rateTrajectory");
+        return {
+          success: true,
+          message: "rating recorded",
+          trajectory_id: "abc12345-x",
+          timestamp: "2026-12-11T10:00:00Z",
+          session_id: "sess-1",
+          candidate_name: "deploy-flaky-fix",
+          pending_candidates: 7,
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("good");
+    assert.match(output, /Candidate .*deploy-flaky-fix.* extracted/);
+    assert.match(output, /7 pending, cap 200/);
+  });
+
+  it("lists pending candidates via /evolution (#1053)", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "evolution.candidates");
+        assert.deepEqual(params, { limit: 2 });
+        return {
+          success: true,
+          total: 9,
+          candidates: [
+            {
+              name: "deploy-flaky-fix",
+              created_at: "2026-12-11T10:00:00Z",
+              source_trajectory_id: "traj-1",
+              rating: "good",
+            },
+            {
+              name: "parser-retry",
+              created_at: "2026-12-10T09:00:00Z",
+              source_trajectory_id: "traj-2",
+              rating: null,
+            },
+          ],
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleEvolution("candidates --limit 2");
+    assert.match(output, /deploy-flaky-fix/);
+    assert.match(output, /rating good/);
+    assert.match(output, /rating unrated/);
+    assert.match(output, /9 pending, cap 200/);
+  });
+
+  it("surfaces /rate RPC failure as an error, never as recorded (#1052)", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "evolution.rateTrajectory");
+        throw new Error(
+          "no trajectory to rate in this session (sess-1) — nothing has completed in this session yet",
+        );
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("good");
+    assert.doesNotMatch(output, /recorded\. Thank you/);
+    assert.match(output, /Could not record rating/);
+    assert.match(output, /no trajectory to rate in this session/);
+  });
+
+  it("shows /rate usage for an invalid rating (#1052)", async () => {
+    const mockClient = {
+      async request() {
+        throw new Error("must not be called for an invalid rating");
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("great");
+    assert.match(output, /Usage:/);
+    assert.match(output, /\/rate <good\|bad\|neutral>/);
+    assert.match(output, /last interaction in this session/);
+  });
+
   it("dispatches commit with message validation", async () => {
     let committedMessage = "";
     const mockClient = {

@@ -1304,7 +1304,7 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
                     ContentBlock::ToolUse { input, .. } => {
                         serde_json::to_string(input).unwrap_or_default().len()
                     }
-                    ContentBlock::Thinking { thinking } => thinking.len(),
+                    ContentBlock::Thinking { thinking, .. } => thinking.len(),
                     ContentBlock::Image { source } => source.data.len(),
                     ContentBlock::Document { source } => source.data.len(),
                 })
