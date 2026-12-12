@@ -401,6 +401,27 @@ pub(super) async fn scm_team_execute(
 ) {
     match shared.team_executor.get_team(&team_id).await {
         Some(team) => {
+            // A re-run starts fresh. The shared store now carries the
+            // TERMINAL snapshot of the team's last run (#1086); the old
+            // pre-store kept the team `Pending` forever, which was exactly
+            // the fresh state `teamExecute` (and the executor's
+            // Pending-only check) expects. Reset the run state — identity,
+            // agents, dependencies, budget, worktree config, and
+            // caller-authored metadata stay.
+            let mut team = team;
+            team.status = engine::team::types::TeamStatus::Pending;
+            team.started_at = None;
+            team.completed_at = None;
+            team.total_tokens = 0;
+            team.total_cost_usd = 0.0;
+            for agent in &mut team.agents {
+                agent.status = engine::team::types::SubAgentStatus::Pending;
+                agent.result = None;
+                agent.error = None;
+                agent.tokens_used = 0;
+                agent.cost_usd = 0.0;
+                agent.session_id = None;
+            }
             // Workspace trust gate on the RUN (Phase 2): a team spawned
             // earlier (or by another surface) is re-evaluated here, so the
             // spawn-time gate cannot be bypassed by running the team later

@@ -6,6 +6,7 @@
 //! from the daemon's shared resources.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, watch, RwLock};
 
@@ -20,6 +21,12 @@ pub struct ActiveTeamHandle {
     pub event_tx: broadcast::Sender<TeamEvent>,
     pub checkpoint_gate: CheckpointGate,
     pub abort_tx: watch::Sender<bool>,
+    /// Monotonic run-generation assigned by [`TeamManager::register_active`]
+    /// — identifies ONE run of a team id. Team specs can carry fixed ids, so
+    /// the same id can run twice concurrently (cron + operator, #1086
+    /// review); the earlier run's epilogue or cancelled cleanup must never
+    /// clobber the newer run's handle or snapshot.
+    pub generation: u64,
 }
 
 /// Manages teams across multiple client connections.
@@ -28,6 +35,8 @@ pub struct TeamManager {
     teams: Arc<RwLock<HashMap<String, AgentTeam>>>,
     /// Active running team handles.
     active_teams: Arc<RwLock<HashMap<String, ActiveTeamHandle>>>,
+    /// Monotonic generator for run generations (see `ActiveTeamHandle`).
+    run_generation: AtomicU64,
 }
 
 impl Default for TeamManager {
@@ -42,6 +51,7 @@ impl TeamManager {
         Self {
             teams: Arc::new(RwLock::new(HashMap::new())),
             active_teams: Arc::new(RwLock::new(HashMap::new())),
+            run_generation: AtomicU64::new(0),
         }
     }
 
@@ -82,17 +92,30 @@ impl TeamManager {
         self.teams.write().await.remove(team_id)
     }
 
-    /// Register an active running team handle.
-    pub async fn register_active(&self, handle: ActiveTeamHandle) {
+    /// Register an active running team handle. Returns the run generation
+    /// stamped onto the stored handle — the token the run's epilogue and
+    /// cancelled-cleanup must present to act on this slot later.
+    pub async fn register_active(&self, mut handle: ActiveTeamHandle) -> u64 {
+        let generation = self.run_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        handle.generation = generation;
         self.active_teams
             .write()
             .await
             .insert(handle.team_id.clone(), handle);
+        generation
     }
 
-    /// Unregister an active running team handle.
-    pub async fn unregister_active(&self, team_id: &str) {
-        self.active_teams.write().await.remove(team_id);
+    /// Unregister the live handle only when `generation` still owns the slot
+    /// — a stale epilogue (fixed-id re-run of the same team id) must not
+    /// drop a newer run's handle.
+    pub async fn unregister_active_owned(&self, team_id: &str, generation: u64) {
+        let mut active = self.active_teams.write().await;
+        if active
+            .get(team_id)
+            .is_some_and(|h| h.generation == generation)
+        {
+            active.remove(team_id);
+        }
     }
 
     /// Get an active running team handle.
@@ -156,20 +179,47 @@ impl TeamManager {
 
     /// IDs of teams that currently have a live execution handle.
     ///
-    /// The stored snapshot keeps the status it was registered with (`Pending`
-    /// for the daemon's per-RPC executors), so callers that need to know
-    /// whether a run is live must consult this, not `status == Running`.
+    /// Callers that need to know whether a run is live must consult this (or
+    /// the derived [`TeamManager::list_teams_with_live_status`]) rather than
+    /// racing a stored snapshot's status: snapshots are updated at run
+    /// boundaries, handles track the live runs themselves.
     pub async fn active_team_ids(&self) -> Vec<String> {
         self.active_teams.read().await.keys().cloned().collect()
+    }
+
+    /// Store the terminal snapshot of a run only while its `generation` still
+    /// owns the live slot for that id. A fixed-id re-run that registered in
+    /// the meantime owns the slot; the earlier run's terminal snapshot must
+    /// not overwrite the newer run's live entry (nor will it: the newer run
+    /// publishes its own terminal snapshot at its end).
+    pub async fn store_team_terminal_owned(&self, team: AgentTeam, generation: u64) {
+        {
+            let active = self.active_teams.read().await;
+            if let Some(handle) = active.get(&team.id) {
+                if handle.generation != generation {
+                    return;
+                }
+            }
+        }
+        self.store_team(team).await;
     }
 
     /// Cleanup for a run whose epilogue never executed (the executor future
     /// was dropped mid-run): remove the live handle and stamp a still-live
     /// snapshot terminal so no cancelled team lingers as `running`. A
     /// terminal snapshot — already written by a completing run — is left
-    /// untouched.
-    pub async fn cleanup_cancelled_run(&self, team_id: &str) {
-        self.unregister_active(team_id).await;
+    /// untouched. `generation` must still own the slot: a fixed-id re-run
+    /// that registered in the meantime keeps its handle and snapshot.
+    pub async fn cleanup_cancelled_run(&self, team_id: &str, generation: u64) {
+        {
+            let active = self.active_teams.read().await;
+            if let Some(handle) = active.get(team_id) {
+                if handle.generation != generation {
+                    return;
+                }
+            }
+        }
+        self.unregister_active_owned(team_id, generation).await;
         let mut teams = self.teams.write().await;
         if let Some(team) = teams.get_mut(team_id) {
             if !matches!(
@@ -216,6 +266,7 @@ mod tests {
             event_tx: event_tx.clone(),
             checkpoint_gate: gate,
             abort_tx,
+            generation: 0, // re-stamped by register_active
         };
 
         manager.register_active(handle).await;
@@ -239,7 +290,7 @@ mod tests {
         let received = sub_rx.recv().await.unwrap();
         assert_eq!(received, ev);
 
-        manager.unregister_active("team-123").await;
+        manager.unregister_active_owned("team-123", 1).await;
         assert!(manager.get_active("team-123").await.is_none());
         assert!(manager.subscribe("team-123").await.is_none());
     }
@@ -259,6 +310,7 @@ mod tests {
             event_tx,
             checkpoint_gate: gate.clone(),
             abort_tx,
+            generation: 0, // re-stamped by register_active
         };
 
         manager.register_active(handle).await;
@@ -298,12 +350,13 @@ mod tests {
 
         let (event_tx, _rx) = broadcast::channel(16);
         let (abort_tx, _abort_rx) = watch::channel(false);
-        manager
+        let live_generation = manager
             .register_active(ActiveTeamHandle {
                 team_id: "team-pending".to_string(),
                 event_tx,
                 checkpoint_gate: CheckpointGate::new(false),
                 abort_tx,
+                generation: 0, // re-stamped by register_active
             })
             .await;
         let pending = AgentTeam::new("team-pending", "registered pending");
@@ -317,7 +370,9 @@ mod tests {
         assert_eq!(listed[2].id, "team-old");
 
         // Cancelled-run cleanup: still-pending snapshot becomes terminal.
-        manager.cleanup_cancelled_run("team-pending").await;
+        manager
+            .cleanup_cancelled_run("team-pending", live_generation)
+            .await;
         assert!(manager.get_active("team-pending").await.is_none());
         let team = manager.get_team("team-pending").await.expect("stored");
         assert_eq!(team.status, TeamStatus::Failed);
@@ -326,8 +381,53 @@ mod tests {
         let mut done = AgentTeam::new("team-new", "newer task");
         done.complete();
         manager.store_team(done).await;
-        manager.cleanup_cancelled_run("team-new").await;
+        manager.cleanup_cancelled_run("team-new", u64::MAX).await;
         let team = manager.get_team("team-new").await.expect("stored");
         assert_eq!(team.status, TeamStatus::Completed);
+    }
+
+    /// Run generations fence the destructive paths: a stale epilogue /
+    /// cancelled cleanup from run 1 must not drop run 2's handle (fixed-id
+    /// re-run, #1086 review) nor overwrite its snapshot.
+    #[tokio::test]
+    async fn test_manager_generation_guard_blocks_stale_run() {
+        let manager = TeamManager::new();
+        let make = |id: &str| {
+            let (event_tx, _rx) = broadcast::channel(16);
+            let (abort_tx, _abort_rx) = watch::channel(false);
+            ActiveTeamHandle {
+                team_id: id.to_string(),
+                event_tx,
+                checkpoint_gate: CheckpointGate::new(false),
+                abort_tx,
+                generation: 0, // re-stamped by register_active
+            }
+        };
+
+        let mut running = AgentTeam::new("team-fixed", "fixed-id run");
+        running.start();
+        manager.store_team(running).await;
+        let gen1 = manager.register_active(make("team-fixed")).await;
+        // The re-run took over the id before run 1 finished.
+        let gen2 = manager.register_active(make("team-fixed")).await;
+        assert_ne!(gen1, gen2);
+
+        // Run 1's terminal store and stale cleanup are both refused.
+        let mut done = AgentTeam::new("team-fixed", "fixed-id run");
+        done.complete();
+        manager.store_team_terminal_owned(done, gen1).await;
+        manager.cleanup_cancelled_run("team-fixed", gen1).await;
+        assert!(
+            manager.get_active("team-fixed").await.is_some(),
+            "run 2 keeps its handle"
+        );
+        let stored = manager.get_team("team-fixed").await.expect("stored");
+        assert_eq!(stored.status, TeamStatus::Running, "run 2 snapshot kept");
+
+        // Run 2's own cleanup still acts.
+        manager.cleanup_cancelled_run("team-fixed", gen2).await;
+        assert!(manager.get_active("team-fixed").await.is_none());
+        let stored = manager.get_team("team-fixed").await.expect("stored");
+        assert_eq!(stored.status, TeamStatus::Failed);
     }
 }

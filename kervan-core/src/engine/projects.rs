@@ -345,10 +345,10 @@ impl ProjectRegistry {
             .clone();
         if let Some(teams) = teams {
             use crate::engine::team::types::TeamStatus;
-            // The daemon stores a team snapshot before running it, so its
-            // `status` stays `Pending`; the live execution is tracked by the
-            // active handle instead. Consult both or the guard misses every
-            // team launched over IPC.
+            // A run's stored snapshot carries `Running` only between the
+            // executor's start and epilogue stores; teams spawned but not
+            // yet run read `Pending` while their live handle exists. Consult
+            // both or the guard misses a just-spawned team.
             let active_ids: std::collections::HashSet<String> =
                 teams.active_team_ids().await.into_iter().collect();
             let active = teams.list_teams().await.into_iter().any(|team| {

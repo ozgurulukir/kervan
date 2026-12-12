@@ -396,6 +396,7 @@ pub struct TeamExecutor {
 struct SharedRunGuard {
     manager: Arc<crate::engine::team::manager::TeamManager>,
     team_id: String,
+    generation: u64,
 }
 
 impl Drop for SharedRunGuard {
@@ -405,8 +406,9 @@ impl Drop for SharedRunGuard {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let manager = Arc::clone(&self.manager);
             let team_id = std::mem::take(&mut self.team_id);
+            let generation = self.generation;
             runtime.spawn(async move {
-                manager.cleanup_cancelled_run(&team_id).await;
+                manager.cleanup_cancelled_run(&team_id, generation).await;
             });
         }
     }
@@ -1000,7 +1002,7 @@ impl TeamExecutor {
         // mid-run, so a cancelled team never lingers as live.
         let _run_guard = if let Some(manager) = &self.shared_manager {
             manager.store_team(team.clone()).await;
-            manager
+            let generation = manager
                 .register_active(crate::engine::team::manager::ActiveTeamHandle {
                     team_id: team.id.clone(),
                     event_tx: self
@@ -1012,11 +1014,13 @@ impl TeamExecutor {
                         .clone()
                         .unwrap_or_else(|| CheckpointGate::new(false)),
                     abort_tx: abort_tx.clone(),
+                    generation: 0, // re-stamped by register_active
                 })
                 .await;
             Some(SharedRunGuard {
                 manager: Arc::clone(manager),
                 team_id: team.id.clone(),
+                generation,
             })
         } else {
             None
@@ -1087,10 +1091,18 @@ impl TeamExecutor {
 
         // Terminal snapshot for display surfaces + drop the live handle; the
         // run guard's cleanup is a no-op on this path (terminal status, no
-        // live handle).
-        if let Some(manager) = &self.shared_manager {
-            manager.store_team(result.team.clone()).await;
-            manager.unregister_active(&result.team.id).await;
+        // live handle). Both act only while this run's generation still owns
+        // the id — a fixed-id re-run registered in the meantime keeps its
+        // own entry.
+        if let Some(guard) = &_run_guard {
+            guard
+                .manager
+                .store_team_terminal_owned(result.team.clone(), guard.generation)
+                .await;
+            guard
+                .manager
+                .unregister_active_owned(&result.team.id, guard.generation)
+                .await;
         }
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -4045,6 +4057,57 @@ mod tests {
 
         assert!(!result.success);
         assert!(result.error.is_some());
+    }
+
+    /// The run guard's cancellation plumbing: dropping the guard (the
+    /// execute future died mid-run) un-registers the live handle and stamps
+    /// the non-terminal snapshot failed, while presenting a stale generation
+    /// after a fixed-id re-run took the slot acts on nothing (#1086 review).
+    #[tokio::test]
+    async fn test_shared_run_guard_cleans_up_on_drop() {
+        let shared = Arc::new(crate::engine::team::manager::TeamManager::new());
+        let make_handle = |id: &str| {
+            let (event_tx, _rx) = tokio::sync::broadcast::channel(16);
+            let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
+            crate::engine::team::manager::ActiveTeamHandle {
+                team_id: id.to_string(),
+                event_tx,
+                checkpoint_gate: CheckpointGate::new(false),
+                abort_tx,
+                generation: 0, // re-stamped by register_active
+            }
+        };
+
+        let mut team = AgentTeam::new("team-guard", "cancelled run");
+        team.start();
+        shared.store_team(team).await;
+        let generation = shared.register_active(make_handle("team-guard")).await;
+        let guard = SharedRunGuard {
+            manager: Arc::clone(&shared),
+            team_id: "team-guard".to_string(),
+            generation,
+        };
+        drop(guard);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(shared.get_active("team-guard").await.is_none());
+        let stored = shared.get_team("team-guard").await.expect("stored");
+        assert!(matches!(stored.status, TeamStatus::Failed));
+
+        // A guard whose generation no longer owns the slot (a re-run
+        // registered meanwhile) must not stamp the newer run's snapshot.
+        let fresh_generation = shared.register_active(make_handle("team-guard")).await;
+        let stale = SharedRunGuard {
+            manager: Arc::clone(&shared),
+            team_id: "team-guard".to_string(),
+            generation, // run 1's generation
+        };
+        drop(stale);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            shared.get_active("team-guard").await.is_some(),
+            "the newer run keeps its handle"
+        );
+        let _ = fresh_generation;
     }
 
     /// A run attached to the shared manager publishes itself: the terminal

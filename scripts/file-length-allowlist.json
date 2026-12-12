@@ -312,12 +312,12 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5052,
-    "reason": "team runs publish to the shared TeamManager: executor registration + guard, ProjectRegistry getter, TeamTool wiring, panel picks the live team (#1086)"
+    "max": 5115,
+    "reason": "run-generation ownership fences the epilogue store, un-register, and cancelled-run cleanup across fixed-id re-runs; teamExecute resets a terminal snapshot to a fresh run (#1086 review)"
   },
   "kervan-core/src/engine/team/manager.rs": {
-    "max": 333,
-    "reason": "live-status team listing and cancelled-run cleanup with an ordering regression test; grew past 300 alongside the #1086 visibility wiring"
+    "max": 433,
+    "reason": "run-generation ownership fences the epilogue store, un-register, and cancelled-run cleanup across fixed-id re-runs; teamExecute resets a terminal snapshot to a fresh run (#1086 review)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 743,
@@ -580,8 +580,8 @@
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
   "kervan-core/src/shared_client/team.rs": {
-    "max": 1014,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "max": 1035,
+    "reason": "run-generation ownership fences the epilogue store, un-register, and cancelled-run cleanup across fixed-id re-runs; teamExecute resets a terminal snapshot to a fresh run (#1086 review)"
   },
   "kervan-core/src/shared_client/telemetry.rs": {
     "max": 306,

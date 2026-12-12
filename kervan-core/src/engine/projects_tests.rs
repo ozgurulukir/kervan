@@ -181,6 +181,7 @@ async fn test_remove_refuses_a_project_with_an_active_team_handle() {
             event_tx,
             checkpoint_gate: CheckpointGate::new(false),
             abort_tx,
+            generation: 0, // re-stamped by register_active
         })
         .await;
 
@@ -193,7 +194,7 @@ async fn test_remove_refuses_a_project_with_an_active_team_handle() {
     );
 
     // Once the run ends, the same removal succeeds.
-    teams.unregister_active("team-active").await;
+    teams.unregister_active_owned("team-active", 1).await;
     assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
     assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
 }
