@@ -8,8 +8,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1291,
-    "reason": "reviewed shared-handler extraction (#540-#547); anticipates the named busy-code comment landing from #978 so both merge orders pass the gate (#966)"
+    "max": 1332,
+    "reason": "TurnSession migration glue + serialized presentation chain (#959)"
   },
   "gateways/web/public/app.js": {
     "max": 2735,

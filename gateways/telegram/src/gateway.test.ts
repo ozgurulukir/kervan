@@ -246,6 +246,31 @@ describe("escalation push wiring (static)", () => {
   });
 });
 
+// Static turn-session wiring guard (#959): main() cannot run under unit
+// tests, so assert the migration's shape — turn lifecycle delegates to
+// the shared TurnSession and the hand-rolled resolver/accumulator state
+// machine is gone (admission stays in ChatQueue).
+describe("turn session wiring (static, #959)", () => {
+  const GATEWAY_SRC = readFileSync(
+    new URL("./gateway.ts", import.meta.url),
+    "utf-8",
+  );
+
+  test("turn lifecycle delegates to TurnSession", () => {
+    assert.match(GATEWAY_SRC, /new TurnSession<number>/);
+    assert.match(GATEWAY_SRC, /turnSession\?\.handleStreamEvent\(params\)/);
+    assert.match(GATEWAY_SRC, /turnSession\?\.setClientId\(next\)/);
+    assert.match(GATEWAY_SRC, /onSettled: \(chatId, result\) =>/);
+  });
+
+  test("hand-rolled turn state is gone", () => {
+    assert.doesNotMatch(GATEWAY_SRC, /resultResolvers/);
+    assert.doesNotMatch(GATEWAY_SRC, /const accumulators =/);
+    assert.doesNotMatch(GATEWAY_SRC, /activeChatId/);
+    assert.doesNotMatch(GATEWAY_SRC, /async function processMessage/);
+  });
+});
+
 describe("downloadTelegramFile & redactTelegramToken (#753)", () => {
   test("redactTelegramToken replaces all occurrences of the bot token", () => {
     const token = "123456:ABC-DEF_secret";

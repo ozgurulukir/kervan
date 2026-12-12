@@ -17,7 +17,13 @@ import {
   type ToolResultImageProbe,
 } from "kervan-ipc";
 import { createLogger } from "kervan-ipc/logger";
-import { isOwnStreamEvent, sanitizeTelegramHtml } from "kervan-ipc/gateway";
+import {
+  TurnBusyError,
+  TurnSession,
+  sanitizeTelegramHtml,
+  type TurnEvent,
+  type TurnResult,
+} from "kervan-ipc/gateway";
 export {
   createThinkingPreviewFlusher,
   resolveThinkingPreviewMode,
@@ -356,19 +362,26 @@ async function main() {
   recordPidFile(pidData);
 
   // ── Per-chat state ──
+  // Admission stays in ChatQueue; turn lifecycle is TurnSession's
+  // (#959). pendingAttachments carries queue-item attachments to the
+  // session submit callback (set immediately before run(), read
+  // synchronously by submit, cleared when the turn settles).
   const chatQueue = new ChatQueue();
-  const accumulators = new Map<number, string>();
   const thinkingAccumulators = new Map<number, string>();
-  const resultResolvers = new Map<number, () => void>();
+  let turnSession: TurnSession<number> | null = null;
+  const pendingAttachments = new Map<
+    number,
+    Record<string, unknown>[] | undefined
+  >();
+  const turnErrors = new Map<number, { code: string; message: string }>();
   const thinkingPreviews = createThinkingPreviewFlusher({
     mode: THINKING_PREVIEW_MODE,
     sendMessage,
-    hasPendingResolver: (chatId) => resultResolvers.has(chatId),
+    hasPendingResolver: (chatId) => turnSession?.activeKey === chatId,
     clearAccumulator: (chatId) => {
       thinkingAccumulators.delete(chatId);
     },
   });
-  let activeChatId: number | null = null;
   const waitingChats = new Set<number>();
 
   // ── Permission prompt state ──
@@ -421,29 +434,16 @@ async function main() {
     return delivered ? "applied" : "stale";
   }
 
-  // ── Stream event handler ──
-  ipcClient.onNotification("stream/event", async (params: unknown) => {
-    if (!isOwnStreamEvent(params, ownClientId)) return;
-    const event = params as Record<string, unknown>;
-    const chatId = activeChatId;
-    if (chatId === null) return;
-
+  // ── Stream events via the shared TurnSession (#959) ──
+  // Turn lifecycle (single active slot, settle correlation, RPC
+  // backstop) lives in TurnSession; this gateway keeps admission
+  // (ChatQueue) and presentation (tool/permission/image notices,
+  // thinking previews, final-answer send) only.
+  async function handleTurnEvent(
+    chatId: number,
+    event: Record<string, unknown>,
+  ): Promise<void> {
     switch (event.type) {
-      case "assistant_chunk": {
-        const content = (event as { content: string }).content || "";
-        const current = accumulators.get(chatId) ?? "";
-        accumulators.set(chatId, current + content);
-        await thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
-        break;
-      }
-
-      case "thinking_chunk": {
-        const content = (event as { content: string }).content || "";
-        const current = thinkingAccumulators.get(chatId) ?? "";
-        thinkingAccumulators.set(chatId, current + content);
-        break;
-      }
-
       case "tool_use": {
         const toolName =
           (event as { tool_name: string }).tool_name || "unknown";
@@ -706,102 +706,178 @@ async function main() {
         }
         break;
       }
+    }
+  }
 
+  // Async presentation work is serialized through this chain so
+  // notices/photos keep arrival order (the pre-migration handler
+  // awaited each event inline), and onTurnSettled drains it before
+  // sending the final answer. Never rejects.
+  let eventChain: Promise<void> = Promise.resolve();
+  function queueTurnEventWork(work: () => Promise<void>): void {
+    eventChain = eventChain.then(work).catch((err) => {
+      logger.error(
+        `stream/event handler error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  /** Synchronous per-event dispatch: preview/accumulation state here,
+   *  async presentation work in handleTurnEvent. Terminal error details
+   *  are captured for onTurnSettled (the runner's Error drops the code). */
+  function onTurnEvent(chatId: number, event: TurnEvent): void {
+    switch (event.type) {
+      case "assistant_chunk": {
+        queueTurnEventWork(() =>
+          thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId)),
+        );
+        break;
+      }
+      case "thinking_chunk": {
+        const content = event.content || "";
+        const current = thinkingAccumulators.get(chatId) ?? "";
+        thinkingAccumulators.set(chatId, current + content);
+        break;
+      }
       case "error": {
-        const err = event as { code: string; message: string };
-        // Resolve FIRST: an orphaned error (no pending turn here — e.g. a
-        // late duplicate) must not spam the chat with ❌ noise.
-        const resolver = resultResolvers.get(chatId);
-        if (!resolver) break;
-        // Signal completion up-front so subsequent turns are never clobbered (#532)
-        resultResolvers.delete(chatId);
-        thinkingPreviews.endTurn(chatId);
+        turnErrors.set(chatId, {
+          code: typeof event.code === "string" ? event.code : "ERROR",
+          message:
+            typeof event.message === "string" ? event.message : "Unknown error",
+        });
+        break;
+      }
+      case "tool_use":
+      case "permission_request":
+      case "tool_result": {
+        queueTurnEventWork(() =>
+          handleTurnEvent(chatId, event as Record<string, unknown>),
+        );
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /** Send the accumulated final answer (text chunks, then images).
+   *  Moved verbatim from the former result-event case (#959). */
+  async function sendAccumulated(
+    chatId: number,
+    accumulated: string,
+  ): Promise<void> {
+    if (accumulated.length > 0) {
+      // Extract and send base64 images as real photos
+      const { text, images } = extractBase64Images(accumulated);
+      if (images.length > 0) {
+        logger.info(
+          `Extracted ${images.length} image(s) from accumulated text (${accumulated.length} chars)`,
+        );
+      }
+      // Send text first
+      if (text.trim().length > 0) {
+        const chunks = splitMessage(text, MAX_TG_MSG);
+        for (const chunk of chunks) {
+          try {
+            await sendMessage(chatId, markdownToTelegramHtml(chunk), {
+              parse_mode: "HTML",
+            });
+          } catch {
+            try {
+              await sendMessage(chatId, chunk);
+            } catch (err) {
+              logger.error(`Failed to send Telegram message: ${err}`);
+            }
+          }
+        }
+      }
+      // Then send images
+      for (const img of images) {
+        const tmpFile = path.join(
+          os.tmpdir(),
+          `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
+        );
+        try {
+          fs.writeFileSync(tmpFile, img.buffer);
+          await sendPhoto(chatId, tmpFile, {
+            caption: img.caption || undefined,
+          });
+        } catch (err) {
+          logger.error(
+            `Failed to send photo (${img.buffer.length} bytes): ${err}`,
+          );
+        } finally {
+          // Always remove the temp file, even when the send failed,
+          // so failed sends do not leak temp PNGs.
+          try {
+            fs.unlinkSync(tmpFile);
+          } catch {
+            // Already gone or never written.
+          }
+        }
+      }
+    }
+  }
+
+  /** Runs after the turn settles, before the slot releases — the final
+   *  answer is sent here so the next turn cannot interleave (#959). */
+  async function onTurnSettled(
+    chatId: number,
+    result: TurnResult,
+  ): Promise<void> {
+    // Drain queued presentation work (e.g. a tool-result photo) so
+    // the final answer cannot overtake it.
+    await eventChain;
+    thinkingPreviews.endTurn(chatId);
+    thinkingAccumulators.delete(chatId);
+    if (result.error) {
+      if (result.reason === "terminal") {
+        const captured = turnErrors.get(chatId);
+        turnErrors.delete(chatId);
         try {
           await sendMessage(
             chatId,
-            `❌ [${err.code || "ERROR"}] ${err.message || "Unknown error"}`,
+            `❌ [${captured?.code || "ERROR"}] ${captured?.message || result.error.message || "Unknown error"}`,
           );
         } catch {}
-        resolver();
-        break;
+      } else if (result.reason === "backstop" && result.text.length > 0) {
+        // Terminal event lost but the RPC answered: deliver the
+        // accumulated answer instead of dropping it silently (the
+        // pre-migration backstop resolved without sending).
+        await sendAccumulated(chatId, result.text);
       }
-
-      case "result": {
-        // Never send a completion with no pending resolver: a late/foreign
-        // result would flush a stale or half-accumulated buffer into the
-        // chat. Drop the leftovers instead.
-        const resolver = resultResolvers.get(chatId);
-        if (!resolver) {
-          accumulators.delete(chatId);
-          thinkingAccumulators.delete(chatId);
-          thinkingPreviews.endTurn(chatId);
-          break;
-        }
-        // Capture and delete state owned by this turn up-front BEFORE awaiting network I/O (#532)
-        resultResolvers.delete(chatId);
-        const accumulated = accumulators.get(chatId) ?? "";
-        accumulators.delete(chatId);
-        thinkingAccumulators.delete(chatId);
-        thinkingPreviews.endTurn(chatId);
-
-        try {
-          if (accumulated.length > 0) {
-            // Extract and send base64 images as real photos
-            const { text, images } = extractBase64Images(accumulated);
-            if (images.length > 0) {
-              logger.info(
-                `Extracted ${images.length} image(s) from accumulated text (${accumulated.length} chars)`,
-              );
-            }
-            // Send text first
-            if (text.trim().length > 0) {
-              const chunks = splitMessage(text, MAX_TG_MSG);
-              for (const chunk of chunks) {
-                try {
-                  await sendMessage(chatId, markdownToTelegramHtml(chunk), {
-                    parse_mode: "HTML",
-                  });
-                } catch {
-                  try {
-                    await sendMessage(chatId, chunk);
-                  } catch (err) {
-                    logger.error(`Failed to send Telegram message: ${err}`);
-                  }
-                }
-              }
-            }
-            // Then send images
-            for (const img of images) {
-              const tmpFile = path.join(
-                os.tmpdir(),
-                `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
-              );
-              try {
-                fs.writeFileSync(tmpFile, img.buffer);
-                await sendPhoto(chatId, tmpFile, {
-                  caption: img.caption || undefined,
-                });
-              } catch (err) {
-                logger.error(
-                  `Failed to send photo (${img.buffer.length} bytes): ${err}`,
-                );
-              } finally {
-                // Always remove the temp file, even when the send failed,
-                // so failed sends do not leak temp PNGs.
-                try {
-                  fs.unlinkSync(tmpFile);
-                } catch {
-                  // Already gone or never written.
-                }
-              }
-            }
-          }
-        } finally {
-          resolver();
-        }
-        break;
-      }
+      // rpc_error/disposed: processQueue's catch reports (busy notice /
+      // ❌ message); no second send here.
+      return;
     }
+    await sendAccumulated(chatId, result.text);
+  }
+
+  function ensureTurnSession(): TurnSession<number> {
+    if (!turnSession) {
+      turnSession = new TurnSession<number>({
+        submit: async (text, chatId) => {
+          await sendChatAction(chatId, "typing");
+          const params: Record<string, unknown> = { prompt: text };
+          const attachments = pendingAttachments.get(chatId);
+          if (attachments && attachments.length > 0) {
+            params.attachments = attachments;
+          }
+          return ipcClient.request("submitMessage", params);
+        },
+        ownClientId,
+        flushNotifications: async () => {
+          await ipcClient.flushNotifications("stream/event");
+        },
+        onEvent: (chatId, event) => onTurnEvent(chatId, event),
+        onSettled: (chatId, result) => onTurnSettled(chatId, result),
+      });
+    }
+    return turnSession;
+  }
+
+  ipcClient.onNotification("stream/event", (params: unknown) => {
+    turnSession?.handleStreamEvent(params);
   });
 
   // The daemon reassigns this connection's client id when the shared session
@@ -814,6 +890,7 @@ async function main() {
     if (typeof next === "number") {
       logger.info(`Daemon switched this connection to client_id=${next}`);
       ownClientId = next;
+      turnSession?.setClientId(next);
     }
   });
 
@@ -850,80 +927,10 @@ async function main() {
     },
   });
 
-  // ── Process a single message for a chat ──
-  async function processMessage(
-    chatId: number,
-    text: string,
-    attachments?: Record<string, unknown>[],
-  ): Promise<void> {
-    // Single-slot rule: never steal the active slot from a chat whose turn is
-    // still in flight (e.g. parked on a permission prompt), or that chat's
-    // stream events would be dropped and its queue wedged forever.
-    if (activeChatId !== null && activeChatId !== chatId) {
-      await sendMessage(
-        chatId,
-        "⏳ Another session is being processed. Please wait for the current request to finish and try again.",
-      );
-      return;
-    }
-    const previousChatId = activeChatId;
-    activeChatId = chatId;
-    accumulators.set(chatId, "");
-    thinkingPreviews.beginTurn(chatId);
-
-    // Create a promise that resolves when result/error event arrives
-    const resultPromise = new Promise<void>((resolve) => {
-      resultResolvers.set(chatId, resolve);
-    });
-
-    try {
-      await sendChatAction(chatId, "typing");
-      const params: Record<string, unknown> = { prompt: text };
-      if (attachments && attachments.length > 0) {
-        params.attachments = attachments;
-      }
-      await ipcClient.request("submitMessage", params);
-      // Backstop (audit F2): the RPC response is the authoritative
-      // end-of-turn signal server-side. Resolve any still-pending result
-      // resolver here so the queue can never wedge waiting for a terminal
-      // stream/event that was dropped or lost.
-      const backstop = resultResolvers.get(chatId);
-      if (backstop) {
-        resultResolvers.delete(chatId);
-        thinkingPreviews.endTurn(chatId);
-        backstop();
-      }
-      // Wait for the stream to complete (result or error event)
-      await resultPromise;
-    } catch (err: any) {
-      const msg = err.message || "";
-      // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
-      if (err?.code === JSONRPC_SESSION_BUSY || /session busy/i.test(msg)) {
-        try {
-          await sendMessage(
-            chatId,
-            "⏳ Session busy — another client is submitting a message. Please try again later.",
-          );
-        } catch {}
-      } else {
-        logger.error(`submitMessage error for chat ${chatId}: ${msg}`);
-        try {
-          await sendMessage(chatId, `❌ ${msg}`);
-        } catch {}
-      }
-      // Clean up in case result never came
-      accumulators.delete(chatId);
-      thinkingAccumulators.delete(chatId);
-      resultResolvers.delete(chatId);
-      thinkingPreviews.endTurn(chatId);
-    }
-
-    // Restore, don't null: an outer turn may still be streaming its events.
-    activeChatId = previousChatId;
-    retryWaitingChats();
-  }
-
   // ── Process queue for a chat ──
+  // Admission and slot discipline mirror the pre-migration loop
+  // exactly (peek before dequeue #471, park in waitingChats while
+  // another chat holds the slot); the turn itself is TurnSession.run.
   async function processQueue(chatId: number): Promise<void> {
     if (chatQueue.isProcessing(chatId)) return;
     chatQueue.startProcessing(chatId);
@@ -933,7 +940,8 @@ async function main() {
         // a busy chat's message is retried instead of silently dropped (#471).
         const item = chatQueue.peek(chatId);
         if (!item) break;
-        if (activeChatId !== null && activeChatId !== chatId) {
+        const session = ensureTurnSession();
+        if (session.activeKey !== null && session.activeKey !== chatId) {
           waitingChats.add(chatId);
           break;
         }
@@ -941,7 +949,39 @@ async function main() {
         const text = typeof item === "string" ? item : item.text;
         const attachments =
           typeof item === "string" ? undefined : item.attachments;
-        await processMessage(chatId, text, attachments);
+        pendingAttachments.set(chatId, attachments);
+        thinkingPreviews.beginTurn(chatId);
+        try {
+          await session.run(chatId, text);
+        } catch (err: any) {
+          if (err instanceof TurnBusyError) {
+            // Defensive: the activeKey check above plus run()'s
+            // synchronous slot claim leave no race in single-threaded
+            // JS; if that ever changes, keep the message queued.
+            thinkingPreviews.endTurn(chatId);
+            chatQueue.enqueue(chatId, { text, attachments });
+            waitingChats.add(chatId);
+            break;
+          }
+          const msg = err.message || "";
+          // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
+          if (err?.code === JSONRPC_SESSION_BUSY || /session busy/i.test(msg)) {
+            try {
+              await sendMessage(
+                chatId,
+                "⏳ Session busy — another client is submitting a message. Please try again later.",
+              );
+            } catch {}
+          } else {
+            logger.error(`submitMessage error for chat ${chatId}: ${msg}`);
+            try {
+              await sendMessage(chatId, `❌ ${msg}`);
+            } catch {}
+          }
+        } finally {
+          pendingAttachments.delete(chatId);
+        }
+        retryWaitingChats();
       }
     } finally {
       chatQueue.finishProcessing(chatId);
@@ -1249,6 +1289,7 @@ async function main() {
   // ── Graceful shutdown ──
   const shutdown = (signal: string) => {
     logger.info(`Shutdown (${signal})`);
+    turnSession?.dispose();
     permissionManager.cleanup();
     escalationPush?.stop();
     bot.stop();
