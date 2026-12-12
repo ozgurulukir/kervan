@@ -16,8 +16,8 @@
     "reason": "web shell surface (#1083)"
   },
   "gateways/web/public/graphVisualizer.js": {
-    "max": 1031,
-    "reason": "self-contained graph/DAG subsystem moved verbatim out of app.js (#770)"
+    "max": 1035,
+    "reason": "team runs publish to the shared TeamManager: executor registration + guard, ProjectRegistry getter, TeamTool wiring, panel picks the live team (#1086)"
   },
   "gateways/web/public/mailboxPanel.js": {
     "max": 563,
@@ -248,8 +248,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 467,
-    "reason": "recency ordering for the shared project list and index-remove contract (#869)"
+    "max": 477,
+    "reason": "team runs publish to the shared TeamManager: executor registration + guard, ProjectRegistry getter, TeamTool wiring, panel picks the live team (#1086)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,
@@ -312,8 +312,12 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4942,
-    "reason": "shared spawn dispatch helper + params struct; three mode loops shrank (#958)"
+    "max": 5052,
+    "reason": "team runs publish to the shared TeamManager: executor registration + guard, ProjectRegistry getter, TeamTool wiring, panel picks the live team (#1086)"
+  },
+  "kervan-core/src/engine/team/manager.rs": {
+    "max": 333,
+    "reason": "live-status team listing and cancelled-run cleanup with an ordering regression test; grew past 300 alongside the #1086 visibility wiring"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 743,
@@ -576,7 +580,7 @@
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
   "kervan-core/src/shared_client/team.rs": {
-    "max": 1023,
+    "max": 1014,
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
   "kervan-core/src/shared_client/telemetry.rs": {
@@ -652,8 +656,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2546,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 2561,
+    "reason": "team runs publish to the shared TeamManager: executor registration + guard, ProjectRegistry getter, TeamTool wiring, panel picks the live team (#1086)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 411,

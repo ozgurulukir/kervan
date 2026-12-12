@@ -953,9 +953,13 @@
             }
           }
         } else if (msg.method === "teamList") {
+          // Prefer a live run; the daemon orders the rest newest-first, so
+          // the fallback is the latest team rather than a random map entry.
+          const teams = Array.isArray(msg.data?.teams) ? msg.data.teams : [];
           const team =
             msg.data?.team ||
-            (Array.isArray(msg.data?.teams) ? msg.data.teams[0] : msg.data);
+            teams.find((t) => t?.status === "running") ||
+            teams[0];
           if (team && Array.isArray(team.agents) && team.agents.length > 0) {
             graphState.teamDef = team;
             teamStatusBadge.textContent = team.status || "Active";

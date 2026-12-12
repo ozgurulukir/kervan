@@ -354,6 +354,11 @@ pub struct TeamExecutor {
     checkpoint_gate: Option<CheckpointGate>,
     /// Optional external abort sender.
     abort_tx: Option<watch::Sender<bool>>,
+    /// Optional shared manager this run publishes itself to: the running
+    /// snapshot at start, the live handles, and the terminal snapshot when
+    /// the run ends. Without it the executor's `teams` map is per-instance
+    /// and invisible to `teamList` (#1086).
+    shared_manager: Option<Arc<crate::engine::team::manager::TeamManager>>,
     /// Optional peer registry handle for distributed routing.
     pub(crate) mesh_peers: Option<Arc<RwLock<crate::mesh::PeerRegistry>>>,
     /// Optional custom remote tool dispatcher for cross-host execution.
@@ -381,6 +386,30 @@ pub struct TeamExecutor {
     /// `Unchecked` (the default) = the gate did not evaluate this spawn:
     /// zero behavior delta.
     trust_scope: crate::engine::trust::TrustScopeStatus,
+}
+
+/// Drop guard for a run published to the shared manager: when the execute
+/// future ends without its epilogue (cancelled mid-run), the live handle and
+/// the still-non-terminal snapshot must not linger as `running` (#1086). On
+/// the happy path the epilogue already cleaned up, so the spawned cleanup is
+/// a no-op.
+struct SharedRunGuard {
+    manager: Arc<crate::engine::team::manager::TeamManager>,
+    team_id: String,
+}
+
+impl Drop for SharedRunGuard {
+    fn drop(&mut self) {
+        // The runtime may already be gone (process shutdown) — then there is
+        // nothing left to clean up for anyone.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let manager = Arc::clone(&self.manager);
+            let team_id = std::mem::take(&mut self.team_id);
+            runtime.spawn(async move {
+                manager.cleanup_cancelled_run(&team_id).await;
+            });
+        }
+    }
 }
 
 /// Build the engine config for one team sub-agent run.
@@ -511,6 +540,7 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            shared_manager: None,
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
@@ -564,6 +594,20 @@ impl TeamExecutor {
         self
     }
 
+    /// Publish this run to the daemon's shared [`TeamManager`] so other
+    /// surfaces can see it: the manager receives the running snapshot at
+    /// start, live handles for `teamEvents`/`teamPause`/`teamAbort`, and the
+    /// terminal snapshot when the run ends. Every spawn path that wants its
+    /// team visible in `teamList` should attach the daemon's manager instead
+    /// of hand-registering snapshots (#1086).
+    pub fn with_shared_manager(
+        mut self,
+        manager: Arc<crate::engine::team::manager::TeamManager>,
+    ) -> Self {
+        self.shared_manager = Some(manager);
+        self
+    }
+
     /// Set a peer registry handle for resolving remote mesh peer public keys.
     pub fn with_mesh_peers(mut self, peers: Arc<RwLock<crate::mesh::PeerRegistry>>) -> Self {
         self.mesh_peers = Some(peers);
@@ -611,6 +655,7 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            shared_manager: None,
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
@@ -645,6 +690,7 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            shared_manager: None,
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
@@ -947,6 +993,35 @@ impl TeamExecutor {
             .await
             .insert(team.id.clone(), team.clone());
 
+        // Publish the live run to the shared manager: the stored snapshot
+        // first (visible in `teamList` even in the instant before the handle
+        // lands), then the handles that back `teamEvents`/`teamPause`/
+        // `teamAbort`. The guard un-registers them if this future is dropped
+        // mid-run, so a cancelled team never lingers as live.
+        let _run_guard = if let Some(manager) = &self.shared_manager {
+            manager.store_team(team.clone()).await;
+            manager
+                .register_active(crate::engine::team::manager::ActiveTeamHandle {
+                    team_id: team.id.clone(),
+                    event_tx: self
+                        .event_tx
+                        .clone()
+                        .unwrap_or_else(|| broadcast::channel(16).0),
+                    checkpoint_gate: self
+                        .checkpoint_gate
+                        .clone()
+                        .unwrap_or_else(|| CheckpointGate::new(false)),
+                    abort_tx: abort_tx.clone(),
+                })
+                .await;
+            Some(SharedRunGuard {
+                manager: Arc::clone(manager),
+                team_id: team.id.clone(),
+            })
+        } else {
+            None
+        };
+
         // Emit team/started event
         let wave_count = match team.mode {
             TeamMode::Parallel => 1,
@@ -1009,6 +1084,14 @@ impl TeamExecutor {
 
         // Clean up abort handle
         self.abort_handles.write().await.remove(&result.team.id);
+
+        // Terminal snapshot for display surfaces + drop the live handle; the
+        // run guard's cleanup is a no-op on this path (terminal status, no
+        // live handle).
+        if let Some(manager) = &self.shared_manager {
+            manager.store_team(result.team.clone()).await;
+            manager.unregister_active(&result.team.id).await;
+        }
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
 
@@ -3962,6 +4045,33 @@ mod tests {
 
         assert!(!result.success);
         assert!(result.error.is_some());
+    }
+
+    /// A run attached to the shared manager publishes itself: the terminal
+    /// snapshot lands in the manager's store, no live handle survives, and
+    /// the display list reflects the terminal status (#1086). Agents fail
+    /// hermetically (no upstream), which is exactly the terminal path.
+    #[tokio::test]
+    async fn test_shared_manager_receives_terminal_snapshot() {
+        let shared = Arc::new(crate::engine::team::manager::TeamManager::new());
+        let executor = make_executor().with_shared_manager(Arc::clone(&shared));
+        let mut team = executor
+            .create_team("Shared visibility".to_string(), TeamConfig::default())
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "Task 1"))
+            .await
+            .unwrap();
+
+        let result = executor.execute(team).await;
+
+        let stored = shared.get_team(&result.team.id).await.expect("published");
+        assert_eq!(stored.status, result.team.status);
+        assert!(shared.get_active(&result.team.id).await.is_none());
+        let listed = shared.list_teams_with_live_status().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, result.team.id);
     }
 
     #[test]

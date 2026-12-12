@@ -258,7 +258,10 @@ pub(super) async fn scm_team_spawn(
 }
 
 pub(super) async fn scm_team_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let teams = shared.team_executor.list_teams().await;
+    // Display listing: derives `running` from live handles (stored snapshots
+    // can lag) and orders most-recent-first, so a surface that picks the
+    // first entry shows the live/newest team, not an arbitrary one (#1086).
+    let teams = shared.team_executor.list_teams_with_live_status().await;
     let count = teams.len();
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
@@ -421,14 +424,6 @@ pub(super) async fn scm_team_execute(
             let checkpoint_gate = engine::team::CheckpointGate::new(false);
             let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
 
-            let handle = engine::team::manager::ActiveTeamHandle {
-                team_id: team_id.clone(),
-                event_tx: event_tx.clone(),
-                checkpoint_gate: checkpoint_gate.clone(),
-                abort_tx: abort_tx.clone(),
-            };
-            shared.team_executor.register_active(handle).await;
-
             let executor = engine::team::TeamExecutor::with_registry(
                 Arc::clone(&shared.api_client),
                 Arc::clone(&shared.tool_registry),
@@ -463,7 +458,11 @@ pub(super) async fn scm_team_execute(
             )
             .with_event_sender(event_tx)
             .with_checkpoint_gate(checkpoint_gate)
-            .with_abort_sender(abort_tx);
+            .with_abort_sender(abort_tx)
+            // One registration path: the executor publishes the run to the
+            // shared manager (and re-stores the terminal snapshot, which the
+            // old manual register left stale) (#1086).
+            .with_shared_manager(Arc::clone(&shared.team_executor));
 
             let task_writer = writer.clone();
             let stream_task = tokio::spawn(async move {
@@ -477,7 +476,6 @@ pub(super) async fn scm_team_execute(
             // Execute the team
             let result = executor.execute(team).await;
             drop(executor);
-            shared.team_executor.unregister_active(&team_id).await;
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
 
             let mut conn_guard = writer.lock().await;
@@ -664,7 +662,12 @@ pub(super) async fn scm_team_spawn_and_run(
     )
     .with_event_sender(event_tx.clone())
     .with_checkpoint_gate(checkpoint_gate.clone())
-    .with_abort_sender(abort_tx.clone());
+    .with_abort_sender(abort_tx.clone())
+    // The executor publishes the run itself (running snapshot at start,
+    // terminal at end) — one registration path instead of the hand-rolled
+    // pre-store + register_active that used to leave a stale `Pending`
+    // snapshot behind (#1086).
+    .with_shared_manager(Arc::clone(&shared.team_executor));
 
     let (mut team, is_preconfigured) = match team_override {
         Some(team_val) => match serde_json::from_value::<AgentTeam>(team_val) {
@@ -765,17 +768,6 @@ pub(super) async fn scm_team_spawn_and_run(
         }
     }
 
-    let team_id = team.id.clone();
-    shared.team_executor.store_team(team.clone()).await;
-
-    let handle = engine::team::manager::ActiveTeamHandle {
-        team_id: team_id.clone(),
-        event_tx,
-        checkpoint_gate,
-        abort_tx,
-    };
-    shared.team_executor.register_active(handle).await;
-
     let task_writer = writer.clone();
     let stream_task = tokio::spawn(async move {
         while let Ok(event) = event_rx.recv().await {
@@ -786,7 +778,6 @@ pub(super) async fn scm_team_spawn_and_run(
 
     let result = executor.execute(team).await;
     drop(executor);
-    shared.team_executor.unregister_active(&team_id).await;
     let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
 
     let mut conn_guard = writer.lock().await;
