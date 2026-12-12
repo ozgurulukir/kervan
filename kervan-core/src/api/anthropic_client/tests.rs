@@ -118,6 +118,24 @@ fn opencode_endpoint_sends_session_header() {
 }
 
 #[test]
+fn strip_reasoning_details_removes_only_thinking_block_entries() {
+    // #1055: preserved OpenRouter entries must not leak onto the
+    // Anthropic wire shape; unrelated fields/blocks stay untouched.
+    let mut messages = vec![serde_json::json!({
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "plan", "reasoning_details": [{"type": "reasoning.encrypted", "data": "gAAAA"}]},
+            {"type": "text", "text": "hi", "reasoning_details": "keep-me"},
+        ],
+    })];
+    super::strip_reasoning_details(&mut messages);
+    let blocks = messages[0]["content"].as_array().unwrap();
+    assert!(blocks[0].get("reasoning_details").is_none());
+    assert_eq!(blocks[0]["thinking"], "plan");
+    assert_eq!(blocks[1]["reasoning_details"], "keep-me");
+}
+
+#[test]
 fn test_client_custom_config() {
     let client = AnthropicClient::new(ApiClientConfig {
         api_key: "sk-ant-test".to_string(),

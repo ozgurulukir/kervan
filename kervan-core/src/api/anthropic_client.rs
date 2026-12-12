@@ -31,6 +31,23 @@ const API_CONNECT_TIMEOUT_SECS: u64 = 30;
 const API_POOL_IDLE_TIMEOUT_SECS: u64 = 600;
 const API_TCP_KEEPALIVE_SECS: u64 = 30;
 
+/// Strip provider-native `reasoning_details` entries from thinking
+/// blocks (#1055): the internal model preserves them for OpenRouter
+/// replay, but they are an unknown field on the Anthropic wire shape.
+fn strip_reasoning_details(messages: &mut [serde_json::Value]) {
+    for msg in messages {
+        if let Some(blocks) = msg.get_mut("content").and_then(|c| c.as_array_mut()) {
+            for block in blocks {
+                if block.get("type").and_then(|t| t.as_str()) == Some("thinking") {
+                    if let Some(obj) = block.as_object_mut() {
+                        obj.remove("reasoning_details");
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl AnthropicClient {
     /// Creates a new AnthropicClient with the given configuration.
     /// The HTTP client supports HTTP/2 with automatic gzip/brotli/deflate decompression.
@@ -120,8 +137,9 @@ impl AnthropicClient {
     /// Sends a streaming message creation request and returns an async stream of SSE events.
     pub async fn create_message_stream(
         &self,
-        request: CreateMessageRequest,
+        mut request: CreateMessageRequest,
     ) -> Result<SseStream, ApiError> {
+        strip_reasoning_details(&mut request.messages);
         // Smart URL construction: respect explicit api_path override, or auto-detect.
         // - api_path=""        → use base_url as the full endpoint, no path appended
         // - api_path="/v2/..." → append this exact path to base_url

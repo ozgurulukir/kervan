@@ -332,6 +332,42 @@ fn openrouter_replays_reasoning_as_plaintext_field() {
 }
 
 #[test]
+fn openrouter_replays_reasoning_details_verbatim() {
+    // #1055: structured entries (signature + encrypted) survive a
+    // tool loop verbatim; the plaintext field is omitted when
+    // structured entries exist (mirrors inbound dedup).
+    let content = json!([
+        {"type": "thinking", "thinking": "weighing options", "reasoning_details": [
+            {"type": "reasoning.text", "text": "weighing options", "signature": "sig-1"},
+            {"type": "reasoning.encrypted", "data": "gAAAA", "id": "r1"}
+        ]},
+        {"type": "text", "text": "done"}
+    ]);
+    let msgs =
+        OpenAiClient::convert_assistant_message(&content, "anthropic/claude-sonnet-4.5", true);
+    let details = msgs[0]["reasoning_details"].as_array().unwrap();
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0]["signature"], "sig-1");
+    assert_eq!(details[1]["data"], "gAAAA");
+    assert!(msgs[0].get("reasoning").is_none());
+}
+
+#[test]
+fn non_openrouter_drops_reasoning_details_keeps_plaintext() {
+    // #1055: details are OpenRouter dialect; other endpoints keep
+    // the existing plaintext replay and never see the field.
+    let content = json!([
+        {"type": "thinking", "thinking": "weighing options", "reasoning_details": [
+            {"type": "reasoning.encrypted", "data": "gAAAA"}
+        ]},
+        {"type": "text", "text": "done"}
+    ]);
+    let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", false);
+    assert_eq!(msgs[0]["reasoning_content"], "weighing options");
+    assert!(msgs[0].get("reasoning_details").is_none());
+}
+
+#[test]
 fn tool_result_error_is_marked_in_band_for_openai_role() {
     let content = json!([
         {"type": "tool_result", "tool_use_id": "c1", "content": "Validation error: bad input", "is_error": true}
@@ -353,6 +389,36 @@ fn openrouter_reasoning_deltas_become_thinking() {
     assert!(events.iter().any(|e| matches!(
         e,
         Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) if delta["thinking"] == "step by step"
+    )));
+}
+
+#[test]
+fn reasoning_detail_entries_ride_the_thinking_delta() {
+    // #1055: the raw entry travels with the delta so ingest can
+    // preserve it on the thinking block for verbatim replay.
+    let mut stream = OpenAiSseStream::new(futures::stream::empty());
+    let events = stream.translate_chunk(
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"step by step","signature":"sig-9"}]},"finish_reason":null}]}"#,
+        );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Ok(ApiStreamEvent::ContentBlockDelta { delta, .. })
+            if delta["reasoning_details"][0]["signature"] == "sig-9"
+    )));
+}
+
+#[test]
+fn encrypted_reasoning_detail_emits_delta_without_text() {
+    // #1055: encrypted entries have no readable text, but the raw
+    // entry must still reach ingest or continuity data is lost.
+    let mut stream = OpenAiSseStream::new(futures::stream::empty());
+    let events = stream.translate_chunk(
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"gAAAA"}]},"finish_reason":null}]}"#,
+        );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Ok(ApiStreamEvent::ContentBlockDelta { delta, .. })
+            if delta["reasoning_details"][0]["data"] == "gAAAA"
     )));
 }
 

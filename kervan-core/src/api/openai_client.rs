@@ -382,6 +382,9 @@ impl OpenAiClient {
             let mut text_parts = Vec::new();
             let mut tool_calls = Vec::new();
             let mut reasoning_parts = Vec::new();
+            // Provider-native detail entries preserved on thinking
+            // blocks (#1055), replayed verbatim on OpenRouter below.
+            let mut reasoning_details: Vec<Value> = Vec::new();
 
             for block in arr {
                 let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -408,6 +411,11 @@ impl OpenAiClient {
                         if let Some(t) = block.get("thinking").and_then(|v| v.as_str()) {
                             reasoning_parts.push(t.to_string());
                         }
+                        if let Some(details) =
+                            block.get("reasoning_details").and_then(|d| d.as_array())
+                        {
+                            reasoning_details.extend(details.iter().cloned());
+                        }
                     }
                     _ => {}
                 }
@@ -431,7 +439,12 @@ impl OpenAiClient {
             // DeepSeek endpoint requires `reasoning_content` present
             // (even empty) on every assistant message.
             if is_openrouter {
-                if !reasoning.is_empty() {
+                if !reasoning_details.is_empty() {
+                    // Structured entries win over the plaintext field
+                    // (mirrors the inbound dedup): replay verbatim,
+                    // signature/encrypted payloads included (#1055).
+                    msg["reasoning_details"] = Value::Array(reasoning_details);
+                } else if !reasoning.is_empty() {
                     msg["reasoning"] = Value::String(reasoning);
                 }
             } else if is_deepseek_model(model) || !reasoning.is_empty() {
@@ -788,12 +801,17 @@ impl OpenAiSseStream {
     }
 
     /// Emit one thinking delta, opening the thinking block on first use.
+    /// `detail` carries the raw provider entry (OpenRouter
+    /// `reasoning_details`) for verbatim replay (#1055); encrypted
+    /// entries have no readable text, so a detail alone (empty
+    /// `reasoning`) still emits.
     fn push_reasoning_delta(
         &mut self,
         reasoning: &str,
+        detail: Option<&Value>,
         events: &mut Vec<Result<ApiStreamEvent, ApiError>>,
     ) {
-        if reasoning.is_empty() {
+        if reasoning.is_empty() && detail.is_none() {
             return;
         }
         if !self.in_thinking {
@@ -803,10 +821,11 @@ impl OpenAiSseStream {
             }));
             self.in_thinking = true;
         }
-        events.push(Ok(ApiStreamEvent::ContentBlockDelta {
-            index: 0,
-            delta: json!({"type": "thinking_delta", "thinking": reasoning}),
-        }));
+        let mut delta = json!({"type": "thinking_delta", "thinking": reasoning});
+        if let Some(detail) = detail {
+            delta["reasoning_details"] = json!([detail]);
+        }
+        events.push(Ok(ApiStreamEvent::ContentBlockDelta { index: 0, delta }));
     }
 
     /// Handle reasoning deltas across OpenAI-compatible dialects:
@@ -832,7 +851,10 @@ impl OpenAiSseStream {
                 if !text.is_empty() {
                     emitted_detail = true;
                 }
-                self.push_reasoning_delta(&text, events);
+                // Raw entry rides the delta even when it has no
+                // readable text (encrypted), so ingest can preserve
+                // it for verbatim OpenRouter replay (#1055).
+                self.push_reasoning_delta(&text, Some(detail), events);
             }
         }
         if !emitted_detail {
@@ -841,7 +863,7 @@ impl OpenAiSseStream {
                 .and_then(|c| c.as_str())
                 .or_else(|| delta.get("reasoning").and_then(|c| c.as_str()))
             {
-                self.push_reasoning_delta(reasoning, events);
+                self.push_reasoning_delta(reasoning, None, events);
             }
         }
     }

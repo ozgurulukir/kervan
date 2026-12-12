@@ -533,7 +533,7 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                     // Also check if all content blocks are empty
                     let has_content = message.content.iter().any(|block| match block {
                         ContentBlock::Text { text } => !text.trim().is_empty(),
-                        ContentBlock::Thinking { thinking } => !thinking.trim().is_empty(),
+                        ContentBlock::Thinking { thinking, .. } => !thinking.trim().is_empty(),
                         ContentBlock::ToolUse { .. } => true,
                         _ => false,
                     });

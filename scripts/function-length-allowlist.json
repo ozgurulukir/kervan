@@ -19,6 +19,10 @@
     "max": 825,
     "reason": "pending_nudge declaration and terminal-flush plumbing for promise-guard telemetry (#1058)"
   },
+  "kervan-core/src/engine/stream_ingest.rs::ingest_stream_events": {
+    "max": 320,
+    "reason": "reasoning_details accumulation in thinking delta/stop arms (#1055)"
+  },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {
     "max": 461,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"

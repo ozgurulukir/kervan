@@ -223,6 +223,9 @@ pub async fn ingest_stream_events(
     let mut current_tool_name = String::new();
     let mut current_tool_input_json = String::new();
     let mut current_thinking_text = String::new();
+    // Provider-native reasoning detail entries accumulated from
+    // thinking deltas (#1055 passthrough; empty on Anthropic path).
+    let mut current_reasoning_details: Vec<Value> = Vec::new();
     let mut stop_reason: Option<String> = None;
     // Whether the provider's terminal event was observed. EOF without it means
     // the answer is truncated and must be retried, not reported as complete
@@ -307,6 +310,7 @@ pub async fn ingest_stream_events(
                         }
                         "thinking" => {
                             current_thinking_text = String::new();
+                            current_reasoning_details.clear();
                         }
                         _ => {}
                     }
@@ -344,6 +348,14 @@ pub async fn ingest_stream_events(
                                         content: text.to_string(),
                                     })
                                     .await;
+                            }
+                            // Provider-native detail entries ride the
+                            // delta for verbatim replay (#1055); they
+                            // accumulate onto the thinking block below.
+                            if let Some(details) =
+                                delta.get("reasoning_details").and_then(|d| d.as_array())
+                            {
+                                current_reasoning_details.extend(details.iter().cloned());
                             }
                         }
                         _ => {}
@@ -396,9 +408,20 @@ pub async fn ingest_stream_events(
                                 }
                             }
                         }
-                        "thinking" if !current_thinking_text.is_empty() => {
+                        "thinking"
+                            if !current_thinking_text.is_empty()
+                                || !current_reasoning_details.is_empty() =>
+                        {
+                            // Encrypted-only reasoning (no readable text)
+                            // still yields a block so its details survive
+                            // for same-provider replay (#1055).
                             assistant_content_blocks.push(ContentBlock::Thinking {
                                 thinking: current_thinking_text.clone(),
+                                reasoning_details: if current_reasoning_details.is_empty() {
+                                    None
+                                } else {
+                                    Some(Value::Array(current_reasoning_details.clone()))
+                                },
                             });
                         }
                         _ => {}
@@ -821,6 +844,58 @@ mod tests {
             StreamIngest::RetryableError(_) => panic!("real [DONE] reported as truncated"),
             StreamIngest::Aborted => panic!("real [DONE] reported as Aborted"),
             StreamIngest::Fatal(_) => panic!("real [DONE] reported as Fatal"),
+        }
+    }
+
+    /// (#1055) OpenRouter `reasoning_details` entries must land on
+    /// the ingested thinking block verbatim — text entry with
+    /// signature, and encrypted-only entry with no readable text.
+    #[tokio::test]
+    async fn reasoning_details_survive_ingest_onto_thinking_block() {
+        let frame = r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"step by step","signature":"sig-9"},{"type":"reasoning.encrypted","data":"gAAAA"}]},"finish_reason":null}]}"#;
+        let stream = openai_stream(&[frame, "data: [DONE]"]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                assert_eq!(turn.content_blocks.len(), 1);
+                match &turn.content_blocks[0] {
+                    ContentBlock::Thinking {
+                        thinking,
+                        reasoning_details,
+                    } => {
+                        assert_eq!(thinking, "step by step");
+                        let details = reasoning_details.as_ref().expect("details preserved");
+                        assert_eq!(details[0]["signature"], "sig-9");
+                        assert_eq!(details[1]["data"], "gAAAA");
+                    }
+                    other => panic!("expected thinking block, got {other:?}"),
+                }
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
         }
     }
 
