@@ -32,6 +32,13 @@ export interface TurnSessionTimers {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * Largest delay Node's `setTimeout` accepts without clamping to ~1 ms
+ * (with a `TimeoutOverflowWarning`). Timeout options above this are
+ * clamped to it instead of silently expiring immediately (#1051).
+ */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
 export const DEFAULT_TIMERS: TurnSessionTimers = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (handle) =>
@@ -80,7 +87,8 @@ export interface TurnSessionOptions<TKey> {
    * Opt-in bound on every `onSettled` wait, in ms (mirrors
    * `probeTimeoutMs`). Default unset/0 = unbounded (back-compat: the
    * only bound is then per-gateway discipline plus `dispose()`);
-   * non-finite values (NaN/Infinity) also mean unbounded. Note the
+   * non-finite values (NaN/Infinity) also mean unbounded; finite
+   * values above `MAX_TIMEOUT_MS` are clamped to it (#1051). Note the
    * `0` divergence: `probeTimeoutMs: 0` instead times out
    * immediately — the two options' `0` meanings differ.
    * On expiry the wait is abandoned — `run()` unblocks with the turn's
@@ -100,7 +108,10 @@ export interface TurnSessionOptions<TKey> {
   /** AUTHORITATIVE bound on every `isTurnBusy` call; a timeout counts as not busy.
    *  Default 5000. Transport-level timeouts are only a hint (see §4.4).
    *  `0` times out immediately — unlike `settleHookTimeoutMs`, whose
-   *  `0` means unbounded. */
+   *  `0` means unbounded. Non-finite values (NaN/Infinity) fall back to
+   *  the 5000 default — raw values would reach `setTimeout` and clamp
+   *  to ~1 ms, instantly counting every probe as not busy (#1051).
+   *  Finite values above `MAX_TIMEOUT_MS` are clamped to it. */
   probeTimeoutMs?: number;
   /** Called when a key is parked because another key holds the slot. */
   onBusy?: (key: TKey) => void;
