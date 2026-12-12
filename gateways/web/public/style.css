@@ -562,8 +562,11 @@ body {
 /* Above the breakpoint the rail is the destination surface; the duplicate
    sidebar section would be dead chrome beside it. Below it (drawer) the
    rail hides and the fallback section shows — app.js delegates its clicks
-   to the rail buttons by data-rail-target. */
-.rail-tools-fallback {
+   to the rail buttons by data-rail-target. Compound on purpose: the element
+   also carries .sidebar-section, whose `display: flex` (same specificity,
+   later in the file) beat a single-class rule by source order and showed
+   this section beside the rail on every wide screen (#1085). */
+.sidebar-section.rail-tools-fallback {
   display: none;
 }
 
@@ -3527,7 +3530,8 @@ body,
   #icon-rail {
     display: none;
   }
-  .rail-tools-fallback {
+  /* Same compound: a single-class rule here would lose to the wide rule. */
+  .sidebar-section.rail-tools-fallback {
     display: flex;
   }
   #composer-hint {
