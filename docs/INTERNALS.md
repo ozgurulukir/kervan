@@ -692,6 +692,9 @@ block to run (#1078). Encrypted-only thinking deltas carry no readable
 text, so they accumulate their details for replay without emitting an
 empty thinking chunk (web surfaces rendered those as "Thinking...
 (0 tok)") or counting as emitted output for truncated-stream retries.
+Blocks still open at `message_stop` are finalized in start order
+instead of being dropped, so a gateway that omits a block stop cannot
+lose a tool call the same way.
 
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per

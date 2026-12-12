@@ -296,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 1362,
-    "reason": "open-block stack ingest for interleaved reasoning_details/tool blocks + regression tests (#1078)"
+    "max": 1491,
+    "reason": "open-block stack ingest for interleaved reasoning_details/tool blocks + regression tests (#1078); leftover-block drain at message_stop + tests (PR #1079 review fix)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1002,

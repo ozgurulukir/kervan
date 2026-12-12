@@ -324,6 +324,24 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>) {
     }
 }
 
+/// Finalize blocks still open at `message_stop`, in start order. A
+/// well-formed stream stops every block first; leftovers mean a gateway
+/// omitted a `content_block_stop`, and dropping them would lose a
+/// complete tool call exactly as in #1078.
+fn finalize_leftover_blocks(open_blocks: &mut Vec<OpenBlock>, out: &mut Vec<ContentBlock>) {
+    if open_blocks.is_empty() {
+        return;
+    }
+    crate::log_lifecycle!(
+        warn,
+        "[WARN] message_stop arrived with {} block(s) still open; finalizing them in start order",
+        open_blocks.len()
+    );
+    for block in open_blocks.drain(..) {
+        finalize_open_block(block, out);
+    }
+}
+
 /// Ingest the SSE stream for one assistant turn, accumulating content blocks,
 /// usage, and cost. On `Aborted`/`Fatal` the terminal event (`Result{Aborted}`
 /// or `Error`) has already been sent to `tx`; the payload lets the caller
@@ -585,6 +603,7 @@ pub async fn ingest_stream_events(
                     }
                 }
                 ApiStreamEvent::MessageStop => {
+                    finalize_leftover_blocks(&mut open_blocks, &mut assistant_content_blocks);
                     terminal_seen = true;
                     break;
                 }
@@ -1239,6 +1258,116 @@ mod tests {
             "encrypted thinking survives: {:?}",
             turn.content_blocks
         );
+    }
+
+    /// A block still open when `message_stop` arrives (a gateway that
+    /// omits its `content_block_stop`) must be finalized in start order,
+    /// not dropped — otherwise a complete tool call vanishes the same
+    /// way #1078's interleaved call did.
+    #[tokio::test]
+    async fn unstopped_tool_block_survives_message_stop() {
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"Shell","input":{}}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"echo hi\"}"}}"#,
+            ),
+            sse(
+                r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+            ),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(64);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                assert_eq!(turn.content_blocks.len(), 1, "{:?}", turn.content_blocks);
+                match &turn.content_blocks[0] {
+                    ContentBlock::ToolUse { name, input, .. } => {
+                        assert_eq!(name, "Shell");
+                        assert_eq!(input["command"], "echo hi");
+                    }
+                    other => panic!("expected tool_use block, got {other:?}"),
+                }
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        }
+    }
+
+    /// An encrypted-only `reasoning_details` delta carries no readable
+    /// output: a stream truncated right after it must still report
+    /// `partial_output=false`, so the retry is not blocked by output
+    /// the user never saw (#560 accounting, #1078).
+    #[tokio::test]
+    async fn encrypted_only_delta_does_not_count_as_emitted_output() {
+        let frame = r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"gAAAA"}]},"finish_reason":null}]}"#;
+        let stream = openai_stream(&[frame]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::RetryableError(err) => {
+                assert_eq!(err.code, "stream_truncated");
+                assert_eq!(
+                    err.details
+                        .as_ref()
+                        .and_then(|d| d.get("partial_output"))
+                        .and_then(|v| v.as_bool()),
+                    Some(false),
+                    "encrypted-only reasoning must not count as emitted output"
+                );
+            }
+            StreamIngest::Continue(_) => panic!("bare EOF reported as Continue"),
+            StreamIngest::Aborted => panic!("bare EOF reported as Aborted"),
+            StreamIngest::Fatal(_) => panic!("bare EOF reported as Fatal"),
+        }
     }
 
     fn anthropic_stream(frames: &[String]) -> UnifiedStream {
