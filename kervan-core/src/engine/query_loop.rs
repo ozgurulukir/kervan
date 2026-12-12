@@ -28,7 +28,7 @@ mod telemetry_terminal;
 mod turn_retry_state;
 mod turn_retry_state_budget;
 
-use promise_guard_types::PendingWork;
+use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
 use turn_retry_state::{
     BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState, MAX_FIRST_TURN_TEXT_CHARS,
 };
@@ -128,6 +128,10 @@ pub async fn run_query_loop(
     tx: mpsc::Sender<EngineEvent>,
 ) {
     let start_time = std::time::Instant::now();
+    // Wall-clock query start for the promise guard's freshness-scoped
+    // pending-work read (#1061): todos written before this instant
+    // belong to an earlier query, not this one.
+    let query_started_at = std::time::SystemTime::now();
     // Trajectory recording: the prompt that started this query (last
     // non-tool-result user message) plus the tool actions across turns.
     let traj_prompt: String = messages
@@ -874,6 +878,7 @@ pub async fn run_query_loop(
                 &cost_tracker,
                 &total_usage,
                 turn_count,
+                query_started_at,
             )
             .await
             {
@@ -966,20 +971,37 @@ async fn apply_promise_nudge(
     cost_tracker: &CostTracker,
     total_usage: &Usage,
     turn_count: u32,
+    query_started_at: std::time::SystemTime,
 ) -> Option<crate::engine::telemetry::types::PromiseGuardRecord> {
     if config.tools.is_empty() {
         return None;
     }
-    let text_chars = extract_text(assistant_content_blocks)
+    let assistant_text = extract_text(assistant_content_blocks);
+    let text_chars = assistant_text
+        .as_ref()
         .map(|t| t.chars().count())
         .unwrap_or(0);
-    let user_is_question = last_user_message_is_question(messages);
+    let user_text = last_user_message_text(messages);
+    let user_is_question = user_text
+        .as_deref()
+        .is_some_and(|s| s.contains(QUESTION_CHARS));
+    // Greeting-shaped openers are not stalls (#1056): a trivial user
+    // prompt (or a short one answered with a question back) completes
+    // in one turn without spending the one-shot nudge.
+    let user_prompt_trivial = is_trivial_opener(user_text.as_deref(), assistant_text.as_deref());
     // Pending-work signal (#1059): consulted only on the mid-task path
     // (turn > 0, no prior error — the state decides). Gated on the same
     // short-reply bound the mid-task trigger requires, so a long final
-    // answer never pays the todo-store read.
+    // answer never pays the todo-store read. Freshness-scoped (#1061):
+    // a store untouched since this query started is another query's
+    // leftovers and reads as Empty, never Items.
     let pending_work = if turn_count > 0 && text_chars <= MAX_FIRST_TURN_TEXT_CHARS {
-        match crate::tools::builtins::TodoWriteTool::open_todo_count(&config.cwd).await {
+        match crate::tools::builtins::TodoWriteTool::open_todo_count_written_since(
+            &config.cwd,
+            query_started_at,
+        )
+        .await
+        {
             Some(0) => PendingWork::Empty,
             Some(n) => PendingWork::Items(n),
             None => PendingWork::Unavailable,
@@ -991,6 +1013,7 @@ async fn apply_promise_nudge(
         true,
         turn_count == 0,
         user_is_question,
+        user_prompt_trivial,
         text_chars,
         pending_work,
     )?;
@@ -1005,7 +1028,7 @@ async fn apply_promise_nudge(
         total_usage,
     )
     .await;
-    inject_promise_without_tool_nudge(messages);
+    inject_promise_without_tool_nudge(messages, trigger);
     // retry_had_tool_call is filled in by the retry turn's own recorder
     // (#1058): today it is the guard's *next* turn, which does not yet
     // exist — the loop stamps it when that turn is recorded.
@@ -1244,14 +1267,15 @@ fn inject_iteration_budget_exhaustion(
     });
 }
 
-/// True when the most recent genuine user message is phrased as a
-/// question (any script's question mark). Used by the promise guard's
-/// first-turn trigger: a short text-only reply to a question is a
-/// legitimate answer, not a stall. Tool-result user turns and meta
-/// (injected-reminder) messages are skipped, and both content shapes
-/// count: plain strings and text-block arrays (the same shapes
-/// `is_user_text_turn` accepts in `api_builder`).
-fn last_user_message_is_question(messages: &[Message]) -> bool {
+/// Question marks across scripts, for the promise guard's structural
+/// question/opener shapes (#1056).
+const QUESTION_CHARS: [char; 4] = ['?', '？', '؟', '‽'];
+
+/// Text of the most recent genuine user message, if any. Tool-result
+/// user turns and meta (injected-reminder) messages are skipped, and
+/// both content shapes count: plain strings and text-block arrays
+/// (the same shapes `is_user_text_turn` accepts in `api_builder`).
+fn last_user_message_text(messages: &[Message]) -> Option<String> {
     for msg in messages.iter().rev() {
         let MessageContent::User {
             message,
@@ -1265,7 +1289,7 @@ fn last_user_message_is_question(messages: &[Message]) -> bool {
             continue;
         }
         match &message.content {
-            Value::String(s) => return s.contains(['?', '？', '؟', '‽']),
+            Value::String(s) => return Some(s.clone()),
             Value::Array(blocks) => {
                 // A tool_result block makes this a tool continuation,
                 // not a genuine user turn — keep scanning.
@@ -1283,30 +1307,53 @@ fn last_user_message_is_question(messages: &[Message]) -> bool {
                             .flatten()
                     })
                     .collect();
-                return text.contains(['?', '？', '؟', '‽']);
+                return Some(text);
             }
             _ => continue,
         }
     }
-    false
+    None
+}
+
+/// True when the exchange is a trivial opener rather than a task
+/// (#1056): the user prompt is ultra-short (`hi`, `hey`, `你好`), or
+/// short and answered with a question back ("Hello! How can I help
+/// you today?"). Structural only — prompt/reply lengths and terminal
+/// punctuation, never reply wording — so it works in any language.
+/// Terse task prompts (`run tests`, `fix the parser`) stay non-trivial:
+/// the first is over the ultra-short bound, the second is not answered
+/// with a question.
+fn is_trivial_opener(user_text: Option<&str>, reply_text: Option<&str>) -> bool {
+    let Some(user) = user_text else {
+        return false;
+    };
+    let user_chars = user.trim().chars().count();
+    if user_chars <= 8 {
+        return true;
+    }
+    user_chars <= 32 && reply_text.is_some_and(|r| r.trim().ends_with(QUESTION_CHARS))
 }
 
 /// Push the one-shot correction for a text-only turn that promised action
 /// ("I'll investigate…") without any tool call. The query loop would
 /// otherwise read that turn as completion and the user has to spend a
-/// turn saying "continue" to get the work done.
-fn inject_promise_without_tool_nudge(messages: &mut Vec<Message>) {
+/// turn saying "continue" to get the work done. The error-followup
+/// trigger asserts the failed call directly; the heuristic triggers
+/// (first-turn, mid-task) use softer wording that does not presume the
+/// reply promised work (#1056) and leaves the model a final-answer exit.
+fn inject_promise_without_tool_nudge(messages: &mut Vec<Message>, trigger: PromiseNudgeTrigger) {
     warn!("Text-only turn promised action without a tool call — nudging into execution");
+    let text = match trigger {
+        PromiseNudgeTrigger::Error => "[System: Your last message said you would do the work, but it contained no tool call, so nothing was executed. Make the tool call now in this response. If a previous tool call failed, fix its inputs and call it again instead of describing the failure.]",
+        PromiseNudgeTrigger::FirstTurn | PromiseNudgeTrigger::MidTaskPending => "[System: Your last message contained no tool call, so nothing was executed. If you intended to take action, make the tool call now in this response instead of describing it. If the work is already complete, answer with the final result.]",
+    };
     messages.push(Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
         content: MessageContent::User {
             message: ApiUserMessage {
                 role: "user".to_string(),
-                content: Value::String(
-                    "[System: Your last message said you would do the work, but it contained no tool call, so nothing was executed. Make the tool call now in this response. If a previous tool call failed, fix its inputs and call it again instead of describing the failure.]"
-                        .to_string(),
-                ),
+                content: Value::String(text.to_string()),
             },
             is_meta: false,
             tool_use_result: None,

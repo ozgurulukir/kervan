@@ -210,11 +210,17 @@ impl TurnRetryState {
     /// here). One-shot per query across ALL triggers, only when tools
     /// exist — a second text-only turn completes normally, never a nudge
     /// loop.
+    ///
+    /// `user_prompt_trivial` (#1056) suppresses only `FirstTurn`: a
+    /// greeting-shaped exchange (`hi` → "Hello! How can I help?") is a
+    /// legitimate opener, not a stall, and the heuristic cannot tell it
+    /// from a short promise by reply length alone.
     pub(super) fn decide_promise_nudge(
         &mut self,
         has_tools: bool,
         is_first_turn: bool,
         user_is_question: bool,
+        user_prompt_trivial: bool,
         text_chars: usize,
         pending_work: PendingWork,
     ) -> Option<PromiseNudgeTrigger> {
@@ -223,7 +229,11 @@ impl TurnRetryState {
         }
         let trigger = if self.prev_turn_had_error {
             Some(PromiseNudgeTrigger::Error)
-        } else if is_first_turn && !user_is_question && text_chars <= MAX_FIRST_TURN_TEXT_CHARS {
+        } else if is_first_turn
+            && !user_is_question
+            && !user_prompt_trivial
+            && text_chars <= MAX_FIRST_TURN_TEXT_CHARS
+        {
             Some(PromiseNudgeTrigger::FirstTurn)
         } else if !is_first_turn
             && text_chars <= MAX_FIRST_TURN_TEXT_CHARS
