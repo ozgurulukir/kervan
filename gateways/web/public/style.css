@@ -40,6 +40,12 @@
   --mark-contrast: #000;
   --hover-overlay: rgba(255, 255, 255, 0.04);
   --mermaid-bg: var(--bg-secondary);
+  /* #1083 reading column + composer ceiling. One value owns both surfaces:
+     the transcript column, the pill and the empty state share --column-width,
+     and the textarea cap is --composer-max-height (app.js mirrors the same
+     number as COMPOSER_MAX_HEIGHT_PX — shell1083.test.ts pins the pair). */
+  --column-width: 48rem;
+  --composer-max-height: 150px;
 }
 
 /* ═══════════ Theme system ═══════════
@@ -49,6 +55,8 @@
 
 /* ── Catppuccin — soft pastel, low contrast (github.com/catppuccin) ── */
 [data-theme="catppuccin-latte"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
   --warning: #df8e1d;
   --accent-overlay: rgba(136, 57, 239, 0.08);
@@ -81,6 +89,8 @@
   --on-accent: #ffffff;
 }
 [data-theme="catppuccin-frappe"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #e5c890;
   --accent-overlay: rgba(202, 158, 230, 0.08);
@@ -113,6 +123,8 @@
   --on-accent: #000000;
 }
 [data-theme="catppuccin-macchiato"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #eed49f;
   --accent-overlay: rgba(198, 160, 246, 0.08);
@@ -145,6 +157,8 @@
   --on-accent: #000000;
 }
 [data-theme="catppuccin-mocha"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #f9e2af;
   --accent-overlay: rgba(203, 166, 247, 0.08);
@@ -179,6 +193,8 @@
 
 /* ── Tokyo Night — tokyonight.nvim (github.com/folke/tokyonight.nvim) ── */
 [data-theme="tokyo-night"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #e0af68;
   --accent-overlay: rgba(122, 162, 247, 0.08);
@@ -211,6 +227,8 @@
   --on-accent: #000000;
 }
 [data-theme="tokyo-night-storm"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #e0af68;
   --accent-overlay: rgba(125, 207, 255, 0.08);
@@ -243,6 +261,8 @@
   --on-accent: #000000;
 }
 [data-theme="tokyo-night-day"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
   --warning: #8c6c3e;
   --accent-overlay: rgba(46, 125, 233, 0.08);
@@ -277,6 +297,8 @@
 
 /* ── Dracula (github.com/dracula/dracula-theme) ── */
 [data-theme="dracula"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #f1fa8c;
   --accent-overlay: rgba(189, 147, 249, 0.08);
@@ -311,6 +333,8 @@
 
 /* ── Nord (nordtheme.com) ── */
 [data-theme="nord"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #ebcb8b;
   --accent-overlay: rgba(136, 192, 208, 0.08);
@@ -345,6 +369,8 @@
 
 /* ── Gruvbox (github.com/morhetz/gruvbox-contrib) ── */
 [data-theme="gruvbox-dark"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   --warning: #fabd2f;
   --accent-overlay: rgba(254, 128, 25, 0.08);
@@ -377,6 +403,8 @@
   --on-accent: #000000;
 }
 [data-theme="gruvbox-light"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
   --warning: #d79921;
   --accent-overlay: rgba(214, 93, 14, 0.08);
@@ -412,6 +440,8 @@
 /* ── System light — clean minimal counterpart for "auto" on light OS ── */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
+    --column-width: 48rem;
+    --composer-max-height: 150px;
     --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
     color-scheme: light;
     --bg: #f5f5f7;
@@ -444,7 +474,12 @@
   }
 }
 body {
-  font-family: "SF Mono", "Fira Code", "Cascadia Code", "Consolas", monospace;
+  /* #1083: proportional sans for prose/UI; monospace is reserved for code
+     blocks, tool cards and the sidebar wordmark (.logo, .msg-body pre/code).
+     System stack only — no webfont (#468 no-CDN posture). */
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
   font-size: 14px;
   background: var(--bg);
   color: var(--text);
@@ -454,6 +489,82 @@ body {
 #app {
   display: flex;
   height: 100vh;
+}
+
+/* ── Icon rail (#1083) ──
+   Panel destinations live here; the sidebar beside it owns where the
+   operator is (projects/sessions). Buttons keep the ids every panel module
+   wires by id — the rail only changes how much room the labels get. The
+   sidebar's `.rail-tools-fallback` section is the same destinations for the
+   narrow drawer, where the rail is hidden (see the 52rem block). */
+#icon-rail {
+  width: 60px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 6px;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.rail-logo {
+  font-size: 22px;
+  line-height: 1;
+  padding: 2px 0 10px;
+}
+.rail-btn {
+  width: 48px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-family: inherit;
+}
+.rail-btn:hover {
+  background: var(--hover-overlay);
+  color: var(--text);
+}
+.rail-glyph {
+  font-size: 18px;
+  line-height: 1.2;
+}
+.rail-label {
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.2px;
+}
+.rail-spacer {
+  flex: 1;
+}
+.rail-status {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  flex-shrink: 0;
+}
+.rail-status.connected {
+  background: var(--green);
+}
+.rail-status.error {
+  background: var(--red);
+}
+/* Above the breakpoint the rail is the destination surface; the duplicate
+   sidebar section would be dead chrome beside it. Below it (drawer) the
+   rail hides and the fallback section shows — app.js delegates its clicks
+   to the rail buttons by data-rail-target. */
+.rail-tools-fallback {
+  display: none;
 }
 
 /* ── Sidebar ── */
@@ -469,6 +580,8 @@ body {
   overflow-y: auto;
 }
 .logo {
+  font-family:
+    "SF Mono", "Fira Code", "Cascadia Code", "Consolas", ui-monospace, monospace;
   font-size: 18px;
   font-weight: bold;
   color: var(--accent);
@@ -826,10 +939,13 @@ body {
   display: none;
 } /* tabs use .tab-messages instead */
 
-/* ── Messages ── */
+/* ── Messages ──
+   #1083: the transcript lives in a capped, centered reading column
+   (.tab-messages centers its rows at --column-width). Assistant rows are
+   borderless full-column prose — the 3px accent card is gone — and user
+   rows are right-aligned soft bubbles that shrink to their content. */
 .msg {
   margin-bottom: 16px;
-  max-width: 85%;
   animation: fadeIn 0.2s ease;
 }
 @keyframes fadeIn {
@@ -843,16 +959,15 @@ body {
 }
 .msg.user {
   margin-left: auto;
+  width: fit-content;
+  max-width: 85%;
   background: var(--bg-msg-user);
   border-radius: 12px 12px 2px 12px;
   padding: 10px 14px;
 }
 .msg.assistant {
-  background: var(--bg-msg-ai);
-  border-left: 3px solid var(--accent);
-  border-radius: 0 12px 12px 0;
-  padding: 12px 16px;
-  max-width: 90%;
+  background: transparent;
+  padding: 2px 0;
 }
 .msg.assistant .msg-header {
   font-size: 12px;
@@ -935,6 +1050,8 @@ body {
   background: var(--hover-overlay);
 }
 .tool-call .tool-body {
+  font-family:
+    ui-monospace, "SF Mono", "Fira Code", "Cascadia Code", "Consolas", monospace;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
   color: var(--text-dim);
@@ -1038,6 +1155,8 @@ body {
 
 /* ── Code blocks ── */
 .msg-body pre {
+  font-family:
+    ui-monospace, "SF Mono", "Fira Code", "Cascadia Code", "Consolas", monospace;
   background: var(--code-bg);
   border-radius: 6px;
   padding: 12px;
@@ -1188,11 +1307,34 @@ body {
   transform: scale(1.03);
 }
 
-/* ── Input area ── */
+/* ── Input area (#1083) ──
+   The band is gone: the composer is a floating pill centered on the same
+   --column-width as the transcript, attachment previews above it, and the
+   Enter/Shift+Enter hint as a small dim line under the pill. The slash
+   menu anchors to the pill (position: relative) and docks above it. */
 #input-area {
-  padding: 12px 24px 16px;
-  border-top: 1px solid var(--border-control);
+  position: relative;
+  padding: 10px 24px 12px;
+  background: transparent;
+}
+#composer-pill {
+  max-width: var(--column-width);
+  margin: 0 auto;
   background: var(--bg-secondary);
+  border: 1px solid var(--border-control);
+  border-radius: 24px;
+  box-shadow: var(--shadow-lift);
+  padding: 8px 10px;
+}
+#input-area.drag-over #composer-pill {
+  border-color: var(--accent);
+}
+#composer-hint {
+  max-width: var(--column-width);
+  margin: 6px auto 0;
+  font-size: 11px;
+  color: var(--text-dim);
+  text-align: center;
 }
 #input-wrapper {
   display: flex;
@@ -1201,27 +1343,81 @@ body {
 }
 #input {
   flex: 1;
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  min-width: 0;
+  background: transparent;
+  border: none;
   color: var(--text);
-  padding: 10px 14px;
+  padding: 8px 10px;
   font-family: inherit;
   font-size: 14px;
   resize: none;
-  max-height: 150px;
+  max-height: var(--composer-max-height);
   line-height: 1.5;
   outline: none;
-  transition: border-color 0.15s;
 }
 #input:focus {
-  border-color: var(--accent);
+  outline: none;
+}
+/* #1083 send-button state: disabled (dimmed) iff the composer is empty and
+   no attachments are staged. app.js owns the toggle; this is only its paint.
+   Busy state is orthogonal — setBusy hides send and shows abort instead. */
+#btn-send:disabled,
+#btn-send[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#btn-send:disabled:hover {
+  background: var(--accent);
+}
+.slash-menu {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% - 6px);
+  width: min(var(--column-width), calc(100% - 32px));
+  max-height: 40vh;
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-control);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lift);
+  padding: 6px;
+  z-index: 45;
+}
+.slash-option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text);
+}
+.slash-option.active {
+  background: var(--hover-overlay);
+}
+.slash-option-name {
+  font-family:
+    ui-monospace, "SF Mono", "Fira Code", "Cascadia Code", "Consolas", monospace;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.slash-option-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slash-option-lock {
+  margin-left: auto;
+  font-size: 11px;
 }
 #btn-send,
 #btn-abort {
   width: 40px;
   height: 40px;
-  border-radius: 8px;
+  border-radius: 50%;
   border: none;
   cursor: pointer;
   font-size: 16px;
@@ -1360,7 +1556,13 @@ body {
   cursor: pointer;
 }
 
-/* Tab message containers */
+/* Tab message containers
+   #1083: rows are centered into the capped reading column. The container
+   keeps its full-width scroll box (scroll anchoring and the #721 trim
+   correction measure it), and each row centers itself — assistant prose
+   spans the column, user bubbles shrink to content at its right edge.
+   The empty state (`.tab-empty-state`) is a full-column flex child, so it
+   must not be centered like a row. */
 .tab-messages {
   flex: 1;
   overflow-y: auto;
@@ -1370,6 +1572,54 @@ body {
      rows above the viewport, and the browser's scroll anchoring would apply a
      second one on top of it. One corrector, not two. */
   overflow-anchor: none;
+}
+.tab-messages > .msg {
+  max-width: var(--column-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+.tab-messages > .msg.user {
+  /* The bubble hugs the column's right edge: .msg.user already carries
+     width:fit-content + margin-left:auto, so the right edge is the
+     column edge — reserve no right margin that would pull it inward. */
+  margin-right: 0;
+}
+/* Designed empty state (#1083): greeting + suggestion rows, shown only
+   while the tab has no message rows. app.js owns its lifecycle
+   (createTab builds it, appendMessageRowFor retires it, clearTranscript
+   brings it back via turnState). It is chrome, not conversation — the
+   transcript's live region must not announce it as a message. */
+.tab-empty-state {
+  max-width: var(--column-width);
+  margin: 12vh auto 0;
+  text-align: center;
+}
+.tab-empty-state h2 {
+  font-size: 20px;
+  font-weight: 600;
+  margin-bottom: 18px;
+  color: var(--text);
+}
+.tab-empty-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+}
+.empty-suggestion {
+  width: 100%;
+  padding: 11px 16px;
+  border: 1px solid var(--border-control);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.empty-suggestion:hover {
+  background: var(--hover-overlay);
 }
 
 /* Interleaved content container */
@@ -3254,6 +3504,19 @@ body,
 }
 
 @media (max-width: 52rem) {
+  /* #1083: the rail would squeeze a phone's transcript for destinations the
+     drawer already carries — the sidebar's `.rail-tools-fallback` section
+     (shown only here) is those same destinations, delegated to the rail
+     buttons by data-rail-target in app.js. */
+  #icon-rail {
+    display: none;
+  }
+  .rail-tools-fallback {
+    display: flex;
+  }
+  #composer-hint {
+    display: none;
+  }
   /* The park row's Retry is the only reachable control while the sidebar is a
      closed drawer (#782); the status-bar twin is hidden along with the drawer. */
   .msg-retry {

@@ -120,13 +120,17 @@ test("theme-token coverage: every theme block defines every referenced token", a
     "expected 11 [data-theme] overrides",
   );
 
-  // 28 distinct referenced tokens (style.css + app.js combined): the two
+  // 30 distinct referenced tokens (style.css + app.js combined): the two
   // contrast tokens from #719 (--border-control, --on-accent) are referenced by
-  // every control the primary palette draws, so every theme has to define them.
+  // every control the primary palette draws, so every theme has to define them,
+  // and the two #1083 layout scalars (--column-width, --composer-max-height)
+  // are defined in every block too — the same stamp-every-block discipline the
+  // --shadow-lift precedent set, so no theme can silently inherit a layout
+  // value its neighbours overrode.
   assert.equal(
     refs.size,
-    28,
-    `expected 28 distinct referenced tokens, got ${refs.size}: ${[...refs].sort().join(", ")}`,
+    30,
+    `expected 30 distinct referenced tokens, got ${refs.size}: ${[...refs].sort().join(", ")}`,
   );
 
   // THE core invariant: every referenced token is defined in every theme

@@ -61,6 +61,7 @@ const MODULES = [
   "livePanel.js",
   "mailboxPanel.js",
   "projectsPanel.js",
+  "slashMenu.js",
 ];
 
 /** Load a real bundle the way the browser does, and build its API. */

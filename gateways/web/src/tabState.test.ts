@@ -716,7 +716,21 @@ describe("the app wiring behind the module (#721)", () => {
   test("every message row goes through the bounded choke point", () => {
     // Every route to the transcript goes through `appendMessageRowFor` / `appendMessageRow`.
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.appendChild/);
-    assert.doesNotMatch(app, /msgEl\.appendChild/);
+    // #1083: the empty state is chrome, not a message row — it rides direct
+    // appends (createTab builds it, refreshTabEmpty rebuilds it) because it
+    // must never enter the bounded window's accounting. The two appends are
+    // pinned by exact count and name below, so any third direct row append
+    // still turns this red.
+    assert.equal(
+      app.match(/msgEl\.appendChild\(el\)/g)?.length ?? 0,
+      1,
+      "only refreshTabEmpty's empty-state rebuild appends a bare el",
+    );
+    assert.equal(
+      app.match(/\.appendChild\(emptyEl\)/g)?.length ?? 0,
+      1,
+      "createTab appends the empty state exactly once",
+    );
     assert.doesNotMatch(app, /messagesEl\.appendChild/);
     assert.doesNotMatch(app, /messagesEl\.append\(/);
     assert.doesNotMatch(app, /getActiveMsgEl\(\)\.append\(/);
@@ -1420,7 +1434,12 @@ describe("the app wiring behind the module (#721)", () => {
     );
     assert.equal(app.match(/getActiveMsgEl\(\)\.innerHTML = "";/g), null);
     assert.match(code, /if \(t === "\/clear"\) \{\s*\n\s*clearTranscript\(\);/);
-    assert.match(code, /\$\("btn-clear"\)\.onclick = clearTranscript;/);
+    // #1083: the button wraps clearTranscript so the empty state comes back;
+    // the slash path above does the same pairing.
+    assert.match(
+      code,
+      /\$\("btn-clear"\)\.onclick = \(\) => \{\s*\n\s*clearTranscript\(\);\s*\n\s*refreshTabEmpty\(\);/,
+    );
   });
 
   test("abort retires the calls it kills, before the trim it triggers", () => {

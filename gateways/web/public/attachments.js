@@ -34,12 +34,22 @@
       docUploadBtn,
       docInput,
       docPreviewEl,
-    } = deps;
+      onPendingChange,
+    } = deps || {};
 
     let pendingImages = [];
     let pendingDocuments = [];
 
+    function notifyPendingChange() {
+      if (typeof onPendingChange === "function") {
+        try {
+          onPendingChange(!!pendingImages.length || !!pendingDocuments.length);
+        } catch (_) {}
+      }
+    }
+
     function renderImagePreview() {
+      notifyPendingChange();
       imagePreviewEl.innerHTML = "";
       if (!pendingImages.length) {
         imagePreviewEl.style.display = "none";
@@ -69,6 +79,7 @@
     }
 
     function renderDocPreview() {
+      notifyPendingChange();
       docPreviewEl.innerHTML = "";
       if (!pendingDocuments.length) {
         docPreviewEl.style.display = "none";
@@ -137,21 +148,83 @@
       renderDocPreview();
     }
 
+    function addImageFile(file) {
+      if (!file.type.startsWith("image/")) return false;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const dataUrl = e.target.result;
+        const base64 = dataUrl.split(",")[1];
+        pendingImages.push({ file, dataUrl, mediaType: file.type, base64 });
+        renderImagePreview();
+      };
+      reader.readAsDataURL(file);
+      return true;
+    }
+
+    function addDocumentFile(file) {
+      const mediaType = getDocMediaType(file);
+      if (!mediaType) {
+        alert(
+          "Unsupported file type: " +
+            file.name +
+            "\nOnly PDF and DOCX are accepted.",
+        );
+        return false;
+      }
+      if (file.size > MAX_DOC_SIZE) {
+        alert(
+          "File too large: " +
+            file.name +
+            " (" +
+            formatFileSize(file.size) +
+            ")\nThe limit is 10 MB.",
+        );
+        return false;
+      }
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const bytes = new Uint8Array(e.target.result);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++)
+          binary += String.fromCharCode(bytes[i]);
+        pendingDocuments.push({ file, mediaType, base64: btoa(binary) });
+        renderDocPreview();
+      };
+      reader.readAsArrayBuffer(file);
+      return true;
+    }
+
+    function unsupportedDropNotice(file) {
+      alert(
+        "Unsupported file type: " +
+          file.name +
+          "\nOnly images, PDF and DOCX are accepted.",
+      );
+    }
+
+    /**
+     * Stage dropped/pasted files through the same gates as the pickers
+     * (#1083): images by MIME, documents PDF/DOCX ≤10 MB. Folders are
+     * refused, never traversed. Returns true when at least one file
+     * staged; the operator-facing refusal names the file either way.
+     */
+    function addFiles(files) {
+      let staged = false;
+      for (const file of Array.from(files || [])) {
+        if (file.type.startsWith("image/"))
+          staged = addImageFile(file) || staged;
+        else if (getDocMediaType(file))
+          staged = addDocumentFile(file) || staged;
+        else unsupportedDropNotice(file);
+      }
+      return staged;
+    }
+
     uploadBtn.addEventListener("click", () => imageInput.click());
     imageInput.addEventListener("change", () => {
       const files = Array.from(imageInput.files || []);
       if (!files.length) return;
-      for (const file of files) {
-        if (!file.type.startsWith("image/")) continue;
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const dataUrl = e.target.result;
-          const base64 = dataUrl.split(",")[1];
-          pendingImages.push({ file, dataUrl, mediaType: file.type, base64 });
-          renderImagePreview();
-        };
-        reader.readAsDataURL(file);
-      }
+      for (const file of files) addImageFile(file);
       imageInput.value = "";
     });
 
@@ -159,37 +232,7 @@
     docInput.addEventListener("change", () => {
       const files = Array.from(docInput.files || []);
       if (!files.length) return;
-      for (const file of files) {
-        const mediaType = getDocMediaType(file);
-        if (!mediaType) {
-          alert(
-            "Unsupported file type: " +
-              file.name +
-              "\nOnly PDF and DOCX are accepted.",
-          );
-          continue;
-        }
-        if (file.size > MAX_DOC_SIZE) {
-          alert(
-            "File too large: " +
-              file.name +
-              " (" +
-              formatFileSize(file.size) +
-              ")\nThe limit is 10 MB.",
-          );
-          continue;
-        }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const bytes = new Uint8Array(e.target.result);
-          let binary = "";
-          for (let i = 0; i < bytes.length; i++)
-            binary += String.fromCharCode(bytes[i]);
-          pendingDocuments.push({ file, mediaType, base64: btoa(binary) });
-          renderDocPreview();
-        };
-        reader.readAsArrayBuffer(file);
-      }
+      for (const file of files) addDocumentFile(file);
       docInput.value = "";
     });
 
@@ -201,6 +244,7 @@
       clearPendingDocuments,
       renderImagePreview,
       renderDocPreview,
+      addFiles,
     };
   }
 
