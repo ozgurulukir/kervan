@@ -91,5 +91,4 @@ kervan-core/.kervan/
 scripts/verify_gaps.py
 # Agent scratch (per-checkout; never repo content)
 .zay/
-.zay-*/
 .zay-*

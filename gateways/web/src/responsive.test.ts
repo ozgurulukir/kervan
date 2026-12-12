@@ -260,34 +260,54 @@ describe("mobile-first layout (#719)", () => {
       "exactly one rule per side of the breakpoint",
     );
     const breakpoint = style.indexOf("@media (max-width: 52rem)");
-    const at = (i: number) =>
+    const sideOf = (i: number) =>
       (rules[i].index ?? 0) < breakpoint ? "wide" : "narrow";
-    assert.match(rules[0][1], /display:\s*none/, `${at(0)} hides`);
-    assert.match(rules[1][1], /display:\s*flex/, `${at(1)} shows`);
-    assert.equal(at(0), "wide");
-    assert.equal(at(1), "narrow");
-    assert.doesNotMatch(
-      style,
-      /(^|[\s,}])\.rail-tools-fallback\s*\{/,
-      "a single-class rule is decided by source order, not by the breakpoint",
-    );
-    // Nothing may outrank the compound hide: an id-prefixed or !important
-    // `display` on .sidebar-section would beat it and the test above would
-    // stay green.
-    assert.doesNotMatch(
-      style,
-      /#\S+\s+\.sidebar-section[^{]*\{[^}]*display\s*:/,
-      "an id-prefixed .sidebar-section display rule outranks the hide",
-    );
-    assert.doesNotMatch(
-      style,
-      /\.sidebar-section[^{]*\{[^}]*!important/,
-      "!important on .sidebar-section outranks the hide",
-    );
+    assert.match(rules[0][1], /display:\s*none/, `${sideOf(0)} hides`);
+    assert.match(rules[1][1], /display:\s*flex/, `${sideOf(1)} shows`);
+    assert.equal(sideOf(0), "wide");
+    assert.equal(sideOf(1), "narrow");
+    // Nothing may outrank the compound hide. Walk every rule whose subject
+    // (rightmost compound) is one of the element's classes and carries a
+    // `display`: only the base rule and the two compounds may do that. This
+    // rejects the shapes a regex for one spelling misses — an id-prefixed
+    // ancestor (`#sidebar > .sidebar-section`), a descendant or selector
+    // list, a pseudo-class (`.rail-tools-fallback:not(.zzz)`) — each of
+    // which would beat or tie-and-follow the hide while the count above
+    // stayed green.
+    const css = style.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/display\s*:/.test(body)) continue;
+      for (const single of selector.split(",")) {
+        const subject =
+          single
+            .trim()
+            .split(/[\s>+~]+/)
+            .filter(Boolean)
+            .pop() ?? "";
+        if (
+          !subject.includes(".sidebar-section") &&
+          !subject.includes(".rail-tools-fallback")
+        ) {
+          continue;
+        }
+        const trimmed = single.trim();
+        assert.ok(
+          trimmed === ".sidebar-section" ||
+            trimmed === ".sidebar-section.rail-tools-fallback",
+          `only the base and compound selectors may set display here, got ${trimmed}`,
+        );
+        assert.doesNotMatch(
+          body,
+          /display\s*:[^;]*!important/,
+          "!important display outranks the hide",
+        );
+      }
+    }
     // Right by order as well as by specificity.
+    const baseRule = style.indexOf(".sidebar-section {");
+    const hideRule = style.indexOf(".sidebar-section.rail-tools-fallback");
     assert.ok(
-      style.indexOf(".sidebar-section.rail-tools-fallback") >
-        style.indexOf(".sidebar-section {"),
+      baseRule > 0 && hideRule > baseRule,
       "the hide follows the .sidebar-section rule it overrides",
     );
   });
