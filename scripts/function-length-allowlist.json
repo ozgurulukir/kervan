@@ -20,7 +20,7 @@
     "reason": "query_started_at for freshness-scoped pending work (#1061)"
   },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {
-    "max": 461,
+    "max": 456,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"
   },
   "kervan-core/src/engine/team/executor.rs::execute_single_agent": {
@@ -32,16 +32,16 @@
     "reason": "lock-poisoning convention sweep wrapped the guard lines inside handle_client; mechanical into_inner conversion (#955)"
   },
   "kervan-core/src/main.rs::main": {
-    "max": 838,
+    "max": 656,
     "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636); panic hook installation at process entry (#777); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
-    "max": 924,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; projectsRemove dispatch arm (#788 B); lifecycle lines routed through tracing with structured fields (#775); sessionsList and health dispatch arms (#776, #777)"
+    "max": 927,
+    "reason": "rate dispatch arm gains session_id (#1052)"
   },
   "ts-ipc/cli.ts::main": {
-    "max": 810,
-    "reason": "grandfathered at function-ratchet introduction; split tracked in #608; sessions one-shot CLI dispatch (#776); status one-shot CLI dispatch (#807)"
+    "max": 811,
+    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
   },
   "ts-ipc/tui/components/App.tsx::<arrow>": {
     "max": 341,

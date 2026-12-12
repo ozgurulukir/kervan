@@ -81,6 +81,60 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /src\/b\.ts/);
   });
 
+  it("dispatches /rate and names the rated trajectory (#1052)", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "evolution.rateTrajectory");
+        assert.deepEqual(params, { rating: "good" });
+        return {
+          success: true,
+          message:
+            "rating recorded for trajectory abc12345-x at 2026-12-11T10:00:00Z",
+          trajectory_id: "abc12345-x",
+          timestamp: "2026-12-11T10:00:00Z",
+          session_id: "sess-1",
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("good");
+    assert.match(output, /Rating .*good.* recorded/);
+    assert.match(output, /2026-12-11T10:00:00Z/);
+    assert.match(output, /trajectory abc12345/);
+  });
+
+  it("surfaces /rate RPC failure as an error, never as recorded (#1052)", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "evolution.rateTrajectory");
+        throw new Error(
+          "no trajectory to rate in this session (sess-1) — nothing has completed in this session yet",
+        );
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("good");
+    assert.doesNotMatch(output, /recorded\. Thank you/);
+    assert.match(output, /Could not record rating/);
+    assert.match(output, /no trajectory to rate in this session/);
+  });
+
+  it("shows /rate usage for an invalid rating (#1052)", async () => {
+    const mockClient = {
+      async request() {
+        throw new Error("must not be called for an invalid rating");
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("great");
+    assert.match(output, /Usage:/);
+    assert.match(output, /\/rate <good\|bad\|neutral>/);
+    assert.match(output, /last interaction in this session/);
+  });
+
   it("dispatches commit with message validation", async () => {
     let committedMessage = "";
     const mockClient = {

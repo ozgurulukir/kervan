@@ -32,6 +32,8 @@ import type {
   DocUploadResult,
   EvolutionExportParams,
   EvolutionExportResult,
+  EvolutionRateParams,
+  EvolutionRateResult,
   EvolutionStatsResult,
   ExportParams,
   ExportResult,
@@ -310,8 +312,8 @@ export interface IpcMethodMap extends TelemetryMethodMap, MeshMethodMap {
   "trust.revoke": { params: TrustRevokeParams; result: TrustMutationResult };
 
   "evolution.rateTrajectory": {
-    params: { rating: string };
-    result: { success: boolean; [key: string]: unknown };
+    params: EvolutionRateParams;
+    result: EvolutionRateResult;
   };
   "evolution.stats": { params: void; result: EvolutionStatsResult };
   "evolution.export": {

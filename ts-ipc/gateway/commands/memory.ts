@@ -95,9 +95,24 @@ export async function handleGatewayRate(
   if (!["good", "bad", "neutral"].includes(rating)) {
     return formatError(
       "Invalid rating",
-      `Expected ${fmt.code("good")}, ${fmt.code("bad")}, or ${fmt.code("neutral")}.`,
+      `Usage: ${fmt.code("/rate <good|bad|neutral>")} — rate the last interaction in this session. Expected ${fmt.code("good")}, ${fmt.code("bad")}, or ${fmt.code("neutral")}.`,
     );
   }
-  await client.request("evolution.rateTrajectory", { rating });
-  return `⭐ Rating ${fmt.bold(rating)} recorded. Thank you!`;
+  try {
+    // No session_id param: the daemon scopes the rating to this
+    // connection's session (#1052), which is the gateway surface's
+    // session — the bridge's logical session id is a different space.
+    const result = await client.request("evolution.rateTrajectory", {
+      rating,
+    });
+    const where = result?.timestamp
+      ? ` — rated ${result.timestamp} (trajectory ${String(result.trajectory_id ?? "").slice(0, 8)})`
+      : "";
+    return `⭐ Rating ${fmt.bold(rating)} recorded${where}. Thank you!`;
+  } catch (err) {
+    return formatError(
+      "Could not record rating",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }

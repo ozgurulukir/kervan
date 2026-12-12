@@ -239,8 +239,10 @@ export const projectCommand: CliCommand = {
             name?: string;
           };
           switched: boolean;
+          session_id?: string;
         };
         ctx.stopSpinner();
+        if (result.session_id) ctx.sessionId = result.session_id;
         lastProjectTarget = result.project.id;
         try {
           process.chdir(result.project.cwd);
@@ -317,8 +319,10 @@ export const projectCommand: CliCommand = {
           name?: string;
         };
         message_count: number;
+        session_id?: string;
       };
       ctx.stopSpinner();
+      if (result.session_id) ctx.sessionId = result.session_id;
       lastProjectTarget = result.project.id;
       try {
         process.chdir(result.project.cwd);
@@ -355,7 +359,8 @@ export const homeCommand: CliCommand = {
     try {
       const result = (await ctx.client.call("projectsSwitch", {
         id_prefix: "home",
-      })) as { message_count: number };
+      })) as { message_count: number; session_id?: string };
+      if (result.session_id) ctx.sessionId = result.session_id;
       console.log(`\n${FG_GREEN}${BOLD}Switched to Home HQ${RESET}`);
       console.log(`${DIM}  Session: home (Central Orchestrator)${RESET}`);
       if (result.message_count > 0) {
@@ -401,7 +406,9 @@ export const backCommand: CliCommand = {
           name?: string;
         };
         message_count: number;
+        session_id?: string;
       };
+      if (result.session_id) ctx.sessionId = result.session_id;
       try {
         process.chdir(result.project.cwd);
       } catch {}

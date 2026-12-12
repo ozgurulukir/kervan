@@ -815,6 +815,25 @@ export interface EvolutionStatsResult {
   newest_timestamp: string | null;
 }
 
+export interface EvolutionRateParams {
+  rating: string;
+  /**
+   * Session whose most recent trajectory to rate (#1052). When absent,
+   * the daemon falls back to the connection's session.
+   */
+  session_id?: string;
+}
+
+export interface EvolutionRateResult {
+  success: boolean;
+  /** Id of the trajectory the rating landed on. */
+  trajectory_id: string;
+  /** Timestamp of the rated trajectory. */
+  timestamp: string;
+  /** Session the rated trajectory belongs to (null for legacy rows). */
+  session_id: string | null;
+}
+
 export interface EvolutionExportParams {
   /** Destination path for the training JSONL; parent dirs are created. */
   path: string;
