@@ -118,6 +118,52 @@ fn opencode_endpoint_sends_session_header() {
 }
 
 #[test]
+fn strip_reasoning_details_removes_only_thinking_block_entries() {
+    // #1055: preserved OpenRouter entries must not leak onto the
+    // Anthropic wire shape; unrelated fields/blocks stay untouched.
+    let mut messages = vec![serde_json::json!({
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "plan", "reasoning_details": [{"type": "reasoning.encrypted", "data": "gAAAA"}]},
+            {"type": "text", "text": "hi", "reasoning_details": "keep-me"},
+        ],
+    })];
+    super::strip_reasoning_details(&mut messages);
+    let blocks = messages[0]["content"].as_array().unwrap();
+    assert!(blocks[0].get("reasoning_details").is_none());
+    assert_eq!(blocks[0]["thinking"], "plan");
+    assert_eq!(blocks[1]["reasoning_details"], "keep-me");
+}
+
+#[test]
+fn strip_reasoning_details_drops_encrypted_only_thinking_blocks() {
+    // An encrypted-only block (empty readable text) would become an
+    // unsigned empty thinking block on the Anthropic wire once its
+    // details are stripped, which the API rejects. Drop the block;
+    // a message left with no blocks is dropped entirely.
+    let mut messages = vec![
+        serde_json::json!({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "", "reasoning_details": [{"type": "reasoning.encrypted", "data": "gAAAA"}]},
+                {"type": "tool_use", "id": "t1", "name": "read", "input": {}},
+            ],
+        }),
+        serde_json::json!({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "", "reasoning_details": [{"type": "reasoning.encrypted", "data": "gBBBB"}]},
+            ],
+        }),
+    ];
+    super::strip_reasoning_details(&mut messages);
+    assert_eq!(messages.len(), 1, "sole-block message must be dropped");
+    let blocks = messages[0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["type"], "tool_use");
+}
+
+#[test]
 fn test_client_custom_config() {
     let client = AnthropicClient::new(ApiClientConfig {
         api_key: "sk-ant-test".to_string(),

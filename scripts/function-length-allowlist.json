@@ -19,6 +19,10 @@
     "max": 830,
     "reason": "query_started_at for freshness-scoped pending work (#1061)"
   },
+  "kervan-core/src/engine/stream_ingest.rs::ingest_stream_events": {
+    "max": 320,
+    "reason": "reasoning_details accumulation in thinking delta/stop arms (#1055)"
+  },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {
     "max": 456,
     "reason": "grandfathered at function-ratchet introduction; split tracked in #608"

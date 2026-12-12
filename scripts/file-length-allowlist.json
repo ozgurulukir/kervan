@@ -60,8 +60,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1122,
-    "reason": "reasoning-delta dedupe, summary-array parsing, and OpenRouter-over-DeepSeek replay precedence from the #1054 review"
+    "max": 1144,
+    "reason": "reasoning_details passthrough: delta carry + verbatim OpenRouter replay (#1055)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,
@@ -84,8 +84,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1295,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1357,
+    "reason": "encrypted-only thinking turn survives request building (#1055)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 570,
@@ -296,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 945,
-    "reason": "retryable mid-stream provider errors with before/after-output regression tests (#1054 review)"
+    "max": 1020,
+    "reason": "reasoning_details accumulation onto thinking blocks + ingest test (#1055)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1002,
@@ -528,8 +528,8 @@
     "reason": "sanitize_detail wraps at mesh_cli error print and construction sites (#1021)"
   },
   "kervan-core/src/models/message.rs": {
-    "max": 495,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 527,
+    "reason": "ContentBlock::Thinking.reasoning_details passthrough field (#1055)"
   },
   "kervan-core/src/models/task.rs": {
     "max": 506,

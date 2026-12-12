@@ -669,7 +669,12 @@ shape, gating dialect details on the endpoint and model: reasoning models
 DeepSeek models replay `reasoning_content` (present even when empty) on
 direct endpoints, OpenRouter replays plaintext `reasoning` — endpoint checks
 win over model checks, so a DeepSeek model served by OpenRouter uses
-`reasoning` — and the Anthropic-shaped `thinking` budget maps to
+`reasoning` — and OpenRouter `reasoning_details` entries (text/summary/
+encrypted + signature) are preserved verbatim on the internal thinking
+block (`ContentBlock::Thinking.reasoning_details`, #1055) and replayed
+as-is on OpenRouter instead of the plaintext field; the Anthropic adapter
+strips the field before sending, and other endpoints keep plaintext
+replay. The Anthropic-shaped `thinking` budget maps to
 `reasoning.max_tokens` (OpenRouter) or a budget-banded `reasoning_effort`
 (OpenAI reasoning models). Tool-only assistant turns carry a single-space
 `content` for strict providers, and tool-result failures are marked in-band
