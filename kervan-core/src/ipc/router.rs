@@ -378,6 +378,12 @@ pub enum ClientMethod {
         #[serde(default)]
         session_id: Option<String>,
     },
+    /// Pending skill candidates, newest first (#1053). Read-only.
+    #[serde(rename = "evolution.candidates")]
+    EvolutionCandidates {
+        #[serde(default)]
+        limit: Option<u32>,
+    },
     /// Aggregate view over the trajectory store (#382). Read-only.
     #[serde(rename = "evolution.stats")]
     EvolutionStats,

@@ -130,6 +130,10 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     description: "Rate the last assistant response",
     usage: "/rate good|bad|neutral",
   },
+  "/evolution": {
+    description: "List pending auto-extracted skill candidates",
+    usage: "/evolution candidates [--limit N]",
+  },
   "/catalog": {
     description:
       "Query central catalog, asset history, freshness causality, and extracted decisions",

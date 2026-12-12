@@ -172,8 +172,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2987,
-    "reason": "regression test pinning the stats_write_lock serialize+write ordering, the save_stats cancellation caveat, and the review-accurate coverage boundary of what the ordering test can and cannot observe (#979)"
+    "max": 3004,
+    "reason": "candidate summaries delegation and module wiring; avg_rating removal (#1053)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
@@ -420,8 +420,8 @@
     "reason": "named JSON-RPC application error-code constants and swept raw send sites to them (#956)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 634,
-    "reason": "evolution.rateTrajectory session_id param for session-scoped rating (#1052)"
+    "max": 640,
+    "reason": "evolution.candidates variant (#1053)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 505,
@@ -556,8 +556,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1034,
-    "reason": "rate dispatch arm gains session_id and evolution module wiring (#1052)"
+    "max": 1037,
+    "reason": "evolution.candidates dispatch arm (#1053)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 323,
@@ -708,8 +708,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/model.ts": {
-    "max": 450,
-    "reason": "/rate prints the rated trajectory id and timestamp (#1052)"
+    "max": 461,
+    "reason": "/rate candidate note (#1053)"
   },
   "ts-ipc/cli/commands/permissions.ts": {
     "max": 361,
@@ -740,8 +740,8 @@
     "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 830,
-    "reason": "keyed-only IpcTarget doc explaining the removed escape hatch (#987)"
+    "max": 842,
+    "reason": "/evolution dispatch and handler (#1053)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,
@@ -752,12 +752,12 @@
     "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 392,
-    "reason": "evolution.rateTrajectory typed params and result (#1052)"
+    "max": 398,
+    "reason": "evolution.candidates typed entry (#1053)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1034,
-    "reason": "EvolutionRateParams and EvolutionRateResult payload types (#1052)"
+    "max": 1058,
+    "reason": "candidates payload types and rate candidate fields (#1053)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,

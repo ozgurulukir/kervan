@@ -36,8 +36,8 @@
     "reason": "feishu/web secret collection (#643) and consent-gate construction at mesh startup (#636); panic hook installation at process entry (#777); lifecycle lines routed through tracing with structured fields (#775)"
   },
   "kervan-core/src/shared_client/mod.rs::handle_shared_client": {
-    "max": 927,
-    "reason": "rate dispatch arm gains session_id (#1052)"
+    "max": 930,
+    "reason": "evolution.candidates dispatch arm (#1053)"
   },
   "ts-ipc/cli.ts::main": {
     "max": 811,

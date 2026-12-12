@@ -24,6 +24,7 @@ import {
   RESET,
 } from "../colors.js";
 import {
+  evolutionCandidates,
   evolutionExport,
   evolutionHelp,
   evolutionStats,
@@ -146,7 +147,7 @@ export async function runMeshCommand(args: string[]): Promise<number> {
 }
 
 /**
- * One-shot `kervan evolution [stats|export]`: read the daemon's trajectory
+ * One-shot `kervan evolution [stats|candidates|export]`: read the daemon's trajectory
  * attribution (#382) without a chat session. Read-mostly — `stats` is
  * read-only, `export` writes the (already redacted) training JSONL to the
  * operator-supplied path. Renderers are shared with the `/evolution` REPL
@@ -185,6 +186,8 @@ export async function runEvolutionCommand(args: string[]): Promise<number> {
 
     if (invocation.sub === "stats") {
       console.log(await evolutionStats(client, { json: invocation.json }));
+    } else if (invocation.sub === "candidates") {
+      console.log(await evolutionCandidates(client, invocation.limit));
     } else {
       console.log(await evolutionExport(client, invocation.path));
     }

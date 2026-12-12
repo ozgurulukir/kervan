@@ -104,6 +104,62 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /trajectory abc12345/);
   });
 
+  it("names the extracted candidate after /rate (#1053)", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "evolution.rateTrajectory");
+        return {
+          success: true,
+          message: "rating recorded",
+          trajectory_id: "abc12345-x",
+          timestamp: "2026-12-11T10:00:00Z",
+          session_id: "sess-1",
+          candidate_name: "deploy-flaky-fix",
+          pending_candidates: 7,
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleRate("good");
+    assert.match(output, /Candidate .*deploy-flaky-fix.* extracted/);
+    assert.match(output, /7 pending, cap 200/);
+  });
+
+  it("lists pending candidates via /evolution (#1053)", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "evolution.candidates");
+        assert.deepEqual(params, { limit: 2 });
+        return {
+          success: true,
+          total: 9,
+          candidates: [
+            {
+              name: "deploy-flaky-fix",
+              created_at: "2026-12-11T10:00:00Z",
+              source_trajectory_id: "traj-1",
+              rating: "good",
+            },
+            {
+              name: "parser-retry",
+              created_at: "2026-12-10T09:00:00Z",
+              source_trajectory_id: "traj-2",
+              rating: null,
+            },
+          ],
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleEvolution("candidates --limit 2");
+    assert.match(output, /deploy-flaky-fix/);
+    assert.match(output, /rating good/);
+    assert.match(output, /rating unrated/);
+    assert.match(output, /9 pending, cap 200/);
+  });
+
   it("surfaces /rate RPC failure as an error, never as recorded (#1052)", async () => {
     const mockClient = {
       async request(method: string) {

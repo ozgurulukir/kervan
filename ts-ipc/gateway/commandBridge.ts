@@ -21,6 +21,7 @@ import {
   formatTeamRunResultMarkdown,
 } from "./commands/teamRender.js";
 import { handleGatewayFind } from "./commands/find.js";
+import { handleGatewayEvolution } from "./commands/evolution.js";
 import { handleGatewayMemory, handleGatewayRate } from "./commands/memory.js";
 import {
   formatProjectStatusMarkdown,
@@ -290,6 +291,8 @@ export class GatewayCommandBridge {
         return this.handleMemory(args);
       case "/rate":
         return this.handleRate(args);
+      case "/evolution":
+        return this.handleEvolution(args);
       case "/team":
         return this.handleTeam(args);
       case "/catalog":
@@ -668,6 +671,15 @@ export class GatewayCommandBridge {
 
   async handleRate(args = ""): Promise<string> {
     return handleGatewayRate(
+      args,
+      this.client,
+      this.formatter,
+      this.formatError.bind(this),
+    );
+  }
+
+  async handleEvolution(args = ""): Promise<string> {
+    return handleGatewayEvolution(
       args,
       this.client,
       this.formatter,

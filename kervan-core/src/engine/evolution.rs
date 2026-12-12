@@ -30,7 +30,10 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+mod candidates;
 mod rate;
+use self::candidates::list_candidate_summaries_blocking;
+pub use self::candidates::SkillCandidateSummary;
 use self::rate::rate_last_trajectory_blocking;
 pub use self::rate::{EvolutionError, RatedTrajectory};
 
@@ -198,8 +201,6 @@ pub struct SkillStats {
     pub times_failed: u32,
     pub last_used: Option<String>,
     pub version: u32,
-    /// Average user rating (0.0-1.0) across sessions where this skill was used.
-    pub avg_rating: f64,
     /// Whether this skill has been retired (auto-disabled due to poor performance).
     pub retired: bool,
     /// Reason for retirement, if retired.
@@ -227,7 +228,6 @@ impl SkillStats {
             times_failed: 0,
             last_used: None,
             version: 1,
-            avg_rating: 0.0,
             retired: false,
             retired_reason: None,
         }
@@ -700,6 +700,31 @@ impl EvolutionEngine {
                     e
                 );
                 Vec::new()
+            }
+        }
+    }
+
+    /// Operator-facing candidate summaries (#1053): newest `limit`
+    /// pending candidates joined with their source-trajectory rating,
+    /// plus the total pending count. Read-only; off the async runtime.
+    pub async fn list_candidate_summaries(
+        &self,
+        limit: usize,
+    ) -> (Vec<SkillCandidateSummary>, usize) {
+        let base_dir = self.base_dir.clone();
+        match tokio::task::spawn_blocking(move || {
+            list_candidate_summaries_blocking(&base_dir, limit)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(e) => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[evolution] WARNING: candidate summary task failed: {}",
+                    e
+                );
+                (Vec::new(), 0)
             }
         }
     }
@@ -1382,15 +1407,7 @@ impl EvolutionEngine {
             ));
         }
 
-        // Factor 3: User rating (if available)
-        if stats.avg_rating > 0.0 {
-            score *= stats.avg_rating;
-            if stats.avg_rating < 0.4 {
-                diagnostics.push(format!("Low user rating: {:.2}", stats.avg_rating));
-            }
-        }
-
-        // Factor 4: Version staleness (old skills may be outdated)
+        // Factor 3: Version staleness (old skills may be outdated)
         if stats.version < 2 && stats.times_loaded > 10 {
             score *= 0.95;
             diagnostics.push("Skill has not been improved despite heavy usage".into());

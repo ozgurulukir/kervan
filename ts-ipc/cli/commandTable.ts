@@ -249,7 +249,7 @@ export function buildCommandTable(
     {
       names: ["/evolution"],
       section: "Session & Info",
-      help: "Trajectory attribution: /evolution [stats [--json]|export --out <path>]",
+      help: "Trajectory attribution: /evolution [stats [--json]|candidates [--limit N]|export --out <path>]",
     },
     {
       names: ["/cost"],
