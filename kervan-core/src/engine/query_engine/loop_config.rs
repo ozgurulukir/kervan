@@ -31,9 +31,12 @@ pub struct EngineServices {
     pub tool_result_store: Option<Arc<crate::engine::tool_result_store::ToolResultStore>>,
     /// Long-term memory store; `None` = no memory injection.
     pub memory_store: Option<Arc<crate::engine::memory::MemoryStore>>,
-    /// Interactive permission gate + manager. When present, mutating
-    /// tools prompt the user instead of failing closed; `None` keeps the
-    /// direct fail-closed behavior (cron, sub-agents, tests).
+    /// Permission bridge for this engine. Only the daemon's interactive
+    /// session carries an interactive bridge (uncovered asks prompt a
+    /// human); headless bridges (teams.tool_permissions inherit/bypass)
+    /// resolve the operator's rules and fail an uncovered ask closed
+    /// immediately — never a prompt. `None` consults no rules at all
+    /// (library/test engines, read_only default kits).
     pub permission: Option<crate::permissions::PermissionBridge>,
     /// Optional custom sessions directory (defaults to ~/.kervan/sessions).
     pub sessions_dir: Option<PathBuf>,

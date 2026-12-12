@@ -117,7 +117,7 @@ impl BoundaryAccess {
             // #1082: name the default scratch boundary so an agent knows
             // where writes DO work without any grant.
             Self::Write => format!(
-                "{} Scratch writes under the OS temp dir are admitted by default (permissions.allow_temp_scratch_writes).",
+                "{} When permissions.allow_temp_scratch_writes is on (the default), scratch writes under the OS temp dir need no grant.",
                 base
             ),
             Self::Read => base,

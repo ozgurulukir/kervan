@@ -556,9 +556,9 @@ field on the `permission_request` event; every gateway renders it, e.g.
 - Write grants live in a list **distinct** from `additional_search_dirs`
   (`GrantedWriteDirs`), so a read grant can never widen the write boundary,
   and the tools re-run the full validation (including the symlink-escape
-  check) at call time. Headless contexts stay cwd + config dirs only — the
-  seeded temp scratch root is the one out-of-cwd target they can write
-  without a grant (#1082).
+  check) at call time. Headless contexts stay cwd + seeded roots only — the
+  state root and the temp scratch root (#1082) are the out-of-cwd targets
+  they can write without a grant.
 - `NotebookEdit` is wired into the same write flow (`notebook_path` input,
   grants from `GrantedWriteDirs`).
 - `FileRead` is wired into the read flow: an out-of-boundary read prompts

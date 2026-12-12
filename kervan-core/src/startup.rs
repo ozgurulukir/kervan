@@ -1558,7 +1558,10 @@ pub(super) async fn assemble_shared_state(
                     c.allow_temp_scratch_writes,
                 )
             } else {
-                (Vec::new(), Vec::new(), true)
+                // Unreadable manager: grant nothing extra, knob included
+                // (fail closed matches the doc: false restores the old
+                // boundary exactly).
+                (Vec::new(), Vec::new(), false)
             };
         seed_granted_dirs_in(
             kervan_core::brand::home_opt(),
@@ -1746,13 +1749,12 @@ pub(super) fn build_headless_runner(
                 team_id: None,
                 task_id: None,
                 session_memory: None,
-                // Headless cron jobs and wakes must never hang on an
-                // interactive permission prompt — mutating tools fail
-                // closed instead.
-                services: EngineServices {
-                    permission: None,
-                    ..EngineServices::from_kit(&headless_kit)
-                },
+                // from_kit carries the kit's headless permission bridge
+                // (#1087): cron jobs and wake follow-ups resolve the
+                // operator's allow rules like team sub-agents and background
+                // tasks, and an Ask no rule covers still fails closed
+                // immediately — a headless bridge never hangs on a prompt.
+                services: EngineServices::from_kit(&headless_kit),
                 api_timeout_secs: headless_kit.api_timeout_secs.unwrap_or(0),
             });
 
