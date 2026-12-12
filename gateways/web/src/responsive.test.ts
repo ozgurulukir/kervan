@@ -246,6 +246,52 @@ describe("mobile-first layout (#719)", () => {
     assert.match(style, /@media \(max-width: 52rem\)/);
   });
 
+  test("the sidebar's rail fallback is hidden wide, shown narrow (#1085)", () => {
+    // The element carries both classes. `.sidebar-section` sets `display:
+    // flex` at the same specificity, later in the file, so a single-class
+    // hide loses by source order — which is how the TOOLS section came to
+    // duplicate the rail on wide screens. Both sides must stay compound and
+    // no single-class rule may return.
+    const compound = /\.sidebar-section\.rail-tools-fallback\s*\{([^}]*)\}/g;
+    const rules = [...style.matchAll(compound)];
+    assert.equal(
+      rules.length,
+      2,
+      "exactly one rule per side of the breakpoint",
+    );
+    const breakpoint = style.indexOf("@media (max-width: 52rem)");
+    const at = (i: number) =>
+      (rules[i].index ?? 0) < breakpoint ? "wide" : "narrow";
+    assert.match(rules[0][1], /display:\s*none/, `${at(0)} hides`);
+    assert.match(rules[1][1], /display:\s*flex/, `${at(1)} shows`);
+    assert.equal(at(0), "wide");
+    assert.equal(at(1), "narrow");
+    assert.doesNotMatch(
+      style,
+      /(^|[\s,}])\.rail-tools-fallback\s*\{/,
+      "a single-class rule is decided by source order, not by the breakpoint",
+    );
+    // Nothing may outrank the compound hide: an id-prefixed or !important
+    // `display` on .sidebar-section would beat it and the test above would
+    // stay green.
+    assert.doesNotMatch(
+      style,
+      /#\S+\s+\.sidebar-section[^{]*\{[^}]*display\s*:/,
+      "an id-prefixed .sidebar-section display rule outranks the hide",
+    );
+    assert.doesNotMatch(
+      style,
+      /\.sidebar-section[^{]*\{[^}]*!important/,
+      "!important on .sidebar-section outranks the hide",
+    );
+    // Right by order as well as by specificity.
+    assert.ok(
+      style.indexOf(".sidebar-section.rail-tools-fallback") >
+        style.indexOf(".sidebar-section {"),
+      "the hide follows the .sidebar-section rule it overrides",
+    );
+  });
+
   test("the viewport is dynamic, with a static fallback", () => {
     // 100vh is the *largest* viewport on a phone: the last transcript line hides
     // behind the browser chrome until the user scrolls.
