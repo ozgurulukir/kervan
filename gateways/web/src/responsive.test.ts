@@ -246,6 +246,72 @@ describe("mobile-first layout (#719)", () => {
     assert.match(style, /@media \(max-width: 52rem\)/);
   });
 
+  test("the sidebar's rail fallback is hidden wide, shown narrow (#1085)", () => {
+    // The element carries both classes. `.sidebar-section` sets `display:
+    // flex` at the same specificity, later in the file, so a single-class
+    // hide loses by source order — which is how the TOOLS section came to
+    // duplicate the rail on wide screens. Both sides must stay compound and
+    // no single-class rule may return.
+    const compound = /\.sidebar-section\.rail-tools-fallback\s*\{([^}]*)\}/g;
+    const rules = [...style.matchAll(compound)];
+    assert.equal(
+      rules.length,
+      2,
+      "exactly one rule per side of the breakpoint",
+    );
+    const breakpoint = style.indexOf("@media (max-width: 52rem)");
+    const sideOf = (i: number) =>
+      (rules[i].index ?? 0) < breakpoint ? "wide" : "narrow";
+    assert.match(rules[0][1], /display:\s*none/, `${sideOf(0)} hides`);
+    assert.match(rules[1][1], /display:\s*flex/, `${sideOf(1)} shows`);
+    assert.equal(sideOf(0), "wide");
+    assert.equal(sideOf(1), "narrow");
+    // Nothing may outrank the compound hide. Walk every rule whose subject
+    // (rightmost compound) is one of the element's classes and carries a
+    // `display`: only the base rule and the two compounds may do that. This
+    // rejects the shapes a regex for one spelling misses — an id-prefixed
+    // ancestor (`#sidebar > .sidebar-section`), a descendant or selector
+    // list, a pseudo-class (`.rail-tools-fallback:not(.zzz)`) — each of
+    // which would beat or tie-and-follow the hide while the count above
+    // stayed green.
+    const css = style.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/display\s*:/.test(body)) continue;
+      for (const single of selector.split(",")) {
+        const subject =
+          single
+            .trim()
+            .split(/[\s>+~]+/)
+            .filter(Boolean)
+            .pop() ?? "";
+        if (
+          !subject.includes(".sidebar-section") &&
+          !subject.includes(".rail-tools-fallback")
+        ) {
+          continue;
+        }
+        const trimmed = single.trim();
+        assert.ok(
+          trimmed === ".sidebar-section" ||
+            trimmed === ".sidebar-section.rail-tools-fallback",
+          `only the base and compound selectors may set display here, got ${trimmed}`,
+        );
+        assert.doesNotMatch(
+          body,
+          /display\s*:[^;]*!important/,
+          "!important display outranks the hide",
+        );
+      }
+    }
+    // Right by order as well as by specificity.
+    const baseRule = style.indexOf(".sidebar-section {");
+    const hideRule = style.indexOf(".sidebar-section.rail-tools-fallback");
+    assert.ok(
+      baseRule > 0 && hideRule > baseRule,
+      "the hide follows the .sidebar-section rule it overrides",
+    );
+  });
+
   test("the viewport is dynamic, with a static fallback", () => {
     // 100vh is the *largest* viewport on a phone: the last transcript line hides
     // behind the browser chrome until the user scrolls.

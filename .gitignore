@@ -89,3 +89,6 @@ assets/social-card.png
 kervan-core/.kervan/
 # One-off audit engine for a historical plan's gap list
 scripts/verify_gaps.py
+# Agent scratch (per-checkout; never repo content)
+.zay/
+.zay-*
