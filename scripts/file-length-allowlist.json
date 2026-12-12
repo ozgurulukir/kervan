@@ -84,8 +84,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1295,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1357,
+    "reason": "encrypted-only thinking turn survives request building (#1055)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 570,
