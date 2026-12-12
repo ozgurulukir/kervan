@@ -60,8 +60,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1122,
-    "reason": "reasoning-delta dedupe, summary-array parsing, and OpenRouter-over-DeepSeek replay precedence from the #1054 review"
+    "max": 1144,
+    "reason": "reasoning_details passthrough: delta carry + verbatim OpenRouter replay (#1055)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,
@@ -84,8 +84,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1295,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1357,
+    "reason": "encrypted-only thinking turn survives request building (#1055)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 570,
@@ -172,8 +172,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 2993,
-    "reason": "regression test pinning the stats_write_lock serialize+write ordering, the save_stats cancellation caveat, and the review-accurate coverage boundary of what the ordering test can and cannot observe (#979)"
+    "max": 3004,
+    "reason": "candidate summaries delegation and module wiring; avg_rating removal (#1053)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
@@ -260,8 +260,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600); execute_pre_query_compact executor extracted from submit path (#964); pending_nudge parameter on record_query_trajectory call site in trajectory attribution test (#1058)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 1936,
-    "reason": "promise-guard telemetry plumbing and terminal-flush call sites (#1058, #1059); todo-read gate import and comment (#1058)"
+    "max": 1983,
+    "reason": "trivial-opener suppression, freshness plumbing, per-trigger nudge wording (#1056, #1061)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,
@@ -296,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 945,
-    "reason": "retryable mid-stream provider errors with before/after-output regression tests (#1054 review)"
+    "max": 1020,
+    "reason": "reasoning_details accumulation onto thinking blocks + ingest test (#1055)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1002,
@@ -312,8 +312,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4904,
-    "reason": "shared mode preamble and budget-breach helpers extracted from the three executors (#958); emit-before-skip ordering documented on the helper; +2 for the dispatch_pinning_tests companion decl (#958 pinning tests, production code unchanged)"
+    "max": 4942,
+    "reason": "shared spawn dispatch helper + params struct; three mode loops shrank (#958)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 743,
@@ -420,8 +420,8 @@
     "reason": "named JSON-RPC application error-code constants and swept raw send sites to them (#956)"
   },
   "kervan-core/src/ipc/router.rs": {
-    "max": 630,
-    "reason": "MeshApproveConsent projects field and MeshSetProjects ClientMethod variant (#918)"
+    "max": 640,
+    "reason": "evolution.candidates variant (#1053)"
   },
   "kervan-core/src/ipc/server.rs": {
     "max": 505,
@@ -528,8 +528,8 @@
     "reason": "sanitize_detail wraps at mesh_cli error print and construction sites (#1021)"
   },
   "kervan-core/src/models/message.rs": {
-    "max": 495,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 527,
+    "reason": "ContentBlock::Thinking.reasoning_details passthrough field (#1055)"
   },
   "kervan-core/src/models/task.rs": {
     "max": 506,
@@ -556,8 +556,8 @@
     "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1029,
-    "reason": "crate re-export of the application error-code constants for child modules (#956); +1 for the web_roots submodule declared by #952"
+    "max": 1037,
+    "reason": "evolution.candidates dispatch arm (#1053)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 323,
@@ -572,7 +572,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 763,
+    "max": 727,
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
   },
   "kervan-core/src/shared_client/team.rs": {
@@ -656,8 +656,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 392,
-    "reason": "open_todo_count pending-work reader for the promise guard (#1059)"
+    "max": 411,
+    "reason": "freshness-scoped open_todo_count_written_since (#1061)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
     "max": 313,
@@ -700,24 +700,24 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
-    "max": 927,
-    "reason": "wire kervan diag subcommand (#806)"
+    "max": 928,
+    "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
   },
   "ts-ipc/cli/commandTable.ts": {
     "max": 301,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/model.ts": {
-    "max": 443,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 461,
+    "reason": "/rate candidate note (#1053)"
   },
   "ts-ipc/cli/commands/permissions.ts": {
     "max": 361,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 436,
-    "reason": "projects prune surface and shared list ordering (#869)"
+    "max": 443,
+    "reason": "projects prune surface and shared list ordering (#869); ctx.sessionId follows project switches so /rate scopes to the current session (#1052)"
   },
   "ts-ipc/cli/commands/team.ts": {
     "max": 342,
@@ -740,8 +740,8 @@
     "reason": "ts-ipc IpcClient/DaemonConnector/turnSession reliability fixes (#760)"
   },
   "ts-ipc/gateway/commandBridge.ts": {
-    "max": 830,
-    "reason": "keyed-only IpcTarget doc explaining the removed escape hatch (#987)"
+    "max": 842,
+    "reason": "/evolution dispatch and handler (#1053)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,
@@ -752,12 +752,12 @@
     "reason": "first-run onboarding generates a persistent web token and explains it without printing the value (#864)"
   },
   "ts-ipc/protocol/methods.ts": {
-    "max": 390,
-    "reason": "teamSpawnAndRun IPC parity (#398); projectsRemove typed params + import (#788 B); typed sessionsList and health method entries (#776, #777); concrete projects/spec/team/config/catalog result wiring (#1005)"
+    "max": 398,
+    "reason": "evolution.candidates typed entry (#1053)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1015,
-    "reason": "wire-true payloads split out of the monolith; anticipates the memory archive family moving in from results.ts (#976, #966)"
+    "max": 1058,
+    "reason": "candidates payload types and rate candidate fields (#1053)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,

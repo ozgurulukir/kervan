@@ -1643,15 +1643,10 @@ pub(super) async fn assemble_shared_state(
         tool_result_store,
         headless_kit: {
             let kit = headless_kit;
-            // Late-bind: only fill slots the kit doesn't already carry.
-            if kit.mesh.server().is_none() {
-                kit.mesh
-                    .set_server(mesh.as_ref().and_then(|m| m.server().cloned()));
-            }
-            if kit.mesh.discovery().is_none() {
-                kit.mesh
-                    .set_discovery(mesh.as_ref().and_then(|m| m.discovery().cloned()));
-            }
+            // Late-bind backstop: only fill slots the kit doesn't
+            // already carry (main binds first; this covers assembly
+            // paths that reach here without that bind).
+            kit.mesh.bind_stack_if_empty(mesh.as_deref());
             kit
         },
         team_executor,

@@ -533,7 +533,19 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                     // Also check if all content blocks are empty
                     let has_content = message.content.iter().any(|block| match block {
                         ContentBlock::Text { text } => !text.trim().is_empty(),
-                        ContentBlock::Thinking { thinking } => !thinking.trim().is_empty(),
+                        // Encrypted-only reasoning (empty text, details
+                        // present) is content for same-provider replay;
+                        // adapters that cannot use it drop it downstream.
+                        ContentBlock::Thinking {
+                            thinking,
+                            reasoning_details,
+                        } => {
+                            !thinking.trim().is_empty()
+                                || reasoning_details
+                                    .as_ref()
+                                    .and_then(|d| d.as_array())
+                                    .is_some_and(|a| !a.is_empty())
+                        }
                         ContentBlock::ToolUse { .. } => true,
                         _ => false,
                     });
@@ -1120,6 +1132,56 @@ mod compact_boundary_tests {
         assert!(
             content.find("SUMMARY").unwrap() < content.find("tail message").unwrap(),
             "summary must precede the tail"
+        );
+    }
+
+    /// An assistant turn carrying only encrypted reasoning (empty
+    /// readable text, `reasoning_details` present) is content for
+    /// same-provider replay and must survive request building; the
+    /// adapters drop what they cannot use downstream.
+    #[test]
+    fn encrypted_only_thinking_turn_survives_request_building() {
+        let config = make_config();
+        let messages = vec![
+            user_message("work on it"),
+            Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                content: MessageContent::Assistant {
+                    message: crate::models::message::ApiAssistantMessage {
+                        role: "assistant".to_string(),
+                        content: vec![ContentBlock::Thinking {
+                            thinking: String::new(),
+                            reasoning_details: Some(serde_json::json!([
+                                {"type": "reasoning.encrypted", "data": "gAAAA"}
+                            ])),
+                        }],
+                        stop_reason: Some("end_turn".to_string()),
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            },
+            user_message("continue"),
+        ];
+
+        let request = build_api_request(&messages, &config);
+
+        assert!(
+            request.messages.iter().any(|m| {
+                m.get("content")
+                    .and_then(|c| c.as_array())
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|b| {
+                            b.get("reasoning_details")
+                                .and_then(|d| d.as_array())
+                                .is_some_and(|a| !a.is_empty())
+                        })
+                    })
+            }),
+            "encrypted-only thinking turn must reach the wire request: {:?}",
+            request.messages
         );
     }
 

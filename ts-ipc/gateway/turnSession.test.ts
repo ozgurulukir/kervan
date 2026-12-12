@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  MAX_TIMEOUT_MS,
   TurnBusyError,
   TurnSession,
   type TurnSessionOptions,
@@ -427,6 +428,74 @@ describe("TurnSession concurrency protocol", () => {
     assert.equal(session.isProcessing, true);
 
     clock.advance(500); // the runner's authoritative bound expires
+    await tick();
+    await assert.rejects(turn, /timed out waiting for the daemon response/);
+    assert.equal(watchdogCalls, 1);
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("non-finite probeTimeoutMs falls back to the 5000 default (#1051)", async () => {
+    for (const probeTimeoutMs of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      let watchdogCalls = 0;
+      const { clock, session } = harness({
+        watchdogMs: 1_000,
+        probeTimeoutMs,
+        isTurnBusy: () => new Promise<boolean>(() => {}),
+        onWatchdog: () => {
+          watchdogCalls++;
+        },
+      });
+
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      await tick();
+
+      clock.advance(1_000); // watchdog fires; the probe is in flight
+      await tick();
+      assert.equal(session.isProcessing, true);
+
+      // Raw NaN/Infinity would clamp to ~1 ms in Node (instant timeout);
+      // the fallback bound is the 5000 ms default instead.
+      clock.advance(4_999);
+      await tick();
+      assert.equal(session.isProcessing, true);
+      assert.equal(watchdogCalls, 0);
+
+      clock.advance(1); // the default bound expires
+      await tick();
+      await assert.rejects(turn, /timed out waiting for the daemon response/);
+      assert.equal(watchdogCalls, 1);
+      assert.equal(session.isProcessing, false);
+      assert.equal(clock.size, 0);
+    }
+  });
+
+  test("oversize probeTimeoutMs clamps to MAX_TIMEOUT_MS (#1051)", async () => {
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: 1_000,
+      probeTimeoutMs: MAX_TIMEOUT_MS + 1_000,
+      isTurnBusy: () => new Promise<boolean>(() => {}),
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {});
+    await tick();
+
+    clock.advance(1_000); // watchdog fires; the probe is in flight
+    await tick();
+    assert.equal(session.isProcessing, true);
+
+    clock.advance(MAX_TIMEOUT_MS - 1);
+    await tick();
+    assert.equal(session.isProcessing, true);
+    assert.equal(watchdogCalls, 0);
+
+    clock.advance(1); // the clamped bound expires
     await tick();
     await assert.rejects(turn, /timed out waiting for the daemon response/);
     assert.equal(watchdogCalls, 1);
@@ -1002,6 +1071,37 @@ describe("TurnSession onSettled awaited hook (#959)", () => {
       assert.equal(settled, true);
       assert.equal(result.reason, "terminal");
     }
+  });
+
+  test("oversize settleHookTimeoutMs clamps to MAX_TIMEOUT_MS (#1051)", async () => {
+    const { hook, release } = gatedHook();
+    const { clock, gates, session } = harness({
+      onSettled: hook,
+      settleHookTimeoutMs: MAX_TIMEOUT_MS + 1_000,
+    });
+
+    let settled = false;
+    const turn = session.run("a", "m1").then((result) => {
+      settled = true;
+      return result;
+    });
+    session.handleStreamEvent(terminal());
+    gates[0].resolve();
+    await tick();
+
+    // Raw oversize would clamp to ~1 ms in Node and abandon instantly;
+    // the clamped bound holds the wait until MAX_TIMEOUT_MS.
+    clock.advance(MAX_TIMEOUT_MS - 1);
+    await tick();
+    assert.equal(settled, false);
+
+    clock.advance(1); // the clamped bound expires
+    await tick();
+    const result = await turn;
+    assert.equal(settled, true);
+    assert.equal(result.reason, "terminal");
+    assert.equal(clock.size, 0);
+    release();
   });
 
   test("dispose during a bounded hook wait unblocks with the original result and clears the timer", async () => {

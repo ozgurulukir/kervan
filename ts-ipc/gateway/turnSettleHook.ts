@@ -6,7 +6,11 @@
  */
 
 import { createLogger } from "../logger.js";
-import type { TurnResult, TurnSessionTimers } from "./turnSessionTypes.js";
+import {
+  MAX_TIMEOUT_MS,
+  type TurnResult,
+  type TurnSessionTimers,
+} from "./turnSessionTypes.js";
 
 // Keep the original category so log output is unchanged by the split.
 const log = createLogger("turnSession");
@@ -32,11 +36,15 @@ export async function awaitSettledHook<TKey>(
   abandoned: Promise<void>,
 ): Promise<void> {
   const hookPromise = hook(key, { ...result });
-  const timeoutMs = settleHookTimeoutMs ?? 0;
-  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+  const requested = settleHookTimeoutMs ?? 0;
+  if (!(requested > 0) || !Number.isFinite(requested)) {
     await Promise.race([hookPromise, abandoned]);
     return;
   }
+  // Finite oversize values clamp instead of reaching `setTimeout`,
+  // which would clamp them to ~1 ms and abandon every hook instantly
+  // (#1051 residual from #1050).
+  const timeoutMs = Math.min(requested, MAX_TIMEOUT_MS);
   // Local bound: a stale timer from an earlier turn cannot fire into
   // this wait (the handle is cleared in `finally`).
   const timer: { handle?: SettleTimerHandle } = {};

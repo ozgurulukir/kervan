@@ -143,6 +143,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "trust.revoke",
 
   "evolution.rateTrajectory",
+  "evolution.candidates",
   "evolution.stats",
   "evolution.export",
 
