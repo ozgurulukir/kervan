@@ -4,8 +4,8 @@
     "reason": "grandfathered inline callback renumbered from #5 after gateway hardening (#759)"
   },
   "gateways/telegram/src/gateway.ts::main": {
-    "max": 1113,
-    "reason": "TurnSession adapter wiring + event chain inside main (#959)"
+    "max": 1123,
+    "reason": "TurnSession adapter wiring + event chain inside main (#959); duplicate terminal-error notice suppressed in processQueue catch"
   },
   "gateways/web/src/server.ts::<arrow>#5": {
     "max": 594,

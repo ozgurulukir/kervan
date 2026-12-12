@@ -8,8 +8,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1332,
-    "reason": "TurnSession migration glue + serialized presentation chain (#959)"
+    "max": 1342,
+    "reason": "TurnSession migration glue + serialized presentation chain (#959); duplicate terminal-error notice suppressed in processQueue catch"
   },
   "gateways/web/public/app.js": {
     "max": 2735,

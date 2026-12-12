@@ -964,19 +964,29 @@ async function main() {
             break;
           }
           const msg = err.message || "";
-          // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
-          if (err?.code === JSONRPC_SESSION_BUSY || /session busy/i.test(msg)) {
-            try {
-              await sendMessage(
-                chatId,
-                "⏳ Session busy — another client is submitting a message. Please try again later.",
-              );
-            } catch {}
-          } else {
-            logger.error(`submitMessage error for chat ${chatId}: ${msg}`);
-            try {
-              await sendMessage(chatId, `❌ ${msg}`);
-            } catch {}
+          // Terminal (and watchdog) errors were already reported by
+          // onTurnSettled — the coded ❌ line — so sending again here
+          // would duplicate the notice (WhatsApp parity: its catch
+          // branches on turnReason the same way).
+          const reason = (err as Error & { turnReason?: string }).turnReason;
+          if (reason !== "terminal" && reason !== "watchdog") {
+            // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
+            if (
+              err?.code === JSONRPC_SESSION_BUSY ||
+              /session busy/i.test(msg)
+            ) {
+              try {
+                await sendMessage(
+                  chatId,
+                  "⏳ Session busy — another client is submitting a message. Please try again later.",
+                );
+              } catch {}
+            } else {
+              logger.error(`submitMessage error for chat ${chatId}: ${msg}`);
+              try {
+                await sendMessage(chatId, `❌ ${msg}`);
+              } catch {}
+            }
           }
         } finally {
           pendingAttachments.delete(chatId);
