@@ -682,7 +682,16 @@ replay. The Anthropic-shaped `thinking` budget maps to
 flag. A mid-stream top-level provider `error` chunk surfaces as a stream
 error; when nothing has streamed yet the ingest layer classifies 5xx/429
 stream errors as retryable (the #560 truncated-stream path) instead of
-failing the query outright.
+failing the query outright. Ingest accumulates started blocks on a stack
+routed by index then kind, because OpenAI-compatible gateways interleave
+block types within a turn (opencode-go emits an encrypted
+`reasoning_details` delta after the tool-call block has started):
+a single current-block slot used to drop the tool call underneath the
+interleaved thinking block, ending the turn `tool_use` with no tool
+block to run (#1078). Encrypted-only thinking deltas carry no readable
+text, so they accumulate their details for replay without emitting an
+empty thinking chunk (web surfaces rendered those as "Thinking...
+(0 tok)") or counting as emitted output for truncated-stream retries.
 
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per

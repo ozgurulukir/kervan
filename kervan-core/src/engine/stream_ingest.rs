@@ -201,6 +201,129 @@ fn record_start_usage(
     Some(input)
 }
 
+/// Accumulator for one content block that has started but not yet stopped.
+/// Blocks live on a stack rather than in a single "current" slot:
+/// OpenAI-compatible gateways interleave block types within a turn —
+/// opencode-go, for example, emits an encrypted `reasoning_details`
+/// delta after the tool-call block has started. A single current-type
+/// slot loses whichever block was open when the interleaved block
+/// starts (the thinking stop cleared the type, so the later tool stop
+/// matched nothing and the tool call vanished).
+enum OpenBlockKind {
+    Text(String),
+    Thinking {
+        text: String,
+        /// Provider-native detail entries (`reasoning_details`) riding
+        /// thinking deltas, accumulated verbatim for replay (#1055).
+        reasoning_details: Vec<Value>,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input_json: String,
+    },
+    Unknown,
+}
+
+struct OpenBlock {
+    index: u32,
+    kind: OpenBlockKind,
+}
+
+fn open_block_kind_matches(kind: &OpenBlockKind, wanted: &str) -> bool {
+    matches!(
+        (kind, wanted),
+        (OpenBlockKind::Text(_), "text")
+            | (OpenBlockKind::Thinking { .. }, "thinking")
+            | (OpenBlockKind::ToolUse { .. }, "tool_use")
+    )
+}
+
+/// Position of the open block a delta belongs to: the most recent block
+/// matching both index and kind, else the most recent block of that
+/// kind. Index-first keeps parallel tool calls apart; the kind fallback
+/// tolerates translators that reuse index 0 (the OpenAI adapter's
+/// thinking block).
+fn find_open_block(blocks: &[OpenBlock], index: u32, kind: &str) -> Option<usize> {
+    blocks
+        .iter()
+        .rposition(|b| b.index == index && open_block_kind_matches(&b.kind, kind))
+        .or_else(|| {
+            blocks
+                .iter()
+                .rposition(|b| open_block_kind_matches(&b.kind, kind))
+        })
+}
+
+/// Finalize one stopped block into the turn's content blocks, applying
+/// the per-kind rules: empty text/thinking yield no block, and a
+/// malformed tool-input buffer drops the call loudly instead of running
+/// it with `{}` arguments.
+fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>) {
+    match block.kind {
+        OpenBlockKind::Text(text) => {
+            if !text.is_empty() {
+                out.push(ContentBlock::Text { text });
+            }
+        }
+        OpenBlockKind::ToolUse {
+            id,
+            name,
+            input_json,
+        } => match parse_tool_input_json(&input_json) {
+            ToolInputJson::Empty => {
+                crate::log_lifecycle!(
+                    warn,
+                    "[WARN] tool_use '{}' (id={}) has empty input_json — model returned no arguments",
+                    name,
+                    id
+                );
+                out.push(ContentBlock::ToolUse {
+                    id,
+                    name,
+                    input: Value::Object(serde_json::Map::new()),
+                });
+            }
+            ToolInputJson::Parsed(input) => {
+                out.push(ContentBlock::ToolUse { id, name, input });
+            }
+            ToolInputJson::Malformed(err) => {
+                // A non-empty but unparseable buffer must NOT degrade
+                // to `{}`: tools would run with no arguments (no-op or
+                // destructive defaults) while the model believes the
+                // call succeeded. Drop the block and say so loudly.
+                crate::log_lifecycle!(
+                    error,
+                    "[ERROR] tool_use '{}' (id={}) has malformed input_json ({}); dropping the tool call so it cannot run with empty arguments. Buffer: {}",
+                    name,
+                    id,
+                    err,
+                    tool_input_snippet(&input_json)
+                );
+            }
+        },
+        OpenBlockKind::Thinking {
+            text,
+            reasoning_details,
+        } => {
+            if !text.is_empty() || !reasoning_details.is_empty() {
+                // Encrypted-only reasoning (no readable text) still
+                // yields a block so its details survive for
+                // same-provider replay (#1055).
+                out.push(ContentBlock::Thinking {
+                    thinking: text,
+                    reasoning_details: if reasoning_details.is_empty() {
+                        None
+                    } else {
+                        Some(Value::Array(reasoning_details))
+                    },
+                });
+            }
+        }
+        OpenBlockKind::Unknown => {}
+    }
+}
+
 /// Ingest the SSE stream for one assistant turn, accumulating content blocks,
 /// usage, and cost. On `Aborted`/`Fatal` the terminal event (`Result{Aborted}`
 /// or `Error`) has already been sent to `tx`; the payload lets the caller
@@ -218,14 +341,11 @@ pub async fn ingest_stream_events(
 ) -> StreamIngest {
     // Process SSE stream events, accumulating content blocks
     let mut assistant_content_blocks: Vec<ContentBlock> = Vec::new();
-    let mut current_text = String::new();
-    let mut current_tool_id = String::new();
-    let mut current_tool_name = String::new();
-    let mut current_tool_input_json = String::new();
-    let mut current_thinking_text = String::new();
-    // Provider-native reasoning detail entries accumulated from
-    // thinking deltas (#1055 passthrough; empty on Anthropic path).
-    let mut current_reasoning_details: Vec<Value> = Vec::new();
+    // Blocks started but not yet stopped, in start order. A stack (not a
+    // single current slot) so interleaved block types — a
+    // `reasoning_details` delta arriving while a tool-call block is
+    // open — cannot evict the block underneath them.
+    let mut open_blocks: Vec<OpenBlock> = Vec::new();
     let mut stop_reason: Option<String> = None;
     // Whether the provider's terminal event was observed. EOF without it means
     // the answer is truncated and must be retried, not reported as complete
@@ -235,8 +355,6 @@ pub async fn ingest_stream_events(
     // client. A retry after that would append a second answer to the
     // partial one the user is already reading (#560).
     let mut emitted_output = false;
-    // Track what kind of block we're in: "text", "tool_use", "thinking", or ""
-    let mut current_block_type = String::new();
     // Cumulative output tokens already counted for the current assistant
     // message (#640): `message_delta` usage is cumulative for the message
     // while `message_start` carries only a small seed, so counting both
@@ -274,31 +392,21 @@ pub async fn ingest_stream_events(
     } {
         match event_result {
             Ok(event) => match event {
-                ApiStreamEvent::ContentBlockStart { content_block, .. } => {
+                ApiStreamEvent::ContentBlockStart {
+                    index,
+                    content_block,
+                } => {
                     let block_type = content_block
                         .get("type")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    current_block_type = block_type.to_string();
-                    match block_type {
-                        "text" => {
-                            current_text = String::new();
-                        }
+                    let kind = match block_type {
+                        "text" => OpenBlockKind::Text(String::new()),
                         "tool_use" => {
-                            current_tool_id = content_block
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            current_tool_name = content_block
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
                             // Some APIs send the full input in content_block_start
                             // instead of streaming via input_json_delta. Pre-seed
-                            // current_tool_input_json if a non-empty input is present.
-                            current_tool_input_json = match content_block.get("input") {
+                            // the input buffer if a non-empty input is present.
+                            let input_json = match content_block.get("input") {
                                 Some(v)
                                     if v.is_object()
                                         && v.as_object().is_some_and(|o| !o.is_empty()) =>
@@ -307,20 +415,44 @@ pub async fn ingest_stream_events(
                                 }
                                 _ => String::new(),
                             };
+                            OpenBlockKind::ToolUse {
+                                id: content_block
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                name: content_block
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                input_json,
+                            }
                         }
-                        "thinking" => {
-                            current_thinking_text = String::new();
-                            current_reasoning_details.clear();
-                        }
-                        _ => {}
-                    }
+                        "thinking" => OpenBlockKind::Thinking {
+                            text: String::new(),
+                            reasoning_details: Vec::new(),
+                        },
+                        _ => OpenBlockKind::Unknown,
+                    };
+                    open_blocks.push(OpenBlock { index, kind });
                 }
-                ApiStreamEvent::ContentBlockDelta { delta, .. } => {
+                ApiStreamEvent::ContentBlockDelta { index, delta } => {
                     let delta_type = delta.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     match delta_type {
                         "text_delta" => {
                             if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                                current_text.push_str(text);
+                                let pos = find_open_block(&open_blocks, index, "text")
+                                    .unwrap_or_else(|| {
+                                        open_blocks.push(OpenBlock {
+                                            index,
+                                            kind: OpenBlockKind::Text(String::new()),
+                                        });
+                                        open_blocks.len() - 1
+                                    });
+                                if let OpenBlockKind::Text(acc) = &mut open_blocks[pos].kind {
+                                    acc.push_str(text);
+                                }
                                 emitted_output = true;
                                 // Emit AssistantChunk
                                 let _ = tx
@@ -335,98 +467,86 @@ pub async fn ingest_stream_events(
                             if let Some(partial) =
                                 delta.get("partial_json").and_then(|v| v.as_str())
                             {
-                                current_tool_input_json.push_str(partial);
+                                let pos = find_open_block(&open_blocks, index, "tool_use")
+                                    .unwrap_or_else(|| {
+                                        open_blocks.push(OpenBlock {
+                                            index,
+                                            kind: OpenBlockKind::ToolUse {
+                                                id: String::new(),
+                                                name: String::new(),
+                                                input_json: String::new(),
+                                            },
+                                        });
+                                        open_blocks.len() - 1
+                                    });
+                                if let OpenBlockKind::ToolUse { input_json, .. } =
+                                    &mut open_blocks[pos].kind
+                                {
+                                    input_json.push_str(partial);
+                                }
                             }
                         }
                         "thinking_delta" => {
-                            if let Some(text) = delta.get("thinking").and_then(|v| v.as_str()) {
-                                current_thinking_text.push_str(text);
-                                emitted_output = true;
-                                // Emit ThinkingChunk to CLI
-                                let _ = tx
-                                    .send(EngineEvent::ThinkingChunk {
-                                        content: text.to_string(),
-                                    })
-                                    .await;
-                            }
-                            // Provider-native detail entries ride the
-                            // delta for verbatim replay (#1055); they
-                            // accumulate onto the thinking block below.
-                            if let Some(details) =
-                                delta.get("reasoning_details").and_then(|d| d.as_array())
+                            let text = delta.get("thinking").and_then(|v| v.as_str());
+                            let pos = find_open_block(&open_blocks, index, "thinking")
+                                .unwrap_or_else(|| {
+                                    open_blocks.push(OpenBlock {
+                                        index,
+                                        kind: OpenBlockKind::Thinking {
+                                            text: String::new(),
+                                            reasoning_details: Vec::new(),
+                                        },
+                                    });
+                                    open_blocks.len() - 1
+                                });
+                            if let OpenBlockKind::Thinking {
+                                text: acc,
+                                reasoning_details,
+                            } = &mut open_blocks[pos].kind
                             {
-                                current_reasoning_details.extend(details.iter().cloned());
+                                if let Some(t) = text {
+                                    acc.push_str(t);
+                                }
+                                // Provider-native detail entries ride the
+                                // delta for verbatim replay (#1055); they
+                                // accumulate onto the thinking block.
+                                if let Some(details) =
+                                    delta.get("reasoning_details").and_then(|d| d.as_array())
+                                {
+                                    reasoning_details.extend(details.iter().cloned());
+                                }
+                            }
+                            // An encrypted-only detail carries no readable
+                            // text: emitting an empty ThinkingChunk renders
+                            // as "Thinking... (0 tok)" on the web surface,
+                            // and marking output emitted would block the
+                            // truncated-stream retry (#560) for a turn the
+                            // user never saw. Only readable thinking counts.
+                            if let Some(t) = text {
+                                if !t.is_empty() {
+                                    emitted_output = true;
+                                    // Emit ThinkingChunk to CLI
+                                    let _ = tx
+                                        .send(EngineEvent::ThinkingChunk {
+                                            content: t.to_string(),
+                                        })
+                                        .await;
+                                }
                             }
                         }
                         _ => {}
                     }
                 }
-                ApiStreamEvent::ContentBlockStop { .. } => {
-                    match current_block_type.as_str() {
-                        "text" => {
-                            if !current_text.is_empty() {
-                                assistant_content_blocks.push(ContentBlock::Text {
-                                    text: current_text.clone(),
-                                });
-                            }
-                        }
-                        "tool_use" => {
-                            match parse_tool_input_json(&current_tool_input_json) {
-                                ToolInputJson::Empty => {
-                                    crate::log_lifecycle!(
-                                        warn,
-                                        "[WARN] tool_use '{}' (id={}) has empty input_json — model returned no arguments",
-                                        current_tool_name,
-                                        current_tool_id
-                                    );
-                                    assistant_content_blocks.push(ContentBlock::ToolUse {
-                                        id: current_tool_id.clone(),
-                                        name: current_tool_name.clone(),
-                                        input: Value::Object(serde_json::Map::new()),
-                                    });
-                                }
-                                ToolInputJson::Parsed(input) => {
-                                    assistant_content_blocks.push(ContentBlock::ToolUse {
-                                        id: current_tool_id.clone(),
-                                        name: current_tool_name.clone(),
-                                        input,
-                                    });
-                                }
-                                ToolInputJson::Malformed(err) => {
-                                    // A non-empty but unparseable buffer must NOT degrade
-                                    // to `{}`: tools would run with no arguments (no-op or
-                                    // destructive defaults) while the model believes the
-                                    // call succeeded. Drop the block and say so loudly.
-                                    crate::log_lifecycle!(
-                                        error,
-                                        "[ERROR] tool_use '{}' (id={}) has malformed input_json ({}); dropping the tool call so it cannot run with empty arguments. Buffer: {}",
-                                        current_tool_name,
-                                        current_tool_id,
-                                        err,
-                                        tool_input_snippet(&current_tool_input_json)
-                                    );
-                                }
-                            }
-                        }
-                        "thinking"
-                            if !current_thinking_text.is_empty()
-                                || !current_reasoning_details.is_empty() =>
-                        {
-                            // Encrypted-only reasoning (no readable text)
-                            // still yields a block so its details survive
-                            // for same-provider replay (#1055).
-                            assistant_content_blocks.push(ContentBlock::Thinking {
-                                thinking: current_thinking_text.clone(),
-                                reasoning_details: if current_reasoning_details.is_empty() {
-                                    None
-                                } else {
-                                    Some(Value::Array(current_reasoning_details.clone()))
-                                },
-                            });
-                        }
-                        _ => {}
+                ApiStreamEvent::ContentBlockStop { index } => {
+                    // Finalize the most recently opened block with this
+                    // index. Top-most wins because translators may reuse
+                    // index 0 for successive blocks (the OpenAI adapter's
+                    // thinking block); a stop with no matching open block
+                    // is a duplicate and is ignored.
+                    if let Some(pos) = open_blocks.iter().rposition(|b| b.index == index) {
+                        let block = open_blocks.remove(pos);
+                        finalize_open_block(block, &mut assistant_content_blocks);
                     }
-                    current_block_type.clear();
                 }
                 ApiStreamEvent::MessageDelta { delta, usage, .. } => {
                     if let Some(sr) = delta.get("stop_reason").and_then(|v| v.as_str()) {
@@ -897,6 +1017,228 @@ mod tests {
             StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
             StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
         }
+    }
+
+    /// Regression: an encrypted `reasoning_details` delta that arrives
+    /// AFTER the tool-call block has started (opencode-go wire order:
+    /// text, tool_calls, reasoning_details, more tool arguments) must not
+    /// drop the tool call. The translator opens a thinking block while
+    /// the tool block is still open; ingest used to key finalization off
+    /// a single current-block-type, so the thinking stop cleared the
+    /// type and the later tool stop matched nothing — the turn ended
+    /// with stop_reason=tool_use but no ToolUse block, and the model
+    /// appeared to stall after promising a tool call. The encrypted-only
+    /// delta must also not surface as an empty ThinkingChunk (web UI
+    /// renders it as "Thinking... (0 tok)").
+    #[tokio::test]
+    async fn interleaved_reasoning_detail_does_not_drop_tool_call() {
+        let frames = [
+            r#"data: {"choices":[{"delta":{"content":"Checking now."},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Shell","arguments":""}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"gAAAA","format":"openai-responses-v1","id":"rs_1","index":0}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":\"echo hi\"}"}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ];
+        let stream = openai_stream(&frames);
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        let turn = match result {
+            StreamIngest::Continue(turn) => turn,
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        };
+        let tool = turn
+            .content_blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolUse { name, input, .. } => Some((name.clone(), input.clone())),
+                _ => None,
+            })
+            .expect("tool call must survive an interleaved reasoning_details delta");
+        assert_eq!(tool.0, "Shell");
+        assert_eq!(tool.1["command"], "echo hi");
+        assert!(
+            turn.content_blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { .. })),
+            "preamble text must survive too: {:?}",
+            turn.content_blocks
+        );
+        assert!(
+            turn.content_blocks.iter().any(|b| matches!(
+                b,
+                ContentBlock::Thinking {
+                    reasoning_details: Some(_),
+                    ..
+                }
+            )),
+            "encrypted reasoning detail must survive: {:?}",
+            turn.content_blocks
+        );
+        while let Ok(event) = rx.try_recv() {
+            if let EngineEvent::ThinkingChunk { content } = event {
+                assert!(
+                    !content.is_empty(),
+                    "encrypted-only reasoning must not emit an empty ThinkingChunk"
+                );
+            }
+        }
+    }
+
+    /// Parallel tool calls stream interleaved by tool index; each call's
+    /// arguments must accumulate into its own block (index-routed), not
+    /// into whichever call started last.
+    #[tokio::test]
+    async fn parallel_tool_calls_accumulate_by_index() {
+        let frames = [
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Shell","arguments":""}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"Read","arguments":""}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":\"echo a\"}"}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"path\":\"x.txt\"}"}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ];
+        let stream = openai_stream(&frames);
+        let (tx, _rx) = mpsc::channel(64);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        let turn = match result {
+            StreamIngest::Continue(turn) => turn,
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        };
+        let tools: Vec<(&String, &Value)> = turn
+            .content_blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::ToolUse { name, input, .. } => Some((name, input)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools.len(),
+            2,
+            "both parallel calls survive: {:?}",
+            turn.content_blocks
+        );
+        assert_eq!(tools[0].0, "Shell");
+        assert_eq!(tools[0].1["command"], "echo a");
+        assert_eq!(tools[1].0, "Read");
+        assert_eq!(tools[1].1["path"], "x.txt");
+    }
+
+    /// A single delta carrying text, an encrypted `reasoning_details`
+    /// entry and the first tool-call chunk (OpenRouter-style combined
+    /// chunk) must keep all three blocks: the translator opens thinking
+    /// over the still-open text block and closes both before the tool
+    /// block starts.
+    #[tokio::test]
+    async fn combined_delta_keeps_text_thinking_and_tool() {
+        let frames = [
+            r#"data: {"choices":[{"delta":{"content":"Checking.","reasoning_details":[{"type":"reasoning.encrypted","data":"gAAAA"}],"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Shell","arguments":"{\"command\":\"echo hi\"}"}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ];
+        let stream = openai_stream(&frames);
+        let (tx, _rx) = mpsc::channel(64);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        let turn = match result {
+            StreamIngest::Continue(turn) => turn,
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        };
+        assert!(
+            turn.content_blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if text == "Checking.")),
+            "text survives: {:?}",
+            turn.content_blocks
+        );
+        assert!(
+            turn.content_blocks.iter().any(|b| matches!(
+                b,
+                ContentBlock::ToolUse { name, input, .. } if name == "Shell" && input["command"] == "echo hi"
+            )),
+            "tool call survives: {:?}",
+            turn.content_blocks
+        );
+        assert!(
+            turn.content_blocks.iter().any(|b| matches!(
+                b,
+                ContentBlock::Thinking {
+                    reasoning_details: Some(_),
+                    ..
+                }
+            )),
+            "encrypted thinking survives: {:?}",
+            turn.content_blocks
+        );
     }
 
     fn anthropic_stream(frames: &[String]) -> UnifiedStream {
