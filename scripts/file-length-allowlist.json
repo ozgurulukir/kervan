@@ -12,8 +12,8 @@
     "reason": "TurnSession migration glue + serialized presentation chain (#959); duplicate terminal-error notice suppressed in processQueue catch"
   },
   "gateways/web/public/app.js": {
-    "max": 2735,
-    "reason": "name the busy-code mirror instead of a bare -32001 literal (#978)"
+    "max": 3057,
+    "reason": "web shell surface (#1083)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1031,

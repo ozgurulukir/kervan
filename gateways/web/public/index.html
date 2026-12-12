@@ -37,6 +37,72 @@
   </head>
   <body>
     <div id="app">
+      <!-- #1083: a narrow icon rail owns the panel destinations; the list
+           beside it owns where the operator is. The buttons keep their ids
+           and glyphs — every panel module wires by id, and the rail only
+           changes how much room the labels get. -->
+      <nav id="icon-rail" aria-label="Panels and tools">
+        <div class="rail-logo" aria-hidden="true">⛵</div>
+        <button
+          id="btn-model"
+          class="rail-btn"
+          title="Model"
+          aria-label="Model"
+        >
+          <span class="rail-glyph" aria-hidden="true">🤖</span
+          ><span class="rail-label">Model</span>
+        </button>
+        <button
+          id="btn-memory"
+          class="rail-btn"
+          title="Memory"
+          aria-label="Memory"
+        >
+          <span class="rail-glyph" aria-hidden="true">🧠</span
+          ><span class="rail-label">Memory</span>
+        </button>
+        <button id="btn-cron" class="rail-btn" title="Cron" aria-label="Cron">
+          <span class="rail-glyph" aria-hidden="true">⏰</span
+          ><span class="rail-label">Cron</span>
+        </button>
+        <button
+          id="btn-tasks"
+          class="rail-btn"
+          title="Tasks"
+          aria-label="Tasks"
+        >
+          <span class="rail-glyph" aria-hidden="true">📋</span
+          ><span class="rail-label">Tasks</span>
+        </button>
+        <button id="btn-live" class="rail-btn" title="Live" aria-label="Live">
+          <span class="rail-glyph" aria-hidden="true">🟢</span
+          ><span class="rail-label">Live</span>
+        </button>
+        <button
+          id="btn-graph"
+          class="rail-btn"
+          title="Graph &amp; DAG"
+          aria-label="Graph and DAG"
+        >
+          <span class="rail-glyph" aria-hidden="true">📊</span
+          ><span class="rail-label">Graph</span>
+        </button>
+        <button
+          id="btn-mailbox"
+          class="rail-btn"
+          title="Mailbox"
+          aria-label="Mailbox"
+        >
+          <span class="rail-glyph" aria-hidden="true">📬</span
+          ><span class="rail-label">Mailbox</span>
+        </button>
+        <button id="btn-mcp" class="rail-btn" title="MCP" aria-label="MCP">
+          <span class="rail-glyph" aria-hidden="true">🔌</span
+          ><span class="rail-label">MCP</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <div id="rail-status" class="rail-status" aria-hidden="true"></div>
+      </nav>
       <aside id="sidebar" aria-label="Sessions and tools">
         <div class="logo">⛵ Kervan</div>
         <div id="session-info" class="sidebar-section"></div>
@@ -62,15 +128,30 @@
             <button id="btn-download-pdf" class="sidebar-btn">📄 .pdf</button>
           </div>
         </div>
-        <div class="sidebar-section">
-          <button id="btn-model" class="sidebar-btn">🤖 Model</button>
-          <button id="btn-memory" class="sidebar-btn">🧠 Memory</button>
-          <button id="btn-cron" class="sidebar-btn">⏰ Cron</button>
-          <button id="btn-tasks" class="sidebar-btn">📋 Tasks</button>
-          <button id="btn-live" class="sidebar-btn">🟢 Live</button>
-          <button id="btn-graph" class="sidebar-btn">📊 Graph &amp; DAG</button>
-          <button id="btn-mailbox" class="sidebar-btn">📬 Mailbox</button>
-          <button id="btn-mcp" class="sidebar-btn">🔌 MCP</button>
+        <div class="sidebar-section rail-tools-fallback">
+          <div class="section-title">Tools</div>
+          <button data-rail-target="btn-model" class="sidebar-btn">
+            🤖 Model
+          </button>
+          <button data-rail-target="btn-memory" class="sidebar-btn">
+            🧠 Memory
+          </button>
+          <button data-rail-target="btn-cron" class="sidebar-btn">
+            ⏰ Cron
+          </button>
+          <button data-rail-target="btn-tasks" class="sidebar-btn">
+            📋 Tasks
+          </button>
+          <button data-rail-target="btn-live" class="sidebar-btn">
+            🟢 Live
+          </button>
+          <button data-rail-target="btn-graph" class="sidebar-btn">
+            📊 Graph &amp; DAG
+          </button>
+          <button data-rail-target="btn-mailbox" class="sidebar-btn">
+            📬 Mailbox
+          </button>
+          <button data-rail-target="btn-mcp" class="sidebar-btn">🔌 MCP</button>
         </div>
         <div class="sidebar-section">
           <div class="section-title">Theme</div>
@@ -316,6 +397,16 @@
           <button id="search-close" class="sidebar-btn">Close</button>
         </div>
         <div id="input-area">
+          <!-- #1083: the slash-command menu. The two maintained vanilla
+               candidates (@samline/autocomplete, accessible-autocomplete)
+               both reject a textarea anchor — see slashMenu.js — so this
+               module owns the listbox and app.js owns the composer. -->
+          <div
+            id="slash-menu"
+            class="slash-menu hidden"
+            role="listbox"
+            aria-label="Slash commands"
+          ></div>
           <div id="imagePreview" class="image-preview"></div>
           <div
             id="docPreview"
@@ -323,51 +414,67 @@
             role="group"
             aria-label="Attached documents"
           ></div>
-          <div id="input-wrapper">
-            <button
-              id="uploadBtn"
-              title="Attach image"
-              aria-label="Attach image"
-            >
-              📎
-            </button>
-            <input
-              type="file"
-              id="imageInput"
-              accept="image/*"
-              multiple
-              hidden
-            />
-            <button
-              id="docUploadBtn"
-              aria-label="Attach a document (PDF or DOCX)"
-            >
-              📄
-            </button>
-            <input
-              type="file"
-              id="docInput"
-              accept=".pdf,.docx"
-              multiple
-              hidden
-            />
-            <textarea
-              id="input"
-              placeholder="Enter to send, Shift+Enter newline"
-              aria-label="Message"
-              rows="1"
-            ></textarea>
-            <button id="btn-send" title="Send" aria-label="Send message">
-              ▶
-            </button>
-            <button
-              id="btn-abort"
-              title="Abort"
-              class="hidden"
-              aria-label="Abort turn"
-            >
-              ⏹
-            </button>
+          <div id="composer-pill">
+            <div id="input-wrapper">
+              <button
+                id="uploadBtn"
+                title="Attach image"
+                aria-label="Attach image"
+              >
+                📎
+              </button>
+              <input
+                type="file"
+                id="imageInput"
+                accept="image/*"
+                multiple
+                hidden
+              />
+              <button
+                id="docUploadBtn"
+                aria-label="Attach a document (PDF or DOCX)"
+              >
+                📄
+              </button>
+              <input
+                type="file"
+                id="docInput"
+                accept=".pdf,.docx"
+                multiple
+                hidden
+              />
+              <textarea
+                id="input"
+                placeholder="Message Kervan…"
+                aria-label="Message"
+                aria-autocomplete="list"
+                aria-controls="slash-menu"
+                aria-expanded="false"
+                role="combobox"
+                rows="1"
+              ></textarea>
+              <button
+                id="btn-send"
+                title="Send"
+                aria-label="Send message"
+                disabled
+                aria-disabled="true"
+              >
+                ▶
+              </button>
+              <button
+                id="btn-abort"
+                title="Abort"
+                class="hidden"
+                aria-label="Abort turn"
+              >
+                ⏹
+              </button>
+            </div>
+          </div>
+          <div id="composer-hint" class="composer-hint">
+            Enter to send · Shift+Enter for a new line · / for commands · ↑↓ for
+            history
           </div>
         </div>
       </main>
@@ -410,6 +517,8 @@
     <script src="moduleGuard.js"></script>
     <script src="tabHistory.js"></script>
     <script src="attachments.js"></script>
+    <script src="slashCommands.js"></script>
+    <script src="slashMenu.js"></script>
     <script src="panels.js"></script>
     <!-- Self-contained panels (#770): loaded before app.js, which wires them in. -->
     <script src="graphVisualizer.js"></script>

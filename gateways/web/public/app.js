@@ -35,6 +35,11 @@ const $ = (id) => document.getElementById(id);
 // Submit-path busy refusal — wire SSOT: kervan-ipc's `JSONRPC_SESSION_BUSY`.
 const JSONRPC_SESSION_BUSY = -32001;
 
+// #1083 composer ceiling: JS twin of `--composer-max-height` (style.css).
+// shell1083.test.ts pins the pair so the pill's grown height and the
+// textarea's cap cannot drift apart.
+const COMPOSER_MAX_HEIGHT_PX = 150;
+
 // ── Narrow-screen sidebar drawer (#719) ──
 // Below the layout breakpoint the sidebar is off-canvas (style.css); the toggle
 // is hidden above it, so this is inert on a desktop. `aria-expanded` is the only
@@ -69,6 +74,42 @@ const messagesEl = $("messages"),
   btnSend = $("btn-send"),
   btnAbort = $("btn-abort"),
   btnCompact = $("btn-compact");
+const railStatusEl = $("rail-status");
+const slashMenuEl = $("slash-menu");
+// #1083: index.html loads slashMenu.js before app.js, so the menu's own
+// "input" listener re-renders on every keystroke from the first one. The
+// instance is still built on the first keystroke that needs it, and
+// `notifySlashInput` primes that one render only — after it, a second call
+// per keystroke would just render the same menu twice.
+let _slashMenu = null;
+function slashMenu() {
+  if (!_slashMenu) {
+    _slashMenu = moduleGuard.loadModule(
+      "slashMenu.js",
+      window.KervanSlashMenu,
+      { inputEl, menuEl: slashMenuEl },
+    );
+  }
+  return _slashMenu;
+}
+// Absent during tests / half-deploys: the menu joining the page must not
+// throw on the first keystroke.
+function notifySlashInput() {
+  if (_slashMenu) return;
+  try {
+    slashMenu()?.onInput();
+  } catch (_) {
+    /* the menu is an affordance, never a gate on typing */
+  }
+}
+// The rail's connection dot mirrors the same classes the sidebar status
+// line carried; setStatus is the one owner, so the dot cannot drift from
+// the text a screen reader announces.
+function setRailStatus(cls) {
+  if (!railStatusEl) return;
+  railStatusEl.classList.toggle("connected", cls === "connected");
+  railStatusEl.classList.toggle("error", cls === "error");
+}
 const sessionInfoEl = $("session-info"),
   statusTextEl = $("status-text"),
   projectListEl = $("project-list"),
@@ -314,6 +355,7 @@ window.addEventListener("resize", () => {
 function setStatus(t, c) {
   statusTextEl.textContent = t;
   statusTextEl.className = c || "";
+  setRailStatus(c);
 }
 function fmtTok(n) {
   return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
@@ -422,6 +464,7 @@ function appendMessageRowFor(tab, el) {
   const container = tab?.msgEl || messagesEl;
   container.appendChild(el);
   capTranscriptFor(tab);
+  refreshTabEmptyFor(tab);
 }
 function appendMessageRow(el) {
   appendMessageRowFor(tabs.get(activeTab), el);
@@ -483,6 +526,10 @@ const turnState = moduleGuard.loadModule(
     restoreComposerText: (text) => {
       inputEl.value = mergeComposer(inputEl.value, text);
       fitComposerHeight();
+      // A refusal puts the operator's text back without an `input` event;
+      // the send gate must follow it, or the restored prompt sits under a
+      // disabled button (#1083).
+      updateSendEnabled();
     },
     streamStickThresholdPx: STREAM_STICK_THRESHOLD_PX,
     onOpenHistory: () => $("btn-history")?.click(),
@@ -527,8 +574,19 @@ function createTab(cwd, label) {
     lastStreamType: "",
     thinkingText: "",
     _thinkingEl: null,
+    // #1083 prompt history: per-tab, in-memory only (no second store). An
+    // accepted prompt joins on submit; the draft being edited is parked
+    // separately so stepping past the newest entry restores it verbatim.
+    promptHistory: [],
+    promptHistoryIndex: -1,
+    promptHistoryDraft: "",
   };
   const tab = { ws: null, msgEl, state, label, cwd };
+  // Designed empty state (#1083): greeting + suggestions, shown only while
+  // the tab has no rows. Built here so it exists from the first paint, and
+  // retired by refreshTabEmpty the moment any row lands.
+  const emptyEl = buildTabEmptyState(tab);
+  if (emptyEl) msgEl.appendChild(emptyEl);
   tabs.set(cwd, tab);
   renderTabBar();
   persistTabs();
@@ -559,7 +617,70 @@ function updateSessionInfo(tab, cwd) {
 /** Fit the composer to its content; one owner, so no path leaves it stale. */
 function fitComposerHeight() {
   inputEl.style.height = "auto";
-  inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + "px";
+  inputEl.style.height =
+    Math.min(inputEl.scrollHeight, COMPOSER_MAX_HEIGHT_PX) + "px";
+}
+
+// ── Designed empty state (#1083) ──
+// Static client-side suggestions: no RPC, no new store. A suggestion FILLS
+// the composer (it never sends), so the operator's first prompt is still
+// theirs to edit. The block is chrome, not conversation: it carries no .msg
+// class, so neither the transcript cap nor the live region counts it.
+const EMPTY_SUGGESTIONS = [
+  "Summarize what this project does and how it is structured.",
+  "Show me the current git status and recent changes.",
+  "List the tools and skills available in this session.",
+  "Explain the last error or failing check you can find.",
+];
+function fillComposer(tab, text) {
+  if (!text) return;
+  // Suggestions are an affordance for the empty tab; filling the shared
+  // composer only makes sense while that tab is the one on screen.
+  if (tab && tabs.get(activeTab) !== tab) return;
+  inputEl.value = text;
+  fitComposerHeight();
+  updateSendEnabled();
+  inputEl.focus();
+}
+function buildTabEmptyState(tab) {
+  const wrap = document.createElement("div");
+  wrap.className = "tab-empty-state";
+  const heading = document.createElement("h2");
+  heading.textContent = "How can I help?";
+  wrap.appendChild(heading);
+  const list = document.createElement("div");
+  list.className = "tab-empty-suggestions";
+  for (const text of EMPTY_SUGGESTIONS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "empty-suggestion";
+    btn.textContent = text;
+    btn.addEventListener("click", () => fillComposer(tab, text));
+    list.appendChild(btn);
+  }
+  wrap.appendChild(list);
+  return wrap;
+}
+/**
+ * Show the empty state iff `tab` has no rows. The condition lives here, not
+ * in the choke point: `appendMessageRowFor` stays an unconditional append
+ * (the #721 suite pins that), and only the visible tab's chrome is touched.
+ */
+function refreshTabEmptyFor(tab) {
+  if (!tab || tab !== tabs.get(activeTab) || !tab.msgEl) return;
+  refreshTabEmpty(tab);
+}
+function refreshTabEmpty(forTab) {
+  const tab = forTab || tabs.get(activeTab);
+  if (!tab || !tab.msgEl) return;
+  const hasRows = !!tab.msgEl.querySelector(".msg");
+  const empty = tab.msgEl.querySelector(".tab-empty-state");
+  if (hasRows) {
+    empty?.remove();
+  } else if (!empty) {
+    const el = buildTabEmptyState(tab);
+    if (el) tab.msgEl.appendChild(el);
+  }
 }
 
 function activateTab(cwd) {
@@ -603,6 +724,16 @@ function activateTab(cwd) {
     }
   });
   setBusy(tab.state.queryStartTime > 0);
+  // #1083: a tab switch swaps the composer text (switchDraft above) — the
+  // send gate and the empty state must follow the tab now on screen, and a
+  // history walk never carries across tabs.
+  tab.state.promptHistoryIndex = -1;
+  tab.state.promptHistoryDraft = "";
+  // The swap above fires no `input` event, so an open slash menu would keep
+  // showing rows for the previous tab's text.
+  _slashMenu?.close();
+  updateSendEnabled();
+  refreshTabEmpty();
   // This tab's own history (#736): write the tail parked while it was in the
   // background, or ask for one it never got. Dropped tails left it empty until reload.
   const st = tab.state;
@@ -1507,10 +1638,39 @@ const attachmentsUi = moduleGuard.loadModule(
     docUploadBtn,
     docInput,
     docPreviewEl,
+    // Rendered previews are the one place staged files leave the queue
+    // without an input event (the ✕ on a thumbnail/document chip). Keep
+    // the send gate in lockstep there, or deleting the last staged file
+    // leaves an enabled send button over an empty composer (#1083).
+    onPendingChange: () => updateSendEnabled(),
   },
 );
 const { buildAttachments, clearPendingImages, clearPendingDocuments } =
   attachmentsUi;
+// #1083: staged-file presence, read defensively — `setBusy` can run before
+// this const exists on a half-deploy, and a throw there would strand the
+// composer. A missing module stages nothing, which is the honest answer.
+function hasStagedAttachments() {
+  try {
+    return (
+      (typeof attachmentsUi.getPendingImages === "function" &&
+        attachmentsUi.getPendingImages().length > 0) ||
+      (typeof attachmentsUi.getPendingDocuments === "function" &&
+        attachmentsUi.getPendingDocuments().length > 0)
+    );
+  } catch (_) {
+    return false;
+  }
+}
+// Send-button state (#1083): disabled+dimmed iff the composer is empty and
+// nothing is staged. Busy is orthogonal — `setBusy` hides send and shows
+// abort; this only ever touches the affordance of the visible button.
+function updateSendEnabled() {
+  if (!btnSend) return;
+  const enabled = !!inputEl.value.trim() || hasStagedAttachments();
+  btnSend.disabled = !enabled;
+  btnSend.setAttribute("aria-disabled", String(!enabled));
+}
 const formatFileSize = moduleGuard.moduleMember(
   "attachments.js",
   window.KervanAttachments,
@@ -1529,7 +1689,10 @@ function setBusy(b) {
   // front instead of letting the RPC fail.
   btnCompact.disabled = b;
   inputEl.disabled = b;
-  if (!b) inputEl.focus();
+  if (!b) {
+    updateSendEnabled();
+    inputEl.focus();
+  }
 }
 
 // SmartUI actionable buttons submit their own prompt. They must never write
@@ -1632,6 +1795,7 @@ function submitPrompt(t, attachments) {
     }
     if (t === "/clear") {
       clearTranscript();
+      refreshTabEmpty();
       return true;
     }
     if (t === "/abort") {
@@ -1676,6 +1840,20 @@ function submitPrompt(t, attachments) {
           .map((d) => d.file.name + " (" + formatFileSize(d.file.size) + ")")
       : undefined,
   );
+  // #1083: an accepted prompt joins this tab's history here — beside the
+  // optimistic row, after every refusal above has returned false. A refused
+  // submit therefore never duplicates its text into history (#741 parity).
+  // Trimmed, and never twice in a row: the SmartUI send path passes its
+  // detail untrimmed, and resubmitting the same prompt should not make ↑
+  // step through a list of identical entries.
+  const entry = (t || "").trim();
+  if (entry && entry !== s.promptHistory.at(-1)) {
+    if (!Array.isArray(s.promptHistory)) s.promptHistory = [];
+    s.promptHistory.push(entry);
+    if (s.promptHistory.length > 100) s.promptHistory.shift();
+    s.promptHistoryIndex = -1;
+    s.promptHistoryDraft = "";
+  }
   s.currentText = "";
   s.submitText = t || "";
   s.attachmentsRefused = !!attachments;
@@ -1706,15 +1884,156 @@ function sendMessage() {
   inputEl.style.height = "auto";
   clearPendingImages();
   clearPendingDocuments();
+  // #1083: history was already recorded on acceptance (submitPrompt); the
+  // walk state resets here so the next ↑ starts from the newest entry.
+  const s = getActiveState();
+  if (s) {
+    s.promptHistoryIndex = -1;
+    s.promptHistoryDraft = "";
+  }
+  updateSendEnabled();
 }
 
+// ── Composer line (#1083) ──
+// IME-safe Enter: an IME-confirmed Enter must not send a half-composed
+// prompt. One guard vocabulary for the page (a11y.js uses the same pair for
+// Escape): `isComposing || keyCode === 229`.
+function isImeComposing(e) {
+  return !!(e && (e.isComposing || e.keyCode === 229));
+}
+// Prompt history: ↑/↓ recalls this tab's accepted prompts, most recent
+// last, engaging only at the text boundaries so caret movement inside a
+// multi-line draft is never hijacked. The in-progress draft is parked on
+// entry and restored verbatim when stepping past the newest entry. No
+// library is justified for per-tab array navigation — this stays a few
+// lines behind the composer seam (see the issue's ready-made rule).
+// "At the boundary" means on the first/last LINE, not at offset 0/end:
+// a one-line draft's caret sits at the end after typing, and ↑ must still
+// recall history from there. Inside a multi-line draft the caret stays
+// free to move between lines.
+function caretAtBoundary(up) {
+  try {
+    const value = inputEl.value || "";
+    const pos = inputEl.selectionStart ?? value.length;
+    if (up) return !value.slice(0, pos).includes("\n");
+    return !value.slice(pos).includes("\n");
+  } catch (_) {
+    return (inputEl.value || "").length === 0;
+  }
+}
+function walkPromptHistory(up) {
+  const s = getActiveState();
+  const hist = s && Array.isArray(s.promptHistory) ? s.promptHistory : [];
+  if (!hist.length) return false;
+  if (s.promptHistoryIndex < 0) {
+    // Entering the walk: park what the operator is editing now.
+    s.promptHistoryDraft = inputEl.value;
+    s.promptHistoryIndex = hist.length - 1;
+  } else if (up) {
+    if (s.promptHistoryIndex > 0) s.promptHistoryIndex -= 1;
+    else return true; // already at the oldest entry: swallow, stay put
+  } else {
+    if (s.promptHistoryIndex < hist.length - 1) {
+      s.promptHistoryIndex += 1;
+    } else {
+      // Stepping past the newest entry restores the parked draft.
+      s.promptHistoryIndex = -1;
+      inputEl.value = s.promptHistoryDraft || "";
+      s.promptHistoryDraft = "";
+      fitComposerHeight();
+      updateSendEnabled();
+      return true;
+    }
+  }
+  inputEl.value = hist[s.promptHistoryIndex] || "";
+  fitComposerHeight();
+  updateSendEnabled();
+  return true;
+}
 inputEl.addEventListener("keydown", (e) => {
+  if (isImeComposing(e)) return;
+  // History engages only at the text boundaries; inside a multi-line draft
+  // ↑/↓ keeps its native caret meaning.
+  if (e.key === "ArrowUp" && caretAtBoundary(true)) {
+    if (walkPromptHistory(true)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+  }
+  if (e.key === "ArrowDown" && caretAtBoundary(false)) {
+    const s = getActiveState();
+    if (s && s.promptHistoryIndex >= 0 && walkPromptHistory(false)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendMessage();
   }
 });
-inputEl.addEventListener("input", fitComposerHeight);
+inputEl.addEventListener("input", () => {
+  fitComposerHeight();
+  updateSendEnabled();
+  // Any edit leaves the walk: the parked draft is stale the moment the
+  // operator types over a recalled entry.
+  const s = getActiveState();
+  if (s) {
+    s.promptHistoryIndex = -1;
+    s.promptHistoryDraft = "";
+  }
+  notifySlashInput();
+});
+// Paste & drop (#1083): stage files through the existing attachments
+// pipeline — same gates, same previews, same submit shape. The capture
+// layer is a thin adapter; no upload state machine is adopted (see
+// slashMenu.js header / the issue survey for the rejected candidates).
+const inputAreaEl = $("input-area");
+function stageDroppedFiles(fileList) {
+  if (!fileList || !fileList.length) return;
+  try {
+    attachmentsUi.addFiles(fileList);
+  } catch (_) {
+    /* a dead module names itself via the guard; staging stays silent */
+  }
+  updateSendEnabled();
+}
+// Clipboard capture belongs to the composer surface only. A document-wide
+// paste listener would stage a copied image while the operator is typing in
+// search, a panel, or any other field — silently changing the next prompt.
+inputEl.addEventListener("paste", (e) => {
+  const files = e.clipboardData?.files;
+  if (files && files.length) stageDroppedFiles(files);
+});
+inputAreaEl?.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types?.includes("Files")) {
+    e.preventDefault();
+    inputAreaEl.classList.add("drag-over");
+  }
+});
+inputAreaEl?.addEventListener("dragleave", () => {
+  inputAreaEl.classList.remove("drag-over");
+});
+inputAreaEl?.addEventListener("drop", (e) => {
+  inputAreaEl.classList.remove("drag-over");
+  const files = e.dataTransfer?.files;
+  if (!files || !files.length) return;
+  e.preventDefault();
+  stageDroppedFiles(files);
+});
+// The rail is hidden on narrow screens; the sidebar's fallback section
+// carries the same destinations there. Delegating to the rail buttons
+// keeps one wiring owner (the id-based panel modules) and no duplicate
+// handlers to drift.
+document
+  .querySelectorAll("[data-rail-target]")
+  .forEach((btn) =>
+    btn.addEventListener("click", () =>
+      document.getElementById(btn.dataset.railTarget)?.click(),
+    ),
+  );
 btnSend.onclick = sendMessage;
 
 // resetTurnState, retirePendingTools, clearTranscript moved to turnState.js (#726).
@@ -1744,7 +2063,10 @@ $("btn-compact").onclick = () => {
   const w = getActiveWs();
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "compact" }));
 };
-$("btn-clear").onclick = clearTranscript;
+$("btn-clear").onclick = () => {
+  clearTranscript();
+  refreshTabEmpty();
+};
 
 $("btn-download-md").onclick = () => {
   let md = "# Kervan Conversation\n\n";

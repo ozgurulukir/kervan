@@ -183,8 +183,11 @@ describe("auto-theme contrast (#719)", () => {
   });
 
   test("a control whose border is its only boundary uses --border-control", () => {
+    // #1083: the composer's boundary moved from the textarea to the pill
+    // that floats it — #composer-pill is now the control whose border is
+    // its only boundary, and #input inside it carries no border at all.
     for (const selector of [
-      "#input",
+      "#composer-pill",
       "#uploadBtn",
       ".sidebar-btn",
       "#search-input",
@@ -193,6 +196,12 @@ describe("auto-theme contrast (#719)", () => {
       const body = rule.exec(style)?.[1] ?? "";
       assert.match(body, /border: 1px solid var\(--border-control\)/, selector);
     }
+    const inputRule = new RegExp(`${escapeRegExp("#input")}\\s*\\{([^}]*)\\}`);
+    assert.doesNotMatch(
+      inputRule.exec(style)?.[1] ?? "",
+      /border:\s*1px/,
+      "#input carries no 1px border of its own — the pill is the boundary",
+    );
   });
 
   test("the retuned tokens are the measured ones, not a guess", () => {

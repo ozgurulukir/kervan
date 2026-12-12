@@ -60,6 +60,9 @@
       clearPendingDocuments: () => {},
       renderImagePreview: () => {},
       renderDocPreview: () => {},
+      // A dead attachments module stages nothing; the refusal names the
+      // missing file rather than silently eating the drop (#1083).
+      addFiles: () => false,
     },
     "panels.js": {
       renderMemoryPanel: () => {},
@@ -67,6 +70,14 @@
       renderMcpPanel: () => {},
       requestMcpRefresh: () => {},
       renderTasksPanel: () => {},
+    },
+    // #1083: a dead slash menu must not take typing with it — every method is
+    // a no-op and the composer keeps working without the affordance.
+    "slashMenu.js": {
+      close: () => {},
+      isOpen: () => false,
+      acceptByName: () => false,
+      onInput: () => {},
     },
     // Panel bundles (#770) wire themselves through the injected setter; their
     // factory still returns an object because loadModule needs a truthy API.
