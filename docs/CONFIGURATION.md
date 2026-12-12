@@ -8,7 +8,7 @@
 ~/.kervan/                          # User-level (global, cross-project) — $KERVAN_HOME replaces this root entirely (#371)
 ├── config.json                      # Main configuration
 ├── memory.jsonl                     # Global long-term memory
-├── USER.md                         # Persistent user profile (injected into the system prompt)
+├── AGENTS.md                       # User-level instructions (loaded into the system prompt before the project files)
 ├── cron.json                        # Scheduled tasks
 ├── sessions/                        # Session transcripts (per-project)
 │   └── {cwd_hash}-{uuid}.jsonl

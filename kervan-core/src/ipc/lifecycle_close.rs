@@ -8,14 +8,12 @@ use crate::engine::cross_session_db::{CrossSessionDb, SessionIndex};
 use crate::engine::evolution::EvolutionEngine;
 use crate::engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use crate::engine::telemetry::collector::TelemetryCollector;
-use crate::engine::user_profile::{SessionStats, UserProfileManager};
 use crate::models::message::{ContentBlock, Message, MessageContent};
 
 /// Dependencies required when cleaning up the last client of a shared session.
 pub struct SessionCloseDeps<'a> {
     pub session_registry: &'a Arc<SessionRegistry>,
     pub evolution_engine: &'a Arc<EvolutionEngine>,
-    pub user_profile: &'a Arc<UserProfileManager>,
     pub telemetry: Option<&'a Arc<TelemetryCollector>>,
     /// Optional injected cross-session index path. `None` uses the daemon
     /// default; hermetic tests pass a tempdir path so no real `~/.kervan` is
@@ -169,15 +167,7 @@ pub async fn lc_session_close(
                 .await;
 
             {
-                let (turns, tool_counts, tools_total) = count_session_activity(&messages_clone);
-                deps.user_profile.merge_session_stats(&SessionStats {
-                    turns,
-                    cost_usd: estimated_cost,
-                    tools_used: tool_counts.into_iter().collect(),
-                    duration_secs: duration_secs as f64,
-                    task_types: Vec::new(),
-                });
-                deps.user_profile.save();
+                let (turns, _tool_counts, tools_total) = count_session_activity(&messages_clone);
 
                 if let Some(telemetry) = deps.telemetry {
                     let now = chrono::Utc::now().timestamp();

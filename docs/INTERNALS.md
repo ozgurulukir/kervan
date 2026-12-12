@@ -248,7 +248,7 @@ The system prompt is split into **static** (cached) and **dynamic** (per-turn) p
 
 1. Core system prompt (or custom override)
 2. Working directory + "show full content" instruction
-3. Project instructions from `AGENTS.md` → `.kervan/KERVAN.md` → `KERVAN.md`, in that order, under a combined `project_instructions_max_total_bytes` budget. Each file is cut at `min(project_instructions_max_file_bytes, remaining total)`; a cut file gets a visible truncation notice, and a file with no room for even its header is replaced by an omission marker so the model knows it exists.
+3. Instructions from `~/.kervan/AGENTS.md` (when the state root resolves and the file exists — the user-level global layer, #1092) → `AGENTS.md` → `.kervan/KERVAN.md` → `KERVAN.md`, in that order, under a combined `project_instructions_max_total_bytes` budget. Each file is cut at `min(project_instructions_max_file_bytes, remaining total)`; a cut file gets a visible truncation notice, and a file with no room for even its header is replaced by an omission marker so the model knows it exists. Later files are the first to be trimmed, so the project files win conflicts with the global layer.
 4. Project rules from `.kervan/rules/*.md` (path-filtered against recent files)
 5. Append system prompt = **skills** + **long-term memory** + **evolution prompt**
 
@@ -295,7 +295,7 @@ gateway surface hijack the main session's snapshot and memory). Legacy
 
 - **Root Anchor Context vs. Cartridge Sessions:** Project sessions (`{cwd_hash}-main`) and sub-agent workers (`team-{team_id}-{agent_id}`) are modular, evictable _Cartridge Sessions_. The Home Base context is the non-evictable root console. Raw compiler outputs, stack traces, and massive diffs are barred from Home Base (Anti-Poisoning Invariant); Home Context only receives synthesized executive deliverables.
 - **Dual-Persona Operational Doctrine:**
-  - _Role 1 (Trusted Personal Assistant):_ Directly handles general knowledge Q&A, brainstorming, web research (`WebSearchTool`/`WebFetchTool`), personal memory (`MemoryTool`/`USER.md`), alarms/schedules (`CronTool`/`TaskTool`/`WakeTool`), and scratchpad drafts (`~/.kervan/workspace/`). Never attempts to discover projects or dispatch teams for non-engineering requests.
+  - _Role 1 (Trusted Personal Assistant):_ Directly handles general knowledge Q&A, brainstorming, web research (`WebSearchTool`/`WebFetchTool`), personal memory (`MemoryTool`), alarms/schedules (`CronTool`/`TaskTool`/`WakeTool`), and scratchpad drafts (`~/.kervan/workspace/`). Never attempts to discover projects or dispatch teams for non-engineering requests.
   - _Role 2 (Engineering Director):_ For codebase tasks (features, bug fixes, refactoring, code reviews, builds), enforces strict delegation: discover target repository via `ProjectTool`, dispatch teams via `TeamTool(project: "...")`, and synthesize findings back for the user. Direct code modification in Home Base is prohibited.
 - **Role-Based Tool Scoping:** Raw file modification tools (`FileEditTool`, `NotebookEditTool`) are excluded via snapshot filtering, and mutating writes (`FileWriteTool`) are strictly jailed within `~/.kervan/workspace/` and `~/.kervan`.
 - **Fail-Fast Project Targeting:** Invoking `TeamTool` without a `project` parameter in Home Base auto-targets if exactly 1 project is registered; if multiple projects or none are registered, it fails fast with an actionable error directing the model to inspect `ProjectTool`.

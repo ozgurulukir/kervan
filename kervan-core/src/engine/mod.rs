@@ -61,5 +61,4 @@ pub mod template;
 pub mod tool_health;
 pub mod tool_repair;
 pub mod trust;
-pub mod user_profile;
 pub mod warmup;

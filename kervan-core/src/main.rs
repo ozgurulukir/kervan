@@ -68,10 +68,10 @@ struct SharedState {
     /// is built, so a late first health call still reports real uptime.
     started_at: std::time::Instant,
     crash_report: engine::crash_report::CrashReport, // #807: sampled once at startup
-    /// Append-system-prompt catalog fragment (skill list + user profile +
-    /// team guidance). Behind a lock so a `config reload` / `trust add` /
-    /// `trust revoke` can re-seed it in place (#329) — the next engine built
-    /// from this state sees the fresh catalog.
+    /// Append-system-prompt catalog fragment (skill list + team guidance).
+    /// Behind a lock so a `config reload` / `trust add` / `trust revoke` can
+    /// re-seed it in place (#329) — the next engine built from this state
+    /// sees the fresh catalog.
     skill_prompt: Arc<std::sync::RwLock<Option<String>>>,
     /// #329: shared workspace trust-gate cell. The live registry's `SkillTool`
     /// holds a clone of this very `Arc`, so writing it here re-seeds skill
@@ -94,7 +94,6 @@ struct SharedState {
     client_tasks: ClientTaskTracker,
     /// Daemon-wide rate bound on unauthenticated pre-handshake `config.reload`.
     pre_handshake_reload_limiter: PreHandshakeReloadLimiter,
-    user_profile: Arc<engine::user_profile::UserProfileManager>,
     /// Local telemetry recorder (None if the telemetry DB cannot be opened).
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
     /// Daemon-wide spend tracker backing the `model.budget` RPC (#639):
@@ -962,7 +961,6 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             ipc::lifecycle::SessionCloseDeps {
                 session_registry: &shared_clone.session_registry,
                 evolution_engine: &shared_clone.evolution_engine,
-                user_profile: &shared_clone.user_profile,
                 telemetry: shared_clone.telemetry.as_ref(),
                 cross_session_db_path: None,
             },
@@ -1246,7 +1244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kervan_core::engine::cost_tracker::init_global_pricing(&kervan_config);
 
     // Load skill prompt + long-term memory, combine into append_system_prompt
-    let (combined_append_prompt, lean_subagent_prompt, memory_store, user_profile) =
+    let (combined_append_prompt, lean_subagent_prompt, memory_store) =
         startup::load_prompts_and_memory(
             &opts.cwd_str,
             kervan_config.teams.enabled,
@@ -1696,7 +1694,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         evolution_engine,
         memory_store,
         memory_stores,
-        user_profile,
         combined_append_prompt,
         skill_trust_cell,
         skill_script_dirs,

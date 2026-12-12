@@ -948,7 +948,7 @@ pub(super) fn build_team_guidance_prompt(resolved_skills: &[String]) -> String {
      - **Scheduled & Periodic Tasks:** When the user asks for scheduled recurring checks, periodic audits, or future reminders, use `CronTool(operation: \"add\", name: \"...\", schedule: \"...\", prompt: \"...\")`. Use `CronTool(operation: \"list\")` to inspect scheduled jobs.\n\
      - **Event-Driven Wake-ups:** When the user wants something to happen automatically when an event fires (a team or background task finishing, a catalog artifact appearing, a cron job ending, an inbound webhook), use `WakeTool(operation: \"add\", name: \"...\", event_pattern: \"team.completed|task.completed|artifact.created|cron.job_finished|*\", prompt: \"...\")` instead of scheduling a polling cron job. Pass `TaskTool(operation: \"start\", ..., on_completion: \"<subscription name or follow-up prompt>\")` to react to a task's result the moment it lands. Inspect recent wakes with `WakeTool(operation: \"history\")`.\n\
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
-     - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, and `TodoWriteTool` for complex multi-phase task tracking. When you discover a project convention that should outlive the session, record it with `FileEditTool` in the project instruction files: `AGENTS.md` for shared repository architecture, tool contracts, and invariants (tracked in git); `.kervan/KERVAN.md` for team-wide project instructions (tracked in git); and `KERVAN.md` for machine-local operator notes (gitignored). The instruction loader combines all three files with path and size labels without shadowing, capping each file at 32 KB. Keep notes concise and prefer editing an existing note over appending a duplicate.\n\
+     - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, and `TodoWriteTool` for complex multi-phase task tracking. When you discover a project convention that should outlive the session, record it with `FileEditTool` in the project instruction files: `AGENTS.md` for shared repository architecture, tool contracts, and invariants (tracked in git); `.kervan/KERVAN.md` for team-wide project instructions (tracked in git); and `KERVAN.md` for machine-local operator notes (gitignored). Guidance that should apply across EVERY project belongs in the user-level `~/.kervan/AGENTS.md` (plain Markdown; loaded before the project files, which override it on conflict). The instruction loader combines the user-level file and the three project files with path and size labels without shadowing, capping each file at 32 KB. Keep notes concise and prefer editing an existing note over appending a duplicate.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`), `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`), and — in the team DAG spec or the inline `TeamTool` agents list — `deliverables` (relative paths published into the executing node's CAS store and returned as a verified manifest) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved."
         .to_string();
@@ -960,12 +960,12 @@ pub(super) fn build_team_guidance_prompt(resolved_skills: &[String]) -> String {
     prompt
 }
 
-/// Load skill prompt and the user profile; combine them into the
-/// append_system_prompt fragment. Long-term memory is deliberately NOT part
-/// of this frozen string — the engine rebuilds the memory fragment per query
+/// Load the skill prompt; combine it into the append_system_prompt
+/// fragment. Long-term memory is deliberately NOT part of this frozen
+/// string — the engine rebuilds the memory fragment per query
 /// (QueryEngineConfig.memory_store) so mid-session MemoryTool writes reach
 /// the model without a restart. Returns (combined prompt, lean sub-agent
-/// prompt, memory store, profile manager).
+/// prompt, memory store).
 pub(super) async fn load_prompts_and_memory(
     cwd_str: &str,
     teams_enabled: bool,
@@ -974,34 +974,17 @@ pub(super) async fn load_prompts_and_memory(
     Option<String>,
     Option<String>,
     Arc<engine::memory::MemoryStore>,
-    Arc<engine::user_profile::UserProfileManager>,
 ) {
     // Load long-term memory (injected live per query — see QueryEngineConfig)
     let memory_store = Arc::new(engine::memory::MemoryStore::load());
 
-    // Load the persistent user profile (~/.kervan/USER.md)
-    let profile_manager = Arc::new(engine::user_profile::UserProfileManager::new());
-    let profile_prompt = profile_manager.build_prompt_fragment();
-    if let Some(ref pp) = profile_prompt {
-        kervan_core::log_lifecycle!(
-            info,
-            "Loaded user profile into system prompt ({} chars)",
-            pp.len()
-        );
-    }
-
-    // Skill + profile + team guidance (memory rides in live per query). The
+    // Skill + team guidance (memory rides in live per query). The
     // gate-dependent half lives in `build_skill_prompts` so the reload/trust
     // reseed path can recompute exactly the same fragments (#329).
     let (combined_append_prompt, lean_append_prompt) =
-        build_skill_prompts(cwd_str, teams_enabled, trust_gate, profile_prompt).await;
+        build_skill_prompts(cwd_str, teams_enabled, trust_gate).await;
 
-    (
-        combined_append_prompt,
-        lean_append_prompt,
-        memory_store,
-        profile_manager,
-    )
+    (combined_append_prompt, lean_append_prompt, memory_store)
 }
 
 /// #329: the trust-gate-dependent half of the append system prompt, extracted
@@ -1010,18 +993,13 @@ pub(super) async fn load_prompts_and_memory(
 /// memory store or the user-profile manager.
 ///
 /// Returns `(full append prompt, lean sub-agent prompt)`. The lean variant is
-/// the names-only skill list + profile for team sub-agents (#141): sub-agents
+/// the names-only skill list for team sub-agents (#141): sub-agents
 /// are leaf executors, so the team-orchestration guidance is dead weight for
 /// them (executor.rs selects it via `kit.lean_subagent_context`).
-///
-/// `profile_prompt` is the caller's already-rendered USER.md fragment, passed
-/// in so the reseed path reuses the daemon's live `UserProfileManager`
-/// instead of constructing a second one.
 pub(super) async fn build_skill_prompts(
     cwd_str: &str,
     teams_enabled: bool,
     trust_gate: &engine::trust::TrustGateConfig,
-    profile_prompt: Option<String>,
 ) -> (Option<String>, Option<String>) {
     // #321: skill content is gated on the workspace trust snapshot —
     // untrusted project-scope skills are hidden in fail-closed mode, loaded
@@ -1069,9 +1047,6 @@ pub(super) async fn build_skill_prompts(
         if let Some(sp) = lean_skill_prompt {
             parts.push(sp);
         }
-        if let Some(pp) = profile_prompt.clone() {
-            parts.push(pp);
-        }
         if parts.is_empty() {
             None
         } else {
@@ -1083,9 +1058,6 @@ pub(super) async fn build_skill_prompts(
         let mut parts = Vec::new();
         if let Some(sp) = skill_prompt {
             parts.push(sp);
-        }
-        if let Some(pp) = profile_prompt {
-            parts.push(pp);
         }
         if teams_enabled {
             parts.push(build_team_guidance_prompt(&resolved_skill_names));
@@ -1147,14 +1119,8 @@ pub(super) async fn reseed_skill_catalog(
         .unwrap_or_else(|e| e.into_inner())
         .teams
         .enabled;
-    let profile_prompt = shared.user_profile.build_prompt_fragment();
-    let (combined, _lean) = build_skill_prompts(
-        &shared.workspace_cwd,
-        teams_enabled,
-        trust_gate,
-        profile_prompt,
-    )
-    .await;
+    let (combined, _lean) =
+        build_skill_prompts(&shared.workspace_cwd, teams_enabled, trust_gate).await;
     {
         let mut guard = shared
             .skill_prompt
@@ -1492,7 +1458,6 @@ pub(super) async fn assemble_shared_state(
     // #571: the same per-project registry the live tool registry resolves
     // memory through, so cleanup and the tools share one store map.
     memory_stores: Arc<engine::memory::MemoryStoreRegistry>,
-    user_profile: Arc<engine::user_profile::UserProfileManager>,
     combined_append_prompt: Option<String>,
     // #329: the shared trust cell the live SkillTool reads, and the workspace
     // cwd the reseed path re-runs gated skill discovery against.
@@ -1640,7 +1605,6 @@ pub(super) async fn assemble_shared_state(
         memory_stores,
         client_tasks: crate::ClientTaskTracker::default(),
         pre_handshake_reload_limiter: crate::PreHandshakeReloadLimiter::new(),
-        user_profile,
         telemetry,
         model_budget: Arc::new(std::sync::Mutex::new(
             engine::model_router::budget::BudgetManager::load(),
@@ -2211,7 +2175,6 @@ async fn graceful_stop_once(shared: &SharedState) {
     if let Some(ref telemetry) = shared.telemetry {
         telemetry.flush();
     }
-    shared.user_profile.save();
     shared.cron_manager.flush().await;
     shared.wake_manager.flush().await;
     shared.project_registry.flush().await;
@@ -2551,7 +2514,7 @@ mod resolve_session_tests {
             )
             .unwrap();
         }
-        let (prompt_enabled, lean_prompt, _, _) = load_prompts_and_memory(
+        let (prompt_enabled, lean_prompt, _) = load_prompts_and_memory(
             dir.path().to_str().unwrap(),
             true,
             &engine::trust::TrustGateConfig::default(),
@@ -2596,7 +2559,7 @@ mod resolve_session_tests {
         assert!(!lean_str.contains("TeamTool"));
         assert!(lean_str.len() < prompt_str.len());
 
-        let (prompt_disabled, _, _, _) = load_prompts_and_memory(
+        let (prompt_disabled, _, _) = load_prompts_and_memory(
             dir.path().to_str().unwrap(),
             false,
             &engine::trust::TrustGateConfig::default(),
@@ -2630,7 +2593,7 @@ mod resolve_session_tests {
             enabled: true,
             trusted_workspaces: vec![],
         };
-        let (prompt, lean, _, _) =
+        let (prompt, lean, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), true, &gate).await;
         for fragment in [prompt.as_deref(), lean.as_deref()].into_iter().flatten() {
             assert!(
@@ -3389,7 +3352,7 @@ mod skill_catalog_reseed_tests {
             enabled: true,
             trusted_workspaces: vec![],
         };
-        let (hidden, _lean) = build_skill_prompts(&cwd, false, &untrusted, None).await;
+        let (hidden, _lean) = build_skill_prompts(&cwd, false, &untrusted).await;
         assert!(
             !hidden.as_deref().unwrap_or_default().contains(FIXTURE),
             "an untrusted workspace must not advertise its project skill: {hidden:?}"
@@ -3406,7 +3369,7 @@ mod skill_catalog_reseed_tests {
                 TrustGrantVia::Config,
             )],
         };
-        let (shown, _lean) = build_skill_prompts(&cwd, false, &trusted, None).await;
+        let (shown, _lean) = build_skill_prompts(&cwd, false, &trusted).await;
         let shown = shown.expect("a trusted project skill must produce a catalog prompt");
         assert!(
             shown.contains(FIXTURE),

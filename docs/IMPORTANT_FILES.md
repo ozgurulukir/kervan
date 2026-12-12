@@ -69,7 +69,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ### User state at runtime (not in the repo)
 
-- **~/.kervan/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), `cron.json`, and `wake.json`.
+- **~/.kervan/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), user-level instructions (`AGENTS.md`, optional), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), `cron.json`, and `wake.json`.
 
 ---
 

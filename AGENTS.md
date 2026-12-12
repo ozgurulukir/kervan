@@ -19,7 +19,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 - `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`), TUI, and Gateway SDK (`gateway/commandBridge.ts`).
 - `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.
 - `docs/` — Canonical technical documentation (`INTERNALS.md`, `CONFIGURATION.md`, `TEAMS.md`, etc.; `README.zh-CN.md` mirrors).
-- Instruction files, in load order: `AGENTS.md` (tracked) → `.kervan/KERVAN.md` (tracked, project notes) → `KERVAN.md` (gitignored, machine-local operator notes). All three are inlined for every agent, so put durable shared rules here and machine-specific paths, schedules, or credentials-adjacent notes in `KERVAN.md`.
+- Instruction files, in load order: `~/.kervan/AGENTS.md` (user-level global layer, state-root resolved) → `AGENTS.md` (tracked) → `.kervan/KERVAN.md` (tracked, project notes) → `KERVAN.md` (gitignored, machine-local operator notes). All four are inlined for every agent under one shared byte budget (later files win conflicts), so put durable shared rules here, machine-specific paths, schedules, or credentials-adjacent notes in `KERVAN.md`, and cross-project personal defaults in `~/.kervan/AGENTS.md`.
 - `.kervan/skills/` — Domain skills, loaded on demand via `Skill(skill: "<name>")`. `Skill(skill: "__list__")` is the single source of truth for the runtime catalog: check it before improvising a multi-stage workflow. There is no generated human-readable catalog — a script used to write one into `$KERVAN_HOME/workspace/KERVAN.md`, but no loader ever inlined that file (#551), so it was removed.
 
 ---
