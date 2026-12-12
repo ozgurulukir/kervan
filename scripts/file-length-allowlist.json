@@ -716,8 +716,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/cli/commands/project.ts": {
-    "max": 436,
-    "reason": "projects prune surface and shared list ordering (#869)"
+    "max": 443,
+    "reason": "projects prune surface and shared list ordering (#869); ctx.sessionId follows project switches so /rate scopes to the current session (#1052)"
   },
   "ts-ipc/cli/commands/team.ts": {
     "max": 342,
