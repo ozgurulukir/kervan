@@ -438,6 +438,8 @@ Kervan 以 200K token 上下文窗口为目标，采用多层压缩策略和校�
 | 候选名称最大长度           | 60 字符      | 从用户提示词 slug 化                          |
 | 话题截断                   | 200 字符     | 会话摘要中每个话题                            |
 
+`/rate <good|bad|neutral>`（`evolution.rateTrajectory`，#1052）把评分盖在**调用方会话**最近的轨迹上——显式 `session_id` 参数优先，否则守护进程按连接会话确定范围——并返回被评轨迹的 id 与时间戳，使每个界面都能指出评了什么。范围未命中（该会话尚未完成任何内容）、商店为空或商店读写失败都是类型化 RPC 错误，绝不是成功回复：操作者的反馈不会被静默丢弃，也不会被贴到另一个界面的轮次上。回复还会指出该被评轨迹产生的待定候选（候选在提取时记录 `source_trajectory_id`）及待定数量。`/evolution candidates [--limit N]`（`evolution.candidates`，#1053）按最新优先列出待定候选，每项都关联其源轨迹的评分——候选商店的操作员界面（上限 200，最旧的被清扫）；网关通过规范的 `/evolution` 命令暴露同一列表。技能评分（`evaluate_skill`）不含用户评分因子：轨迹不记录逐技能的归属可供计算，因此从未被赋值的 `avg_rating` 字段已被移除（#1053）——评分的真正消费者是训练导出（chosen/rejected）。
+
 #### 进化生命周期
 
 **交互期间** (`record_trajectory`)：
@@ -660,6 +662,12 @@ QueryEngine.submit_message_with_attachments()
                 ├── 写入 pending_review.json  (→ 下次会话)
                 └── 适当时提取技能
 ```
+
+**网关路由：** 当解析后的 base URL 主机为 `opencode.ai`（或其子域）时，`UnifiedClient` 会以查询的会话 ID 盖上 `x-opencode-session` 头，使网关能将对话固定到单个上游并保持其提示缓存预热。无对话的辅助调用（例如连接预热）复用客户端稳定的 UUID。该 ID 仅出现在请求头中，绝不序列化进请求体；其他提供商永远不会收到它。
+
+**提供商方言（`api/protocol.rs` + 各提供商适配器）：** 共享协议类型位于 `api/protocol.rs`；`api/anthropic_client.rs` 原样发送，`api/openai_client.rs` 则转换为 OpenAI 兼容的线上格式，并按端点与模型门控方言细节：推理模型（o 系列、GPT-5）使用 `max_completion_tokens` 与 `developer` 角色，DeepSeek 模型在直连端点上回放 `reasoning_content`（即使为空也要出现），OpenRouter 回放纯文本 `reasoning`——端点检查优先于模型检查，因此经 OpenRouter 服务的 DeepSeek 模型使用 `reasoning`——OpenRouter 的 `reasoning_details` 条目（text/summary/encrypted + signature）原样保留在内部 thinking 块（`ContentBlock::Thinking.reasoning_details`，#1055）上，并在 OpenRouter 上原样回放以代替纯文本 `reasoning` 字段；Anthropic 适配器在发送前剥离该字段，其他端点仍保持纯文本回放。Anthropic 形状的 `thinking` 预算映射为 `reasoning.max_tokens`（OpenRouter）或按预算分档的 `reasoning_effort`（OpenAI 推理模型）。仅含工具调用的助手轮次为严格提供商携带单个空格的 `content`，工具结果失败以带内标记（`[Tool execution failed]`）呈现，因为 OpenAI 的 `tool` 角色没有 `is_error` 标志。流中顶层的提供商 `error` 块作为流错误浮现；当尚未流出任何内容时，摄取层将 5xx/429 流错误归类为可重试（#560 截断流路径），而不是直接终止查询。
+
+**承诺守护：** 纯文本轮次若未执行任何操作，以前会直接完成查询，让用户困在“继续”上。现在当情形表明仍有待办工作时，循环每查询最多提醒一次——上一工具轮次失败、非问题提示的简短首轮回复（问题检测读取字符串与文本块两种用户轮次形态，并跳过 meta/工具延续消息），或工作区 todo 商店（`<cwd>/.kervan/todo.json`，与 `TodoWriteTool` 写入的同一商店；无 todo 来源的界面 fail-closed 到前两种触发）中仍有未完成项时的简短中途回复——系统提示词也携带对应的自检。两条精度边界避免启发式触发器把一次性提醒浪费在合法回复上（#1056、#1061）：首轮触发器对琐碎开场保持沉默（超短用户提示，或短提示被以问题回问——`hi` → “Hello! How can I help you today?” 一轮即完成），中途触发器只统计当前查询期间写入的 todo 商店中的未完成项（mtime 不早于查询开始），因此同一 cwd 中更早查询的残留永远不会触发它。注入的纠正按触发器区分：error 触发器断言失败的调用，启发式触发器使用更柔和的措辞并给出最终答案的退出路径。压缩摘要保留未完成承诺，使提醒上下文在压缩后存活。每次触发都被度量（#1058）：重试轮次的 `turns` 行携带 `nudge_trigger`（`error`/`first_turn`/`mid_task_pending`）、`nudge_text_chars`、`nudge_user_is_question` 与 `retry_had_tool_call`，查询终止时仍待定的触发会刷新到终止行并记 `retry_had_tool_call = false`——因此 `telemetryStats` 按触发器与重试工具调用数聚合，在 `kervan telemetry` 与 `/evolution stats` 中展示。
 
 ## 安装
 
