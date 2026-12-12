@@ -198,11 +198,15 @@
       // Escape would close whatever panel sits behind the composer and
       // leave the menu open over it. Yield exactly one press to an open
       // menu; the next press reaches the dismiss stack below.
+      // Only while the composer holds the focus: the menu closes on the
+      // composer's `focusout`, but a press that lands between the two must
+      // still reach the dismiss stack rather than be dropped.
       const slashMenu = document.getElementById("slash-menu");
       if (
         slashMenu &&
         !slashMenu.classList.contains("hidden") &&
-        slashMenu.children.length > 0
+        slashMenu.children.length > 0 &&
+        document.activeElement === document.getElementById("input")
       ) {
         return;
       }

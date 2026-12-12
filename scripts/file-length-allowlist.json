@@ -12,7 +12,7 @@
     "reason": "TurnSession migration glue + serialized presentation chain (#959); duplicate terminal-error notice suppressed in processQueue catch"
   },
   "gateways/web/public/app.js": {
-    "max": 3054,
+    "max": 3057,
     "reason": "web shell surface (#1083)"
   },
   "gateways/web/public/graphVisualizer.js": {

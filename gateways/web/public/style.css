@@ -1352,6 +1352,9 @@ body {
   font-size: 14px;
   resize: none;
   max-height: var(--composer-max-height);
+  /* Declared, not inherited from the UA default: at the ceiling the caret
+     must scroll into view on every engine. */
+  overflow-y: auto;
   line-height: 1.5;
   outline: none;
 }
@@ -1385,6 +1388,7 @@ body {
   z-index: 45;
 }
 .slash-option {
+  position: relative; /* anchor for the off-screen privileged twin */
   display: flex;
   align-items: baseline;
   gap: 10px;
@@ -1412,6 +1416,18 @@ body {
 .slash-option-lock {
   margin-left: auto;
   font-size: 11px;
+}
+/* Spoken twin of the lock glyph: off-screen, never display:none. */
+.slash-option-privileged {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 #btn-send,
 #btn-abort {

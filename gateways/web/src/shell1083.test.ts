@@ -65,6 +65,11 @@ describe("composer ceiling is one value (#1083)", () => {
       /#input\s*\{[^}]*max-height:\s*var\(--composer-max-height\)/,
     );
   });
+
+  test("at the ceiling the textarea scrolls its own overflow", () => {
+    // Not left to the UA default: the caret must stay reachable at max height.
+    assert.match(read("style.css"), /#input\s*\{[^}]*overflow-y:\s*auto/);
+  });
 });
 
 describe("designed empty state (#1083)", () => {
@@ -274,6 +279,120 @@ describe("slash menu (#1083)", () => {
     assert.equal(page.composer(), "/he", "the typed text is untouched");
   });
 
+  test("↑/↓ move the highlight; Tab accepts the highlighted command", async () => {
+    await live(page);
+    page.type("/");
+    const active = () =>
+      $eval(
+        page,
+        `document.querySelector(".slash-option.active .slash-option-name")?.textContent || ""`,
+      );
+    const first = active();
+    const last = $eval(
+      page,
+      `[...document.querySelectorAll(".slash-option-name")].at(-1)?.textContent`,
+    );
+    keydown(page, "ArrowDown");
+    const second = active();
+    assert.notEqual(second, first, "↓ moves the highlight");
+    assert.equal(
+      $eval(
+        page,
+        `document.getElementById("input").getAttribute("aria-activedescendant")`,
+      ),
+      $eval(page, `document.querySelector(".slash-option.active")?.id`),
+      "the combobox points at the highlighted option",
+    );
+    keydown(page, "ArrowUp");
+    assert.equal(active(), first, "↑ moves back");
+    keydown(page, "ArrowUp");
+    assert.equal(active(), last, "↑ wraps to the last option");
+    keydown(page, "ArrowDown");
+    assert.equal(active(), first, "↓ wraps back to the first");
+    keydown(page, "Tab");
+    assert.equal(
+      page.composer(),
+      `${first} `,
+      "Tab accepts the highlighted command",
+    );
+    assert.equal(menuOpen(), "false", "and closes the menu");
+  });
+
+  test("a privileged command says so to assistive tech", async () => {
+    await live(page);
+    page.type("/");
+    const said = $eval(
+      page,
+      `(() => {
+        const rows = [...document.querySelectorAll(".slash-option")];
+        const locked = rows.filter(r => r.querySelector(".slash-option-lock"));
+        const spoken = rows.filter(r => r.querySelector(".slash-option-privileged")?.textContent === "(privileged)");
+        return locked.length + "/" + spoken.length;
+      })()`,
+    );
+    const [locked, spoken] = said.split("/").map(Number);
+    assert.ok(locked > 0, "some commands carry a lock");
+    assert.equal(spoken, locked, "every lock has a spoken twin");
+  });
+
+  // The menu's Escape handler lives on the textarea. Once focus has left the
+  // composer it can never fire, so the menu must not linger — and the a11y
+  // layer must not keep yielding to it, or the press would close nothing.
+  test("leaving the composer closes the menu", async () => {
+    await live(page);
+    page.type("/he");
+    assert.equal(menuOpen(), "true");
+    evalWith(
+      page,
+      {},
+      `(() => { const el = document.getElementById("input");
+        el.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })); })()`,
+    );
+    assert.equal(menuOpen(), "false", "focusout retires the menu");
+    assert.equal(page.composer(), "/he", "the typed text is untouched");
+  });
+
+  test("an open menu never swallows Escape for the surface behind it", async () => {
+    await live(page);
+    evalWith(
+      page,
+      {},
+      `document.getElementById("panel-overlay")?.classList.remove("hidden")`,
+    );
+    // A menu left visible while the composer does not hold the focus.
+    evalWith(
+      page,
+      {},
+      `(() => {
+      const menu = document.getElementById("slash-menu");
+      menu.appendChild(document.createElement("div")).className = "slash-option";
+      menu.classList.remove("hidden");
+      document.getElementById("btn-clear")?.focus();
+    })()`,
+    );
+    const overlayHidden = () =>
+      $eval(
+        page,
+        `String(document.getElementById("panel-overlay")?.classList.contains("hidden"))`,
+      );
+    keydown(page, "Escape");
+    assert.equal(
+      overlayHidden(),
+      "true",
+      "the press reaches the dismiss stack",
+    );
+    evalWith(
+      page,
+      {},
+      `(() => {
+        const menu = document.getElementById("slash-menu");
+        menu.innerHTML = "";
+        menu.classList.add("hidden");
+        document.getElementById("input").focus();
+      })()`,
+    );
+  });
+
   // The a11y stack's capture-phase Escape handler runs BEFORE the slash
   // menu's own capture-phase keydown on the textarea, so without an explicit
   // yield the first Escape would close the panel behind the composer and
@@ -281,6 +400,8 @@ describe("slash menu (#1083)", () => {
   // press and the a11y dismiss must then own the next (#1083).
   test("with a panel open, Escape dismisses the menu before the panel", async () => {
     await live(page);
+    // The composer holds the focus, as it does whenever the menu is typed open.
+    evalWith(page, {}, `document.getElementById("input").focus()`);
     page.type("/he");
     assert.equal(menuOpen(), "true", "menu starts open");
     evalWith(
@@ -337,6 +458,62 @@ describe("prompt history (#1083)", () => {
       "work in progress",
       "past the newest entry the parked draft comes back verbatim",
     );
+  });
+
+  test("↑ inside a multi-line draft moves the caret, not the history", async () => {
+    await live(page);
+    const draft = ["line one", "line two"].join("\n");
+    page.window.eval(`(() => {
+      const el = document.getElementById("input");
+      el.value = ${JSON.stringify(draft)};
+      el.dispatchEvent(new window.Event("input", { bubbles: true }));
+      el.setSelectionRange(11, 11); // start of the second line
+    })()`);
+    keydown(page, "ArrowUp");
+    assert.equal(page.composer(), draft, "the draft is not replaced mid-text");
+    // On the first line, the same press recalls instead.
+    evalWith(
+      page,
+      {},
+      `document.getElementById("input").setSelectionRange(0, 0)`,
+    );
+    keydown(page, "ArrowUp");
+    assert.notEqual(
+      page.composer(),
+      draft,
+      "at the top boundary ↑ recalls history",
+    );
+  });
+
+  test("history holds trimmed prompts and never the same one twice in a row", async () => {
+    await live(page);
+    const history = () =>
+      evalWith(
+        page,
+        { cwd: ALPHA },
+        `JSON.stringify(tabs.get(ctx.cwd).state.promptHistory)`,
+      ) as string;
+    const send = (text: string) => {
+      page.window.eval(`(() => {
+        document.getElementById("input").value = ${JSON.stringify(text)};
+        sendMessage();
+      })()`);
+      page.inbound(ALPHA, { type: "stream", data: { type: "result" } });
+    };
+    send("  same prompt  ");
+    send("same prompt");
+    send("next prompt");
+    // The SmartUI send path passes its prompt untrimmed; the composer path
+    // already trims before submitPrompt, so only this one exercises it.
+    page.window.eval(
+      `window.dispatchEvent(new CustomEvent("smartui:send", { detail: "  padded prompt  " }))`,
+    );
+    page.inbound(ALPHA, { type: "stream", data: { type: "result" } });
+    assert.deepEqual(JSON.parse(history()).slice(-3), [
+      "same prompt",
+      "next prompt",
+      "padded prompt",
+    ]);
   });
 
   test("a refused prompt is not duplicated into history", async () => {
@@ -482,6 +659,36 @@ describe("paste & drop staging (#1083)", () => {
     );
     const said = $eval(page, `(window.__alerts || []).join(" | ")`);
     assert.match(said, /evil\.exe/, "the refusal names the file");
+  });
+
+  // One dialog per batch: a dropped folder of unknown types must not raise a
+  // modal per file.
+  test("a batch of unsupported files raises one refusal naming each", async () => {
+    await live(page);
+    await evalWith(
+      page,
+      {},
+      `(() => { window.__alerts = []; window.alert = (m) => window.__alerts.push(String(m)); })()`,
+    );
+    const alerts = Number(
+      await evalWith(
+        page,
+        {},
+        `(() => {
+          const make = (name) => new window.File(["x"], name, { type: "application/octet-stream" });
+          const ev = new window.Event("drop", { bubbles: true, cancelable: true });
+          Object.defineProperty(ev, "dataTransfer", {
+            value: { files: [make("a.bin"), make("b.bin"), make("c.bin")], types: ["Files"] },
+          });
+          document.getElementById("input-area").dispatchEvent(ev);
+          return window.__alerts.length;
+        })()`,
+      ),
+    );
+    assert.equal(alerts, 1, "one dialog for three refused files");
+    const said = $eval(page, `(window.__alerts || []).join(" | ")`);
+    for (const name of ["a.bin", "b.bin", "c.bin"])
+      assert.ok(said.includes(name), `${name} is named: ${said}`);
   });
 });
 

@@ -28,6 +28,10 @@
  * with "/cmd " and never sends; the server-side privileged check is
  * untouched. Escape closes only the menu (capture phase, stopPropagation)
  * so the a11y stack's topmost-only dismiss never also closes a panel.
+ *
+ * The menu belongs to the composer's focus: it closes on `focusout`, because
+ * its keydown handler lives on the textarea and can never see an Escape
+ * pressed elsewhere.
  */
 (function () {
   "use strict";
@@ -80,10 +84,17 @@
         row.appendChild(desc);
         if (c.privileged) {
           const lock = doc.createElement("span");
+          // The glyph is aria-hidden; a visually hidden twin carries the
+          // meaning, so a screen reader hears "privileged" and not a lock
+          // emoji (or nothing).
           lock.className = "slash-option-lock";
           lock.setAttribute("aria-hidden", "true");
           lock.textContent = "\u{1F512}";
           row.appendChild(lock);
+          const said = doc.createElement("span");
+          said.className = "slash-option-privileged";
+          said.textContent = "(privileged)";
+          row.appendChild(said);
         }
         menu.appendChild(row);
       });
@@ -178,6 +189,11 @@
       if (c) accept(c);
     }
 
+    // Leaving the composer retires the menu. Without this it would linger
+    // over whatever took the focus, and the a11y layer — which yields Escape
+    // to an open menu — would then yield to a handler that cannot fire, so
+    // nothing would close at all.
+    input.addEventListener("focusout", close);
     input.addEventListener("input", onInput);
     input.addEventListener("keydown", onKeydown, true);
     menu.addEventListener("pointerdown", onPointerDown);
@@ -185,9 +201,9 @@
     return {
       close,
       isOpen: () => open,
-      // app.js primes the module on the first "/" keystroke — before this
-      // module's own "input" listener exists — so the opening render has to
-      // be reachable from outside, not only from the listener.
+      // app.js builds the module on the first "/" keystroke, after that
+      // keystroke's own dispatch has begun, so the opening render has to be
+      // reachable from outside, not only from the listener.
       onInput,
       acceptByName(name) {
         const c = COMMANDS.find((x) => x.name === name);

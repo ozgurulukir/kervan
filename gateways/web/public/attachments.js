@@ -210,13 +210,17 @@
      */
     function addFiles(files) {
       let staged = false;
+      const refused = [];
       for (const file of Array.from(files || [])) {
         if (file.type.startsWith("image/"))
           staged = addImageFile(file) || staged;
         else if (getDocMediaType(file))
           staged = addDocumentFile(file) || staged;
-        else unsupportedDropNotice(file);
+        else refused.push(file.name);
       }
+      // One dialog for the whole batch: a dropped folder of unknown types
+      // must not raise a modal per file.
+      if (refused.length) unsupportedDropNotice({ name: refused.join(", ") });
       return staged;
     }
 

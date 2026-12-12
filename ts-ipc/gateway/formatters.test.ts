@@ -629,6 +629,37 @@ describe("SmartUI text degradation (#889)", () => {
       );
     });
 
+    it("a card joining many references to one large child is refused", () => {
+      // 120k chars of references to a 20k child on two elements. The running
+      // sum refuses this shape as well; what the reference check adds — the
+      // join never being built — is not observable from the return value.
+      const big = "x".repeat(20_000);
+      const elements = {
+        big: { type: "text", props: { text: big } },
+        root: {
+          type: "card",
+          props: { title: "r" },
+          children: Array.from({ length: 6 }, () => "big"),
+        },
+      };
+      assert.throws(
+        () => smartuiToText({ root: "root", elements }),
+        RangeError,
+        "120k chars of references cannot pass a 100k budget on 2 elements",
+      );
+      // The same child referenced twice is inside the budget, and a renderer
+      // that ignores children is not degraded by them.
+      elements.root.children = ["big", "big"];
+      assert.equal(
+        smartuiToText({ root: "root", elements }),
+        `**r**\n\n${big}\n\n${big}`,
+      );
+      elements.root.children = Array.from({ length: 6 }, () => "big");
+      elements.root.type = "text";
+      elements.root.props = { text: "p" };
+      assert.equal(smartuiToText({ root: "root", elements }), "p");
+    });
+
     it("a moderate shared-subtree DAG renders its content", () => {
       // Sharing that stays small enough to print must keep printing: 4 layers
       // x 2-wide duplicates each leaf a bounded number of times.

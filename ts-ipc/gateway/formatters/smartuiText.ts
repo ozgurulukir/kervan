@@ -202,22 +202,17 @@ function renderNode(node: unknown, depth: number): string {
  * happen is work proportional to the number of root-to-leaf PATHS. */
 const MAX_FLAT_NODES = 2000;
 
-/** Budget on rendered TEXT, in characters. Node memoization bounds the walk,
- * not the output: a 30-layer x 2-wide diamond has 60 elements but 2^30 leaf
- * paths, so its text doubles every layer and the join would grow past the
- * V8 heap (an uncatchable abort, not the RangeError `convertFence` degrades
- * on) long before `MAX_FLAT_NODES` fires. Exceeding it throws that RangeError. */
+/** Budget on rendered TEXT. Node memoization bounds the walk, not the
+ * output: a 30-layer x 2-wide diamond has 60 elements but its text doubles
+ * every layer, and would grow past the V8 heap before `MAX_FLAT_NODES`. */
 const MAX_RENDERED_CHARS = 100_000;
 
 /** Render a flat `{root, elements}` graph to text.
  *
- * Memoized per element id and cycle-guarded: each element's text is computed
- * once even when many parents reference it, so a diamond of shared subtrees
- * costs O(elements), not O(paths) — the previous build-a-tree-per-path walk
- * went exponential on a 4 KB doubly-referenced chain and OOM-aborted the
- * process (an uncatchable V8 heap crash, not an exception). Exceeding the
- * budget throws a RangeError, which `convertFence` turns into the fallback
- * note like any other degenerate spec. */
+ * Memoized per element id and cycle-guarded, so a diamond of shared subtrees
+ * costs O(elements), not O(paths); the unmemoized walk went exponential and
+ * OOM-aborted the process (an uncatchable V8 heap crash). Either budget throws
+ * the RangeError `convertFence` degrades on. */
 function renderFlat(spec: Node): string {
   const elements = asNode(spec.elements) ?? {};
   const memo = new Map<string, string>();
@@ -235,20 +230,25 @@ function renderFlat(spec: Node): string {
       type: asString(element.type).toLowerCase(),
       ...(asNode(element.props) ?? {}),
     };
-    const children = asArray(element.children)
-      .map((child) => resolve(child))
-      .filter(Boolean);
+    const texts = asArray(element.children).map(resolve);
+    // `card` joins its children, memo hits included: a thousand references
+    // to one 90k-char child are a 90M-char join, and the check on the
+    // element's own text below would only run once it had been built.
+    if (
+      node.type === "card" &&
+      texts.reduce((n, text) => n + text.length, 0) > MAX_RENDERED_CHARS
+    )
+      throw new RangeError("SmartUI rendered output budget exceeded");
+    const children = texts.filter(Boolean);
     if (children.length > 0) node.children = children;
     visiting.delete(key);
-    if (budget <= 0) {
+    if (budget <= 0)
       throw new RangeError("SmartUI graph expansion budget exceeded");
-    }
     budget -= 1;
     const text = renderNode(node, 0);
     renderedChars += text.length;
-    if (renderedChars > MAX_RENDERED_CHARS) {
+    if (renderedChars > MAX_RENDERED_CHARS)
       throw new RangeError("SmartUI rendered output budget exceeded");
-    }
     memo.set(key, text);
     return text;
   };

@@ -76,10 +76,11 @@ const messagesEl = $("messages"),
   btnCompact = $("btn-compact");
 const railStatusEl = $("rail-status");
 const slashMenuEl = $("slash-menu");
-// #1083: the slash menu is lazy-loaded on first use so an unused menu never
-// costs a request. Its own "input" listener already re-renders on every
-// keystroke; `notifySlashInput` only primes the module once (the first
-// typed "/" must open it even though the module was not listening yet).
+// #1083: index.html loads slashMenu.js before app.js, so the menu's own
+// "input" listener re-renders on every keystroke from the first one. The
+// instance is still built on the first keystroke that needs it, and
+// `notifySlashInput` primes that one render only — after it, a second call
+// per keystroke would just render the same menu twice.
 let _slashMenu = null;
 function slashMenu() {
   if (!_slashMenu) {
@@ -94,6 +95,7 @@ function slashMenu() {
 // Absent during tests / half-deploys: the menu joining the page must not
 // throw on the first keystroke.
 function notifySlashInput() {
+  if (_slashMenu) return;
   try {
     slashMenu()?.onInput();
   } catch (_) {
@@ -660,12 +662,6 @@ function buildTabEmptyState(tab) {
   return wrap;
 }
 /**
- * Show the empty state iff the active tab has no rows. Called when a row
- * lands (appendMessageRowFor), when a tab becomes active, and after a clear.
- * A background tab's rows never touch the visible one — its own empty state
- * retires on its own first row via this same check when it is activated.
- */
-/**
  * Show the empty state iff `tab` has no rows. The condition lives here, not
  * in the choke point: `appendMessageRowFor` stays an unconditional append
  * (the #721 suite pins that), and only the visible tab's chrome is touched.
@@ -733,6 +729,9 @@ function activateTab(cwd) {
   // history walk never carries across tabs.
   tab.state.promptHistoryIndex = -1;
   tab.state.promptHistoryDraft = "";
+  // The swap above fires no `input` event, so an open slash menu would keep
+  // showing rows for the previous tab's text.
+  _slashMenu?.close();
   updateSendEnabled();
   refreshTabEmpty();
   // This tab's own history (#736): write the tail parked while it was in the
@@ -1844,9 +1843,13 @@ function submitPrompt(t, attachments) {
   // #1083: an accepted prompt joins this tab's history here — beside the
   // optimistic row, after every refusal above has returned false. A refused
   // submit therefore never duplicates its text into history (#741 parity).
-  if (t && t.trim()) {
+  // Trimmed, and never twice in a row: the SmartUI send path passes its
+  // detail untrimmed, and resubmitting the same prompt should not make ↑
+  // step through a list of identical entries.
+  const entry = (t || "").trim();
+  if (entry && entry !== s.promptHistory.at(-1)) {
     if (!Array.isArray(s.promptHistory)) s.promptHistory = [];
-    s.promptHistory.push(t);
+    s.promptHistory.push(entry);
     if (s.promptHistory.length > 100) s.promptHistory.shift();
     s.promptHistoryIndex = -1;
     s.promptHistoryDraft = "";
