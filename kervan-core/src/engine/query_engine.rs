@@ -1955,7 +1955,7 @@ mod tests {
         let _sender = NoopProgressSender;
     }
 
-    // --- load_project_instructions tests ---    // --- load_project_instructions tests ---
+    // --- load_project_instructions tests ---
 
     /// Hermetic trio-only load: no user-level `~/.kervan/AGENTS.md`, so the
     /// tests never depend on the developer's real state root (#1092).
@@ -2208,6 +2208,21 @@ mod tests {
         let result = load_project_instructions_with_caps_in(dir.path(), None, 32 * 1024, 64 * 1024)
             .expect("instructions load");
         assert!(!result.contains("~/.kervan/AGENTS.md"));
+    }
+
+    #[test]
+    fn test_user_level_agents_md_same_path_as_project_is_not_duplicated() {
+        // KERVAN_HOME=<project>: the global candidate IS the project file —
+        // inline it once under the project label, never twice.
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        std::fs::write(&agents, "SAME_FILE_1092").unwrap();
+
+        let result =
+            load_project_instructions_with_caps_in(dir.path(), Some(&agents), 32 * 1024, 64 * 1024)
+                .expect("instructions load");
+        assert!(!result.contains("~/.kervan/AGENTS.md"));
+        assert_eq!(result.matches("SAME_FILE_1092").count(), 1);
     }
 
     #[test]

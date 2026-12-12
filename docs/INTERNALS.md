@@ -877,7 +877,7 @@ Every outbound fetch of a model- or peer-supplied URL — `WebFetchTool` (read-o
 
 To maintain strict permission isolation without preventing autonomous teams from producing deliverables, `TeamExecutor` implements orchestrator-mediated artifact persistence:
 
-**Lean sub-agent context (#141):** team sub-agents receive a lean append system prompt by default — a names-only skill list (`load_skills_for_prompt_lean`, no per-skill descriptions) plus the user profile, WITHOUT the ~6.4k-char team-orchestration guidance block (sub-agents are leaf executors and cannot delegate). Selection lives in `executor.rs::select_subagent_append_prompt`; set `teams.lean_subagent_context: false` in `config.json` to restore exact full inheritance of the main agent's prompt.
+**Lean sub-agent context (#141):** team sub-agents receive a lean append system prompt by default — a names-only skill list (`load_skills_for_prompt_lean`, no per-skill descriptions), WITHOUT the ~6.4k-char team-orchestration guidance block (sub-agents are leaf executors and cannot delegate). Selection lives in `executor.rs::select_subagent_append_prompt`; set `teams.lean_subagent_context: false` in `config.json` to restore exact full inheritance of the main agent's prompt.
 
 ```
 [Agent Completes Turn]

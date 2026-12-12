@@ -115,7 +115,12 @@ pub fn load_project_instructions_with_caps_in(
     // empty file is skipped silently, like any other candidate.
     let mut candidates: Vec<(&str, PathBuf)> = Vec::new();
     if let Some(path) = user_agents_md {
-        candidates.push(("~/.kervan/AGENTS.md", path.to_path_buf()));
+        // A relocated state root that IS the project cwd (KERVAN_HOME=<project>)
+        // would inline the same file twice under two labels, double-spending
+        // the shared budget; the project candidate already covers it.
+        if path != cwd.join("AGENTS.md") {
+            candidates.push(("~/.kervan/AGENTS.md", path.to_path_buf()));
+        }
     }
     candidates.push(("AGENTS.md", cwd.join("AGENTS.md")));
     candidates.push((".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")));
