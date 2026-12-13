@@ -70,6 +70,16 @@ impl ProjectRegistry {
         *self.team_manager.write().unwrap_or_else(|e| e.into_inner()) = Some(teams);
     }
 
+    /// The daemon's shared team manager, when attached. Late-bound on purpose:
+    /// the registry is built before the manager exists, so tools holding only
+    /// this handle (TeamTool publishing its runs, #1086) resolve it per call.
+    pub fn team_manager(&self) -> Option<Arc<crate::engine::team::TeamManager>> {
+        self.team_manager
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// List projects in the display order every surface must share.
     ///
     /// Most-recently-accessed first, then newest-created, then id as a stable
@@ -335,10 +345,10 @@ impl ProjectRegistry {
             .clone();
         if let Some(teams) = teams {
             use crate::engine::team::types::TeamStatus;
-            // The daemon stores a team snapshot before running it, so its
-            // `status` stays `Pending`; the live execution is tracked by the
-            // active handle instead. Consult both or the guard misses every
-            // team launched over IPC.
+            // A run's stored snapshot carries `Running` only between the
+            // executor's start and epilogue stores; teams spawned but not
+            // yet run read `Pending` while their live handle exists. Consult
+            // both or the guard misses a just-spawned team.
             let active_ids: std::collections::HashSet<String> =
                 teams.active_team_ids().await.into_iter().collect();
             let active = teams.list_teams().await.into_iter().any(|team| {

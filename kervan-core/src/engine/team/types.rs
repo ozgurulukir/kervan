@@ -598,6 +598,32 @@ impl AgentTeam {
         self.started_at = Some(chrono::Utc::now().to_rfc3339());
     }
 
+    /// Reset every run-stamped field so a terminal team can be re-run
+    /// fresh (`teamExecute`, #1086): status/timestamps/totals, the shared
+    /// inter-agent state a previous run mutated (including the `error` /
+    /// `abort_reason` keys `fail`/`abort` stamp), and each agent's result,
+    /// usage, session, and worktree stamps. Identity, agent prompts and
+    /// dependencies, budget, worktree config, and caller-authored metadata
+    /// are preserved.
+    pub fn reset_for_rerun(&mut self) {
+        self.status = TeamStatus::Pending;
+        self.started_at = None;
+        self.completed_at = None;
+        self.total_tokens = 0;
+        self.total_cost_usd = 0.0;
+        self.shared_state = SharedState::default();
+        for agent in &mut self.agents {
+            agent.status = SubAgentStatus::Pending;
+            agent.result = None;
+            agent.error = None;
+            agent.tokens_used = 0;
+            agent.cost_usd = 0.0;
+            agent.session_id = None;
+            agent.worktree_path = None;
+            agent.worktree_branch = None;
+        }
+    }
+
     /// Complete the team execution.
     pub fn complete(&mut self) {
         self.status = TeamStatus::Completed;
@@ -1019,6 +1045,52 @@ mod tests {
             team.agents[1].session_id.as_deref(),
             Some("team-team-1-other")
         );
+    }
+
+    #[test]
+    fn test_reset_for_rerun_clears_run_stamped_state() {
+        let mut team = AgentTeam::new("team-1", "Task");
+        let mut agent = SubAgent::new("worker", "Do work");
+        agent.status = SubAgentStatus::Completed;
+        agent.result = Some("done".to_string());
+        agent.tokens_used = 42;
+        agent.cost_usd = 1.5;
+        agent.session_id = Some("team-team-1-worker".to_string());
+        agent.worktree_path = Some("/tmp/wt".to_string());
+        agent.worktree_branch = Some("kervan/team-1-worker".to_string());
+        team.agents.push(agent);
+        team.metadata
+            .insert("caller".to_string(), "keep-me".to_string());
+        team.start();
+        team.fail("boom");
+        assert!(team.shared_state.get("error").is_some());
+
+        team.reset_for_rerun();
+
+        assert_eq!(team.status, TeamStatus::Pending);
+        assert!(team.started_at.is_none());
+        assert!(team.completed_at.is_none());
+        assert_eq!(team.total_tokens, 0);
+        assert_eq!(team.total_cost_usd, 0.0);
+        assert!(
+            team.shared_state.get("error").is_none(),
+            "run-mutated shared state must not leak into the re-run"
+        );
+        assert!(team.shared_state.data.is_empty());
+        let agent = &team.agents[0];
+        assert_eq!(agent.status, SubAgentStatus::Pending);
+        assert!(agent.result.is_none());
+        assert_eq!(agent.tokens_used, 0);
+        assert_eq!(agent.cost_usd, 0.0);
+        assert!(agent.session_id.is_none());
+        assert!(agent.worktree_path.is_none());
+        assert!(agent.worktree_branch.is_none());
+        // Caller-authored identity/metadata survive the reset.
+        assert_eq!(
+            team.metadata.get("caller").map(String::as_str),
+            Some("keep-me")
+        );
+        assert_eq!(agent.prompt, "Do work");
     }
 
     #[test]

@@ -16,8 +16,8 @@
     "reason": "web shell surface (#1083)"
   },
   "gateways/web/public/graphVisualizer.js": {
-    "max": 1031,
-    "reason": "self-contained graph/DAG subsystem moved verbatim out of app.js (#770)"
+    "max": 1035,
+    "reason": "panel prefers a running team entry over the first-item fallback (#1086)"
   },
   "gateways/web/public/mailboxPanel.js": {
     "max": 563,
@@ -248,8 +248,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 467,
-    "reason": "recency ordering for the shared project list and index-remove contract (#869)"
+    "max": 477,
+    "reason": "late-bound team_manager() getter so TeamTool can publish to the shared manager (#1086)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,
@@ -312,8 +312,12 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4942,
-    "reason": "shared spawn dispatch helper + params struct; three mode loops shrank (#958)"
+    "max": 5173,
+    "reason": "run guard disarm on the happy-path epilogue and register-before-store publication order (#1086)"
+  },
+  "kervan-core/src/engine/team/manager.rs": {
+    "max": 543,
+    "reason": "atomic run-generation fencing: generation minted under the active lock, retained high-water mark, ownership check and snapshot write under one lock (#1086)"
   },
   "kervan-core/src/engine/team/policy.rs": {
     "max": 743,
@@ -340,8 +344,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/team/types.rs": {
-    "max": 1032,
-    "reason": "runtime-only emit_rollup policy field and its serde/audit regression test (#708)"
+    "max": 1104,
+    "reason": "reset_for_rerun clears run-stamped shared_state and per-agent worktree stamps for teamExecute re-runs (#1086)"
   },
   "kervan-core/src/engine/team/worktree.rs": {
     "max": 1331,
@@ -577,7 +581,7 @@
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 1023,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "reason": "teamExecute re-runs reset via AgentTeam::reset_for_rerun; IPC spawn paths attach the shared manager (#1086)"
   },
   "kervan-core/src/shared_client/telemetry.rs": {
     "max": 306,
@@ -652,8 +656,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2546,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 2561,
+    "reason": "resolve the shared TeamManager at run time and attach it to the executor (#1086)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 411,

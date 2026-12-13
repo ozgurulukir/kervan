@@ -354,6 +354,11 @@ pub struct TeamExecutor {
     checkpoint_gate: Option<CheckpointGate>,
     /// Optional external abort sender.
     abort_tx: Option<watch::Sender<bool>>,
+    /// Optional shared manager this run publishes itself to: the running
+    /// snapshot at start, the live handles, and the terminal snapshot when
+    /// the run ends. Without it the executor's `teams` map is per-instance
+    /// and invisible to `teamList` (#1086).
+    shared_manager: Option<Arc<crate::engine::team::manager::TeamManager>>,
     /// Optional peer registry handle for distributed routing.
     pub(crate) mesh_peers: Option<Arc<RwLock<crate::mesh::PeerRegistry>>>,
     /// Optional custom remote tool dispatcher for cross-host execution.
@@ -381,6 +386,42 @@ pub struct TeamExecutor {
     /// `Unchecked` (the default) = the gate did not evaluate this spawn:
     /// zero behavior delta.
     trust_scope: crate::engine::trust::TrustScopeStatus,
+}
+
+/// Drop guard for a run published to the shared manager: when the execute
+/// future ends without its epilogue (cancelled mid-run), the live handle and
+/// the still-non-terminal snapshot must not linger as `running` (#1086). The
+/// epilogue disarms the guard after its own terminal store + unregister, so
+/// the happy path spawns no cleanup at all.
+struct SharedRunGuard {
+    manager: Arc<crate::engine::team::manager::TeamManager>,
+    team_id: String,
+    generation: u64,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl SharedRunGuard {
+    fn disarm(&self) {
+        self.armed.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for SharedRunGuard {
+    fn drop(&mut self) {
+        if !self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        // The runtime may already be gone (process shutdown) — then there is
+        // nothing left to clean up for anyone.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let manager = Arc::clone(&self.manager);
+            let team_id = std::mem::take(&mut self.team_id);
+            let generation = self.generation;
+            runtime.spawn(async move {
+                manager.cleanup_cancelled_run(&team_id, generation).await;
+            });
+        }
+    }
 }
 
 /// Build the engine config for one team sub-agent run.
@@ -511,6 +552,7 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            shared_manager: None,
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
@@ -564,6 +606,20 @@ impl TeamExecutor {
         self
     }
 
+    /// Publish this run to the daemon's shared [`TeamManager`] so other
+    /// surfaces can see it: the manager receives the running snapshot at
+    /// start, live handles for `teamEvents`/`teamPause`/`teamAbort`, and the
+    /// terminal snapshot when the run ends. Every spawn path that wants its
+    /// team visible in `teamList` should attach the daemon's manager instead
+    /// of hand-registering snapshots (#1086).
+    pub fn with_shared_manager(
+        mut self,
+        manager: Arc<crate::engine::team::manager::TeamManager>,
+    ) -> Self {
+        self.shared_manager = Some(manager);
+        self
+    }
+
     /// Set a peer registry handle for resolving remote mesh peer public keys.
     pub fn with_mesh_peers(mut self, peers: Arc<RwLock<crate::mesh::PeerRegistry>>) -> Self {
         self.mesh_peers = Some(peers);
@@ -611,6 +667,7 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            shared_manager: None,
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
@@ -645,6 +702,7 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            shared_manager: None,
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
@@ -947,6 +1005,40 @@ impl TeamExecutor {
             .await
             .insert(team.id.clone(), team.clone());
 
+        // Publish the live run to the shared manager: register the live
+        // handle first (the handles back `teamEvents`/`teamPause`/
+        // `teamAbort`, and the display list derives `running` from a live
+        // handle over a still-Pending snapshot), construct the guard
+        // immediately — no await between registration and guard, so a drop
+        // in that window still cleans up — then store the Running snapshot.
+        let _run_guard = if let Some(manager) = &self.shared_manager {
+            let generation = manager
+                .register_active(crate::engine::team::manager::ActiveTeamHandle {
+                    team_id: team.id.clone(),
+                    event_tx: self
+                        .event_tx
+                        .clone()
+                        .unwrap_or_else(|| broadcast::channel(16).0),
+                    checkpoint_gate: self
+                        .checkpoint_gate
+                        .clone()
+                        .unwrap_or_else(|| CheckpointGate::new(false)),
+                    abort_tx: abort_tx.clone(),
+                    generation: 0, // re-stamped by register_active
+                })
+                .await;
+            let guard = SharedRunGuard {
+                manager: Arc::clone(manager),
+                team_id: team.id.clone(),
+                generation,
+                armed: std::sync::atomic::AtomicBool::new(true),
+            };
+            manager.store_team(team.clone()).await;
+            Some(guard)
+        } else {
+            None
+        };
+
         // Emit team/started event
         let wave_count = match team.mode {
             TeamMode::Parallel => 1,
@@ -1009,6 +1101,23 @@ impl TeamExecutor {
 
         // Clean up abort handle
         self.abort_handles.write().await.remove(&result.team.id);
+
+        // Terminal snapshot for display surfaces + drop the live handle,
+        // then disarm the guard so its drop spawns no cleanup on this path.
+        // Both writes act only while this run's generation still owns the
+        // id — a fixed-id re-run registered in the meantime keeps its own
+        // entry.
+        if let Some(guard) = &_run_guard {
+            guard
+                .manager
+                .store_team_terminal_owned(result.team.clone(), guard.generation)
+                .await;
+            guard
+                .manager
+                .unregister_active_owned(&result.team.id, guard.generation)
+                .await;
+            guard.disarm();
+        }
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
 
@@ -3962,6 +4071,128 @@ mod tests {
 
         assert!(!result.success);
         assert!(result.error.is_some());
+    }
+
+    /// The run guard's cancellation plumbing: dropping the guard (the
+    /// execute future died mid-run) un-registers the live handle and stamps
+    /// the non-terminal snapshot failed, while presenting a stale generation
+    /// after a fixed-id re-run took the slot acts on nothing (#1086 review).
+    #[tokio::test]
+    async fn test_shared_run_guard_cleans_up_on_drop() {
+        let shared = Arc::new(crate::engine::team::manager::TeamManager::new());
+        let make_handle = |id: &str| {
+            let (event_tx, _rx) = tokio::sync::broadcast::channel(16);
+            let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
+            crate::engine::team::manager::ActiveTeamHandle {
+                team_id: id.to_string(),
+                event_tx,
+                checkpoint_gate: CheckpointGate::new(false),
+                abort_tx,
+                generation: 0, // re-stamped by register_active
+            }
+        };
+
+        // Poll-with-deadline: the guard's cleanup runs on a spawned task, so
+        // wait for its observable effect instead of sleeping a fixed span.
+        async fn wait_until<F, Fut>(mut probe: F)
+        where
+            F: FnMut() -> Fut,
+            Fut: std::future::Future<Output = bool>,
+        {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if probe().await {
+                    return;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "guard cleanup did not land within 5s"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+
+        let mut team = AgentTeam::new("team-guard", "cancelled run");
+        team.start();
+        shared.store_team(team).await;
+        let generation = shared.register_active(make_handle("team-guard")).await;
+        let guard = SharedRunGuard {
+            manager: Arc::clone(&shared),
+            team_id: "team-guard".to_string(),
+            generation,
+            armed: std::sync::atomic::AtomicBool::new(true),
+        };
+        drop(guard);
+        wait_until(|| async {
+            shared.get_active("team-guard").await.is_none()
+                && matches!(
+                    shared.get_team("team-guard").await.map(|t| t.status),
+                    Some(TeamStatus::Failed)
+                )
+        })
+        .await;
+
+        // A disarmed guard (the epilogue path) spawns no cleanup on drop:
+        // the live handle it disarmed after unregistering stays as the
+        // epilogue left it.
+        let gen2 = shared.register_active(make_handle("team-guard")).await;
+        let disarmed = SharedRunGuard {
+            manager: Arc::clone(&shared),
+            team_id: "team-guard".to_string(),
+            generation: gen2,
+            armed: std::sync::atomic::AtomicBool::new(true),
+        };
+        disarmed.disarm();
+        drop(disarmed);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            shared.get_active("team-guard").await.is_some(),
+            "a disarmed guard must not clean up"
+        );
+
+        // A guard whose generation no longer owns the slot (a re-run
+        // registered meanwhile) must not stamp the newer run's snapshot.
+        let fresh_generation = shared.register_active(make_handle("team-guard")).await;
+        let stale = SharedRunGuard {
+            manager: Arc::clone(&shared),
+            team_id: "team-guard".to_string(),
+            generation, // run 1's generation
+            armed: std::sync::atomic::AtomicBool::new(true),
+        };
+        drop(stale);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            shared.get_active("team-guard").await.is_some(),
+            "the newer run keeps its handle"
+        );
+        let _ = fresh_generation;
+    }
+
+    /// A run attached to the shared manager publishes itself: the terminal
+    /// snapshot lands in the manager's store, no live handle survives, and
+    /// the display list reflects the terminal status (#1086). Agents fail
+    /// hermetically (no upstream), which is exactly the terminal path.
+    #[tokio::test]
+    async fn test_shared_manager_receives_terminal_snapshot() {
+        let shared = Arc::new(crate::engine::team::manager::TeamManager::new());
+        let executor = make_executor().with_shared_manager(Arc::clone(&shared));
+        let mut team = executor
+            .create_team("Shared visibility".to_string(), TeamConfig::default())
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "Task 1"))
+            .await
+            .unwrap();
+
+        let result = executor.execute(team).await;
+
+        let stored = shared.get_team(&result.team.id).await.expect("published");
+        assert_eq!(stored.status, result.team.status);
+        assert!(shared.get_active(&result.team.id).await.is_none());
+        let listed = shared.list_teams_with_live_status().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, result.team.id);
     }
 
     #[test]

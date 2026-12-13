@@ -620,9 +620,20 @@ impl Tool for TeamTool {
         let policy = build_team_policy(&self.config, &input);
 
         let (event_tx, event_rx) = tokio::sync::broadcast::channel(64);
+        let checkpoint_gate = crate::engine::team::CheckpointGate::new(false);
         let warnings: Arc<std::sync::Mutex<Vec<(String, String)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let drainer = tokio::spawn(Self::drain_team_events(event_rx, Arc::clone(&warnings)));
+
+        // The run publishes itself to the daemon's shared TeamManager so the
+        // Graph & DAG panel sees it — inline TeamTool teams used to be
+        // invisible to `teamList` (#1086). The checkpoint gate backs the
+        // registered handle's pause arm, same as the IPC spawn paths.
+        let shared_manager = self
+            .project_registry
+            .clone()
+            .or_else(|| self.kit.project_registry.clone())
+            .and_then(|reg| reg.team_manager());
 
         // #453 finding 3: worktree isolation is opt-in; in the default
         // parallel path every agent shares the live checkout and concurrent
@@ -641,7 +652,7 @@ impl Tool for TeamTool {
             }
         }
 
-        let executor = TeamExecutor::with_policy(
+        let mut executor = TeamExecutor::with_policy(
             Arc::clone(&self.api_client),
             subagent_tools,
             cwd_path.clone(),
@@ -651,7 +662,11 @@ impl Tool for TeamTool {
         )
         .with_telemetry_emit(self.config.telemetry_emit)
         .with_max_upstream_chars(self.config.max_upstream_chars)
-        .with_event_sender(event_tx);
+        .with_event_sender(event_tx)
+        .with_checkpoint_gate(checkpoint_gate);
+        if let Some(manager) = shared_manager {
+            executor = executor.with_shared_manager(manager);
+        }
 
         let result = executor.execute(team).await;
         drop(executor);
