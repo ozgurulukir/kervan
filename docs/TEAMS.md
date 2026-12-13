@@ -594,8 +594,10 @@ failed closed even under `inherit` and the work fell back to the
 interactive session. They now carry the kit's headless bridge like team
 sub-agents: the operator's allow rules apply, and an Ask no rule covers
 still fails closed immediately (never a prompt, never a stall). The
-cron/wake engine deliberately keeps no bridge — its prompts can never be
-answered at all.
+shared cron/wake runner inherits the same bridge for the same reason:
+scheduled jobs and wake follow-ups resolve the operator's allow rules,
+and an uncovered Ask still fails closed immediately — a headless bridge
+never parks on a prompt nobody can answer.
 
 **Headless toolbelt seeds (#164):** a headless engine cannot answer an Ask,
 so a tool its harness mandates (e.g. `mailbox` on fixture runs) was denied

@@ -301,7 +301,7 @@
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 1042,
-    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
+    "reason": "background tasks inherit the kit headless permission bridge instead of stripping it (#1087)"
   },
   "kervan-core/src/engine/team/budget.rs": {
     "max": 643,
@@ -545,7 +545,7 @@
   },
   "kervan-core/src/permissions/manager.rs": {
     "max": 729,
-    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
+    "reason": "allow_temp_scratch_writes knob, default on via serde default so existing configs deserialize enabled (#1082)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 724,
@@ -600,8 +600,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3445,
-    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
+    "max": 3546,
+    "reason": "OS temp dir seeded into the write boundary behind allow_temp_scratch_writes; cron/wake runner inherits the headless bridge via an extracted config builder (#1082 #1087)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,
@@ -684,12 +684,12 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3451,
-    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
+    "max": 3453,
+    "reason": "headless temp-scratch admission test and actionable boundary denial messages (#1082 #1087)"
   },
   "kervan-core/src/tools/trait_def.rs": {
     "max": 344,
-    "reason": "headless permission defaults: background tasks inherit the kit bridge with actionable denial messages, and the OS temp dir is seeded into the write boundary behind a config knob (#1087 #1082)"
+    "reason": "write-boundary remedy names the default temp scratch boundary (#1082)"
   },
   "kervan-core/src/trust_gate.rs": {
     "max": 565,

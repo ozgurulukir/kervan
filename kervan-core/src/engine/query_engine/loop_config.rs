@@ -47,8 +47,8 @@ impl EngineServices {
     /// headless permission bridge (present with `teams.tool_permissions`
     /// inherit/bypass) flows through: an Ask it cannot resolve still fails
     /// closed immediately, never an interactive prompt. Callers that must
-    /// run fully permission-less (cron, wakes) override `permission` with
-    /// `None` via struct-update syntax.
+    /// run fully permission-less override `permission` with `None` via
+    /// struct-update syntax.
     pub fn from_kit(kit: &HeadlessEngineKit) -> Self {
         Self {
             telemetry: kit.telemetry.clone(),

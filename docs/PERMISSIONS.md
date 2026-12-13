@@ -534,7 +534,13 @@ is seeded into the write boundary at startup so agent scratch writes need no
 grant; `permissions.allow_temp_scratch_writes`, default `true`, gates the seed
 and `false` restores the cwd + state-root boundary exactly. The seed is
 startup-time: flipping the knob takes effect on the next restart, and the
-always-on temp grant never covers reads). A write to any other path used to be
+always-on temp grant never covers reads). The temp root is a shared
+namespace on multi-user hosts (e.g. `/tmp` on Linux is world-writable):
+the tools re-validate symlink escapes at call time, but scratch-file
+confidentiality follows the temp dir's own permissions, and a
+check-to-open race against another local user's pre-created symlink
+cannot be fully closed — set the knob `false` on shared hosts where
+that matters). A write to any other path used to be
 a trap: the
 permission layer asked, the user allowed, and the tool's path validator then
 rejected the path anyway. Now a write whose target falls outside the boundary
@@ -665,6 +671,15 @@ The knob lives in the `teams` config section (not `extra["permissions"]`)
 and is read at daemon startup only. Evolution review nudges remain
 interactive-only: a headless bridge resolves tool rules but never consumes
 the user's pending review.
+
+**Scope (#1087):** the same headless bridge governs every headless engine
+built from the kit — team sub-agents, background tasks (`TaskTool`
+starts and their `on_completion` wake follow-ups), and the shared
+cron/wake runner. Under `bypass`, unattended cron/wake prompts therefore
+run mutating tools allow-by-default (deny rules and `path_deny` still
+win; an Ask no rule covers still fails closed immediately). Under the
+default `read_only` kits no bridge is carried, so default behavior is
+unchanged.
 
 ### Runtime modification
 

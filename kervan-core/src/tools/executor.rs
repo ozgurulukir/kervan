@@ -3299,9 +3299,11 @@ mod tests {
     async fn headless_temp_scratch_grant_runs_without_prompt() {
         // #1082: startup seeds the OS temp dir into the write boundary
         // (permissions.allow_temp_scratch_writes, default on) — headless
-        // engines write scratch without a grant or prompt. The seeded root
-        // is injected here rather than the real temp dir (the cwd IS /tmp in
-        // this harness, so a distinct root proves the out-of-cwd admission).
+        // engines write scratch without a grant or prompt. The seed half
+        // is pinned in startup's `seeding_knob_*` tests (exact list
+        // contents); this test pins the admission half. The seeded root
+        // is injected here rather than the real temp dir (the cwd IS /tmp
+        // in this harness, so a distinct root proves out-of-cwd admission).
         let tool =
             MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
         let ctx = make_context();
