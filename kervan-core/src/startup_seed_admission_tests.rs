@@ -92,7 +92,7 @@ impl ProgressSender for NoopProgress {
     async fn send_progress(&self, _tool_use_id: &str, _data: Value) {}
 }
 
-fn headless_manager() -> PermissionManager {
+fn headless_manager(allow_temp_scratch_writes: bool) -> PermissionManager {
     PermissionManager::new(ToolPermissionContext {
         mode: PermissionMode::Default,
         additional_search_dirs: Vec::new(),
@@ -102,7 +102,7 @@ fn headless_manager() -> PermissionManager {
         always_ask_rules: std::collections::HashMap::new(),
         auto_allow_channels: std::collections::HashMap::new(),
         ask_timeout_secs: 5,
-        allow_temp_scratch_writes: true,
+        allow_temp_scratch_writes,
         persist_grants: false,
     })
 }
@@ -133,7 +133,7 @@ async fn seeded_temp_grant_admits_headless_write_end_to_end() {
     );
 
     let bridge = PermissionBridge::headless(
-        Arc::new(tokio::sync::RwLock::new(headless_manager())),
+        Arc::new(tokio::sync::RwLock::new(headless_manager(true))),
         search,
         write,
     );
@@ -181,8 +181,10 @@ async fn knob_off_seed_denies_headless_write_fail_closed() {
     seed_granted_dirs_in(None, &scratch_root, false, &search, &write, &[], &[]);
     assert!(write.read().unwrap_or_else(|e| e.into_inner()).is_empty());
 
+    // Manager flag deliberately off here so the denial is proven
+    // seed-driven (knob off => no seed => deny), not flag-driven.
     let bridge = PermissionBridge::headless(
-        Arc::new(tokio::sync::RwLock::new(headless_manager())),
+        Arc::new(tokio::sync::RwLock::new(headless_manager(false))),
         search,
         write,
     );
