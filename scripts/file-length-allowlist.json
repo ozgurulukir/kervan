@@ -164,8 +164,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 532,
-    "reason": "leveled tracing macros replace scheduler diagnostics (#604)"
+    "max": 566,
+    "reason": "cron scheduler feed emits (#1104)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
     "max": 789,
@@ -300,8 +300,8 @@
     "reason": "empty-delta guard, phantom drop, details cap + tests (#1080, #1075)"
   },
   "kervan-core/src/engine/task_manager.rs": {
-    "max": 498,
-    "reason": "background tasks inherit the kit headless permission bridge instead of stripping it (#1087)"
+    "max": 532,
+    "reason": "background task feed lifecycle emits (#1104)"
   },
   "kervan-core/src/engine/team/budget.rs": {
     "max": 643,
@@ -312,8 +312,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5173,
-    "reason": "run guard disarm on the happy-path epilogue and register-before-store publication order (#1086)"
+    "max": 5227,
+    "reason": "per-agent skip feed emits (#1104)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -396,8 +396,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/wake.rs": {
-    "max": 970,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 981,
+    "reason": "wake guard-skip feed emit (#1104)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
     "max": 656,
@@ -468,8 +468,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias before logging (#997)"
   },
   "kervan-core/src/mesh/events_feed.rs": {
-    "max": 492,
-    "reason": "no-state-root Option/sentinel handling at the call site; growth is fail-closed coverage, not new behaviour (#669)"
+    "max": 582,
+    "reason": "scheduler lifecycle event kinds (#1104)"
   },
   "kervan-core/src/mesh/extraction.rs": {
     "max": 471,

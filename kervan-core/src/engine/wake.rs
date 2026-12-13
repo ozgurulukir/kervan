@@ -841,16 +841,27 @@ impl WakeManager {
 
     async fn record_skip(&self, subscription: &str, event_kind: &str, reason: &str) {
         self.skipped_total.fetch_add(1, Ordering::Relaxed);
-        self.push_history(WakeHistoryEntry {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            subscription: subscription.to_string(),
-            event_kind: event_kind.to_string(),
-            action: WakeAction::Skipped,
-            detail: Some(reason.to_string()),
-            result: None,
-        })
-        .await;
+        let entry_id = self
+            .push_history(WakeHistoryEntry {
+                id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                subscription: subscription.to_string(),
+                event_kind: event_kind.to_string(),
+                action: WakeAction::Skipped,
+                detail: Some(reason.to_string()),
+                result: None,
+            })
+            .await;
+        // Feed record for every guard skip (#1104): this is the single
+        // choke point all five skip call sites funnel through, so one
+        // emit here makes governance refusals timeline-visible.
+        emit_global(
+            FeedEvent::new(EventKind::WakeSkipped)
+                .agent(subscription.to_string())
+                .correlation_id(entry_id)
+                .reason(reason.to_string())
+                .extra("event_kind", serde_json::json!(event_kind)),
+        );
     }
 
     /// Append to the capped history log and return the entry id.

@@ -69,6 +69,15 @@ pub enum EventKind {
     // #334: an activated skill's bundled script ran inside a read-only
     // trusted scope under `trust_gate.allow_skill_scripts`.
     SkillScriptAllowed,
+    // #1104: cron + background-task lifecycles and every scheduler skip
+    // path (team agent, wake guard) — governance refusals are auditable
+    // in the feed, not only in logs/memory (the #172 fixture precedent).
+    CronRunStart,
+    CronRunEnd,
+    CronRunSkip,
+    TaskStarted,
+    TaskSkipped,
+    WakeSkipped,
 }
 
 impl EventKind {
@@ -91,6 +100,12 @@ impl EventKind {
             EventKind::TrustBlocked => "trust.blocked",
             EventKind::WorkspaceUntrusted => "workspace.untrusted",
             EventKind::SkillScriptAllowed => "skill.script_allowed",
+            EventKind::CronRunStart => "cron.run.start",
+            EventKind::CronRunEnd => "cron.run.end",
+            EventKind::CronRunSkip => "cron.run.skip",
+            EventKind::TaskStarted => "task.started",
+            EventKind::TaskSkipped => "task.skipped",
+            EventKind::WakeSkipped => "wake.skipped",
         }
     }
 }
@@ -422,15 +437,90 @@ mod tests {
             (EventKind::FixtureRunSkip, "fixture.run.skip"),
             (EventKind::TaskCompleted, "task.completed"),
             (EventKind::DispatchRemote, "dispatch.remote"),
+            (EventKind::RemoteToolExecuted, "remote_tool.executed"),
             (EventKind::TrustGranted, "trust.granted"),
             (EventKind::TrustRevoked, "trust.revoked"),
             (EventKind::TrustPrompted, "trust.prompted"),
             (EventKind::TrustBlocked, "trust.blocked"),
             (EventKind::WorkspaceUntrusted, "workspace.untrusted"),
+            (EventKind::SkillScriptAllowed, "skill.script_allowed"),
+            (EventKind::CronRunStart, "cron.run.start"),
+            (EventKind::CronRunEnd, "cron.run.end"),
+            (EventKind::CronRunSkip, "cron.run.skip"),
+            (EventKind::TaskStarted, "task.started"),
+            (EventKind::TaskSkipped, "task.skipped"),
+            (EventKind::WakeSkipped, "wake.skipped"),
         ];
         for (kind, name) in kinds {
             assert_eq!(kind.as_str(), name);
         }
+    }
+
+    /// (#1104) The scheduler-lifecycle kinds round-trip through a real
+    /// feed file with their established `ok`/`reason` extras discipline.
+    #[test]
+    fn test_scheduler_lifecycle_kinds_round_trip() {
+        let (dir, feed) = temp_feed("sched");
+        feed.emit(
+            FeedEvent::new(EventKind::CronRunStart)
+                .agent("nightly")
+                .correlation_id("job-1"),
+        );
+        feed.emit(
+            FeedEvent::new(EventKind::CronRunEnd)
+                .agent("nightly")
+                .correlation_id("job-1")
+                .extra("ok", serde_json::json!(true)),
+        );
+        feed.emit(
+            FeedEvent::new(EventKind::CronRunSkip)
+                .agent("nightly")
+                .correlation_id("job-1")
+                .reason("concurrency-cap"),
+        );
+        feed.emit(
+            FeedEvent::new(EventKind::TaskStarted)
+                .agent("task-1")
+                .correlation_id("task-1"),
+        );
+        feed.emit(
+            FeedEvent::new(EventKind::TaskSkipped)
+                .agent("agent-2")
+                .correlation_id("team-1")
+                .reason("budget reached"),
+        );
+        feed.emit(
+            FeedEvent::new(EventKind::WakeSkipped)
+                .agent("sub-1")
+                .correlation_id("entry-1")
+                .reason("rate-limited"),
+        );
+
+        let lines = feed.read_tail(10).expect("read");
+        let kinds: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).expect("jsonl");
+                v["kind"].as_str().expect("kind string").to_string()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "cron.run.start",
+                "cron.run.end",
+                "cron.run.skip",
+                "task.started",
+                "task.skipped",
+                "wake.skipped"
+            ]
+        );
+        let end: serde_json::Value = serde_json::from_str(&lines[1]).expect("jsonl");
+        assert_eq!(end["ok"], serde_json::json!(true));
+        let skip: serde_json::Value = serde_json::from_str(&lines[4]).expect("jsonl");
+        assert_eq!(skip["reason"], "budget reached");
+        assert_eq!(skip["correlation_id"], "team-1");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub const MAX_CRON_JOBS: usize = 100;
 const MAX_CONCURRENT_CRON_RUNS: usize = 8;
 pub use super::cron_schedule::SCHEDULE_TIMEZONE_NOTE;
 use super::cron_schedule::{parse_schedule, window_is_due, Schedule, CRON_TICK_INTERVAL_SECS};
+use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 
 // ── Data structures ──
 
@@ -416,6 +417,15 @@ impl CronManager {
                         "Cron: skipping job '{}' this tick - concurrent run cap ({}) reached",
                         job.name, MAX_CONCURRENT_CRON_RUNS
                     );
+                    // Feed-only by design (#1104): config-error branches
+                    // stay off the wake bus (only the broadcast path
+                    // publishes there) — the feed is the audit surface.
+                    emit_global(
+                        FeedEvent::new(EventKind::CronRunSkip)
+                            .agent(job.name.clone())
+                            .correlation_id(job.id.clone())
+                            .reason("concurrency-cap"),
+                    );
                     continue;
                 }
 
@@ -430,6 +440,12 @@ impl CronManager {
                             last_check.insert(job.id.clone(), Instant::now());
                             let error = format!("Job '{}' has no working directory; schedule it with an explicit cwd.", job.name);
                             error!("Cron: {}", error);
+                            emit_global(
+                                FeedEvent::new(EventKind::CronRunSkip)
+                                    .agent(job.name.clone())
+                                    .correlation_id(job.id.clone())
+                                    .reason("no-working-directory"),
+                            );
                             self.update_job_result(&job.id, &error).await;
                             continue;
                         }
@@ -448,6 +464,12 @@ impl CronManager {
                                     job.name, dir
                                 );
                                 error!("Cron: {}", error);
+                                emit_global(
+                                    FeedEvent::new(EventKind::CronRunSkip)
+                                        .agent(job.name.clone())
+                                        .correlation_id(job.id.clone())
+                                        .reason("working-directory-missing"),
+                                );
                                 self.update_job_result(&job.id, &error).await;
                                 continue;
                             }
@@ -464,6 +486,11 @@ impl CronManager {
                     }
                     last_check.insert(job.id.clone(), Instant::now());
                     info!("Cron: firing job '{}' ({})", job.name, job.id);
+                    emit_global(
+                        FeedEvent::new(EventKind::CronRunStart)
+                            .agent(job.name.clone())
+                            .correlation_id(job.id.clone()),
+                    );
 
                     let job_clone = job.clone();
                     let self_clone = Arc::clone(&self);
@@ -472,9 +499,16 @@ impl CronManager {
 
                     tokio::spawn(async move {
                         let handle = run_fn_clone(job_clone.prompt.clone(), job_clone.cwd.clone());
-                        let result_text = handle
-                            .await
-                            .unwrap_or_else(|e| format!("Cron job error: {}", e));
+                        let joined = handle.await;
+                        let run_ok = joined.is_ok();
+                        let result_text =
+                            joined.unwrap_or_else(|e| format!("Cron job error: {}", e));
+                        emit_global(
+                            FeedEvent::new(EventKind::CronRunEnd)
+                                .agent(job_clone.name.clone())
+                                .correlation_id(job_clone.id.clone())
+                                .extra("ok", serde_json::json!(run_ok)),
+                        );
                         // Release the slot as soon as the run ends so the next
                         // due tick can fire even if persistence is slow.
                         in_flight_clone.lock().await.remove(&job_clone.id);
