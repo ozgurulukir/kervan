@@ -105,7 +105,10 @@ impl Tool for TodoWriteTool {
     }
 
     fn prompt(&self) -> String {
-        "Manage a project TODO list. Supports add, complete, remove, list (with status/since/limit/offset filters), and archive operations."
+        "Manage a project TODO list. Supports add, complete, remove, list (with status/since/limit/offset filters), and archive operations. \
+         The list is the durable queue state across fresh sessions and wake-ups (issue #, branch, PR #, verdict, round) — chat memory does not survive a new session, so record state here, not in prose. \
+         list defaults: offset 0 and no limit (all matching items) — page with limit+offset on long lists. \
+         If todo.json is corrupted, every operation refuses with the parse error instead of wiping the list; repair or remove the file to recover."
             .to_string()
     }
 

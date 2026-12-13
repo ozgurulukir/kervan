@@ -36,8 +36,10 @@ pub const FOLLOWUP_SNIPPET_CHARS: usize = 2_000;
 const DEFAULT_MAX_CONCURRENT: usize = crate::config::default_wake_max_concurrent();
 const DEFAULT_MAX_PAYLOAD_CHARS: usize = crate::config::default_wake_max_payload_chars();
 const DEFAULT_HISTORY_LIMIT: usize = crate::config::default_wake_history_limit();
-/// Wake result text stored in history per entry.
-const HISTORY_RESULT_SNIPPET_CHARS: usize = 500;
+/// Wake result text stored in history per entry. `pub(crate)` so the
+/// tool-prompt teaching (#1101) and its ratchet test (#1103) cite the
+/// same constant instead of a copy that can go stale.
+pub(crate) const HISTORY_RESULT_SNIPPET_CHARS: usize = 500;
 
 /// Closure that spawns a fresh query session for a prompt, returning a
 /// handle to its final text. Installed once the daemon's tool registry

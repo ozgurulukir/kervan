@@ -77,7 +77,7 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
   ```
   If omitted, tools default to mutating actions requiring operator approval, causing headless engines (sub-agents, cron, teams) to fail closed.
 - **Locality Preservation**: Tools taking `ToolContext` must propagate execution locality (`ExecutionLocality::Local` vs `Remote { node_urn, node_alias, owner_pubkey_hex }`).
-- **Cognitive Teachings**: Provide comprehensive `prompt(&self)` explaining latency, parameter boundaries, and remote locality to guide LLM tool use.
+- **Cognitive Teachings**: Provide comprehensive `prompt(&self)` explaining latency, parameter boundaries, and remote locality to guide LLM tool use. The orchestrator envelope facts (snippet caps, rate limits, refusal behavior) are pinned against their constants by the ratchet in `kervan-core/src/tools/builtins/prompt_teaching_tests.rs` (#1103) — a constant change updates the teaching in the same commit.
 - **Metaprogramming Ban**: No dynamic code evaluation or runtime code generation.
 
 ### C. Security & Data Protection Invariants
