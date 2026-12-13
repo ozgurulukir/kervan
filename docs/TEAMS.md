@@ -59,7 +59,7 @@ flowchart TD
 ## 2. Team Architecture
 
 Teams run under the resident Kervan daemon (`kervan-core`) and stream live lifecycle events
-to connected clients (CLI, TUI, Gateways, and the `kervan-team` Cockpit).
+to connected clients (CLI, Gateways, and the `kervan-team` Cockpit).
 
 ```mermaid
 flowchart LR

@@ -1,5 +1,5 @@
 /**
- * Terminal escape-sequence sanitizer for untrusted CLI & TUI render input (#464, #530).
+ * Terminal escape-sequence sanitizer for untrusted CLI render input (#464, #530).
  *
  * Assistant text, reasoning, tool names/output, history and permission previews can all
  * be influenced by content the agent merely read (a web page, a file, an MCP
@@ -8,7 +8,7 @@
  * permission prompt (CSI). Strip everything except newline and tab at the
  * render boundary.
  *
- * One shared implementation is used by CLI and TUI components so there is a single
+ * One shared implementation is used by every CLI render path so there is a single
  * place to audit. Non-string inputs are coerced for primitives and dropped for
  * objects, so a malformed IPC field can never inject an escape sequence.
  */

@@ -16,7 +16,7 @@ export const modelHelp =
   `USAGE:\n` +
   `  kervan model list [--json]\n` +
   `  kervan model set <session_id> <model>\n\n` +
-  `Target any live session from \`kervan sessions\` without attaching a TUI.\n` +
+  `Target any live session from \`kervan sessions\` without attaching to it.\n` +
   `Busy sessions refuse the switch (JSONRPC_SESSION_MUTATION_BUSY, -32002) and report their active model.\n`;
 
 export type ModelCliAction =

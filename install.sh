@@ -27,6 +27,7 @@ if [ "$INSTALL_DIR" = "$HOME" ] || [ "$INSTALL_DIR" = "$HOME/" ]; then
   exit 1
 fi
 
+# shellcheck source=/dev/null
 source "$SCRIPT_DIR/scripts/install-flags.sh" "$@"
 
 echo "╔═══════════════════════════════════════╗"
@@ -123,7 +124,6 @@ node "$SCRIPT_DIR/scripts/install-prune.mjs" retired "$INSTALL_DIR"
 # "<entry subpath>|<launcher name>|<help text>" — one list drives both the
 # dependency check here and the launchers generated in step 8.
 LAUNCHERS=(
-  "ts-ipc/tui/index.tsx|kervan-tui|Rich terminal UI (ink)"
   "gateways/web/src/server.ts|kervan-web|Web browser chat"
   "gateways/telegram/src/gateway.ts|kervan-telegram|Telegram bot gateway"
   "gateways/feishu/src/gateway.ts|kervan-feishu|Feishu bot gateway"
@@ -274,7 +274,6 @@ echo ""
 echo "  Quick start:"
 echo "    kervan              # terminal chat & fleet manager (/project, /team)"
 echo "    kervan-team             # multi-agent team workbench & live cockpit"
-echo "    kervan-tui          # rich terminal UI"
 echo "    kervan-web          # browser chat (http://localhost:8080)"
 echo ""
 echo "  Shell completion (subcommands only; this does not touch your rc files):"

@@ -140,12 +140,12 @@ fn test_parse_permission_response() {
 fn test_parse_permissions_set_auto_allow() {
     let req = make_request(
         "permissions.setAutoAllow",
-        json!({"channel": "tui", "enabled": false}),
+        json!({"channel": "web", "enabled": false}),
     );
     let method = parse_client_method(&req).unwrap();
     match method {
         ClientMethod::PermissionsSetAutoAllow { channel, enabled } => {
-            assert_eq!(channel, "tui");
+            assert_eq!(channel, "web");
             assert!(!enabled);
         }
         _ => panic!("Expected PermissionsSetAutoAllow"),

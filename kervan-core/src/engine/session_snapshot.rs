@@ -79,6 +79,9 @@ pub fn session_kind(session_id: &str) -> &'static str {
     } else if session_id.ends_with("-web") {
         "web"
     } else if session_id.ends_with("-tui") {
+        // Kept deliberately after the Ink TUI surface was removed
+        // (#1081): sessions persisted under tui ids stay classified
+        // as what they were, not silently reclassified as "user".
         "tui"
     } else {
         "user"

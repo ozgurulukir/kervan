@@ -65,7 +65,7 @@ if (fs.lstatSync(dst, { throwIfNoEntry: false })?.isSymbolicLink()) {
 }
 fs.mkdirSync(dst, { recursive: true });
 
-// Sources, subdirectories preserved (cli, gateway, protocol, tui, src, …),
+// Sources, subdirectories preserved (cli, gateway, protocol, src, …),
 // test files and build artifacts excluded. The walk's failure is fatal: an
 // enumeration error would otherwise present as "this package has no sources"
 // and let the prune delete the installed ones.

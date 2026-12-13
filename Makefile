@@ -1,4 +1,4 @@
-.PHONY: help install test check check-all check-web check-js run tui build clean
+.PHONY: help install test check check-all check-web check-js run build clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -48,15 +48,6 @@ check-all: check clippy fmt check-web ## All quality checks (no tests)
 
 run: ## Start the Kervan daemon
 	cd kervan-core && cargo run --bin kervan-core -- --daemon --cwd $(shell pwd)
-
-tui: ## Start the TUI (requires daemon running)
-	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "kervan*.sock" 2>/dev/null; find /tmp -name "kervan*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
-	if [ -z "$$SOCK" ]; then \
-		echo "ERROR: No daemon socket found. Start daemon first: make run"; \
-		exit 1; \
-	fi; \
-	echo "Connecting to $$SOCK"; \
-	cd ts-ipc && npm run tui -- $$SOCK
 
 cli: ## Run CLI (one-shot command, requires daemon)
 	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "kervan*.sock" 2>/dev/null; find /tmp -name "kervan*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \

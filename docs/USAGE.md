@@ -1,6 +1,6 @@
 # Kervan Usage Guide
 
-Kervan is an AI coding assistant built on a daemon architecture. A single resident daemon process serves all frontends (CLI / TUI / Web / Telegram / Feishu / WhatsApp), sharing configuration, the session pool, and memory.
+Kervan is an AI coding assistant built on a daemon architecture. A single resident daemon process serves all frontends (CLI / Web / Telegram / Feishu / WhatsApp), sharing configuration, the session pool, and memory.
 
 ---
 
@@ -17,7 +17,7 @@ cd kervan
 - Install directory: `~/.kervan/`
 - Launcher directory: `~/.local/bin/` (make sure it is in your `$PATH`)
 - Automatically builds the Rust core + installs all TS gateway dependencies
-- Automatically generates 6 launchers: `kervan`, `kervan-tui`, `kervan-web`, `kervan-telegram`, `kervan-feishu`, `kervan-whatsapp`
+- Automatically generates 5 launchers: `kervan`, `kervan-web`, `kervan-telegram`, `kervan-feishu`, `kervan-whatsapp`
 
 ### Windows (native)
 
@@ -53,7 +53,7 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 
 `install.ps1` builds the Rust core, installs workspace deps (`npm ci`), builds
 the CLI bundle (`ts-ipc\dist\kervan.mjs`), installs bundled skills, creates `.cmd`
-launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in
+launchers (`kervan`, `kervan-web`, etc.) in
 `%USERPROFILE%\.kervan\bin\` on your User `PATH`, and delegates service
 registration to `deploy\windows\install.ps1` when `-InstallService` is passed
 (with `-Mode Auto|ScheduledTask|MachineService`,
@@ -417,15 +417,7 @@ kervan --debug          # debug mode
 
 **Exit**: type `/exit` or press `Ctrl+C`
 
-### 2. TUI (rich terminal UI built with React + ink)
-
-```bash
-kervan-tui              # requires the daemon to already be running (systemd, or run kervan once first)
-```
-
-**Exit**: press `Ctrl+C`
-
-### 3. Web (browser chat)
+### 2. Web (browser chat)
 
 ```bash
 kervan-web              # defaults to http://localhost:8080
@@ -434,7 +426,7 @@ kervan-web --port 9090  # custom port
 
 Open `http://localhost:8080` in your browser. **Exit**: `Ctrl+C`
 
-### 4. Telegram Bot
+### 3. Telegram Bot
 
 ```bash
 kervan-telegram         # long-running process that listens for Telegram updates
@@ -449,7 +441,7 @@ Without the knob the standard `HTTPS_PROXY`/`https_proxy` environment variables 
 directly. A malformed proxy URL stops the gateway at startup with an actionable error.
 **Exit**: `Ctrl+C`
 
-### 5. Feishu Bot
+### 4. Feishu Bot
 
 ```bash
 kervan-feishu           # long-running process that listens for Feishu events
@@ -458,7 +450,7 @@ kervan-feishu           # long-running process that listens for Feishu events
 **Prerequisite**: Feishu app credentials are configured.
 **Exit**: `Ctrl+C`
 
-### 6. WhatsApp
+### 5. WhatsApp
 
 ```bash
 kervan-whatsapp         # long-running process
@@ -469,7 +461,7 @@ kervan-whatsapp         # long-running process
 
 ---
 
-## 5. Useful Slash Commands (shared by CLI/TUI)
+## 5. Useful Slash Commands (shared by the CLI)
 
 ```
 /help        Show all commands
@@ -503,7 +495,7 @@ kervan-whatsapp         # long-running process
 > shape falls through to **task creation**, so `/task list` lists tasks while
 > `/task list the pending invoices` creates a task titled "list the pending
 > invoices". Quote or reword descriptions that begin with a reserved word.
-> (In the CLI/TUI, `/task` only dispatches `run|list|status|stop` and prints
+> (In the CLI, `/task` only dispatches `run|list|status|stop` and prints
 > usage for other subcommands.)
 
 ### One-shot subcommands (no REPL)
@@ -691,8 +683,7 @@ fail with `connect EPERM`.
 ├── package-lock.json
 ├── tsconfig.base.json
 ├── node_modules/                 # hoisted dependency tree (shared by all workspaces)
-├── ts-ipc/                       # CLI + TUI source
-│   └── node_modules/             # deps npm does not hoist (ink/react, for the TUI)
+├── ts-ipc/                       # CLI source
 ├── gateways/                     # Gateway surfaces
 │   ├── web/                      # Web gateway
 │   ├── telegram/                 # Telegram gateway

@@ -15,7 +15,7 @@ pub fn engine_event_to_notification(event: &EngineEvent) -> JsonRpcNotification 
 /// the id of the client whose run produced it.
 ///
 /// The stamp is additive (`client_id` on the params object): existing clients
-/// ignore unknown JSON fields, so the frozen TUI keeps working. Receivers use
+/// ignore unknown JSON fields, so older clients keep working. Receivers use
 /// the stamp to answer "is this event mine?" — a connected client's own turn
 /// is tagged with its id, foreign IPC-client runs carry a different id, and
 /// background runs (cron/wake/team) stay untagged.

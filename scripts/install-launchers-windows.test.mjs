@@ -86,7 +86,7 @@ function stubNpm(stubsDir) {
 }
 
 /** The minimal workspace source tree the fixture repo deploys. */
-function writeWorkspace(repo, { withNestedReact = true } = {}) {
+function writeWorkspace(repo, { withNestedJsdom = true } = {}) {
   const j = (p) => path.join(repo, p);
   const write = (p, content) => {
     fs.mkdirSync(path.dirname(j(p)), { recursive: true });
@@ -161,18 +161,20 @@ function writeWorkspace(repo, { withNestedReact = true } = {}) {
     'const mod = await import("pdf-parse");\nexport {};\n',
   );
   write("ts-ipc/cli/old-module.ts", "export {};\n");
-  write("ts-ipc/tui/index.tsx", 'import react from "react";\nexport {};\n');
   write("ts-ipc/dist/placeholder.mjs", "// replaced by make-bundle.js\n");
-  if (withNestedReact) {
+  if (withNestedJsdom) {
     write(
-      "ts-ipc/node_modules/react/package.json",
-      '{"name":"react","version":"19.0.0"}',
+      "gateways/web/node_modules/jsdom/package.json",
+      '{"name":"jsdom","version":"26.0.0"}',
     );
-    write("ts-ipc/node_modules/react/index.js", "module.exports = {};");
+    write("gateways/web/node_modules/jsdom/index.js", "module.exports = {};");
   }
 
   write("gateways/web/package.json", '{"name":"kervan-web","type":"module"}');
-  write("gateways/web/src/server.ts", "export {};\n");
+  write(
+    "gateways/web/src/server.ts",
+    'import { JSDOM } from "jsdom";\nexport {};\n',
+  );
   write("gateways/web/public/index.html", "<html>fixture ui</html>");
   write("gateways/web/public/app.js", "// fixture app\n");
 
@@ -354,7 +356,7 @@ describe("install.ps1 self-contained destination (#930)", () => {
       "ts-ipc/cli.ts",
       "ts-ipc/cli/old-module.ts",
       "ts-ipc/package.json",
-      "ts-ipc/node_modules/react/package.json",
+      "gateways/web/node_modules/jsdom/package.json",
       "gateways/web/src/server.ts",
       "gateways/web/public/index.html",
       "gateways/web/public/app.js",
@@ -392,7 +394,7 @@ describe("install.ps1 self-contained destination (#930)", () => {
     }
 
     // Every entry the launchers will run resolved its imports at install time.
-    assert.match(run.stdout, /✓ 6 entries resolve/);
+    assert.match(run.stdout, /✓ 5 entries resolve/);
     // The WhatsApp crypto patch ran from the copied tree.
     assert.ok(fs.existsSync(path.join(fixture.home, "patch-applied.txt")));
   });
@@ -403,7 +405,6 @@ describe("install.ps1 self-contained destination (#930)", () => {
       const repoLower = fixture.repo.toLowerCase();
       for (const name of [
         "kervan",
-        "kervan-tui",
         "kervan-web",
         "kervan-telegram",
         "kervan-feishu",
@@ -489,7 +490,7 @@ describe("install.ps1 self-contained destination (#930)", () => {
       !run.stdout.includes("reinstalling workspace dependencies"),
       `unexpected dependency reinstall:\n${run.stdout}`,
     );
-    assert.ok(run.stdout.includes("✓ 6 entries resolve"));
+    assert.ok(run.stdout.includes("✓ 5 entries resolve"));
   });
 
   winTest("a file deleted upstream is pruned from the destination", () => {
@@ -540,21 +541,21 @@ describe("install.ps1 self-contained destination (#930)", () => {
       fs.readFileSync(path.join(fixture.home, "package-lock.json"), "utf8"),
     );
     assert.equal(destLock.name, "kervan-fixture-drifted");
-    assert.ok(run.stdout.includes("✓ 6 entries resolve"));
+    assert.ok(run.stdout.includes("✓ 5 entries resolve"));
   });
 
   winTest("an unresolvable import fails the install loudly", () => {
-    // Fresh fixture whose repo nested react tree is absent: the TUI entry
-    // imports react, only the nested tree provides it, so the probe must
-    // fail the install instead of shipping a broken kervan-tui.
+    // Fresh fixture whose repo nested jsdom tree is absent: the web
+    // entry imports jsdom, only the nested tree provides it, so the
+    // probe must fail the install instead of shipping a broken gateway.
     const broken = makeFixture();
-    fs.rmSync(path.join(broken.repo, "ts-ipc", "node_modules"), {
+    fs.rmSync(path.join(broken.repo, "gateways", "web", "node_modules"), {
       recursive: true,
       force: true,
     });
     const run = runInstaller(broken);
     assert.notEqual(run.status, 0, "install must fail on unresolvable imports");
-    assert.match(run.stdout + run.stderr, /cannot resolve 'react'/);
+    assert.match(run.stdout + run.stderr, /cannot resolve 'jsdom'/);
     assert.match(run.stdout + run.stderr, /ERR_MODULE_NOT_FOUND/);
   });
 

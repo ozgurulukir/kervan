@@ -46,7 +46,7 @@ export interface VoiceCommandDeps {
  * The turn ceiling is passed explicitly: `IpcClient.request` otherwise applies
  * its 30 s default, so any voice turn that runs longer than 30 s rejects with a
  * bogus timeout *while chunks keep streaming* — the same defect #671 fixed for
- * the typed REPL and TUI submit sites.
+ * the typed REPL submit sites.
  */
 export async function submitVoiceTurn(
   client: IpcClient,

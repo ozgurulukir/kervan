@@ -151,7 +151,7 @@ pub fn enforce_workspace_trust(
     }
 }
 
-/// Per-connection trust verdict for a client-supplied workspace (CLI/TUI/
+/// Per-connection trust verdict for a client-supplied workspace (CLI/
 /// gateway session start). Shadow mode records and proceeds; enforced mode
 /// refuses untrusted workspaces fail-closed — a daemon has no TTY to prompt
 /// on. The daemon-internal `home` session is exempt (caller side).

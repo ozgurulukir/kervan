@@ -7,7 +7,7 @@ and submit changes. For architecture and deeper development conventions, see
 ## Repository Layout
 
 Kervan is a monorepo: the Rust daemon and binaries live in `kervan-core/`, the
-shared TypeScript IPC library + CLI + TUI live in `ts-ipc/`, and the chat
+shared TypeScript IPC library + CLI live in `ts-ipc/`, and the chat
 surfaces live in `gateways/` (Telegram, Feishu, WhatsApp, Web). All TypeScript
 packages share one npm workspace root (single root lockfile).
 

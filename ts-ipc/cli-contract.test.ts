@@ -320,7 +320,7 @@ describe("one-shot timeouts (#553)", () => {
     assert.doesNotMatch(code, /new IpcClient\(\{ requestTimeoutMs: 0 \}\)/);
     // The client CONSTRUCTOR default stays unset in interactive mode; every
     // interactive submit site passes the 30-minute turn ceiling explicitly
-    // (#671 cli.ts:1418, tui/ipc.ts:267, #676/per-audit voiceCommand.ts). A
+    // (#671 cli.ts:1418, #676/per-audit voiceCommand.ts). A
     // turn's timeout is not the liveness probe for a silent daemon.
     assert.match(
       code,

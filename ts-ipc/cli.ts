@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
  * Kervan CLI — Rich terminal interface powered by Rust core engine.
- * Visual style inspired by Kervan TUI.
  */
 import * as readline from "readline";
 import * as path from "path";

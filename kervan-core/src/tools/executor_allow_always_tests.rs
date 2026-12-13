@@ -3,8 +3,8 @@
 //!
 //! The defect had two halves, both visible only through the executor:
 //!
-//! * Every surface asks for a WHOLE-TOOL grant (CLI `[a] Always`, TUI
-//!   `rule: toolName`, gateways "always allow this tool") and the executor
+//! * Every surface asks for a WHOLE-TOOL grant (CLI `[a] Always`,
+//!   gateways "always allow this tool") and the executor
 //!   threw that away, persisting the approved input's exact JSON instead. For
 //!   a tool whose input is unique per call - `MemoryTool`'s `content` - that
 //!   rule could never match again, so "always" re-prompted forever and left a

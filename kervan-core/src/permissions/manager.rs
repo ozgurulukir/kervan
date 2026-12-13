@@ -85,7 +85,7 @@ pub struct ToolPermissionContext {
     pub always_deny_rules: ToolPermissionRulesBySource,
     pub always_ask_rules: ToolPermissionRulesBySource,
     /// Per-channel auto-allow knobs for clients that answer their own
-    /// permission prompts (keyed by shared_session_id, e.g. "tui"). A missing
+    /// permission prompts (keyed by shared_session_id, e.g. "web"). A missing
     /// key means auto-allow is ON, so legacy configs keep today's behavior.
     /// Enforcement is client-side; the daemon only stores and serves the map.
     #[serde(default)]

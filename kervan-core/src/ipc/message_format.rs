@@ -1,7 +1,7 @@
 //! Message → JSON tail-entry formatting shared by the IPC handlers.
 //!
 //! `message_to_tail_entry` is the single source of truth for turning an in-memory
-//! `Message` into the JSON shape the CLI/TUI/web clients render in history panels.
+//! `Message` into the JSON shape the CLI/web clients render in history panels.
 //! It was previously inlined twice (in the TalkTail and Export handlers), drifting
 //! apart; this helper keeps them identical and exposes fine-grained knobs for the
 //! richer TalkTail presentation vs the leaner Export one.

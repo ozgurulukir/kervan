@@ -284,8 +284,8 @@
     "reason": "archive moves stamp a fresh mtime on every platform and report a failed stamp (#861)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 359,
-    "reason": "session_kind cron/wake classification (#1106)"
+    "max": 362,
+    "reason": "session_kind cron/wake classification (#1106) + tui keep-for-history note (#1081)"
   },
   "kervan-core/src/engine/shared_session.rs": {
     "max": 1522,
@@ -770,13 +770,5 @@
   "ts-ipc/providerProbe.ts": {
     "max": 379,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
-  },
-  "ts-ipc/tui/components/App.tsx": {
-    "max": 381,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
-  },
-  "ts-ipc/tui/state.ts": {
-    "max": 358,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
   }
 }

@@ -186,7 +186,7 @@ issue; a few slices remain partial by design and say so.
   refusal neither degrades a tool nor postpones its recovery
 - **Visible on demand**: the `toolHealth` RPC returns a snapshot (per-tool
   status, counts, last failure reasons, thresholds), surfaced as
-  `/health [all]` in Telegram/WhatsApp/Feishu/the web UI/the TUI and as the
+  `/health [all]` in Telegram/WhatsApp/Feishu/the web UI and as the
   one-shot `kervan health [all] [--json]` CLI subcommand (exit code 1 when
   any tool is Disabled)
 
@@ -274,14 +274,9 @@ issue; a few slices remain partial by design and say so.
 - **Permission caching**: cache decisions with configurable TTL to avoid prompt fatigue
 - **Default-deny mode**: start with all tools denied, explicitly grant as needed
 
-### 🖥️ CLI & TUI
+### 🖥️ CLI
 
 - **Modular command registry** — CLI commands live in `ts-ipc/cli/commands/` (system, tools, git, model, project, session, team, mesh, find); see the Command Reference below
-- **Terminal UI (TUI)** built with Ink (React terminal framework):
-  - Split-pane layout: message list + streaming output
-  - Tool execution panel with live status
-  - Syntax-highlighted code blocks
-  - Keyboard shortcuts overlay (`Ctrl+H`)
 - **Unix socket IPC**: JSON-RPC 2.0 over Unix domain sockets with NDJSON streaming
 - Auto-discovers the fixed daemon socket first (`$XDG_RUNTIME_DIR/kervan.sock` on Linux, `/tmp/kervan-sockets/kervan.sock` on macOS), then falls back to the cwd-hash socket
 

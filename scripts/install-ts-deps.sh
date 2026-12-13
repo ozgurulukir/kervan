@@ -9,10 +9,10 @@
 # (`node_modules/kervan-web -> ../gateways/web`) that npm would have created.
 #
 # npm's hoisting is not total. Dependencies it cannot hoist live in the owning
-# workspace's own node_modules — today that is the TUI's ink/react tree, pinned
-# by the lockfile at `ts-ipc/node_modules/*`. Mirroring only the root tree
-# therefore deploys entries whose imports cannot resolve, which is invisible
-# until a launcher runs (kervan-tui died with ERR_MODULE_NOT_FOUND 'react').
+# workspace's own node_modules (e.g. the gateways' @types/undici trees and
+# web's jsdom, pinned by the lockfile at `gateways/*/node_modules/*`).
+# Mirroring only the root tree therefore deploys entries whose imports cannot
+# resolve, which is invisible until a launcher runs (the #743 failure class).
 # Every workspace tree is mirrored, and the install then fails loudly if any
 # launcher entry still cannot resolve a package it imports.
 set -euo pipefail
@@ -65,7 +65,7 @@ if [ "$DEST_DEPS_STALE" -eq 1 ]; then
     || (cd "$INSTALL_DIR" && npm ci --include=dev --prefer-offline --no-audit --no-fund --silent)
 fi
 
-# Mirror each workspace's own tree. Cheap (the TUI's is ~8 MB) and idempotent,
+# Mirror each workspace's own tree. Cheap (the web gateway's jsdom tree is the largest) and idempotent,
 # so it runs even when the hoisted tree was considered fresh: a destination
 # installed by an older script has no nested trees at all.
 for spec in "${WORKSPACES[@]}"; do
@@ -83,7 +83,7 @@ for spec in "${WORKSPACES[@]}"; do
   fi
 done
 
-# Fail at install time, not on the operator's first `kervan-tui`: every entry
+# Fail at install time, not on the operator's first launcher run: every entry
 # the launchers will run must resolve the packages it imports.
 if [ "${#ENTRIES[@]}" -gt 0 ]; then
   node "$REPO_DIR/scripts/check-installed-imports.mjs" \

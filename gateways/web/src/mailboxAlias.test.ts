@@ -39,7 +39,7 @@ test("safeAliasText strips bidi/format controls from peer aliases (#1011)", asyn
 
 test("safeAliasText strip set stays in sync with the shared denylist (#1011)", async () => {
   // Same first/last codepoint of every Rust format_control range as
-  // ts-ipc/tui/sanitize.test.ts, plus the caller-owned Cc/Zl/Zp
+  // plus the caller-owned Cc/Zl/Zp
   // spots: deleting any range from the mailbox copy must fail here,
   // not just the sampled codepoints above.
   const safeAliasText = await loadSafeAliasText();

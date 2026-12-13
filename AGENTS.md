@@ -2,7 +2,7 @@
 
 Guidance for coding agents working in this repository.
 
-Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`, `kervan-team`) plus TypeScript surfaces sharing one npm workspace root (`ts-ipc` = CLI/TUI + shared IPC library; `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`). Upstream lineage and MIT attribution are recorded in the root `LICENSE` and `ATTRIBUTION.md`.
+Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`, `kervan-team`) plus TypeScript surfaces sharing one npm workspace root (`ts-ipc` = CLI + shared IPC library; `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`). Upstream lineage and MIT attribution are recorded in the root `LICENSE` and `ATTRIBUTION.md`.
 
 ---
 
@@ -16,7 +16,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
   - `src/ipc/` — Unix domain socket JSON-RPC router (`router.rs`), event broadcasting (`events.rs`).
   - `src/config.rs` — Strongly typed configuration schema and the 5-tier hierarchical loader (`load_hierarchical_config`).
   - `src/startup.rs` & `src/shared_client/` — Bin-crate items for daemon initialization, launch flags, and shared client helpers.
-- `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`), TUI, and Gateway SDK (`gateway/commandBridge.ts`).
+- `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`) and Gateway SDK (`gateway/commandBridge.ts`).
 - `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.
 - `docs/` — Canonical technical documentation (`INTERNALS.md`, `CONFIGURATION.md`, `TEAMS.md`, etc.; `README.zh-CN.md` mirrors).
 - Instruction files, in load order: `~/.kervan/AGENTS.md` (user-level global layer, state-root resolved) → `AGENTS.md` (tracked) → `.kervan/KERVAN.md` (tracked, project notes) → `KERVAN.md` (gitignored, machine-local operator notes). All four are inlined for every agent under one shared byte budget (later files win conflicts), so put durable shared rules here, machine-specific paths, schedules, or credentials-adjacent notes in `KERVAN.md`, and cross-project personal defaults in `~/.kervan/AGENTS.md`.
@@ -97,7 +97,7 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 
 ### E. Gateway SDK & Slash Commands
 
-- Slash commands are centralized in `ts-ipc/gateway/commandBridge.ts` (`CANONICAL_COMMAND_REGISTRY`). Add new commands there to ensure uniform behavior across CLI, TUI, Telegram, WhatsApp, Feishu, and Web surfaces.
+- Slash commands are centralized in `ts-ipc/gateway/commandBridge.ts` (`CANONICAL_COMMAND_REGISTRY`). Add new commands there to ensure uniform behavior across CLI, Telegram, WhatsApp, Feishu, and Web surfaces.
 
 ---
 
