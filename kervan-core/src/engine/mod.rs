@@ -27,6 +27,7 @@ pub mod projects;
 pub mod query_engine;
 pub mod sd_notify;
 pub mod session_snapshot;
+pub(crate) mod session_snapshot_probes;
 pub mod shared_session;
 pub mod shared_session_monitoring;
 pub mod task_dump;

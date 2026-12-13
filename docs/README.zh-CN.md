@@ -267,6 +267,14 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 - `kervan diag [--json] [--timeout <ms>]` 与 `SIGUSR1` 任务转储（#802、#803、#806、#844、#845、#850、#925）：通过预握手 `health` 检测守护进程响应并在超时时明确报错，汇报 `/proc/self` 进程资源指标（RSS/CPU/FD/线程、窗口化 `cpu_pct`、事件循环 `loop_lag_ms`/`loop_lag_p99_ms`、`runtime_starved`，仅 Linux）、健康载荷中的 `daemon pid`（并与探测进程自己的 `cli pid` 分开展示）、非阻塞采集的 `session_models` 与有界停滞环（`turn_stall_threshold_secs`，默认 300s，含停滞 `model`）；在途工具会抑制轮次停滞计时，工具超过 300s 预算（加 30s 宽限）则置位独立的 `tool_overdue`；systemd 单元启用 `Type=notify` 与 `WatchdogSec=60s`/`CPUQuota=200%`/`TasksMax=512`（仅在全部活跃轮次均停滞或工具超预算时暂停 `WATCHDOG=1` 心跳）；Unix 收到 `SIGUSR1`/`SIGQUIT` 时原子覆盖写入脱敏的 `<状态根>/diag/task-dump.json`。
 - 守护进程日志归属（#813）：在 systemd 托管环境下（检测到 `JOURNAL_STREAM` 或 `INVOCATION_ID`），`kervan-core --daemon` 保留 stderr 直连 journald（`log_sink: "journal"`）；独立启动或 Windows 服务模式写入状态根目录下的 `<state root>/logs/daemon.log`（8 MiB 上限与最多 3 代 `.1`..`.3` 轮转，并在 `health`/`sessionsList` 探测时按需懒轮转，不再写入易失 tmpfs），`health`、`sessionsList` 与 `kervan doctor` 均直接报告 `log_sink`/`log_path`/`log_bytes`/`log_rotated_at`。
 - `health` RPC：无需握手即可调用，返回运行时间、版本、活跃会话数、客户端数、保留期计数（`pruned_total`、`last_prune_at`）、非阻塞采集的 `session_models`（id/类型/模型/busy 状态）与最新崩溃摘要（`last_crash`、`crash_artifacts`、`scan_truncated`，见下文）。它不包含工作区路径或会话消息详情；崩溃摘要是同一用户状态根里已经脱敏并截断的单行文本，因此会话路径卡住时仍能诊断。
+- `schedulers` 块（#1105）：`health` 与 `sessionsList` 两个载荷都携带该块，
+  在守护进程路径上从有状态工具包的句柄采样——cron 任务总数/启用数、
+  在途运行数与最近一次启用任务触发的年龄（`last_fire_age_secs`，
+  触发前为 `null`）、wake 生命周期内 fired/skipped 累计、运行中后台任务数与最长已运行年龄、
+  存活的团队运行数与运行中的代理数。每个探针只读取已有计数器（至多两次依次获取的
+  短锁——cron 依次取两把 Mutex、团队分两趟读锁读取而非一次原子快照，后台任务为一趟
+  读锁；wake 为无锁原子量），不新增存储；句柄未接线时报零，因此该块始终存在；
+  它与 `sessionsList` 同属本地 IPC 信任类别——仅聚合计数器，不含任务提示词或任务结果。
 - 会话注册表保留期（`session_retention_days`，默认 7 天；`session_prune_interval_hours`，默认 6 小时；`session_archive_max_days`，默认 30 天）：守护进程启动时执行一次、之后按周期执行，把长期不活跃的行连同其全部文件（快照、转录、记忆、基线、工具结果目录）移入 `sessions/archive/` 并从 `registry.json` 中移除；归档代（generation）进入归档时会刷新 mtime，同一次保留期内按 `session_archive_max_days` 从进入归档的时间起裁剪（每次最多 64 代，跳过符号链接，永不触碰活跃会话）；归档会话不会被恢复，`initialize` 对归档 id 返回 `archived: true` 并跳过转录回退，避免借用同一工作目录的其它转录；本进程内存中的会话（空闲、已连接、正在执行）永不归档。计数同时出现在 `kervan sessions` 输出中，归档动作因此可见而非静默。
 - 守护进程运行期的全部生命周期与告警日志统一通过 `log_lifecycle!` 经由 `tracing` 输出 ISO-8601 时间戳及 `kind="lifecycle"`、`session_id`、`client_id`、`run_id`、`cwd` 等结构化字段（支持文本与 `KERVAN_LOG_FORMAT=json`）；面向操作者的 CLI 命令错误/帮助路径（`main.rs` 预启动校验退出及 CLI 子命令模块）保留 `eprintln!`，`kervan-core/tests/daemon_logging_guard_test.rs` 负责守卫该边界及时间戳/重连关联格式。
 - 发生 panic 时，`logging.rs` 会在状态根目录的 `crash/` 下写入 JSON 崩溃记录（`version`、`pid`、`timestamp`、`message`、`role` 在前、`backtrace` 在后，确保超大回溯截断时仍可保留摘要），状态根在安装钩子时经 `brand_home::home_opt()` 固定解析；生产写入 `role: "bin"`，注入的测试钩子写入 `crash/test/` 下的 `role: "test"` 工件，浅层扫描不会递归进入该目录，因此测试 panic 不会被当作操作者崩溃；消息与回溯先经凭证脱敏，文件仅操作者可读。

@@ -50,9 +50,14 @@ pub struct DaemonSnapshot {
     pub stalled_sessions: usize,
     pub recent_stalls: Vec<StallIncident>,
     pub process: ProcessStats,
+    pub schedulers: SchedulersSnapshot,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionSnapshot>,
 }
+
+pub use super::session_snapshot_probes::{
+    CronHealth, SchedulerProbes, SchedulersSnapshot, TaskHealth, TeamHealth, WakeHealth,
+};
 
 /// Derive the operator-facing session kind from the id the daemon itself constructs.
 pub fn session_kind(session_id: &str) -> &'static str {
@@ -90,6 +95,7 @@ pub fn build_snapshot(
         0,
         Vec::new(),
         sample_process_stats(),
+        SchedulersSnapshot::default(),
     )
 }
 
@@ -103,6 +109,7 @@ pub fn build_snapshot_with(
     stalled_sessions: usize,
     recent_stalls: Vec<StallIncident>,
     process: ProcessStats,
+    schedulers: SchedulersSnapshot,
 ) -> DaemonSnapshot {
     DaemonSnapshot {
         uptime_s: started_at.elapsed().as_secs(),
@@ -114,6 +121,7 @@ pub fn build_snapshot_with(
         stalled_sessions,
         recent_stalls,
         process,
+        schedulers,
         sessions,
     }
 }
@@ -127,6 +135,26 @@ pub async fn sample(
     registry: &SessionRegistry,
     started_at: Instant,
     include_sessions: bool,
+) -> DaemonSnapshot {
+    sample_with_probes(
+        registry,
+        started_at,
+        include_sessions,
+        &SchedulerProbes::default(),
+    )
+    .await
+}
+
+/// [`sample`] plus the stateful-kit counters (#1105): the daemon paths
+/// thread their kit handles in here so `health`/`sessionsList` answer
+/// "are my schedules firing, wakes being rate-limited, tasks stuck?"
+/// in the same payload. Probes run after the session rows are sampled;
+/// each is a short read that never holds a lock across I/O (§3D).
+pub async fn sample_with_probes(
+    registry: &SessionRegistry,
+    started_at: Instant,
+    include_sessions: bool,
+    probes: &SchedulerProbes,
 ) -> DaemonSnapshot {
     let live = registry.live_sessions().await;
     let pruning = registry.prune_stats().await;
@@ -166,6 +194,7 @@ pub async fn sample(
         }
     }
 
+    let schedulers = probes.sample().await;
     build_snapshot_with(
         sessions,
         live_sessions,
@@ -175,6 +204,7 @@ pub async fn sample(
         stalled_sessions,
         registry.recent_stalls(),
         sample_process_stats(),
+        schedulers,
     )
 }
 
@@ -290,6 +320,7 @@ pub fn health_payload(snapshot: &DaemonSnapshot) -> serde_json::Value {
         "stalled_sessions": snapshot.stalled_sessions,
         "recent_stalls": snapshot.recent_stalls,
         "process": snapshot.process,
+        "schedulers": snapshot.schedulers,
     })
 }
 
@@ -312,6 +343,7 @@ pub fn sessions_payload(
         "stalled_sessions": snapshot.stalled_sessions,
         "recent_stalls": snapshot.recent_stalls,
         "process": snapshot.process,
+        "schedulers": snapshot.schedulers,
     })
 }
 
