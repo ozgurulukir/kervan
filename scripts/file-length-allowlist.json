@@ -260,8 +260,8 @@
     "reason": "reasoning_details token estimate review fix: count details without mirrored thinking + regression test (#1080)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 1983,
-    "reason": "trivial-opener suppression, freshness plumbing, per-trigger nudge wording (#1056, #1061)"
+    "max": 2013,
+    "reason": "question-trailer tolerance in trivial-opener check (#1074)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,
