@@ -1421,7 +1421,7 @@ pub(super) async fn build_team_permission_bridge(
 /// never depend on the real temp dir and never mutate `TMPDIR` (#1082). The
 /// temp root is a WRITE-only grant (the read side never gains it), gated by
 /// the knob — `false` restores the cwd + state-root boundary exactly.
-fn seed_granted_dirs_in(
+pub(crate) fn seed_granted_dirs_in(
     home: Option<PathBuf>,
     temp_root: &Path,
     allow_temp_scratch_writes: bool,
@@ -3587,3 +3587,7 @@ mod daemon_lifecycle_tests {
         assert!(Arc::ptr_eq(&carried.manager, &manager), "same manager");
     }
 }
+
+#[cfg(test)]
+#[path = "startup_seed_admission_tests.rs"]
+mod seed_admission_tests;
