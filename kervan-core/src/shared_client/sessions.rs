@@ -31,9 +31,25 @@ async fn sample_session_models(shared: &SharedState) -> Vec<serde_json::Value> {
 
 /// Sample the daemon-wide health payload. Shared with the pre-handshake
 /// recovery path so a wedged session handshake cannot block the answer.
+/// Kit handles backing the `schedulers` health block (#1105): cron and
+/// wake ride the headless kit; tasks and teams are SharedState fields.
+fn scheduler_probes(shared: &SharedState) -> session_snapshot::SchedulerProbes {
+    session_snapshot::SchedulerProbes {
+        cron: shared.headless_kit.cron.clone(),
+        wake: shared.headless_kit.wake.clone(),
+        tasks: Some(std::sync::Arc::clone(&shared.task_manager)),
+        teams: Some(std::sync::Arc::clone(&shared.team_executor)),
+    }
+}
+
 pub(crate) async fn health_reply(shared: &SharedState) -> serde_json::Value {
-    let snapshot =
-        session_snapshot::sample(&shared.session_registry, shared.started_at, false).await;
+    let snapshot = session_snapshot::sample_with_probes(
+        &shared.session_registry,
+        shared.started_at,
+        false,
+        &scheduler_probes(shared),
+    )
+    .await;
     let mut payload = build_health_payload(&snapshot, &shared.crash_report).await;
     // Global (not per-session) and pre-handshake safe: lets `doctor` compare
     // the file it reads with the file the daemon actually uses (#942 follow-up).
@@ -79,8 +95,13 @@ pub(super) async fn scm_health(shared: &SharedState, writer: WriterRef<'_>, id: 
 }
 
 pub(super) async fn scm_sessions_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let mut snapshot =
-        session_snapshot::sample(&shared.session_registry, shared.started_at, true).await;
+    let mut snapshot = session_snapshot::sample_with_probes(
+        &shared.session_registry,
+        shared.started_at,
+        true,
+        &scheduler_probes(shared),
+    )
+    .await;
     let live_ids: HashSet<String> = snapshot
         .sessions
         .iter()
