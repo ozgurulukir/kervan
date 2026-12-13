@@ -84,8 +84,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1357,
-    "reason": "encrypted-only thinking turn survives request building (#1055)"
+    "max": 1403,
+    "reason": "user-level AGENTS.md global layer: state-root candidate resolution and canonical same-file guard (#1092)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 570,
@@ -256,8 +256,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 2894,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562); turn-retry extraction touch (#600); execute_pre_query_compact executor extracted from submit path (#964); pending_nudge parameter on record_query_trajectory call site in trajectory attribution test (#1058)"
+    "max": 3032,
+    "reason": "user-level AGENTS.md loader tests incl. production-wrapper and symlinked-path cases (#1092)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1983,
@@ -394,10 +394,6 @@
   "kervan-core/src/engine/trust/registry.rs": {
     "max": 648,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
-  },
-  "kervan-core/src/engine/user_profile.rs": {
-    "max": 683,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/wake.rs": {
     "max": 1737,

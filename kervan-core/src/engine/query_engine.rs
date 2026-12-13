@@ -1957,10 +1957,21 @@ mod tests {
 
     // --- load_project_instructions tests ---
 
+    /// Hermetic trio-only load: no user-level `~/.kervan/AGENTS.md`, so the
+    /// tests never depend on the developer's real state root (#1092).
+    fn load_trio_instructions(dir: &std::path::Path) -> Option<String> {
+        load_project_instructions_with_caps_in(
+            dir,
+            None,
+            crate::config::project_instructions_max_file_bytes(),
+            crate::config::project_instructions_max_total_bytes(),
+        )
+    }
+
     #[test]
     fn test_load_project_instructions_no_file() {
         let dir = tempfile::tempdir().unwrap();
-        let result = load_project_instructions(dir.path());
+        let result = load_trio_instructions(dir.path());
         assert!(result.is_none());
     }
 
@@ -1970,7 +1981,7 @@ mod tests {
         let kervan_dir = dir.path().join(".kervan");
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "Use Rust conventions").unwrap();
-        let result = load_project_instructions(dir.path()).unwrap();
+        let result = load_trio_instructions(dir.path()).unwrap();
         assert!(result.contains("## .kervan/KERVAN.md"));
         assert!(result.contains("Use Rust conventions"));
     }
@@ -1979,7 +1990,7 @@ mod tests {
     fn test_load_project_instructions_root_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Root instructions").unwrap();
-        let result = load_project_instructions(dir.path()).unwrap();
+        let result = load_trio_instructions(dir.path()).unwrap();
         assert!(result.contains("## KERVAN.md"));
         assert!(result.contains("Root instructions"));
     }
@@ -1988,7 +1999,7 @@ mod tests {
     fn test_load_project_instructions_agents_md() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("AGENTS.md"), "Architecture guidelines").unwrap();
-        let result = load_project_instructions(dir.path()).unwrap();
+        let result = load_trio_instructions(dir.path()).unwrap();
         assert!(result.contains("## AGENTS.md"));
         assert!(result.contains("Architecture guidelines"));
     }
@@ -2001,7 +2012,7 @@ mod tests {
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "Priority content").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Fallback content").unwrap();
-        let result = load_project_instructions(dir.path()).unwrap();
+        let result = load_trio_instructions(dir.path()).unwrap();
         assert!(result.contains("Priority content"));
         assert!(result.contains("Fallback content"));
         assert!(result.contains("## .kervan/KERVAN.md"));
@@ -2016,7 +2027,7 @@ mod tests {
         // Empty file in .kervan/ should be skipped
         std::fs::write(kervan_dir.join("KERVAN.md"), "").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Fallback content").unwrap();
-        let result = load_project_instructions(dir.path()).unwrap();
+        let result = load_trio_instructions(dir.path()).unwrap();
         assert!(result.contains("Fallback content"));
         assert!(!result.contains(".kervan/KERVAN.md"));
     }
@@ -2025,7 +2036,7 @@ mod tests {
     fn test_load_project_instructions_whitespace_only_skipped() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "   \n  \t  ").unwrap();
-        let result = load_project_instructions(dir.path());
+        let result = load_trio_instructions(dir.path());
         assert!(result.is_none());
     }
 
@@ -2036,7 +2047,7 @@ mod tests {
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "  ").unwrap();
-        let result = load_project_instructions(dir.path());
+        let result = load_trio_instructions(dir.path());
         assert!(result.is_none());
     }
 
@@ -2053,7 +2064,7 @@ mod tests {
 
         // Pin the per-file cap at 32 KiB and give the total budget headroom so
         // this test keeps exercising the per-file UTF-8 boundary (issue #548).
-        let result = load_project_instructions_with_caps(dir.path(), 32 * 1024, 64 * 1024)
+        let result = load_project_instructions_with_caps_in(dir.path(), None, 32 * 1024, 64 * 1024)
             .expect("instructions load");
         assert!(result.contains(&format!("## AGENTS.md ({} bytes", total)));
         assert!(result.contains(&format!(
@@ -2080,8 +2091,8 @@ mod tests {
         std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
 
         let cap = 300;
-        let result =
-            load_project_instructions_with_caps(dir.path(), 1000, cap).expect("instructions load");
+        let result = load_project_instructions_with_caps_in(dir.path(), None, 1000, cap)
+            .expect("instructions load");
         assert!(
             result.len() <= cap,
             "injected instructions exceed cap: {result}"
@@ -2112,8 +2123,8 @@ mod tests {
         std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
 
         let cap = 100;
-        let result =
-            load_project_instructions_with_caps(dir.path(), 1000, cap).expect("instructions load");
+        let result = load_project_instructions_with_caps_in(dir.path(), None, 1000, cap)
+            .expect("instructions load");
         assert!(
             result.len() <= cap,
             "injected instructions exceed the {cap}-byte cap: {} bytes",
@@ -2144,8 +2155,8 @@ mod tests {
         let content = format!("{}{}", "x".repeat(64 * 1024), "SENTINEL_AFTER_CAP");
         std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
 
-        let result =
-            load_project_instructions_with_caps(dir.path(), 1024, 1024).expect("instructions load");
+        let result = load_project_instructions_with_caps_in(dir.path(), None, 1024, 1024)
+            .expect("instructions load");
         assert!(!result.contains("SENTINEL_AFTER_CAP"));
         assert!(result.contains(&format!("(total was {} bytes)", content.len())));
     }
@@ -2159,6 +2170,133 @@ mod tests {
         assert_eq!(
             crate::config::default_project_instructions_max_file_bytes(),
             32 * 1024
+        );
+    }
+
+    // Issue #1092: the user-level ~/.kervan/AGENTS.md is the global layer —
+    // it loads BEFORE the project trio, so the project files (arriving
+    // later) win conflicts and are the first to be trimmed under budget.
+    #[test]
+    fn test_user_level_agents_md_loads_before_project_trio() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("AGENTS.md"), "GLOBAL_RULE_1092").unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "PROJECT_RULE_1092").unwrap();
+
+        let result = load_project_instructions_with_caps_in(
+            dir.path(),
+            Some(&home.path().join("AGENTS.md")),
+            32 * 1024,
+            64 * 1024,
+        )
+        .expect("instructions load");
+        let global_at = result.find("GLOBAL_RULE_1092").expect("global file loaded");
+        let project_at = result
+            .find("PROJECT_RULE_1092")
+            .expect("project file loaded");
+        assert!(
+            global_at < project_at,
+            "global layer must load first: {result}"
+        );
+        assert!(result.contains("## ~/.kervan/AGENTS.md"));
+    }
+
+    #[test]
+    fn test_user_level_agents_md_absent_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "PROJECT_RULE_1092").unwrap();
+        let result = load_project_instructions_with_caps_in(dir.path(), None, 32 * 1024, 64 * 1024)
+            .expect("instructions load");
+        assert!(!result.contains("~/.kervan/AGENTS.md"));
+    }
+
+    #[test]
+    fn test_user_level_agents_md_same_path_as_project_is_not_duplicated() {
+        // KERVAN_HOME=<project>: the global candidate IS the project file —
+        // inline it once under the project label, never twice.
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        std::fs::write(&agents, "SAME_FILE_1092").unwrap();
+
+        let result =
+            load_project_instructions_with_caps_in(dir.path(), Some(&agents), 32 * 1024, 64 * 1024)
+                .expect("instructions load");
+        assert!(!result.contains("~/.kervan/AGENTS.md"));
+        assert_eq!(result.matches("SAME_FILE_1092").count(), 1);
+    }
+
+    #[test]
+    fn test_user_level_agents_md_loads_through_production_wrapper() {
+        // The production entry resolves the global candidate from the state
+        // root: `home_opt()` is the root DIRECTORY and the candidate is the
+        // AGENTS.md inside it — handing the directory to the loader made
+        // the global layer silently never load (all _in-seam tests above
+        // inject a file path and cannot see that).
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("AGENTS.md"), "WRAPPER_GLOBAL_1092").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "WRAPPER_PROJECT_1092").unwrap();
+
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, Some(root.path()));
+        let result = load_project_instructions_with_caps(dir.path(), 32 * 1024, 64 * 1024)
+            .expect("instructions load through the production wrapper");
+        assert!(
+            result.contains("WRAPPER_GLOBAL_1092"),
+            "global layer must load via home_opt(): {result}"
+        );
+        assert!(result.contains("## ~/.kervan/AGENTS.md"));
+        assert!(result.contains("WRAPPER_PROJECT_1092"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_user_level_agents_md_symlinked_project_path_is_not_duplicated() {
+        // KERVAN_HOME reaches the project AGENTS.md through a symlinked
+        // directory: lexical comparison misses it and the file would
+        // inline twice under two labels.
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        std::fs::write(&agents, "SYMLINK_SAME_FILE_1092").unwrap();
+        let link_parent = tempfile::tempdir().unwrap();
+        let link = link_parent.path().join("project-link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+
+        let result = load_project_instructions_with_caps_in(
+            dir.path(),
+            Some(&link.join("AGENTS.md")),
+            32 * 1024,
+            64 * 1024,
+        )
+        .expect("instructions load");
+        assert!(!result.contains("~/.kervan/AGENTS.md"));
+        assert_eq!(result.matches("SYMLINK_SAME_FILE_1092").count(), 1);
+    }
+
+    #[test]
+    fn test_user_level_agents_md_budget_projects_trim_first() {
+        // The 16 KiB default makes the first file able to exhaust everything;
+        // pin a small cap instead: the global file spends first, the project
+        // trio is what gets truncated — deterministic, global → project.
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("AGENTS.md"), "G".repeat(200)).unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "P".repeat(200)).unwrap();
+
+        let result = load_project_instructions_with_caps_in(
+            dir.path(),
+            Some(&home.path().join("AGENTS.md")),
+            1000,
+            260,
+        )
+        .expect("instructions load");
+        assert!(result.len() <= 260);
+        assert!(
+            result.contains("## ~/.kervan/AGENTS.md"),
+            "global wins: {result}"
+        );
+        assert!(
+            !result.contains("## AGENTS.md ("),
+            "project file must be the one cut: {result}"
         );
     }
 

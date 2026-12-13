@@ -541,7 +541,7 @@ turn. With `teams.lean_subagent_context: true` (the default, #141), a
 spawned sub-agent instead receives a lean append prompt built by
 `load_skills_for_prompt_lean`: a names-only skill list (one
 `- name (source)` line per skill; full instructions stay one `Skill` tool
-call away) plus the user profile, without the team guidance. Selection
+call away), without the team guidance. Selection
 lives in `executor.rs::select_subagent_append_prompt`. Set the knob to
 `false` to restore exact full prompt inheritance. It is read at daemon
 startup — changing it requires a restart.

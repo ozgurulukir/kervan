@@ -134,18 +134,15 @@ issue; a few slices remain partial by design and say so.
 - Search by keyword, get ranked results with context snippets
 - Find that solution you saw 3 weeks ago in seconds
 
-#### 👤 User Profile (#7)
+#### 👤 User Profile (#7) — removed
 
-> **Status: wired (see #31, closed).** `~/.kervan/USER.md` is loaded
-> at daemon startup and injected into the system prompt alongside skills
-> and long-term memory; session stats (turns, cost, tool usage, duration)
-> merge into the profile on session close. Profile _editing_ commands
-> (name/language/styles) are not exposed yet — the file is hand-edited
-> for now.
-
-- `~/.kervan/USER.md` — persistent user profile (name, language, coding style, tool preferences)
-- Auto-loaded into system prompt for personalized responses
-- Session stats merged automatically (total turns, cost, top tools)
+> `~/.kervan/USER.md` was removed as a dead surface (#1092): its prompt
+> contribution was empty in practice, its mutators had no production caller,
+> and the session stats it accumulated were already recorded (more
+> accurately) in `telemetry.db`. A user-level file with a free-text channel
+> still exists: `~/.kervan/AGENTS.md` is loaded into the system prompt before
+> the project instruction files (plain Markdown, no section whitelist). An
+> existing `USER.md` is left on disk untouched, never read or written.
 
 #### 🔄 Skill Self-Improvement Loop (#8)
 

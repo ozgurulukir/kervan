@@ -30,11 +30,11 @@ pub use super::mesh_handle_set::MeshHandleSet;
 /// Cloneable bundle of shared engine resources for headless engines.
 #[derive(Clone)]
 pub struct HeadlessEngineKit {
-    /// Skills + user profile prompt fragment (memory is injected live per
+    /// Skills prompt fragment (memory is injected live per
     /// query via [`Self::memory_store`]).
     pub append_system_prompt: Option<String>,
     /// Lean append prompt for team sub-agents (#141): names-only skill
-    /// list plus user profile, WITHOUT the team-orchestration guidance
+    /// list, WITHOUT the team-orchestration guidance
     /// block — sub-agents are leaf executors and cannot delegate.
     /// Selected by `select_subagent_append_prompt` when
     /// [`Self::lean_subagent_context`] is set; `None` = sub-agents fall

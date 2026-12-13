@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::api::protocol::CreateMessageRequest;
@@ -8,13 +8,16 @@ use crate::engine::query_loop::validate_and_fix_tool_messages;
 use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
 use crate::text_util::truncate_utf8_bytes;
 
-/// Load project instructions from AGENTS.md, .kervan/KERVAN.md, and KERVAN.md.
+/// Load instructions from the user-level `~/.kervan/AGENTS.md` plus the
+/// project trio AGENTS.md, .kervan/KERVAN.md, and KERVAN.md.
 ///
 /// Combines all existing non-empty files without shadowing (#508). Each block
-/// is labeled with its relative path, true size and modified date. A per-file
+/// is labeled with its path, true size and modified date. A per-file
 /// cap and a cumulative total budget bound the injected size; candidate order
-/// is deterministic: AGENTS.md → .kervan/KERVAN.md → KERVAN.md, so the last
-/// files are the first to be truncated when the budget runs out.
+/// is deterministic: ~/.kervan/AGENTS.md → AGENTS.md → .kervan/KERVAN.md →
+/// KERVAN.md, so the last files are the first to be truncated when the budget
+/// runs out — the global layer spends first, the project files win conflicts
+/// by arriving later (#1092).
 pub fn load_project_instructions(cwd: &Path) -> Option<String> {
     load_project_instructions_with_caps(
         cwd,
@@ -22,7 +25,6 @@ pub fn load_project_instructions(cwd: &Path) -> Option<String> {
         crate::config::project_instructions_max_total_bytes(),
     )
 }
-
 /// Read at most `max_bytes + 1` bytes so an oversized file is never fully
 /// loaded into RAM. Returns the (possibly truncated) body and the true file
 /// size from metadata. UTF-8 boundaries are respected so a multi-byte char at
@@ -91,11 +93,55 @@ pub fn load_project_instructions_with_caps(
     max_file_bytes: usize,
     max_total_bytes: usize,
 ) -> Option<String> {
-    let candidates = [
-        ("AGENTS.md", cwd.join("AGENTS.md")),
-        (".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")),
-        ("KERVAN.md", cwd.join("KERVAN.md")),
-    ];
+    // `home_opt()` is the state-root DIRECTORY; the global candidate is
+    // the `AGENTS.md` file inside it. Passing the directory itself made
+    // the loader read a directory and silently skip the global layer.
+    let user_agents_md = crate::brand::home_opt().map(|root| root.join("AGENTS.md"));
+    load_project_instructions_with_caps_in(
+        cwd,
+        user_agents_md.as_deref(),
+        max_file_bytes,
+        max_total_bytes,
+    )
+}
+
+/// Whether two paths name the same file: lexical equality, or equal
+/// canonical forms when both exist (a symlinked cwd or a relative
+/// `KERVAN_HOME` must not inline the project file twice).
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `_in` seam: the user-level candidate is injected so tests never depend on
+/// the real state root (`None` = no global file) (#1092).
+pub fn load_project_instructions_with_caps_in(
+    cwd: &Path,
+    user_agents_md: Option<&Path>,
+    max_file_bytes: usize,
+    max_total_bytes: usize,
+) -> Option<String> {
+    // User-level instructions load FIRST (the global layer, #1092): the
+    // candidate exists only when the state root resolves — never a
+    // cwd-relative fallback onto an empty sentinel (#669). A missing or
+    // empty file is skipped silently, like any other candidate.
+    let mut candidates: Vec<(&str, PathBuf)> = Vec::new();
+    if let Some(path) = user_agents_md {
+        // A relocated state root that IS the project cwd (KERVAN_HOME=<project>)
+        // would inline the same file twice under two labels, double-spending
+        // the shared budget; the project candidate already covers it.
+        if !same_file(path, &cwd.join("AGENTS.md")) {
+            candidates.push(("~/.kervan/AGENTS.md", path.to_path_buf()));
+        }
+    }
+    candidates.push(("AGENTS.md", cwd.join("AGENTS.md")));
+    candidates.push((".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")));
+    candidates.push(("KERVAN.md", cwd.join("KERVAN.md")));
 
     let mut blocks: Vec<String> = Vec::new();
     let mut breakdown: Vec<String> = Vec::new();

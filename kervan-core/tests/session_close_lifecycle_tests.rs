@@ -1,7 +1,7 @@
 //! Hermetic end-to-end coverage for `lc_session_close` (#605).
-//! Every dependency is bound to a tempdir path seam: telemetry, user profile,
-//! evolution summaries, cross-session index and session persistence all land
-//! under the tempdir, never in the real `~/.kervan`.
+//! Every dependency is bound to a tempdir path seam: telemetry, evolution
+//! summaries, cross-session index and session persistence all land under the
+//! tempdir, never in the real `~/.kervan`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +16,6 @@ use kervan_core::engine::query_engine::{
 use kervan_core::engine::session_memory::SessionMemory;
 use kervan_core::engine::shared_session::SessionRegistry;
 use kervan_core::engine::telemetry::collector::TelemetryCollector;
-use kervan_core::engine::user_profile::UserProfileManager;
 use kervan_core::ipc::lifecycle_close::{lc_session_close, SessionCloseDeps};
 use kervan_core::models::message::{
     ApiAssistantMessage, ApiUserMessage, ContentBlock, Message, MessageContent,
@@ -109,12 +108,10 @@ async fn last_client_disconnect_writes_all_close_side_effects_to_tempdir() {
     let dir = tempdir().expect("tempdir");
     let sessions_dir = dir.path().join("sessions");
     let evolution_dir = dir.path().join("evolution");
-    let profile_path = dir.path().join("profile").join("USER.md");
     let telemetry_path = dir.path().join("telemetry.db");
     let cross_session_path = dir.path().join("cross_session.db");
 
     let telemetry = Arc::new(TelemetryCollector::with_path(&telemetry_path).expect("telemetry"));
-    let profile = Arc::new(UserProfileManager::with_path(profile_path.clone()));
     let evolution = Arc::new(EvolutionEngine::with_base_dir(evolution_dir.clone()));
     let registry = Arc::new(SessionRegistry::with_persistence_dir(sessions_dir.clone()));
 
@@ -132,7 +129,6 @@ async fn last_client_disconnect_writes_all_close_side_effects_to_tempdir() {
         SessionCloseDeps {
             session_registry: &registry,
             evolution_engine: &evolution,
-            user_profile: &profile,
             telemetry: Some(&telemetry),
             cross_session_db_path: Some(cross_session_path.clone()),
         },
@@ -150,15 +146,6 @@ async fn last_client_disconnect_writes_all_close_side_effects_to_tempdir() {
     assert!(summaries.contains(MODEL));
     assert!(summaries.contains("Read") && summaries.contains("Bash"));
     assert!(evolution_dir.join("pending_review.json").exists());
-
-    // User profile stats persisted into the injected USER.md.
-    let user_md = std::fs::read_to_string(&profile_path).expect("USER.md written");
-    assert!(user_md.contains("- Sessions: 1"), "{user_md}");
-    assert!(user_md.contains("- Total Turns: 2"), "{user_md}");
-    assert!(
-        user_md.contains("Read(1)") && user_md.contains("Bash(1)"),
-        "{user_md}"
-    );
 
     // Telemetry session row under the injected SQLite path.
     let sessions = telemetry.get_sessions(10).expect("telemetry query");
