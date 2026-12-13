@@ -76,26 +76,19 @@ const messagesEl = $("messages"),
   btnCompact = $("btn-compact");
 const railStatusEl = $("rail-status");
 const slashMenuEl = $("slash-menu");
-// #1083 + #1090: index.html loads slashMenu.js before app.js, so the
-// menu's own "input" listener re-renders on every keystroke from the
-// first one. The instance is built eagerly at boot (like every other
-// moduleGuard module) so a half-deploy names the missing file in the
-// transcript at boot instead of on the first keystroke; the stub makes
-// every call a no-op. `notifySlashInput` still primes the one render
-// the module missed by being built before its listener attached —
-// after it, a second call per keystroke would just render twice.
+// #1083 + #1090: index.html loads slashMenu.js before app.js, and
+// create() attaches the menu's own "input" listener synchronously, so
+// the instance is built eagerly at boot (like every other moduleGuard
+// module): the listener is live before the first keystroke, and a
+// half-deploy names the missing file in the transcript at boot instead
+// of on the first keystroke; the stub makes every call a no-op. No
+// prime is needed from here — calling onInput() per keystroke would
+// only render the menu twice.
 const _slashMenu = moduleGuard.loadModule(
   "slashMenu.js",
   window.KervanSlashMenu,
   { inputEl, menuEl: slashMenuEl },
 );
-function notifySlashInput() {
-  try {
-    _slashMenu?.onInput();
-  } catch (_) {
-    /* the menu is an affordance, never a gate on typing */
-  }
-}
 // The rail's connection dot mirrors the same classes the sidebar status
 // line carried; setStatus is the one owner, so the dot cannot drift from
 // the text a screen reader announces.
@@ -1978,7 +1971,6 @@ inputEl.addEventListener("input", () => {
     s.promptHistoryIndex = -1;
     s.promptHistoryDraft = "";
   }
-  notifySlashInput();
 });
 // Paste & drop (#1083): stage files through the existing attachments
 // pipeline — same gates, same previews, same submit shape. The capture
