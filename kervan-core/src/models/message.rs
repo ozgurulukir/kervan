@@ -82,6 +82,9 @@ pub enum ContentBlock {
         /// preserved verbatim for replay on the same provider (#1055).
         /// `None` on every other path; the Anthropic adapter strips
         /// it before sending (unknown field on its wire shape).
+        /// Anthropic's native `signature_delta` is dropped at ingest
+        /// (#1080): this shape has no signature slot, so Anthropic
+        /// thinking blocks replay unsigned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_details: Option<Value>,
     },

@@ -113,6 +113,12 @@ pub fn parse_tool_input_json(buffer: &str) -> ToolInputJson {
     }
 }
 
+/// Per-thinking-block cap on accumulated `reasoning_details` entries
+/// (#1075). Entries are persisted verbatim in session transcripts and
+/// now count toward token estimates, so ingest bounds them; overflow
+/// is dropped loudly in the thinking-delta arm.
+const MAX_REASONING_DETAIL_ENTRIES: usize = 64;
+
 /// Bounded snippet of a malformed input buffer for error logs.
 fn tool_input_snippet(buffer: &str) -> String {
     const MAX_SNIPPET_CHARS: usize = 200;
@@ -265,6 +271,22 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>) {
             if !text.is_empty() {
                 out.push(ContentBlock::Text { text });
             }
+        }
+        OpenBlockKind::ToolUse {
+            id,
+            name,
+            input_json,
+        } if id.is_empty() || name.is_empty() => {
+            // A start-less `input_json_delta` fallback (or a start
+            // missing its id/name) synthesizes an unexecutable block:
+            // ingest never learns a name from deltas, and a legitimate
+            // start always carries both. Drop it loudly here instead
+            // of failing later at tool resolution (#1080).
+            crate::log_lifecycle!(
+                error,
+                "[ERROR] dropping phantom tool_use block at ingest: id={id:?} name={name:?} (start-less or malformed start); buffer: {}",
+                tool_input_snippet(&input_json)
+            );
         }
         OpenBlockKind::ToolUse {
             id,
@@ -471,14 +493,23 @@ pub async fn ingest_stream_events(
                                 if let OpenBlockKind::Text(acc) = &mut open_blocks[pos].kind {
                                     acc.push_str(text);
                                 }
-                                emitted_output = true;
-                                // Emit AssistantChunk
-                                let _ = tx
-                                    .send(EngineEvent::AssistantChunk {
-                                        content: text.to_string(),
-                                        tool_use_id: None,
-                                    })
-                                    .await;
+                                // An empty text delta is not emitted
+                                // output (#1080): marking it would
+                                // report partial_output=true on a
+                                // truncated stream the user never saw
+                                // and block the #560 retry — the same
+                                // asymmetry the thinking arm below
+                                // already guards.
+                                if !text.is_empty() {
+                                    emitted_output = true;
+                                    // Emit AssistantChunk
+                                    let _ = tx
+                                        .send(EngineEvent::AssistantChunk {
+                                            content: text.to_string(),
+                                            tool_use_id: None,
+                                        })
+                                        .await;
+                                }
                             }
                         }
                         "input_json_delta" => {
@@ -527,11 +558,25 @@ pub async fn ingest_stream_events(
                                 }
                                 // Provider-native detail entries ride the
                                 // delta for verbatim replay (#1055); they
-                                // accumulate onto the thinking block.
+                                // accumulate onto the thinking block, capped
+                                // per block (#1075) so a provider streaming
+                                // unbounded entries cannot grow the
+                                // persisted block without limit. Truncation
+                                // is loud, never silent.
                                 if let Some(details) =
                                     delta.get("reasoning_details").and_then(|d| d.as_array())
                                 {
-                                    reasoning_details.extend(details.iter().cloned());
+                                    for entry in details {
+                                        if reasoning_details.len() >= MAX_REASONING_DETAIL_ENTRIES {
+                                            crate::log_lifecycle!(
+                                                warn,
+                                                "[WARN] reasoning_details truncated at {} entries for one thinking block; dropping further entries (#1075)",
+                                                MAX_REASONING_DETAIL_ENTRIES
+                                            );
+                                            break;
+                                        }
+                                        reasoning_details.push(entry.clone());
+                                    }
                                 }
                             }
                             // An encrypted-only detail carries no readable
@@ -552,6 +597,14 @@ pub async fn ingest_stream_events(
                                 }
                             }
                         }
+                        // Anthropic `signature_delta` carries the
+                        // thinking-block signature. It is dropped by
+                        // design (#1080): `ContentBlock::Thinking` has
+                        // no signature slot and the Anthropic adapter
+                        // strips `reasoning_details` before sending, so
+                        // a native signature cannot survive replay
+                        // today — thinking blocks replay unsigned.
+                        "signature_delta" => {}
                         _ => {}
                     }
                 }
@@ -1367,6 +1420,178 @@ mod tests {
             StreamIngest::Continue(_) => panic!("bare EOF reported as Continue"),
             StreamIngest::Aborted => panic!("bare EOF reported as Aborted"),
             StreamIngest::Fatal(_) => panic!("bare EOF reported as Fatal"),
+        }
+    }
+
+    /// (#1080) An empty `text_delta` is not emitted output: a stream
+    /// truncated right after it must report `partial_output=false`,
+    /// mirroring the encrypted-only thinking guard (#560 accounting).
+    #[tokio::test]
+    async fn empty_text_delta_does_not_count_as_emitted_output() {
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            ),
+            sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}"#,
+            ),
+        ];
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::RetryableError(err) => {
+                assert_eq!(
+                    err.details
+                        .as_ref()
+                        .and_then(|d| d.get("partial_output"))
+                        .and_then(|v| v.as_bool()),
+                    Some(false),
+                    "empty text delta must not count as emitted output"
+                );
+            }
+            StreamIngest::Continue(_) => panic!("bare EOF reported as Continue"),
+            StreamIngest::Aborted => panic!("bare EOF reported as Aborted"),
+            StreamIngest::Fatal(_) => panic!("bare EOF reported as Fatal"),
+        }
+    }
+
+    /// (#1080) A start-less `input_json_delta` must not synthesize an
+    /// executable tool block: the phantom `ToolUse { id: "", name: "" }`
+    /// is dropped loudly at finalize instead of failing at tool
+    /// resolution.
+    #[tokio::test]
+    async fn startless_input_json_delta_phantom_tool_block_is_dropped() {
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"x\":1}"}}"#,
+            ),
+            sse(r#"{"type":"content_block_stop","index":0}"#),
+            sse(
+                r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+            ),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                assert!(
+                    turn.content_blocks
+                        .iter()
+                        .all(|b| !matches!(b, ContentBlock::ToolUse { .. })),
+                    "phantom tool block must be dropped, got {:?}",
+                    turn.content_blocks
+                );
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        }
+    }
+
+    /// (#1075) `reasoning_details` accumulation is capped per thinking
+    /// block so a provider streaming unbounded entries cannot grow
+    /// the persisted block without limit; the first entries survive.
+    #[tokio::test]
+    async fn reasoning_details_accumulation_is_capped() {
+        let entries: Vec<String> = (0..70)
+            .map(|i| format!(r#"{{"type":"reasoning.encrypted","data":"e{i}"}}"#))
+            .collect();
+        let frame = format!(
+            r#"data: {{"choices":[{{"delta":{{"reasoning_details":[{}]}},"finish_reason":null}}]}}"#,
+            entries.join(",")
+        );
+        let stream = openai_stream(&[&frame, "data: [DONE]"]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                let thinking = turn
+                    .content_blocks
+                    .iter()
+                    .find_map(|b| match b {
+                        ContentBlock::Thinking {
+                            reasoning_details, ..
+                        } => reasoning_details.as_ref(),
+                        _ => None,
+                    })
+                    .expect("thinking block with details");
+                assert_eq!(
+                    thinking.as_array().unwrap().len(),
+                    MAX_REASONING_DETAIL_ENTRIES,
+                    "details must truncate at the ingest cap"
+                );
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
         }
     }
 

@@ -94,6 +94,13 @@ pub enum ApiStreamEvent {
         index: u32,
         delta: serde_json::Value,
     },
+    /// Stop for the block at `index`. The event carries no kind, so
+    /// ingest resolves the topmost open block with this index — the
+    /// contract is that translators emit stops LIFO per index and
+    /// never interleave a second block (e.g. `Unknown`) under the
+    /// same index while a stop for the block beneath is outstanding
+    /// (#1080). Violating it swallows the stop; the block beneath
+    /// then finalizes only via the `message_stop` drain.
     #[serde(rename = "content_block_stop")]
     ContentBlockStop { index: u32 },
     #[serde(rename = "message_delta")]
