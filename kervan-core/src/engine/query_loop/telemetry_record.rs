@@ -1,7 +1,7 @@
 //! Telemetry turn recording & tool-health persistence helpers (#799, #1058).
 
 pub(super) use super::telemetry_terminal::{
-    record_terminal_outcome, record_terminal_outcome_with_nudge,
+    derive_turn_origin_for, record_terminal_outcome, record_terminal_outcome_with_nudge,
 };
 
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use crate::engine::query_engine::{QueryLoopConfig, EMPTY_USAGE};
 use crate::engine::security::shell_usage_of;
 use crate::engine::telemetry::collector::TelemetryCollector;
 use crate::engine::telemetry::shell_usage_store::bounded_program;
-use crate::engine::telemetry::types::{ToolCallRecord, TurnOutcome};
+use crate::engine::telemetry::types::{ToolCallRecord, TurnOrigin, TurnOutcome};
 use crate::engine::tool_health::ToolHealthRecord;
 use crate::mesh::wire_scrubber::WireScrubber;
 use crate::tools::executor::ToolUseRequest;
@@ -68,6 +68,7 @@ fn record_turn_blocking(
     error_code: Option<String>,
     tool_calls: Vec<ToolCallRecord>,
     nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    origin: Option<TurnOrigin>,
 ) {
     let mut usage = EMPTY_USAGE;
     usage.input_tokens = input_tokens;
@@ -85,6 +86,7 @@ fn record_turn_blocking(
         &model,
         tool_calls,
         nudge,
+        origin,
     ) {
         tracing::warn!("Telemetry record_turn_detailed_with_nudge failed: {}", e);
     }
@@ -166,6 +168,7 @@ pub(super) async fn record_turn_with_nudge_inner(
     let tool_health_records = config.tool_health.export_records();
     let model = config.model.clone();
     let session_id = config.session_id.clone();
+    let origin = derive_turn_origin_for(config);
     let error_code = error_code.map(str::to_string);
     if let Err(e) = tokio::task::spawn_blocking(move || {
         record_turn_blocking(
@@ -180,6 +183,7 @@ pub(super) async fn record_turn_with_nudge_inner(
             error_code,
             tool_calls,
             nudge,
+            origin,
         );
     })
     .await

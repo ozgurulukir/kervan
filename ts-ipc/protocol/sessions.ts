@@ -41,7 +41,16 @@ export interface SessionInfoResult {
 /** One row from `sessionsList`; overlapping names mirror `session.info` (#776, #803, #804). */
 export interface SessionsListEntry {
   session_id: string;
-  kind: "home" | "user" | "web" | "tui" | "mesh-cli" | "team_agent" | "fixture";
+  kind:
+    | "home"
+    | "user"
+    | "web"
+    | "tui"
+    | "mesh-cli"
+    | "team_agent"
+    | "fixture"
+    | "cron"
+    | "wake";
   cwd: string;
   model: string;
   attached_clients: number;

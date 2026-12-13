@@ -30,6 +30,8 @@ fn session_kind_uses_the_id_the_daemon_constructs() {
     assert_eq!(session_kind("abc-mesh-cli"), "mesh-cli");
     assert_eq!(session_kind("team-t1-a0"), "team_agent");
     assert_eq!(session_kind("fixture-7"), "fixture");
+    assert_eq!(session_kind("cron-abc123"), "cron");
+    assert_eq!(session_kind("wake-abc123"), "wake");
     assert_eq!(session_kind("abc-cli"), "user");
 }
 

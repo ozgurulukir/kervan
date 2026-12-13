@@ -1,6 +1,6 @@
 //! Tests for turn recording, tool-health persistence, and shell-usage derivation.
 
-use super::super::telemetry_terminal::map_terminal_outcome;
+use super::super::telemetry_terminal::{derive_turn_origin, map_terminal_outcome};
 use super::*;
 use crate::engine::evolution::TrajectoryOutcome;
 use crate::engine::security::SHAPE_PIPE;
@@ -43,6 +43,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
             kind: ToolExecutionKind::Normal,
         }],
         None,
+        None,
     );
     for outcome in [
         TrajectoryOutcome::Completed {
@@ -77,6 +78,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
             turn_outcome,
             Some(err_code),
             Vec::new(),
+            None,
             None,
         );
     }
@@ -221,6 +223,63 @@ fn shell_usage_command_missing_or_non_string_is_witnessed_not_counted() {
         input: serde_json::json!({ "command": 42 }),
     }];
     assert!(collect_shell_usage_entries(&malformed, None).is_empty());
+}
+
+/// (#1106) Origin derivation reads only the stamps the spawning paths
+/// already write: team/task ids win first, then the cron/wake headless
+/// label or `{label}-{uuid}` session id, then fixture sessions.
+#[test]
+fn derive_turn_origin_reads_existing_stamps() {
+    assert_eq!(
+        derive_turn_origin(
+            Some("team-1"),
+            None,
+            Some("sub-agent:builder"),
+            Some("team-1-a")
+        ),
+        Some(TurnOrigin::Team)
+    );
+    assert_eq!(
+        derive_turn_origin(
+            None,
+            Some("task-9"),
+            Some("background-task:task-9"),
+            Some("s")
+        ),
+        Some(TurnOrigin::Task)
+    );
+    assert_eq!(
+        derive_turn_origin(None, None, Some("cron"), Some("cron-ab12cd34")),
+        Some(TurnOrigin::Cron)
+    );
+    assert_eq!(
+        derive_turn_origin(None, None, None, Some("cron-ab12cd34")),
+        Some(TurnOrigin::Cron)
+    );
+    assert_eq!(
+        derive_turn_origin(None, None, Some("wake"), Some("wake-ab12cd34")),
+        Some(TurnOrigin::Wake)
+    );
+    assert_eq!(
+        derive_turn_origin(None, None, Some("wake"), None),
+        Some(TurnOrigin::Wake)
+    );
+    assert_eq!(
+        derive_turn_origin(None, None, None, Some("fixture-run-3")),
+        Some(TurnOrigin::Fixture)
+    );
+    // Ordinary interactive turns stay unattributed (NULL origin).
+    assert_eq!(derive_turn_origin(None, None, None, Some("home")), None);
+    assert_eq!(
+        derive_turn_origin(None, None, Some("user"), Some("abc-web")),
+        None
+    );
+    assert_eq!(derive_turn_origin(None, None, None, None), None);
+    // Team wins over a stray task id (an executor never sets both).
+    assert_eq!(
+        derive_turn_origin(Some("t"), Some("k"), None, None),
+        Some(TurnOrigin::Team)
+    );
 }
 
 #[cfg(test)]

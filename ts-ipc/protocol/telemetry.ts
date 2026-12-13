@@ -21,6 +21,10 @@ export interface TelemetryStatsResult {
   promise_nudges_by_trigger?: Record<string, number>;
   /** Firings whose retry turn produced a tool call (#1058). */
   promise_nudge_retry_tool_calls?: number;
+  /** Turns by spawning-path origin (#1106); ordinary user turns excluded. */
+  turns_by_origin?: Record<string, number>;
+  /** Tokens (in + out) by spawning-path origin (#1106). */
+  tokens_by_origin?: Record<string, number>;
   enabled: boolean;
   shell_usage?: TelemetryShellUsage;
 }
@@ -101,6 +105,8 @@ export interface TelemetryEventRecord {
   nudge_text_chars?: number;
   nudge_user_is_question?: boolean;
   retry_had_tool_call?: boolean;
+  /** Spawning-path origin (#1106); absent on ordinary user turns. */
+  origin?: string;
 }
 
 export interface TelemetryEventsParams {

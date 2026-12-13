@@ -65,6 +65,13 @@ pub fn session_kind(session_id: &str) -> &'static str {
         "home"
     } else if session_id.starts_with("team-") {
         "team_agent"
+    } else if session_id.starts_with("cron-") {
+        // Headless cron runner sessions (`startup.rs` stamps
+        // `{label}-{uuid}`) — same classification telemetry origin
+        // derivation uses (#1106).
+        "cron"
+    } else if session_id.starts_with("wake-") {
+        "wake"
     } else if session_id.contains("fixture") {
         "fixture"
     } else if session_id.ends_with("-mesh-cli") {

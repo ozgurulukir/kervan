@@ -187,12 +187,15 @@ impl TelemetryCollector {
             model,
             tool_calls,
             None,
+            None,
         )
     }
 
     /// Record a detailed turn plus the promise-guard firing it followed
-    /// (#1058). `nudge_trigger` is scrubbed like every other free-text
-    /// column even though the guard only ever writes its three literals.
+    /// (#1058) and its spawning-path origin (#1106). `nudge_trigger` is
+    /// scrubbed like every other free-text column even though the guard
+    /// only ever writes its three literals; `origin` comes from the
+    /// closed `TurnOrigin` enum, so its wire name needs no scrubbing.
     #[allow(clippy::too_many_arguments)]
     pub fn record_turn_detailed_with_nudge(
         &self,
@@ -206,6 +209,7 @@ impl TelemetryCollector {
         model: &str,
         tool_calls: Vec<ToolCallRecord>,
         nudge: Option<PromiseGuardRecord>,
+        origin: Option<super::types::TurnOrigin>,
     ) -> Result<(), String> {
         if !self.is_enabled() {
             return Ok(());
@@ -236,8 +240,8 @@ impl TelemetryCollector {
                 None => (None, None, None, None),
             };
         conn.execute(
-            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls, nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls, nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 session_id,
                 now,
@@ -254,6 +258,7 @@ impl TelemetryCollector {
                 nudge_text_chars,
                 nudge_user_is_question,
                 nudge_retry_had_tool_call,
+                origin.map(|o| o.as_str()),
             ],
         )
         .map_err(|e| format!("Failed to record turn: {}", e))?;
@@ -424,6 +429,32 @@ impl TelemetryCollector {
                 entry.map_err(|e| format!("Query error: {}", e))?;
             *stats.promise_nudges_by_trigger.entry(trigger).or_insert(0) = count.max(0) as u64;
             stats.promise_nudge_retry_tool_calls += retry_tool_calls.max(0) as u64;
+        }
+
+        // Spawning-path split (#1106): per-origin turn counts and token
+        // totals. NULL-origin ordinary turns are excluded (they are the
+        // un-attributed remainder: total - sum(by_origin)).
+        let mut origin_stmt = conn
+            .prepare(
+                "SELECT origin, COUNT(*), COALESCE(SUM(tokens_in + tokens_out), 0) \
+                 FROM turns \
+                 WHERE timestamp >= ?1 AND origin IS NOT NULL \
+                 GROUP BY origin",
+            )
+            .map_err(|e| format!("Query error: {}", e))?;
+        let origin_rows = origin_stmt
+            .query_map(params![since_ts], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| format!("Query error: {}", e))?;
+        for entry in origin_rows {
+            let (origin, count, tokens) = entry.map_err(|e| format!("Query error: {}", e))?;
+            *stats.turns_by_origin.entry(origin.clone()).or_insert(0) = count.max(0) as u64;
+            *stats.tokens_by_origin.entry(origin).or_insert(0) = tokens.max(0) as u64;
         }
 
         let mut tool_stmt = conn

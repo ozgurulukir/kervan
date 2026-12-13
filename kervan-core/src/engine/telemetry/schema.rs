@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS turns (
     nudge_trigger TEXT,
     nudge_text_chars INTEGER,
     nudge_user_is_question INTEGER,
-    retry_had_tool_call INTEGER
+    retry_had_tool_call INTEGER,
+    origin TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -104,6 +105,9 @@ const TURN_MIGRATIONS: &[(&str, &str)] = &[
         "retry_had_tool_call",
         "ALTER TABLE turns ADD COLUMN retry_had_tool_call INTEGER",
     ),
+    // Spawning-path attribution (#1106): nullable, no backfill — NULL
+    // is an ordinary (user-driven) turn, mirroring the nudge columns.
+    ("origin", "ALTER TABLE turns ADD COLUMN origin TEXT"),
 ];
 
 /// Initialize tables and apply idempotent column migrations for pre-P2 DBs.

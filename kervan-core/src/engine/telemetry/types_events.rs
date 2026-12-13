@@ -100,6 +100,10 @@ pub struct TelemetryEvent {
     pub nudge_user_is_question: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_had_tool_call: Option<bool>,
+    /// Spawning-path origin (#1106: `cron`/`wake`/`task`/`team`/
+    /// `fixture`); absent on ordinary user turns and non-turn rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Cursor-paginated response from `telemetryEvents` (#800).
