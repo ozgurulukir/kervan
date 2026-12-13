@@ -596,19 +596,32 @@ describe("paste & drop staging (#1083)", () => {
     // read landing mid-test would look exactly like an out-of-composer
     // paste staged. Wait for the queue to drain, then clear the slate so
     // the counts below measure only this test's pastes.
-    await waitFor(
-      page,
-      "previous test's staged image settled",
-      () =>
-        $eval(page, `document.querySelectorAll(".preview-thumb").length`) !==
-        "0",
-    ).catch(() => {});
-    await new Promise((r) => setTimeout(r, 30));
+    const stagedCount = () =>
+      Number($eval(page, `document.querySelectorAll(".preview-thumb").length`));
+    // Deterministic drain (#1113): a fixed sleep loses this race under
+    // parallel load — the previous test's FileReader can still be in
+    // flight after 30 ms, land after the clear below, and masquerade
+    // as an out-of-composer paste staging. Poll until the staged count
+    // is stable across consecutive checks (10 ms apart; a started read
+    // is queued ahead of the next poll, so stability means no read is
+    // pending), clear, then re-stabilize so a straggler landing during
+    // the clear is absorbed into `base` instead of the assert window.
+    const waitStable = async (what: string) => {
+      let last = -1;
+      await waitFor(page, what, () => {
+        const now = stagedCount();
+        const stable = now === last;
+        last = now;
+        return stable;
+      });
+    };
+    await waitStable("previous test's staged image settled");
     evalWith(
       page,
       {},
       `(() => { clearPendingImages(); clearPendingDocuments(); })()`,
     );
+    await waitStable("post-clear staged count stable");
     const paste = (build: string, intoComposer: boolean) =>
       evalWith(
         page,
@@ -625,8 +638,6 @@ describe("paste & drop staging (#1083)", () => {
           ).dispatchEvent(ev);
         })()`,
       );
-    const stagedCount = () =>
-      Number($eval(page, `document.querySelectorAll(".preview-thumb").length`));
     const base = stagedCount();
     paste(
       `new window.File(["x"], "elsewhere.png", { type: "image/png" })`,
