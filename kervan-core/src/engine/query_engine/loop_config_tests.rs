@@ -334,3 +334,30 @@ async fn injected_instructions_loader_supplies_the_cached_instructions() {
         Some("INJECTED_INSTRUCTIONS_1098")
     );
 }
+
+#[tokio::test]
+async fn refresh_context_cache_uses_the_injected_instructions_loader() {
+    // #1098 regression: refresh must go through the injected loader too,
+    // not the production load_project_instructions (no state-root layer).
+    // The loader returns a distinct sentinel per call: construction takes
+    // the first, refresh_context_cache must take the second.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let loader_calls = Arc::clone(&calls);
+    let mut config = base_config();
+    config.services.project_instructions_loader = Some(Arc::new(move |_| {
+        let n = loader_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(if n == 0 {
+            "CONSTRUCTION_1098".to_string()
+        } else {
+            "REFRESHED_1098".to_string()
+        })
+    }));
+    let mut engine = QueryEngine::new(config);
+    engine.refresh_context_cache();
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(
+        loop_config.project_instructions.as_deref(),
+        Some("REFRESHED_1098")
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

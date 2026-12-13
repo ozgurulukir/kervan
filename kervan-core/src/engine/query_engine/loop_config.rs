@@ -19,7 +19,7 @@ use crate::engine::token_counter::BudgetStatus;
 pub type ProjectInstructionsLoader = Arc<dyn Fn(&std::path::Path) -> Option<String> + Send + Sync>;
 
 /// Daemon-injected services grouped into one value (#962), so headless
-/// constructors pass a single bundle instead of eight `Option` fields on
+/// constructors pass a single bundle instead of nine `Option` fields on
 /// `QueryEngineConfig`. `Default` is the all-`None` bundle.
 #[derive(Clone, Default)]
 pub struct EngineServices {
