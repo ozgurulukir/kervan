@@ -138,6 +138,7 @@ pub enum PermissionResult {
 ```
 Step 0: built-in write-path deny (see section 6; unconditional)
   → protected path (.env / .git / .ssh) → return Deny
+  → state-root AGENTS.md / config.json (#1097, when armed) → return Deny
 
 Step 1: deny rule check (highest priority of the configured rules)
   → match → return Deny
@@ -367,12 +368,13 @@ engine under `engine/permission_gate/` was never constructed and was deleted in
 auto-denies were never a guarantee. What actually protects the credentials is a
 small set of hardcoded guards, each on the live path:
 
-| Guard                                    | Where it runs                                                        | Overridable? |
-| ---------------------------------------- | -------------------------------------------------------------------- | ------------ |
-| Write-path deny (`.env`, `.git`, `.ssh`) | `permissions/path_deny.rs`, evaluated as step 0 of the manager       | No           |
-| Dangerous-command blocking               | `engine/security.rs` `check_dangerous_command()`, from `BashTool`    | No           |
-| Outbound fetch SSRF guard                | `net_guard.rs`, on every `WebFetch`/template/image download          | No           |
-| Interactive prompt + timeout             | `permissions/gate.rs` `PermissionGate`, from the executor ask branch | —            |
+| Guard                                        | Where it runs                                                        | Overridable? |
+| -------------------------------------------- | -------------------------------------------------------------------- | ------------ |
+| Write-path deny (`.env`, `.git`, `.ssh`)     | `permissions/path_deny.rs`, evaluated as step 0 of the manager       | No           |
+| State-root `AGENTS.md`/`config.json` (#1097) | `permissions/path_deny.rs` anchored predicate, step 0 of the manager | No           |
+| Dangerous-command blocking                   | `engine/security.rs` `check_dangerous_command()`, from `BashTool`    | No           |
+| Outbound fetch SSRF guard                    | `net_guard.rs`, on every `WebFetch`/template/image download          | No           |
+| Interactive prompt + timeout                 | `permissions/gate.rs` `PermissionGate`, from the executor ask branch | —            |
 
 ### 6.1 Write-path deny — `.env`, `.git`, `.ssh`
 
@@ -413,6 +415,49 @@ Deliberate consequences:
   predicate cannot inspect them. Remote execution of a write on a peer node
   also bypasses the local manager entirely (that is the consent-gate gap
   tracked in #636, not a rule gap).
+
+#### State-root instruction/config files (#1097) — decision
+
+`~/.kervan/AGENTS.md` (the user-level global instruction layer, #1095) loads
+unconditionally into every session, and the state root sits inside the seeded
+`GrantedWriteDirs` boundary — so an agent that can write the state root can
+persist instructions across all future projects (and rewriting `config.json`
+is strictly worse: it rewrites permissions themselves).
+
+**Decision: deny agent writes to exactly those two files, anchored at the
+resolved state root, evaluated at step 0 beside the built-in path deny.**
+`PermissionManager` carries a runtime-only `state_root_protected` root armed
+by daemon startup (`brand_home::home_opt()`); headless children derived via
+`headless_toolbelt_child` inherit it. The predicate
+(`path_deny::is_protected_state_root_file`) compares lexical components
+(`.`/`..` resolved textually, case-insensitive) against
+`<root>/AGENTS.md` and `<root>/config.json` only.
+
+Alternatives considered and rejected:
+
+- **Extending the purely lexical deny by basename** (deny every
+  `AGENTS.md`/`config.json`): a project `AGENTS.md` is a legitimate,
+  everyday deliverable; banning it everywhere would break normal work to
+  protect one directory. The deny's filesystem-free lexical design is
+  kept — the anchor (the resolved root) is the one input it needs.
+- **Carving the files (or the whole root) out of the seeded write
+  boundary**: the boundary is directory-granular (`GrantedWriteDirs`
+  holds directories), the state root legitimately receives agent writes
+  (sessions, memory, scratch), and interactive grants confer whole
+  directories — a carve-out would either deny too much or reopen on the
+  first grant. The files stay inside the boundary; the step-0 deny is
+  the protection, and it cannot be widened by rules, grants, headless
+  overlays, or `BypassPermissions`.
+
+Legitimate-workflow cost, stated plainly: an operator who wants an agent
+to edit their own `~/.kervan/AGENTS.md` or `config.json` must do it
+directly (or ask the agent to write the content to a project file and
+copy it over). The denial message says exactly that and points at the
+project's own `AGENTS.md` for project-scoped instructions. Shell writes
+remain out of scope for the same reason as §6.1 (`check_dangerous_command`
+is the shell gate), and a symlink inside the boundary pointing at the
+protected files is still the write tools' `resolve_and_validate_path`
+responsibility — unchanged from the lexical deny's documented limits.
 
 ### 6.2 Dangerous commands, SSRF, and the prompt flow
 

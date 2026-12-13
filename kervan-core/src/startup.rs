@@ -1342,6 +1342,13 @@ pub(super) async fn build_permission_state(
         let mgr = permission_manager.write().await;
         mgr.update_context(|c| *c = ctx);
     }
+    // Arm state-root instruction/config write protection (#1097) on the
+    // live daemon manager (and, via inheritance, every headless child
+    // derived from it). No resolved root = nothing to protect.
+    if let Some(root) = crate::brand::home_opt() {
+        let mut mgr = permission_manager.write().await;
+        mgr.enable_state_root_write_protection(root);
+    }
     (permission_gate, permission_manager)
 }
 
@@ -1383,12 +1390,20 @@ pub(super) async fn build_team_permission_bridge(
             ))
         }
         crate::config::TeamToolPermissions::Bypass => {
-            let mut ctx = permission_manager.read().await.get_context();
+            let parent = permission_manager.read().await;
+            let mut ctx = parent.get_context();
             ctx.mode = PermissionMode::BypassPermissions;
+            let mut child = permissions::manager::PermissionManager::new(ctx);
+            // The snapshot carries only the rule context, so it must
+            // inherit the parent's armed state-root protection (#1097) —
+            // same inheritance as `headless_toolbelt_child`. Without
+            // this, `teams.tool_permissions = bypass` is the one path
+            // that can rewrite the state-root instruction/config files.
+            if let Some(root) = parent.state_root_write_protection_root() {
+                child.enable_state_root_write_protection(root.to_path_buf());
+            }
             Some(permissions::PermissionBridge::headless(
-                Arc::new(tokio::sync::RwLock::new(
-                    permissions::manager::PermissionManager::new(ctx),
-                )),
+                Arc::new(tokio::sync::RwLock::new(child)),
                 Arc::clone(granted_search_dirs),
                 Arc::clone(granted_write_dirs),
             ))
@@ -2959,6 +2974,71 @@ mod team_permission_tests {
             manager.read().await.check_permission("FileWrite", None),
             PermissionResult::Ask { .. }
         ));
+    }
+
+    /// #1097: the production Bypass snapshot must inherit the daemon
+    /// manager's armed state-root protection — a snapshot built purely
+    /// from the rule context carries `state_root_protected: None` and
+    /// would let team sub-agents rewrite the state-root instruction and
+    /// config files (the persistence channel the step-0 deny closes).
+    /// Pins the `build_team_permission_bridge` construction path (not a
+    /// mode flip on an armed manager): an armed parent manager, a Bypass
+    /// bridge, protected files denied, ordinary project files still
+    /// allowed under bypass.
+    #[tokio::test]
+    async fn bypass_bridge_inherits_state_root_write_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".kervan");
+        let (_gate, manager) = build_permission_state(&KervanConfig::default()).await;
+        manager
+            .write()
+            .await
+            .enable_state_root_write_protection(root.clone());
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Bypass),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+            &[],
+        )
+        .await
+        .expect("bypass must resolve a bridge");
+
+        let guard = bridge.manager.read().await;
+        for protected in [root.join("config.json"), root.join("AGENTS.md")] {
+            let input = serde_json::json!({
+                "file_path": protected.to_string_lossy(),
+                "content": "x"
+            })
+            .to_string();
+            assert!(
+                matches!(
+                    guard.check_permission("FileWrite", Some(&input)),
+                    PermissionResult::Deny { .. }
+                ),
+                "FileWrite to {} must be denied under the bypass bridge",
+                protected.display()
+            );
+            assert!(
+                matches!(
+                    guard.check_permission("FileEdit", Some(&input)),
+                    PermissionResult::Deny { .. }
+                ),
+                "FileEdit to {} must be denied under the bypass bridge",
+                protected.display()
+            );
+        }
+        // Ordinary project files stay allowed under bypass: the
+        // protection is anchored to the state root, not a basename ban.
+        let ordinary = serde_json::json!({
+            "file_path": dir.path().join("project/AGENTS.md").to_string_lossy(),
+            "content": "x"
+        })
+        .to_string();
+        assert_eq!(
+            guard.check_permission("FileWrite", Some(&ordinary)),
+            PermissionResult::Allow
+        );
     }
 
     #[tokio::test]

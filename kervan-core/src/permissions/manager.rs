@@ -146,6 +146,14 @@ pub struct PermissionManager {
     /// to config, invisible to `get_context`. Deny rules above still win.
     /// `pub(super)`: the seeding impl lives in `permissions::headless`.
     pub(super) headless_toolbelt_allow: RwLock<Vec<PermissionRule>>,
+    /// Resolved state root whose `AGENTS.md`/`config.json` agent writes
+    /// are denied (#1097). Runtime-only like the headless overlay: never
+    /// serialized, never in the persisted context. `None` (library/test
+    /// callers that never armed it) leaves the legacy behavior intact;
+    /// daemon startup arms it from `brand_home::home_opt()`. Derived
+    /// headless children inherit the parent's root, so headless engines
+    /// are protected exactly like interactive ones.
+    state_root_protected: Option<std::path::PathBuf>,
 }
 
 /// Simple glob matching with `*` wildcard (case-insensitive ASCII).
@@ -368,6 +376,7 @@ impl PermissionManager {
         Self {
             context: Arc::new(RwLock::new(context)),
             headless_toolbelt_allow: RwLock::new(Vec::new()),
+            state_root_protected: None,
         }
     }
 
@@ -379,7 +388,25 @@ impl PermissionManager {
         Self {
             context,
             headless_toolbelt_allow: RwLock::new(Vec::new()),
+            state_root_protected: None,
         }
+    }
+
+    /// Arm state-root instruction/config write protection (#1097): the
+    /// manager denies FileWrite/FileEdit to `<root>/AGENTS.md` and
+    /// `<root>/config.json` at step 0, beside the built-in path deny.
+    /// Daemon startup calls this with the resolved state root; without a
+    /// root there is nothing to arm and startup simply skips the call.
+    pub fn enable_state_root_write_protection(&mut self, root: std::path::PathBuf) {
+        self.state_root_protected = Some(root);
+    }
+
+    /// The armed state-root protection root, if any (#1097). Used by
+    /// headless derivation to inherit the parent's protection, and by
+    /// tests as the arming seam. `pub` (not `pub(crate)`) because the
+    /// bin crate's startup bridge construction inherits through it.
+    pub fn state_root_write_protection_root(&self) -> Option<&std::path::Path> {
+        self.state_root_protected.as_deref()
     }
 
     /// The shared context handle (headless derivation seam — see
@@ -399,7 +426,8 @@ impl PermissionManager {
     /// Check permission for a tool invocation.
     ///
     /// Evaluation order:
-    /// 0. Built-in write-path deny (`.env`, `.git`, `.ssh`) — see
+    /// 0. Built-in write-path deny (`.env`, `.git`, `.ssh`) and the
+    ///    state-root instruction/config protection (#1097) — see
     ///    [`super::path_deny`]; unconditional, so no mode or rule widens it
     /// 1. Deny rules (highest priority of the configured rules)
     /// 2. Headless toolbelt overlay (runtime seeds; only a derived headless
@@ -450,6 +478,16 @@ impl PermissionManager {
         // file or to `.git`. See `super::path_deny` for the boundaries.
         if let Some(message) = super::path_deny::denied_write_target(tool_name, input_description) {
             return PermissionResult::Deny { message };
+        }
+        // Step 0b: state-root instruction/config protection (#1097),
+        // armed at daemon startup. Same unconditional slot as the
+        // built-in deny above, so no rule, overlay, or bypass widens it.
+        if let Some(root) = self.state_root_protected.as_deref() {
+            if let Some(message) =
+                super::path_deny::denied_state_root_target(tool_name, input_description, root)
+            {
+                return PermissionResult::Deny { message };
+            }
         }
 
         // Step 1: Check deny rules first (highest priority). Conservative:
