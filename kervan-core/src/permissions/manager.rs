@@ -403,8 +403,9 @@ impl PermissionManager {
 
     /// The armed state-root protection root, if any (#1097). Used by
     /// headless derivation to inherit the parent's protection, and by
-    /// tests as the arming seam.
-    pub(crate) fn state_root_write_protection_root(&self) -> Option<&std::path::Path> {
+    /// tests as the arming seam. `pub` (not `pub(crate)`) because the
+    /// bin crate's startup bridge construction inherits through it.
+    pub fn state_root_write_protection_root(&self) -> Option<&std::path::Path> {
         self.state_root_protected.as_deref()
     }
 
