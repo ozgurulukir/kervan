@@ -31,18 +31,24 @@ pub struct EngineServices {
     pub tool_result_store: Option<Arc<crate::engine::tool_result_store::ToolResultStore>>,
     /// Long-term memory store; `None` = no memory injection.
     pub memory_store: Option<Arc<crate::engine::memory::MemoryStore>>,
-    /// Interactive permission gate + manager. When present, mutating
-    /// tools prompt the user instead of failing closed; `None` keeps the
-    /// direct fail-closed behavior (cron, sub-agents, tests).
+    /// Permission bridge for this engine. Only the daemon's interactive
+    /// session carries an interactive bridge (uncovered asks prompt a
+    /// human); headless bridges (teams.tool_permissions inherit/bypass)
+    /// resolve the operator's rules and fail an uncovered ask closed
+    /// immediately — never a prompt. `None` consults no rules at all
+    /// (library/test engines, read_only default kits).
     pub permission: Option<crate::permissions::PermissionBridge>,
     /// Optional custom sessions directory (defaults to ~/.kervan/sessions).
     pub sessions_dir: Option<PathBuf>,
 }
 
 impl EngineServices {
-    /// Bundle the shared daemon services out of a headless kit. Callers
-    /// that must run permission-less (cron, background tasks) override
-    /// `permission` with `None` via struct-update syntax.
+    /// Bundle the shared daemon services out of a headless kit. The kit's
+    /// headless permission bridge (present with `teams.tool_permissions`
+    /// inherit/bypass) flows through: an Ask it cannot resolve still fails
+    /// closed immediately, never an interactive prompt. Callers that must
+    /// run fully permission-less override `permission` with `None` via
+    /// struct-update syntax.
     pub fn from_kit(kit: &HeadlessEngineKit) -> Self {
         Self {
             telemetry: kit.telemetry.clone(),

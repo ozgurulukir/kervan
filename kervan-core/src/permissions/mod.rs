@@ -58,10 +58,10 @@ pub struct PermissionBridge {
     pub granted_write_dirs: GrantedWriteDirs,
     /// Whether a human can actually answer prompts on this bridge. Only the
     /// daemon's interactive main session sets true. A headless bridge
-    /// (today only team sub-agents carry one, via `teams.tool_permissions`)
-    /// still applies the manager's allow/deny rules, but an uncovered Ask
-    /// fails closed immediately in the executor instead of parking on the
-    /// gate for `ask_timeout_secs`.
+    /// (team sub-agents, background tasks, and cron/wake follow-ups carry
+    /// one, via the headless kit) still applies the manager's allow/deny
+    /// rules, but an uncovered Ask fails closed immediately in the
+    /// executor instead of parking on the gate for `ask_timeout_secs`.
     pub interactive: bool,
     /// Workspace trust scope resolved by the trust gate for this session's
     /// workspace (see `engine::trust`). `Unchecked` when the gate did not

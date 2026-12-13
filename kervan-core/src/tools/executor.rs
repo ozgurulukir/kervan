@@ -104,7 +104,7 @@ pub async fn execute_tool(
                     tool_use_id,
                     tool_name.clone(),
                     Value::String(format!(
-                        "Permission denied: confirmation required for non-read-only tool '{}' ({}); interactive permission channel not available in direct execution mode",
+                        "Permission denied: confirmation required for non-read-only tool '{}' ({}); no permission bridge is attached in direct execution mode — allow the action with a permission rule, or attach a headless bridge via teams.tool_permissions ('inherit' or 'bypass')",
                         tool_name, message
                     )),
                     true,
@@ -1470,6 +1470,7 @@ mod tests {
             always_ask_rules: std::collections::HashMap::new(),
             auto_allow_channels: std::collections::HashMap::new(),
             ask_timeout_secs: 300,
+            allow_temp_scratch_writes: true,
             // Must stay false: a true value would let unit tests write mock
             // rules into the developer's real ~/.kervan/config.json.
             persist_grants: false,
@@ -3124,7 +3125,7 @@ mod tests {
             .output
             .as_str()
             .unwrap()
-            .contains("interactive permission channel not available"));
+            .contains("no permission bridge is attached"));
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
     }
 
@@ -3291,6 +3292,38 @@ mod tests {
         assert!(msg.contains("additional_write_dirs"), "message: {msg}");
         assert!(!msg.contains("allow rule"), "message: {msg}");
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn headless_temp_scratch_grant_runs_without_prompt() {
+        // #1082: startup seeds the OS temp dir into the write boundary
+        // (permissions.allow_temp_scratch_writes, default on) — headless
+        // engines write scratch without a grant or prompt. The seed half
+        // is pinned in startup's `seeding_knob_*` tests (exact list
+        // contents); this test pins the admission half. The seeded root
+        // is injected here rather than the real temp dir (the cwd IS /tmp
+        // in this harness, so a distinct root proves out-of-cwd admission).
+        let tool =
+            MockTool::new("FileWrite").with_boundary_field("file_path", BoundaryAccess::Write);
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let mut request = make_request("req-headless-8", "FileWrite");
+        request.input = json!({"file_path": "/var/kervan-scratch-probe/probe.txt", "content": "x"});
+
+        let (channels, mut event_rx) = make_headless_channels(manager_ctx_with_timeout(300));
+        channels
+            .bridge
+            .granted_write_dirs
+            .write()
+            .unwrap()
+            .push(PathBuf::from("/var/kervan-scratch-probe"));
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(!result.is_error, "output: {:?}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
         assert!(event_rx.try_recv().is_err());
     }
 

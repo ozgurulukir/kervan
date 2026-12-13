@@ -259,3 +259,22 @@ fn timeout_and_persist_knobs_default_and_round_trip() {
     assert_eq!(serialized["ask_timeout_secs"], 60);
     assert_eq!(serialized["persist_grants"], false);
 }
+
+#[test]
+fn temp_scratch_knob_defaults_on_and_round_trips() {
+    // #1082: configs without the key deserialize to ON (existing behavior
+    // never sees the knob), and an explicit false round-trips so an
+    // operator can restore the cwd + state-root boundary.
+    let ctx: ToolPermissionContext =
+        serde_json::from_value(serde_json::json!({})).expect("empty json must deserialize");
+    assert!(ctx.allow_temp_scratch_writes);
+
+    let ctx: ToolPermissionContext = serde_json::from_value(serde_json::json!({
+        "allow_temp_scratch_writes": false
+    }))
+    .expect("knob json must deserialize");
+    assert!(!ctx.allow_temp_scratch_writes);
+
+    let serialized = serde_json::to_value(&ctx).expect("serialize");
+    assert_eq!(serialized["allow_temp_scratch_writes"], false);
+}

@@ -96,6 +96,14 @@ pub struct ToolPermissionContext {
     /// prompt, so changes apply to every future prompt without a restart.
     #[serde(default = "default_ask_timeout_secs")]
     pub ask_timeout_secs: u64,
+    /// When true (default), the OS temp dir (`std::env::temp_dir()`) is
+    /// seeded into the write boundary at startup so agent scratch writes
+    /// need no grant (#1082). `false` restores the cwd + state-root
+    /// boundary exactly. The seed is startup-time: flipping the knob takes
+    /// effect on the next daemon restart; interactive grants are unaffected
+    /// either way.
+    #[serde(default = "default_allow_temp_scratch_writes")]
+    pub allow_temp_scratch_writes: bool,
     /// When true, allow-always grants are written back to config.json. The
     /// executor reads this live per allow-always decision.
     #[serde(default = "default_persist_grants")]
@@ -110,6 +118,10 @@ fn default_ask_timeout_secs() -> u64 {
 }
 
 fn default_persist_grants() -> bool {
+    true
+}
+
+fn default_allow_temp_scratch_writes() -> bool {
     true
 }
 
@@ -684,6 +696,7 @@ impl Default for ToolPermissionContext {
             always_ask_rules: HashMap::new(),
             auto_allow_channels: HashMap::new(),
             ask_timeout_secs: DEFAULT_ASK_TIMEOUT_SECS,
+            allow_temp_scratch_writes: true,
             persist_grants: true,
         }
     }

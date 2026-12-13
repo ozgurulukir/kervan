@@ -529,7 +529,19 @@ cwd + config dirs only, and anything else fails closed as before.
 
 The write twin of the search flow above. The file-write tools can only write
 inside the project cwd **plus** `permissions.additional_write_dirs` (and the
-default `~/.kervan`). A write to any other path used to be a trap: the
+default `~/.kervan` state root, **plus the OS temp dir** — `std::env::temp_dir()`
+is seeded into the write boundary at startup so agent scratch writes need no
+grant; `permissions.allow_temp_scratch_writes`, default `true`, gates the seed
+and `false` restores the cwd + state-root boundary exactly. The seed is
+startup-time: flipping the knob takes effect on the next restart, and the
+always-on temp grant never covers reads). The temp root is a shared
+namespace on multi-user hosts (e.g. `/tmp` on Linux is world-writable):
+the tools re-validate symlink escapes at call time, but scratch-file
+confidentiality follows the temp dir's own permissions, and a
+check-to-open race against another local user's pre-created symlink
+cannot be fully closed — set the knob `false` on shared hosts where
+that matters). A write to any other path used to be
+a trap: the
 permission layer asked, the user allowed, and the tool's path validator then
 rejected the path anyway. Now a write whose target falls outside the boundary
 triggers a prompt that carries the resolved target path (the `target_path`
@@ -550,7 +562,9 @@ field on the `permission_request` event; every gateway renders it, e.g.
 - Write grants live in a list **distinct** from `additional_search_dirs`
   (`GrantedWriteDirs`), so a read grant can never widen the write boundary,
   and the tools re-run the full validation (including the symlink-escape
-  check) at call time. Headless contexts stay cwd + config dirs only.
+  check) at call time. Headless contexts stay cwd + seeded roots only — the
+  state root and the temp scratch root (#1082) are the out-of-cwd targets
+  they can write without a grant.
 - `NotebookEdit` is wired into the same write flow (`notebook_path` input,
   grants from `GrantedWriteDirs`).
 - `FileRead` is wired into the read flow: an out-of-boundary read prompts
@@ -642,7 +656,8 @@ resolve:
   and never flips the interactive session's own mode. Being a copy, it does
   not see runtime rule changes — mid-session grants and denies reach team
   workers only in `inherit` mode. The out-of-cwd write boundary
-  (`additional_write_dirs`) still applies at the tools' validators.
+  (`additional_write_dirs`, plus the default temp scratch seed) still
+  applies at the tools' validators.
 
 ```json
 {
@@ -656,6 +671,15 @@ The knob lives in the `teams` config section (not `extra["permissions"]`)
 and is read at daemon startup only. Evolution review nudges remain
 interactive-only: a headless bridge resolves tool rules but never consumes
 the user's pending review.
+
+**Scope (#1087):** the same headless bridge governs every headless engine
+built from the kit — team sub-agents, background tasks (`TaskTool`
+starts and their `on_completion` wake follow-ups), and the shared
+cron/wake runner. Under `bypass`, unattended cron/wake prompts therefore
+run mutating tools allow-by-default (deny rules and `path_deny` still
+win; an Ask no rule covers still fails closed immediately). Under the
+default `read_only` kits no bridge is carried, so default behavior is
+unchanged.
 
 ### Runtime modification
 

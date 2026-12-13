@@ -149,6 +149,7 @@ proptest! {
                 always_ask_rules: HashMap::new(),
                 auto_allow_channels: HashMap::new(),
                 ask_timeout_secs: 300,
+                allow_temp_scratch_writes: true,
                 persist_grants: false,
             };
 

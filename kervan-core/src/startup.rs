@@ -1434,8 +1434,16 @@ pub(super) async fn build_team_permission_bridge(
 /// grants. `home == None` (no `KERVAN_HOME`/`HOME`/`USERPROFILE`) seeds no home
 /// root at all — config grants still apply. Pure over its inputs so the
 /// HOME-unset case is testable without mutating process-wide env vars (#572).
-fn seed_granted_dirs(
+///
+/// `temp_root` is the OS temp dir (`std::env::temp_dir()` at the call site)
+/// and `allow_temp_scratch_writes` the config knob, both injected so tests
+/// never depend on the real temp dir and never mutate `TMPDIR` (#1082). The
+/// temp root is a WRITE-only grant (the read side never gains it), gated by
+/// the knob — `false` restores the cwd + state-root boundary exactly.
+fn seed_granted_dirs_in(
     home: Option<PathBuf>,
+    temp_root: &Path,
+    allow_temp_scratch_writes: bool,
     granted_dirs: &permissions::GrantedSearchDirs,
     granted_write_dirs: &permissions::GrantedWriteDirs,
     additional_search_dirs: &[String],
@@ -1456,6 +1464,9 @@ fn seed_granted_dirs(
             .unwrap_or_else(|e| e.into_inner());
         if let Some(home) = home {
             dirs.push(home);
+        }
+        if allow_temp_scratch_writes {
+            dirs.push(temp_root.to_path_buf());
         }
         for d in additional_write_dirs {
             dirs.push(PathBuf::from(d));
@@ -1538,17 +1549,31 @@ pub(super) async fn assemble_shared_state(
     // never a /tmp fallback that any local process could pre-create.
     let granted_dirs = Arc::clone(&granted_search_dirs);
     {
-        let (additional_search, additional_write) = if let Ok(ctx) = permission_manager.try_read() {
-            let c = ctx.get_context();
-            (
-                c.additional_search_dirs.clone(),
-                c.additional_write_dirs.clone(),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        seed_granted_dirs(
+        let (additional_search, additional_write, allow_temp) =
+            if let Ok(ctx) = permission_manager.try_read() {
+                let c = ctx.get_context();
+                (
+                    c.additional_search_dirs.clone(),
+                    c.additional_write_dirs.clone(),
+                    c.allow_temp_scratch_writes,
+                )
+            } else {
+                // Unreadable manager: grant nothing extra, knob included
+                // (fail closed matches the doc: false restores the old
+                // boundary exactly). Log it — a contended manager at
+                // startup must not silently disable the default-on knob.
+                kervan_core::log_lifecycle!(
+                    warn,
+                    "[permissions] permission manager unreadable at startup: \
+                     seeding no extra write dirs and disabling the temp \
+                     scratch grant (fail closed); restart to re-seed"
+                );
+                (Vec::new(), Vec::new(), false)
+            };
+        seed_granted_dirs_in(
             kervan_core::brand::home_opt(),
+            std::env::temp_dir().as_path(),
+            allow_temp,
             &granted_dirs,
             &granted_write_dirs,
             &additional_search,
@@ -1670,11 +1695,66 @@ pub(super) async fn assemble_shared_state(
 const CRON_MAX_TURNS: u32 = 30;
 const CRON_MAX_BUDGET_USD: f64 = 1.0;
 
+/// Engine config for one cron/wake run. Extracted from the runner closure
+/// so the bridge inheritance is unit-testable (mirrors `task_engine_config`
+/// for background tasks): `EngineServices::from_kit` carries the kit's
+/// headless permission bridge (#1087) — cron jobs and wake follow-ups
+/// resolve the operator's allow rules like team sub-agents and background
+/// tasks, and an Ask no rule covers still fails closed immediately (a
+/// headless bridge never hangs on a prompt). A `read_only` kit carries no
+/// bridge, so the default stays permission-less.
+#[allow(clippy::too_many_arguments)]
+fn headless_runner_config(
+    cwd: PathBuf,
+    tools: Vec<Arc<dyn tools::Tool>>,
+    api_client: Arc<UnifiedClient>,
+    model: String,
+    thinking_config: ThinkingConfig,
+    append_system_prompt: Option<String>,
+    session_id: String,
+    label: &'static str,
+    kit: &engine::kit::HeadlessEngineKit,
+    max_turns: u32,
+    max_budget_usd: f64,
+) -> QueryEngineConfig {
+    QueryEngineConfig {
+        cwd,
+        tool_registry: None,
+        tools,
+        excluded_tools: vec![],
+        api_client,
+        model,
+        thinking_config,
+        max_turns: Some(max_turns),
+        max_budget_usd: Some(max_budget_usd),
+        custom_system_prompt: None,
+        append_system_prompt,
+        session_id: Some(session_id),
+        fallback_models: kit.fallback_models.clone(),
+        max_retries_per_model: kit.max_retries_per_model,
+        context_window: kit.context_window,
+        auto_compact_threshold_ratio: kit.auto_compact_threshold_ratio,
+        max_tokens: kit.max_tokens,
+        micro_compact: kit.micro_compact,
+        max_tokens_budget: None,
+        parent_turn_id: None,
+        agent_label: Some(label.to_string()),
+        // The sub-agent label is attribution only; team/task ids are
+        // stamped by the team executor and task manager (#382).
+        team_id: None,
+        task_id: None,
+        session_memory: None,
+        services: EngineServices::from_kit(kit),
+        api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
+    }
+}
+
 /// Fresh-session runner shared by the cron scheduler and the wake system:
 /// every invocation builds a brand-new headless QueryEngine (snapshotting
-/// the live tool registry, failing closed on permissions) and returns a
-/// handle to its final text. `label` prefixes the session id and tags the
-/// engine (e.g. "cron", "wake") so sessions stay attributable.
+/// the live tool registry, resolving permissions through the kit's
+/// headless bridge) and returns a handle to its final text. `label`
+/// prefixes the session id and tags the engine (e.g. "cron", "wake") so
+/// sessions stay attributable.
 pub(super) fn build_headless_runner(
     registry: tools::registry::ToolRegistryHandle,
     api_client: Arc<UnifiedClient>,
@@ -1704,42 +1784,19 @@ pub(super) fn build_headless_runner(
                 .map(PathBuf::from)
                 .unwrap_or_else(|| default_cwd.clone());
 
-            let mut engine = QueryEngine::new(QueryEngineConfig {
-                cwd: cwd_path,
-                tool_registry: None,
+            let mut engine = QueryEngine::new(headless_runner_config(
+                cwd_path,
                 tools,
-                excluded_tools: vec![],
                 api_client,
                 model,
                 thinking_config,
-                max_turns: Some(max_turns),
-                max_budget_usd: Some(max_budget_usd),
-                custom_system_prompt: None,
-                append_system_prompt: append_prompt,
-                session_id: Some(job_session_id),
-                fallback_models: headless_kit.fallback_models.clone(),
-                max_retries_per_model: headless_kit.max_retries_per_model,
-                context_window: headless_kit.context_window,
-                auto_compact_threshold_ratio: headless_kit.auto_compact_threshold_ratio,
-                max_tokens: headless_kit.max_tokens,
-                micro_compact: headless_kit.micro_compact,
-                max_tokens_budget: None,
-                parent_turn_id: None,
-                agent_label: Some(label.to_string()),
-                // The sub-agent label is attribution only; team/task ids are
-                // stamped by the team executor and task manager (#382).
-                team_id: None,
-                task_id: None,
-                session_memory: None,
-                // Headless cron jobs and wakes must never hang on an
-                // interactive permission prompt — mutating tools fail
-                // closed instead.
-                services: EngineServices {
-                    permission: None,
-                    ..EngineServices::from_kit(&headless_kit)
-                },
-                api_timeout_secs: headless_kit.api_timeout_secs.unwrap_or(0),
-            });
+                append_prompt,
+                job_session_id,
+                label,
+                &headless_kit,
+                max_turns,
+                max_budget_usd,
+            ));
 
             let mut rx = engine.submit_message(prompt).await;
             let mut result = String::new();
@@ -3372,24 +3429,36 @@ mod daemon_lifecycle_tests {
     }
 
     #[test]
-    fn seeding_with_no_home_adds_no_tmp_root() {
+    fn seeding_knob_off_seeds_nothing_beyond_home_and_config() {
         let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         // HOME unset → brand::home_opt() is None → no home root is seeded,
-        // and specifically no /tmp fallback (#572).
-        seed_granted_dirs(None, &search, &write, &[], &[]);
+        // and with the scratch knob off specifically no temp root (#572:
+        // no invented fallback; #1082: the knob restores the old boundary).
+        seed_granted_dirs_in(None, Path::new("/tmp"), false, &search, &write, &[], &[]);
         assert!(search.read().unwrap_or_else(|e| e.into_inner()).is_empty());
         assert!(write.read().unwrap_or_else(|e| e.into_inner()).is_empty());
-        assert!(!search
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p.starts_with("/tmp")));
-        assert!(!write
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p.starts_with("/tmp")));
+    }
+
+    #[test]
+    fn seeding_knob_on_grants_temp_root_write_only() {
+        let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        seed_granted_dirs_in(
+            None,
+            Path::new("/var/folders/xyz/T"),
+            true,
+            &search,
+            &write,
+            &[],
+            &[],
+        );
+        // Write-only: the read side never gains the temp root.
+        assert!(search.read().unwrap_or_else(|e| e.into_inner()).is_empty());
+        assert_eq!(
+            write.read().unwrap_or_else(|e| e.into_inner()).as_slice(),
+            &[PathBuf::from("/var/folders/xyz/T")]
+        );
     }
 
     #[test]
@@ -3397,8 +3466,10 @@ mod daemon_lifecycle_tests {
         let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
         let home = PathBuf::from("/relocated/.kervan");
-        seed_granted_dirs(
+        seed_granted_dirs_in(
             Some(home.clone()),
+            Path::new("/tmp"),
+            true,
             &search,
             &write,
             &["/extra/search".into()],
@@ -3410,7 +3481,66 @@ mod daemon_lifecycle_tests {
         );
         assert_eq!(
             write.read().unwrap_or_else(|e| e.into_inner()).as_slice(),
-            &[home, PathBuf::from("/extra/write")]
+            &[home, PathBuf::from("/tmp"), PathBuf::from("/extra/write")]
         );
+    }
+
+    /// #1087: the shared cron/wake runner inherits the kit's headless
+    /// permission bridge exactly like background tasks — with a bridge on
+    /// the kit the runner config carries it (non-interactive, same
+    /// manager); a `read_only` kit without one stays permission-less.
+    #[test]
+    fn headless_runner_config_inherits_kit_permission_bridge() {
+        let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: None,
+            max_retries: None,
+            api_path: None,
+        }));
+        let build = |kit: &engine::kit::HeadlessEngineKit| {
+            headless_runner_config(
+                PathBuf::from("/tmp"),
+                vec![],
+                Arc::clone(&api_client),
+                "test-model".to_string(),
+                ThinkingConfig::Disabled,
+                None,
+                "cron-test".to_string(),
+                "cron",
+                kit,
+                CRON_MAX_TURNS,
+                CRON_MAX_BUDGET_USD,
+            )
+        };
+
+        // Default (read_only) kit: no bridge — permission-less as before.
+        let bare = engine::kit::HeadlessEngineKit::for_test();
+        assert!(bare.permission.is_none(), "test kit ships without a bridge");
+        let config = build(&bare);
+        assert!(
+            config.services.permission.is_none(),
+            "a bridge-less kit stays permission-less in the cron/wake runner"
+        );
+
+        // Inherit/bypass kit: the bridge flows through, non-interactive.
+        let manager = Arc::new(tokio::sync::RwLock::new(
+            permissions::manager::PermissionManager::new(Default::default()),
+        ));
+        let mut kit = engine::kit::HeadlessEngineKit::for_test();
+        kit.permission = Some(permissions::PermissionBridge::headless(
+            Arc::clone(&manager),
+            Arc::new(std::sync::RwLock::new(Vec::new())),
+            Arc::new(std::sync::RwLock::new(Vec::new())),
+        ));
+        let config = build(&kit);
+        let carried = config
+            .services
+            .permission
+            .expect("kit bridge must flow into the cron/wake runner");
+        assert!(
+            !carried.interactive,
+            "headless bridge stays non-interactive"
+        );
+        assert!(Arc::ptr_eq(&carried.manager, &manager), "same manager");
     }
 }

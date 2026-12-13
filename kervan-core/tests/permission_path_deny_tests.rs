@@ -54,6 +54,7 @@ fn context(mode: PermissionMode, allow_file_write: bool) -> ToolPermissionContex
         always_ask_rules: HashMap::new(),
         auto_allow_channels: HashMap::new(),
         ask_timeout_secs: DEFAULT_ASK_TIMEOUT_SECS,
+        allow_temp_scratch_writes: true,
         persist_grants: false,
     }
 }

@@ -109,10 +109,19 @@ impl BoundaryAccess {
     }
 
     pub(crate) fn remedy(self) -> String {
-        format!(
+        let base = format!(
             "To allow it, add a directory to {} or approve it in an interactive permission prompt; a whole-tool allow rule does not widen the boundary.",
             self.config_key()
-        )
+        );
+        match self {
+            // #1082: name the default scratch boundary so an agent knows
+            // where writes DO work without any grant.
+            Self::Write => format!(
+                "{} When permissions.allow_temp_scratch_writes is on (the default), scratch writes under the OS temp dir need no grant.",
+                base
+            ),
+            Self::Read => base,
+        }
     }
 }
 

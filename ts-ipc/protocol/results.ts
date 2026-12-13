@@ -224,6 +224,8 @@ export interface PermissionsInfoResult {
   always_ask_rules: Record<string, PermissionRuleView[]>;
   auto_allow_channels: Record<string, boolean>;
   ask_timeout_secs: number;
+  /** OS temp dir seeded into the write boundary at startup (#1082). */
+  allow_temp_scratch_writes: boolean;
   persist_grants: boolean;
 }
 
