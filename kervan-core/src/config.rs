@@ -496,7 +496,7 @@ pub struct TeamsConfig {
     #[serde(default)]
     pub tool_permissions: TeamToolPermissions,
     /// Lean sub-agent context (default true): team sub-agents receive a
-    /// names-only skill list + user profile append prompt instead of the
+    /// names-only skill list append prompt instead of the
     /// main agent's full inherited prompt, which also carries the
     /// team-orchestration guidance sub-agents can never use (they cannot
     /// delegate). `false` restores exact full prompt inheritance.

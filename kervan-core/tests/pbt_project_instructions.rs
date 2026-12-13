@@ -12,8 +12,21 @@ use std::sync::Arc;
 use kervan_core::api::protocol::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
 use kervan_core::engine::query_engine::{
-    build_system_prompt, load_project_instructions, QueryLoopConfig, ThinkingConfig,
+    build_system_prompt, load_project_instructions_with_caps_in, QueryLoopConfig, ThinkingConfig,
 };
+
+/// Hermetic loader: inject `None` for the user-level global layer (#1092)
+/// so a developer's real `~/.kervan/AGENTS.md` can never spend the shared
+/// budget first and starve the trio these properties assert on. Caps are
+/// the production defaults.
+fn load_hermetic(cwd: &std::path::Path) -> Option<String> {
+    load_project_instructions_with_caps_in(
+        cwd,
+        None,
+        kervan_core::config::project_instructions_max_file_bytes(),
+        kervan_core::config::project_instructions_max_total_bytes(),
+    )
+}
 
 /// Strategy for generating non-empty, non-whitespace-only instruction content.
 fn instruction_content_strategy() -> impl Strategy<Value = String> {
@@ -107,7 +120,7 @@ proptest! {
     }
 
     /// Property 5 (file round-trip): For any non-empty content written to
-    /// KERVAN.md, load_project_instructions returns that content.
+    /// KERVAN.md, the hermetic loader returns that content.
     #[test]
     fn project_instructions_loaded_from_file(
         content in instruction_content_strategy(),
@@ -115,7 +128,7 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), &content).unwrap();
 
-        let loaded = load_project_instructions(dir.path());
+        let loaded = load_hermetic(dir.path());
         prop_assert!(loaded.is_some(), "Should load non-empty file");
         prop_assert!(loaded.unwrap().contains(&content));
     }
@@ -133,7 +146,7 @@ proptest! {
         std::fs::write(kervan_dir.join("KERVAN.md"), &priority_content).unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), &fallback_content).unwrap();
 
-        let loaded = load_project_instructions(dir.path());
+        let loaded = load_hermetic(dir.path());
         prop_assert!(loaded.is_some());
         let loaded_str = loaded.unwrap();
         prop_assert!(loaded_str.contains(&priority_content));

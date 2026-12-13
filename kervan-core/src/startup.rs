@@ -990,7 +990,7 @@ pub(super) async fn load_prompts_and_memory(
 /// #329: the trust-gate-dependent half of the append system prompt, extracted
 /// from [`load_prompts_and_memory`] so a `config reload` or a live
 /// `trust add`/`revoke` can recompute the skill catalog WITHOUT rebuilding the
-/// memory store or the user-profile manager.
+/// memory store.
 ///
 /// Returns `(full append prompt, lean sub-agent prompt)`. The lean variant is
 /// the names-only skill list for team sub-agents (#141): sub-agents

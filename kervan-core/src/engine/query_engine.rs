@@ -2226,6 +2226,53 @@ mod tests {
     }
 
     #[test]
+    fn test_user_level_agents_md_loads_through_production_wrapper() {
+        // The production entry resolves the global candidate from the state
+        // root: `home_opt()` is the root DIRECTORY and the candidate is the
+        // AGENTS.md inside it — handing the directory to the loader made
+        // the global layer silently never load (all _in-seam tests above
+        // inject a file path and cannot see that).
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("AGENTS.md"), "WRAPPER_GLOBAL_1092").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "WRAPPER_PROJECT_1092").unwrap();
+
+        let _env = crate::brand_home::test_env::HomeEnv::new(None, Some(root.path()));
+        let result = load_project_instructions_with_caps(dir.path(), 32 * 1024, 64 * 1024)
+            .expect("instructions load through the production wrapper");
+        assert!(
+            result.contains("WRAPPER_GLOBAL_1092"),
+            "global layer must load via home_opt(): {result}"
+        );
+        assert!(result.contains("## ~/.kervan/AGENTS.md"));
+        assert!(result.contains("WRAPPER_PROJECT_1092"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_user_level_agents_md_symlinked_project_path_is_not_duplicated() {
+        // KERVAN_HOME reaches the project AGENTS.md through a symlinked
+        // directory: lexical comparison misses it and the file would
+        // inline twice under two labels.
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        std::fs::write(&agents, "SYMLINK_SAME_FILE_1092").unwrap();
+        let link_parent = tempfile::tempdir().unwrap();
+        let link = link_parent.path().join("project-link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+
+        let result = load_project_instructions_with_caps_in(
+            dir.path(),
+            Some(&link.join("AGENTS.md")),
+            32 * 1024,
+            64 * 1024,
+        )
+        .expect("instructions load");
+        assert!(!result.contains("~/.kervan/AGENTS.md"));
+        assert_eq!(result.matches("SYMLINK_SAME_FILE_1092").count(), 1);
+    }
+
+    #[test]
     fn test_user_level_agents_md_budget_projects_trim_first() {
         // The 16 KiB default makes the first file able to exhaust everything;
         // pin a small cap instead: the global file spends first, the project

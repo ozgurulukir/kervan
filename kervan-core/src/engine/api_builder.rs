@@ -93,12 +93,29 @@ pub fn load_project_instructions_with_caps(
     max_file_bytes: usize,
     max_total_bytes: usize,
 ) -> Option<String> {
+    // `home_opt()` is the state-root DIRECTORY; the global candidate is
+    // the `AGENTS.md` file inside it. Passing the directory itself made
+    // the loader read a directory and silently skip the global layer.
+    let user_agents_md = crate::brand::home_opt().map(|root| root.join("AGENTS.md"));
     load_project_instructions_with_caps_in(
         cwd,
-        crate::brand::home_opt().as_deref(),
+        user_agents_md.as_deref(),
         max_file_bytes,
         max_total_bytes,
     )
+}
+
+/// Whether two paths name the same file: lexical equality, or equal
+/// canonical forms when both exist (a symlinked cwd or a relative
+/// `KERVAN_HOME` must not inline the project file twice).
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// `_in` seam: the user-level candidate is injected so tests never depend on
@@ -118,7 +135,7 @@ pub fn load_project_instructions_with_caps_in(
         // A relocated state root that IS the project cwd (KERVAN_HOME=<project>)
         // would inline the same file twice under two labels, double-spending
         // the shared budget; the project candidate already covers it.
-        if path != cwd.join("AGENTS.md") {
+        if !same_file(path, &cwd.join("AGENTS.md")) {
             candidates.push(("~/.kervan/AGENTS.md", path.to_path_buf()));
         }
     }

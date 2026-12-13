@@ -167,7 +167,7 @@ pub async fn lc_session_close(
                 .await;
 
             {
-                let (turns, _tool_counts, tools_total) = count_session_activity(&messages_clone);
+                let (turns, _, tools_total) = count_session_activity(&messages_clone);
 
                 if let Some(telemetry) = deps.telemetry {
                     let now = chrono::Utc::now().timestamp();
