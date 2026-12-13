@@ -237,3 +237,92 @@ async fn health_sample_records_the_model_of_a_newly_stalled_session() {
         serde_json::json!("health-stall-model")
     );
 }
+
+#[test]
+fn both_payloads_carry_the_schedulers_block_for_an_empty_kit() {
+    let snapshot = build_snapshot(
+        vec![row("home", 1)],
+        1,
+        1,
+        PruneStats::default(),
+        Instant::now(),
+    );
+    for payload in [health_payload(&snapshot), sessions_payload(&snapshot, 1, 0)] {
+        assert_eq!(
+            payload["schedulers"],
+            serde_json::json!({
+                "cron": {
+                    "jobs": 0,
+                    "enabled": 0,
+                    "in_flight": 0,
+                    "last_fire_age_secs": null,
+                },
+                "wake": {
+                    "fired_total": 0,
+                    "skipped_total": 0,
+                },
+                "tasks": {
+                    "running": 0,
+                    "oldest_running_age_secs": null,
+                },
+                "teams": {
+                    "running": 0,
+                    "running_agents": 0,
+                },
+            })
+        );
+    }
+}
+
+#[test]
+fn build_snapshot_with_carries_the_sampled_schedulers_block() {
+    let snapshot = build_snapshot_with(
+        vec![row("home", 1)],
+        1,
+        1,
+        PruneStats::default(),
+        Instant::now(),
+        0,
+        Vec::new(),
+        sample_process_stats(),
+        SchedulersSnapshot {
+            cron: CronHealth {
+                jobs: 3,
+                enabled: 2,
+                in_flight: 1,
+                last_fire_age_secs: Some(120),
+            },
+            wake: WakeHealth {
+                fired_total: 5,
+                skipped_total: 2,
+            },
+            tasks: TaskHealth {
+                running: 4,
+                oldest_running_age_secs: Some(3600),
+            },
+            teams: TeamHealth {
+                running: 1,
+                running_agents: 3,
+            },
+        },
+    );
+    let payload = health_payload(&snapshot);
+    assert_eq!(payload["schedulers"]["cron"]["jobs"], serde_json::json!(3));
+    assert_eq!(
+        payload["schedulers"]["cron"]["last_fire_age_secs"],
+        serde_json::json!(120)
+    );
+    assert_eq!(
+        payload["schedulers"]["wake"]["fired_total"],
+        serde_json::json!(5)
+    );
+    assert_eq!(
+        payload["schedulers"]["tasks"]["oldest_running_age_secs"],
+        serde_json::json!(3600)
+    );
+    assert_eq!(
+        payload["schedulers"]["teams"]["running_agents"],
+        serde_json::json!(3)
+    );
+    assert_eq!(snapshot.schedulers.tasks.running, 4);
+}

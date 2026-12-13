@@ -1690,6 +1690,16 @@ allowlist argument in `recovery.rs` still holds.
 The daemon-wide reload rate limiter applies only to `config.reload`, so health
 polling cannot starve the trust-gate remedy.
 
+Both payloads also carry a `schedulers` block (#1105) sampled from the
+stateful kit handles at the daemon paths: cron job/enabled counts, in-flight
+runs and the age of the most recent enabled fire (`last_fire_age_secs`, null
+until one fires), wake lifetime fired/skipped totals, running background
+tasks with the oldest running age, and live team runs with their running-agent
+count. Every probe reads existing counters under at most one short lock (wake
+is lock-free atomics); nothing new is stored, and an unwired handle reports
+zeros, so the block is always present. It is the same local-IPC trust class as
+`sessionsList` — aggregate counters only, no job prompts or task results.
+
 #### Session-registry retention (#805)
 
 `engine::session_maintenance` is the production caller the archive path never

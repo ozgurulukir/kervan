@@ -164,7 +164,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 713,
+    "max": 532,
     "reason": "leveled tracing macros replace scheduler diagnostics (#604)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
@@ -284,8 +284,8 @@
     "reason": "archive moves stamp a fresh mtime on every platform and report a failed stamp (#861)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 320,
-    "reason": "record the model on newly-stalled sessions sampled by the health path so kervan diag can render it (#944)"
+    "max": 352,
+    "reason": "schedulers health block threads kit probes into the sampler (#1105); test extractions in cron/wake/task/team freed the budget"
   },
   "kervan-core/src/engine/shared_session.rs": {
     "max": 1519,
@@ -300,7 +300,7 @@
     "reason": "open-block stack ingest for interleaved reasoning_details/tool blocks + regression tests (#1078); leftover-block drain at message_stop + tests (PR #1079 review fix)"
   },
   "kervan-core/src/engine/task_manager.rs": {
-    "max": 1042,
+    "max": 498,
     "reason": "background tasks inherit the kit headless permission bridge instead of stripping it (#1087)"
   },
   "kervan-core/src/engine/team/budget.rs": {
@@ -316,7 +316,7 @@
     "reason": "run guard disarm on the happy-path epilogue and register-before-store publication order (#1086)"
   },
   "kervan-core/src/engine/team/manager.rs": {
-    "max": 543,
+    "max": 344,
     "reason": "atomic run-generation fencing: generation minted under the active lock, retained high-water mark, ownership check and snapshot write under one lock (#1086)"
   },
   "kervan-core/src/engine/team/policy.rs": {
@@ -396,7 +396,7 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/wake.rs": {
-    "max": 1737,
+    "max": 970,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
@@ -428,7 +428,7 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1833,
+    "max": 1813,
     "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969); EngineServices import for grouped services bundle (#962)"
   },
   "kervan-core/src/mcp/client.rs": {
@@ -596,7 +596,7 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3546,
+    "max": 3509,
     "reason": "OS temp dir seeded into the write boundary behind allow_temp_scratch_writes; cron/wake runner inherits the headless bridge via an extracted config builder (#1082 #1087)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
