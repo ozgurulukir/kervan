@@ -690,6 +690,191 @@ describe("paste & drop staging (#1083)", () => {
     for (const name of ["a.bin", "b.bin", "c.bin"])
       assert.ok(said.includes(name), `${name} is named: ${said}`);
   });
+
+  // Oversized documents in the same batch must join the single refusal
+  // dialog with their size reason, not alert per file (#1089).
+  test("an oversized batch raises one refusal naming each file and reason", async () => {
+    await live(page);
+    await evalWith(
+      page,
+      {},
+      `(() => { window.__alerts = []; window.alert = (m) => window.__alerts.push(String(m)); })()`,
+    );
+    const alerts = Number(
+      await evalWith(
+        page,
+        {},
+        `(() => {
+          const big = (name) => {
+            const f = new window.File(["x"], name, { type: "application/pdf" });
+            Object.defineProperty(f, "size", { value: 11 * 1024 * 1024 });
+            return f;
+          };
+          const unknown = new window.File(["x"], "mystery.xyz", { type: "application/octet-stream" });
+          const ev = new window.Event("drop", { bubbles: true, cancelable: true });
+          Object.defineProperty(ev, "dataTransfer", {
+            value: { files: [unknown, big("big1.pdf"), big("big2.pdf")], types: ["Files"] },
+          });
+          document.getElementById("input-area").dispatchEvent(ev);
+          return window.__alerts.length;
+        })()`,
+      ),
+    );
+    assert.equal(alerts, 1, "one dialog for the mixed refused batch");
+    const said = $eval(page, `(window.__alerts || []).join(" | ")`);
+    for (const name of ["mystery.xyz", "big1.pdf", "big2.pdf"])
+      assert.ok(said.includes(name), `${name} is named: ${said}`);
+    assert.ok(said.includes("10 MB"), `the size limit is named: ${said}`);
+  });
+
+  // The document picker is the other entry point for the same refusal
+  // (#1089): a batch of oversized files selected there must raise the
+  // single batched dialog, not one per file. jsdom cannot construct a
+  // DataTransfer, so the selection is installed as the input's `files`
+  // and the real `change` listener does the rest.
+  test("the document picker raises one refusal for a batch of oversized files", async () => {
+    await live(page);
+    await evalWith(
+      page,
+      {},
+      `(() => { window.__alerts = []; window.alert = (m) => window.__alerts.push(String(m)); })()`,
+    );
+    const alerts = Number(
+      await evalWith(
+        page,
+        {},
+        `(() => {
+          const big = (name) => {
+            const f = new window.File(["x"], name, { type: "application/pdf" });
+            Object.defineProperty(f, "size", { value: 11 * 1024 * 1024 });
+            return f;
+          };
+          const docInput = document.getElementById("docInput");
+          Object.defineProperty(docInput, "files", {
+            value: [big("pick-big1.pdf"), big("pick-big2.pdf")],
+            configurable: true,
+          });
+          docInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+          return window.__alerts.length;
+        })()`,
+      ),
+    );
+    assert.equal(alerts, 1, "one dialog for the picked oversized batch");
+    const said = $eval(page, `(window.__alerts || []).join(" | ")`);
+    for (const name of ["pick-big1.pdf", "pick-big2.pdf"])
+      assert.ok(said.includes(name), `${name} is named: ${said}`);
+    assert.ok(said.includes("10 MB"), `the size limit is named: ${said}`);
+  });
+
+  // Mixed picker batch (#1089): the oversized files refuse in one dialog
+  // while the valid document in the same selection still stages — the
+  // batch refusal must not abort staging of the files it accepts.
+  test("a mixed picker batch refuses oversized files in one dialog and stages the valid document", async () => {
+    await live(page);
+    evalWith(page, {}, `(() => { clearPendingDocuments(); })()`);
+    await evalWith(
+      page,
+      {},
+      `(() => { window.__alerts = []; window.alert = (m) => window.__alerts.push(String(m)); })()`,
+    );
+    const baseDocs = Number(
+      $eval(page, `document.querySelectorAll(".preview-doc-wrap").length`),
+    );
+    const alerts = Number(
+      await evalWith(
+        page,
+        {},
+        `(() => {
+          const big = (name) => {
+            const f = new window.File(["x"], name, { type: "application/pdf" });
+            Object.defineProperty(f, "size", { value: 11 * 1024 * 1024 });
+            return f;
+          };
+          const good = new window.File(["x"], "good.pdf", { type: "application/pdf" });
+          const docInput = document.getElementById("docInput");
+          Object.defineProperty(docInput, "files", {
+            value: [big("huge1.pdf"), good, big("huge2.pdf")],
+            configurable: true,
+          });
+          docInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+          return window.__alerts.length;
+        })()`,
+      ),
+    );
+    assert.equal(alerts, 1, "one dialog for the refused files in the batch");
+    const said = $eval(page, `(window.__alerts || []).join(" | ")`);
+    for (const name of ["huge1.pdf", "huge2.pdf"])
+      assert.ok(said.includes(name), `${name} is named: ${said}`);
+    assert.ok(said.includes("10 MB"), `the size limit is named: ${said}`);
+    await waitFor(
+      page,
+      "valid picked document staged",
+      () =>
+        Number(
+          $eval(page, `document.querySelectorAll(".preview-doc-wrap").length`),
+        ) > baseDocs,
+    );
+    assert.equal(
+      Number(
+        $eval(page, `document.querySelectorAll(".preview-doc-wrap").length`),
+      ),
+      baseDocs + 1,
+      "exactly the valid document staged",
+    );
+    const preview = $eval(
+      page,
+      `document.getElementById("docPreview")?.textContent || ""`,
+    );
+    assert.ok(
+      preview.includes("good.pdf"),
+      `the valid document is in the preview: ${preview}`,
+    );
+    assert.ok(
+      !preview.includes("huge1.pdf") && !preview.includes("huge2.pdf"),
+      `refused documents did not stage: ${preview}`,
+    );
+  });
+
+  // The image picker shares the batched refusal (#1089): unsupported
+  // files selected there raise one dialog naming each, staging nothing.
+  test("the image picker raises one refusal for a batch of unsupported files", async () => {
+    await live(page);
+    await evalWith(
+      page,
+      {},
+      `(() => { window.__alerts = []; window.alert = (m) => window.__alerts.push(String(m)); })()`,
+    );
+    const baseThumbs = Number(
+      $eval(page, `document.querySelectorAll(".preview-thumb").length`),
+    );
+    const alerts = Number(
+      await evalWith(
+        page,
+        {},
+        `(() => {
+          const imageInput = document.getElementById("imageInput");
+          Object.defineProperty(imageInput, "files", {
+            value: [
+              new window.File(["x"], "note.txt", { type: "text/plain" }),
+              new window.File(["x"], "data.json", { type: "application/json" }),
+            ],
+            configurable: true,
+          });
+          imageInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+          return window.__alerts.length;
+        })()`,
+      ),
+    );
+    assert.equal(alerts, 1, "one dialog for the picked unsupported batch");
+    const said = $eval(page, `(window.__alerts || []).join(" | ")`);
+    for (const name of ["note.txt", "data.json"])
+      assert.ok(said.includes(name), `${name} is named: ${said}`);
+    assert.equal(
+      Number($eval(page, `document.querySelectorAll(".preview-thumb").length`)),
+      baseThumbs,
+      "nothing staged from the image picker",
+    );
+  });
 });
 
 describe("narrow-screen rail fallback (#1083)", () => {
