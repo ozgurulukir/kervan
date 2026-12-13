@@ -149,7 +149,7 @@
     }
 
     function addImageFile(file) {
-      if (!file.type.startsWith("image/")) return false;
+      if (!file.type.startsWith("image/")) return { ok: false, reason: "type" };
       const reader = new FileReader();
       reader.onload = (e) => {
         const dataUrl = e.target.result;
@@ -158,29 +158,13 @@
         renderImagePreview();
       };
       reader.readAsDataURL(file);
-      return true;
+      return { ok: true };
     }
 
     function addDocumentFile(file) {
       const mediaType = getDocMediaType(file);
-      if (!mediaType) {
-        alert(
-          "Unsupported file type: " +
-            file.name +
-            "\nOnly PDF and DOCX are accepted.",
-        );
-        return false;
-      }
-      if (file.size > MAX_DOC_SIZE) {
-        alert(
-          "File too large: " +
-            file.name +
-            " (" +
-            formatFileSize(file.size) +
-            ")\nThe limit is 10 MB.",
-        );
-        return false;
-      }
+      if (!mediaType) return { ok: false, reason: "type" };
+      if (file.size > MAX_DOC_SIZE) return { ok: false, reason: "size" };
       const reader = new FileReader();
       reader.onload = (e) => {
         const bytes = new Uint8Array(e.target.result);
@@ -191,14 +175,25 @@
         renderDocPreview();
       };
       reader.readAsArrayBuffer(file);
-      return true;
+      return { ok: true };
     }
 
-    function unsupportedDropNotice(file) {
+    /// One refusal dialog for a whole batch (#1089): every refused file
+    /// named with its own reason, so a mixed drop (unknown types +
+    /// oversized documents) raises exactly one modal.
+    function refusalNotice(refused) {
+      const lines = refused.map((r) =>
+        r.reason === "size"
+          ? r.name +
+            " is too large (" +
+            formatFileSize(r.size) +
+            ") — the limit is 10 MB"
+          : r.name + " has an unsupported type",
+      );
       alert(
-        "Unsupported file type: " +
-          file.name +
-          "\nOnly images, PDF and DOCX are accepted.",
+        "Some files were not attached:\n" +
+          lines.join("\n") +
+          "\nOnly images, PDF and DOCX up to 10 MB are accepted.",
       );
     }
 
@@ -212,15 +207,21 @@
       let staged = false;
       const refused = [];
       for (const file of Array.from(files || [])) {
-        if (file.type.startsWith("image/"))
-          staged = addImageFile(file) || staged;
-        else if (getDocMediaType(file))
-          staged = addDocumentFile(file) || staged;
-        else refused.push(file.name);
+        let result;
+        if (file.type.startsWith("image/")) result = addImageFile(file);
+        else if (getDocMediaType(file)) result = addDocumentFile(file);
+        else result = { ok: false, reason: "type" };
+        if (result.ok) staged = true;
+        else
+          refused.push({
+            name: file.name,
+            reason: result.reason,
+            size: file.size,
+          });
       }
       // One dialog for the whole batch: a dropped folder of unknown types
-      // must not raise a modal per file.
-      if (refused.length) unsupportedDropNotice({ name: refused.join(", ") });
+      // and oversized documents must not raise a modal per file (#1089).
+      if (refused.length) refusalNotice(refused);
       return staged;
     }
 
@@ -228,7 +229,17 @@
     imageInput.addEventListener("change", () => {
       const files = Array.from(imageInput.files || []);
       if (!files.length) return;
-      for (const file of files) addImageFile(file);
+      const refused = [];
+      for (const file of files) {
+        const result = addImageFile(file);
+        if (!result.ok)
+          refused.push({
+            name: file.name,
+            reason: result.reason,
+            size: file.size,
+          });
+      }
+      if (refused.length) refusalNotice(refused);
       imageInput.value = "";
     });
 
@@ -236,7 +247,17 @@
     docInput.addEventListener("change", () => {
       const files = Array.from(docInput.files || []);
       if (!files.length) return;
-      for (const file of files) addDocumentFile(file);
+      const refused = [];
+      for (const file of files) {
+        const result = addDocumentFile(file);
+        if (!result.ok)
+          refused.push({
+            name: file.name,
+            reason: result.reason,
+            size: file.size,
+          });
+      }
+      if (refused.length) refusalNotice(refused);
       docInput.value = "";
     });
 

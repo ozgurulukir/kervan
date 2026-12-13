@@ -690,6 +690,42 @@ describe("paste & drop staging (#1083)", () => {
     for (const name of ["a.bin", "b.bin", "c.bin"])
       assert.ok(said.includes(name), `${name} is named: ${said}`);
   });
+
+  // Oversized documents in the same batch must join the single refusal
+  // dialog with their size reason, not alert per file (#1089).
+  test("an oversized batch raises one refusal naming each file and reason", async () => {
+    await live(page);
+    await evalWith(
+      page,
+      {},
+      `(() => { window.__alerts = []; window.alert = (m) => window.__alerts.push(String(m)); })()`,
+    );
+    const alerts = Number(
+      await evalWith(
+        page,
+        {},
+        `(() => {
+          const big = (name) => {
+            const f = new window.File(["x"], name, { type: "application/pdf" });
+            Object.defineProperty(f, "size", { value: 11 * 1024 * 1024 });
+            return f;
+          };
+          const unknown = new window.File(["x"], "mystery.xyz", { type: "application/octet-stream" });
+          const ev = new window.Event("drop", { bubbles: true, cancelable: true });
+          Object.defineProperty(ev, "dataTransfer", {
+            value: { files: [unknown, big("big1.pdf"), big("big2.pdf")], types: ["Files"] },
+          });
+          document.getElementById("input-area").dispatchEvent(ev);
+          return window.__alerts.length;
+        })()`,
+      ),
+    );
+    assert.equal(alerts, 1, "one dialog for the mixed refused batch");
+    const said = $eval(page, `(window.__alerts || []).join(" | ")`);
+    for (const name of ["mystery.xyz", "big1.pdf", "big2.pdf"])
+      assert.ok(said.includes(name), `${name} is named: ${said}`);
+    assert.ok(said.includes("10 MB"), `the size limit is named: ${said}`);
+  });
 });
 
 describe("narrow-screen rail fallback (#1083)", () => {
