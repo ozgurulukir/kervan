@@ -409,19 +409,7 @@ pub(super) async fn scm_team_execute(
             // agents, dependencies, budget, worktree config, and
             // caller-authored metadata stay.
             let mut team = team;
-            team.status = engine::team::types::TeamStatus::Pending;
-            team.started_at = None;
-            team.completed_at = None;
-            team.total_tokens = 0;
-            team.total_cost_usd = 0.0;
-            for agent in &mut team.agents {
-                agent.status = engine::team::types::SubAgentStatus::Pending;
-                agent.result = None;
-                agent.error = None;
-                agent.tokens_used = 0;
-                agent.cost_usd = 0.0;
-                agent.session_id = None;
-            }
+            team.reset_for_rerun();
             // Workspace trust gate on the RUN (Phase 2): a team spawned
             // earlier (or by another surface) is re-evaluated here, so the
             // spawn-time gate cannot be bypassed by running the team later

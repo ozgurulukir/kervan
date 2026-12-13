@@ -390,17 +390,27 @@ pub struct TeamExecutor {
 
 /// Drop guard for a run published to the shared manager: when the execute
 /// future ends without its epilogue (cancelled mid-run), the live handle and
-/// the still-non-terminal snapshot must not linger as `running` (#1086). On
-/// the happy path the epilogue already cleaned up, so the spawned cleanup is
-/// a no-op.
+/// the still-non-terminal snapshot must not linger as `running` (#1086). The
+/// epilogue disarms the guard after its own terminal store + unregister, so
+/// the happy path spawns no cleanup at all.
 struct SharedRunGuard {
     manager: Arc<crate::engine::team::manager::TeamManager>,
     team_id: String,
     generation: u64,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl SharedRunGuard {
+    fn disarm(&self) {
+        self.armed.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Drop for SharedRunGuard {
     fn drop(&mut self) {
+        if !self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         // The runtime may already be gone (process shutdown) — then there is
         // nothing left to clean up for anyone.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -995,13 +1005,13 @@ impl TeamExecutor {
             .await
             .insert(team.id.clone(), team.clone());
 
-        // Publish the live run to the shared manager: the stored snapshot
-        // first (visible in `teamList` even in the instant before the handle
-        // lands), then the handles that back `teamEvents`/`teamPause`/
-        // `teamAbort`. The guard un-registers them if this future is dropped
-        // mid-run, so a cancelled team never lingers as live.
+        // Publish the live run to the shared manager: register the live
+        // handle first (the handles back `teamEvents`/`teamPause`/
+        // `teamAbort`, and the display list derives `running` from a live
+        // handle over a still-Pending snapshot), construct the guard
+        // immediately — no await between registration and guard, so a drop
+        // in that window still cleans up — then store the Running snapshot.
         let _run_guard = if let Some(manager) = &self.shared_manager {
-            manager.store_team(team.clone()).await;
             let generation = manager
                 .register_active(crate::engine::team::manager::ActiveTeamHandle {
                     team_id: team.id.clone(),
@@ -1017,11 +1027,14 @@ impl TeamExecutor {
                     generation: 0, // re-stamped by register_active
                 })
                 .await;
-            Some(SharedRunGuard {
+            let guard = SharedRunGuard {
                 manager: Arc::clone(manager),
                 team_id: team.id.clone(),
                 generation,
-            })
+                armed: std::sync::atomic::AtomicBool::new(true),
+            };
+            manager.store_team(team.clone()).await;
+            Some(guard)
         } else {
             None
         };
@@ -1089,11 +1102,11 @@ impl TeamExecutor {
         // Clean up abort handle
         self.abort_handles.write().await.remove(&result.team.id);
 
-        // Terminal snapshot for display surfaces + drop the live handle; the
-        // run guard's cleanup is a no-op on this path (terminal status, no
-        // live handle). Both act only while this run's generation still owns
-        // the id — a fixed-id re-run registered in the meantime keeps its
-        // own entry.
+        // Terminal snapshot for display surfaces + drop the live handle,
+        // then disarm the guard so its drop spawns no cleanup on this path.
+        // Both writes act only while this run's generation still owns the
+        // id — a fixed-id re-run registered in the meantime keeps its own
+        // entry.
         if let Some(guard) = &_run_guard {
             guard
                 .manager
@@ -1103,6 +1116,7 @@ impl TeamExecutor {
                 .manager
                 .unregister_active_owned(&result.team.id, guard.generation)
                 .await;
+            guard.disarm();
         }
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -4078,6 +4092,26 @@ mod tests {
             }
         };
 
+        // Poll-with-deadline: the guard's cleanup runs on a spawned task, so
+        // wait for its observable effect instead of sleeping a fixed span.
+        async fn wait_until<F, Fut>(mut probe: F)
+        where
+            F: FnMut() -> Fut,
+            Fut: std::future::Future<Output = bool>,
+        {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if probe().await {
+                    return;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "guard cleanup did not land within 5s"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+
         let mut team = AgentTeam::new("team-guard", "cancelled run");
         team.start();
         shared.store_team(team).await;
@@ -4086,12 +4120,35 @@ mod tests {
             manager: Arc::clone(&shared),
             team_id: "team-guard".to_string(),
             generation,
+            armed: std::sync::atomic::AtomicBool::new(true),
         };
         drop(guard);
+        wait_until(|| async {
+            shared.get_active("team-guard").await.is_none()
+                && matches!(
+                    shared.get_team("team-guard").await.map(|t| t.status),
+                    Some(TeamStatus::Failed)
+                )
+        })
+        .await;
+
+        // A disarmed guard (the epilogue path) spawns no cleanup on drop:
+        // the live handle it disarmed after unregistering stays as the
+        // epilogue left it.
+        let gen2 = shared.register_active(make_handle("team-guard")).await;
+        let disarmed = SharedRunGuard {
+            manager: Arc::clone(&shared),
+            team_id: "team-guard".to_string(),
+            generation: gen2,
+            armed: std::sync::atomic::AtomicBool::new(true),
+        };
+        disarmed.disarm();
+        drop(disarmed);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert!(shared.get_active("team-guard").await.is_none());
-        let stored = shared.get_team("team-guard").await.expect("stored");
-        assert!(matches!(stored.status, TeamStatus::Failed));
+        assert!(
+            shared.get_active("team-guard").await.is_some(),
+            "a disarmed guard must not clean up"
+        );
 
         // A guard whose generation no longer owns the slot (a re-run
         // registered meanwhile) must not stamp the newer run's snapshot.
@@ -4100,6 +4157,7 @@ mod tests {
             manager: Arc::clone(&shared),
             team_id: "team-guard".to_string(),
             generation, // run 1's generation
+            armed: std::sync::atomic::AtomicBool::new(true),
         };
         drop(stale);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;

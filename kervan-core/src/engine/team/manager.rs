@@ -30,11 +30,21 @@ pub struct ActiveTeamHandle {
 }
 
 /// Manages teams across multiple client connections.
+///
+/// Lock order (never inverted): `active_teams` → `latest_generation` →
+/// `teams`. The generation-fenced writes hold `active_teams` across the
+/// ownership check and the snapshot insert so a fixed-id re-run cannot
+/// register in between (check-then-act across dropped locks was the race
+/// this replaces).
 pub struct TeamManager {
     /// Stored teams.
     teams: Arc<RwLock<HashMap<String, AgentTeam>>>,
     /// Active running team handles.
     active_teams: Arc<RwLock<HashMap<String, ActiveTeamHandle>>>,
+    /// Latest generation minted per team id, retained after the live handle
+    /// is removed — a stale epilogue arriving after a newer run already
+    /// finished (and unregistered) must still be refused.
+    latest_generation: RwLock<HashMap<String, u64>>,
     /// Monotonic generator for run generations (see `ActiveTeamHandle`).
     run_generation: AtomicU64,
 }
@@ -51,6 +61,7 @@ impl TeamManager {
         Self {
             teams: Arc::new(RwLock::new(HashMap::new())),
             active_teams: Arc::new(RwLock::new(HashMap::new())),
+            latest_generation: RwLock::new(HashMap::new()),
             run_generation: AtomicU64::new(0),
         }
     }
@@ -96,13 +107,36 @@ impl TeamManager {
     /// stamped onto the stored handle — the token the run's epilogue and
     /// cancelled-cleanup must present to act on this slot later.
     pub async fn register_active(&self, mut handle: ActiveTeamHandle) -> u64 {
+        // Mint under the write lock so mint order is insert order: a run
+        // whose generation is minted later can never be displaced by an
+        // earlier-minted handle landing second.
+        let mut active = self.active_teams.write().await;
         let generation = self.run_generation.fetch_add(1, Ordering::Relaxed) + 1;
         handle.generation = generation;
-        self.active_teams
+        let team_id = handle.team_id.clone();
+        active.insert(team_id.clone(), handle);
+        self.latest_generation
             .write()
             .await
-            .insert(handle.team_id.clone(), handle);
+            .insert(team_id, generation);
         generation
+    }
+
+    /// Whether `generation` still owns the slot for `team_id`: the live
+    /// handle's generation when a handle exists, else the retained
+    /// high-water mark (a newer run may already have finished and
+    /// unregistered). Callers must hold `active_teams` (write) so neither
+    /// answer can change mid-check.
+    fn owns_slot(
+        active: &HashMap<String, ActiveTeamHandle>,
+        latest: &HashMap<String, u64>,
+        team_id: &str,
+        generation: u64,
+    ) -> bool {
+        match active.get(team_id) {
+            Some(handle) => handle.generation == generation,
+            None => latest.get(team_id) == Some(&generation),
+        }
     }
 
     /// Unregister the live handle only when `generation` still owns the slot
@@ -144,15 +178,18 @@ impl TeamManager {
 
     /// List all teams for display surfaces (`teamList`), most recent first.
     ///
-    /// Two derivations a raw snapshot cannot give: a team whose registered
+    /// Two derivations a raw snapshot cannot give: a team whose stored
     /// snapshot is still `Pending` while a live execution handle exists reads
-    /// as `running`, and the order is deterministic — `started_at` desc, then
-    /// `created_at` desc, then id — instead of `HashMap` iteration order.
-    /// Callers that pick "the" team from this list therefore get the live one
-    /// first, else the newest, never an arbitrary entry.
+    /// as `running` (the executor registers its handle before publishing the
+    /// `Running` snapshot, and `teamSpawn` pre-stores `Pending`), and the
+    /// order is deterministic — `started_at` desc, then `created_at` desc,
+    /// then id — instead of `HashMap` iteration order. Callers that pick
+    /// "the" team from this list therefore get the live one first, else the
+    /// newest, never an arbitrary entry.
     pub async fn list_teams_with_live_status(&self) -> Vec<AgentTeam> {
-        let teams = self.teams.read().await;
+        // Lock order active → teams, matching the fenced writes.
         let active = self.active_teams.read().await;
+        let teams = self.teams.read().await;
         let mut out: Vec<(bool, AgentTeam)> = teams
             .values()
             .map(|team| {
@@ -193,15 +230,41 @@ impl TeamManager {
     /// not overwrite the newer run's live entry (nor will it: the newer run
     /// publishes its own terminal snapshot at its end).
     pub async fn store_team_terminal_owned(&self, team: AgentTeam, generation: u64) {
+        // Hold `active_teams` across check + insert: registration (the only
+        // writer that can take the slot) needs the same lock, so a re-run
+        // cannot slip in between the ownership check and the store. The
+        // retained high-water mark also fences the absent-handle case (a
+        // newer run that already finished and unregistered).
+        let active = self.active_teams.write().await;
         {
-            let active = self.active_teams.read().await;
-            if let Some(handle) = active.get(&team.id) {
-                if handle.generation != generation {
-                    return;
-                }
+            let latest = self.latest_generation.read().await;
+            if !Self::owns_slot(&active, &latest, &team.id, generation) {
+                return;
             }
         }
-        self.store_team(team).await;
+        // Inline store with eviction: `store_team` re-acquires locks this
+        // path already holds.
+        const MAX_STORED_TEAMS: usize = 100;
+        let mut teams = self.teams.write().await;
+        if teams.len() >= MAX_STORED_TEAMS {
+            let finished_ids: Vec<String> = teams
+                .iter()
+                .filter(|(_, t)| {
+                    matches!(
+                        t.status,
+                        crate::engine::team::types::TeamStatus::Completed
+                            | crate::engine::team::types::TeamStatus::Failed
+                            | crate::engine::team::types::TeamStatus::Aborted
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .take(20)
+                .collect();
+            for id in finished_ids {
+                teams.remove(&id);
+            }
+        }
+        teams.insert(team.id.clone(), team);
     }
 
     /// Cleanup for a run whose epilogue never executed (the executor future
@@ -211,15 +274,18 @@ impl TeamManager {
     /// untouched. `generation` must still own the slot: a fixed-id re-run
     /// that registered in the meantime keeps its handle and snapshot.
     pub async fn cleanup_cancelled_run(&self, team_id: &str, generation: u64) {
+        // Same atomic fence as the terminal store: ownership check, handle
+        // removal, and the snapshot stamp all happen under `active_teams`,
+        // so a re-run registering in between cannot get its fresh snapshot
+        // stamped failed by this stale cleanup.
+        let mut active = self.active_teams.write().await;
         {
-            let active = self.active_teams.read().await;
-            if let Some(handle) = active.get(team_id) {
-                if handle.generation != generation {
-                    return;
-                }
+            let latest = self.latest_generation.read().await;
+            if !Self::owns_slot(&active, &latest, team_id, generation) {
+                return;
             }
         }
-        self.unregister_active_owned(team_id, generation).await;
+        active.remove(team_id);
         let mut teams = self.teams.write().await;
         if let Some(team) = teams.get_mut(team_id) {
             if !matches!(
@@ -269,7 +335,7 @@ mod tests {
             generation: 0, // re-stamped by register_active
         };
 
-        manager.register_active(handle).await;
+        let generation = manager.register_active(handle).await;
 
         let active = manager.get_active("team-123").await;
         assert!(active.is_some());
@@ -290,7 +356,9 @@ mod tests {
         let received = sub_rx.recv().await.unwrap();
         assert_eq!(received, ev);
 
-        manager.unregister_active_owned("team-123", 1).await;
+        manager
+            .unregister_active_owned("team-123", generation)
+            .await;
         assert!(manager.get_active("team-123").await.is_none());
         assert!(manager.subscribe("team-123").await.is_none());
     }
@@ -429,5 +497,47 @@ mod tests {
         assert!(manager.get_active("team-fixed").await.is_none());
         let stored = manager.get_team("team-fixed").await.expect("stored");
         assert_eq!(stored.status, TeamStatus::Failed);
+    }
+
+    /// The absent-handle fence: run 2 finished and unregistered before run
+    /// 1's epilogue arrives — the retained high-water generation still
+    /// refuses run 1's terminal store and cleanup, so the newer run's
+    /// terminal snapshot survives.
+    #[tokio::test]
+    async fn test_manager_generation_guard_blocks_stale_after_newer_finished() {
+        let manager = TeamManager::new();
+        let make = |id: &str| {
+            let (event_tx, _rx) = broadcast::channel(16);
+            let (abort_tx, _abort_rx) = watch::channel(false);
+            ActiveTeamHandle {
+                team_id: id.to_string(),
+                event_tx,
+                checkpoint_gate: CheckpointGate::new(false),
+                abort_tx,
+                generation: 0, // re-stamped by register_active
+            }
+        };
+
+        let gen1 = manager.register_active(make("team-fixed")).await;
+        let gen2 = manager.register_active(make("team-fixed")).await;
+
+        // Run 2 completes first: terminal snapshot stored, handle dropped.
+        let mut done2 = AgentTeam::new("team-fixed", "fixed-id run");
+        done2.complete();
+        manager.store_team_terminal_owned(done2, gen2).await;
+        manager.unregister_active_owned("team-fixed", gen2).await;
+        assert!(manager.get_active("team-fixed").await.is_none());
+
+        // Run 1's late epilogue and cleanup are both refused.
+        let mut done1 = AgentTeam::new("team-fixed", "fixed-id run");
+        done1.complete();
+        manager.store_team_terminal_owned(done1, gen1).await;
+        manager.cleanup_cancelled_run("team-fixed", gen1).await;
+        let stored = manager.get_team("team-fixed").await.expect("stored");
+        assert_eq!(
+            stored.status,
+            TeamStatus::Completed,
+            "run 2's terminal snapshot survives run 1's late writes"
+        );
     }
 }

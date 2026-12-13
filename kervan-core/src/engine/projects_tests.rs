@@ -169,13 +169,14 @@ async fn test_remove_refuses_a_project_with_an_active_team_handle() {
     let teams = Arc::new(TeamManager::new());
     reg.set_team_manager(Arc::clone(&teams));
 
-    // Production shape: a Pending snapshot plus a registered live handle.
+    // A stored snapshot plus a registered live handle (the executor now
+    // publishes Running itself; the refusal only needs the live handle).
     teams
         .store_team(AgentTeam::new("team-active", "work").with_cwd("/workspace/live"))
         .await;
     let (event_tx, _) = tokio::sync::broadcast::channel(1);
     let (abort_tx, _) = tokio::sync::watch::channel(false);
-    teams
+    let generation = teams
         .register_active(ActiveTeamHandle {
             team_id: "team-active".to_string(),
             event_tx,
@@ -194,7 +195,9 @@ async fn test_remove_refuses_a_project_with_an_active_team_handle() {
     );
 
     // Once the run ends, the same removal succeeds.
-    teams.unregister_active_owned("team-active", 1).await;
+    teams
+        .unregister_active_owned("team-active", generation)
+        .await;
     assert_eq!(reg.remove(&project.id).await.unwrap().id, project.id);
     assert!(ProjectRegistry::new_with_path(file).list().await.is_empty());
 }
