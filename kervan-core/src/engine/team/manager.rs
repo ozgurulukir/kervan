@@ -226,8 +226,8 @@ impl TeamManager {
 
     /// Cheap health probe (#1105): live-run count (active handles, the
     /// same source `active_team_ids` reads) and the number of agents in
-    /// `running` state across those live teams' stored snapshots. A live
-    /// team with no stored snapshot yet counts its handle only.
+    /// `running` state across every stored `Running` snapshot. The two
+    /// counts come from separate read-lock passes, not one atomic snapshot.
     pub async fn running_health(&self) -> (usize, usize) {
         let (running, teams) = {
             let active = self.active_teams.read().await;
