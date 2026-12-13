@@ -201,9 +201,10 @@
     return {
       close,
       isOpen: () => open,
-      // app.js builds the module on the first "/" keystroke, after that
-      // keystroke's own dispatch has begun, so the opening render has to be
-      // reachable from outside, not only from the listener.
+      // app.js builds the instance eagerly at boot via loadModule, and
+      // create() attaches the "input" listener above, so it covers the
+      // first keystroke itself; onInput stays reachable from outside for
+      // a direct render, not only via the listener.
       onInput,
       acceptByName(name) {
         const c = COMMANDS.find((x) => x.name === name);

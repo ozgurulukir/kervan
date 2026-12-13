@@ -76,32 +76,19 @@ const messagesEl = $("messages"),
   btnCompact = $("btn-compact");
 const railStatusEl = $("rail-status");
 const slashMenuEl = $("slash-menu");
-// #1083: index.html loads slashMenu.js before app.js, so the menu's own
-// "input" listener re-renders on every keystroke from the first one. The
-// instance is still built on the first keystroke that needs it, and
-// `notifySlashInput` primes that one render only — after it, a second call
-// per keystroke would just render the same menu twice.
-let _slashMenu = null;
-function slashMenu() {
-  if (!_slashMenu) {
-    _slashMenu = moduleGuard.loadModule(
-      "slashMenu.js",
-      window.KervanSlashMenu,
-      { inputEl, menuEl: slashMenuEl },
-    );
-  }
-  return _slashMenu;
-}
-// Absent during tests / half-deploys: the menu joining the page must not
-// throw on the first keystroke.
-function notifySlashInput() {
-  if (_slashMenu) return;
-  try {
-    slashMenu()?.onInput();
-  } catch (_) {
-    /* the menu is an affordance, never a gate on typing */
-  }
-}
+// #1083 + #1090: index.html loads slashMenu.js before app.js, and
+// create() attaches the menu's own "input" listener synchronously, so
+// the instance is built eagerly at boot (like every other moduleGuard
+// module): the listener is live before the first keystroke, and a
+// half-deploy names the missing file in the transcript at boot instead
+// of on the first keystroke; the stub makes every call a no-op. No
+// prime is needed from here — calling onInput() per keystroke would
+// only render the menu twice.
+const _slashMenu = moduleGuard.loadModule(
+  "slashMenu.js",
+  window.KervanSlashMenu,
+  { inputEl, menuEl: slashMenuEl },
+);
 // The rail's connection dot mirrors the same classes the sidebar status
 // line carried; setStatus is the one owner, so the dot cannot drift from
 // the text a screen reader announces.
@@ -1984,7 +1971,6 @@ inputEl.addEventListener("input", () => {
     s.promptHistoryIndex = -1;
     s.promptHistoryDraft = "";
   }
-  notifySlashInput();
 });
 // Paste & drop (#1083): stage files through the existing attachments
 // pipeline — same gates, same previews, same submit shape. The capture
