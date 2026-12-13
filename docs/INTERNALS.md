@@ -645,10 +645,11 @@ hand-copies engine state into `QueryLoopConfig`. It calls
 (`engine/query_engine/loop_config.rs`), which owns the excluded-tools snapshot
 (registry or static list), the live memory/evolution prompt-fragment join
 (evolution nudges consumed interactively only), and service unpacking. The
-caller keeps only the #439 initial-budget nulling. The eight daemon-injected
+caller keeps only the #439 initial-budget nulling. The nine daemon-injected
 services (telemetry, evolution, tool health, file cache, tool result store,
-memory store, permission bridge, sessions dir) ride `QueryEngineConfig` as one
-`EngineServices` bundle; headless constructors build it via
+memory store, permission bridge, sessions dir, project instructions loader)
+ride `QueryEngineConfig` as one `EngineServices` bundle; headless constructors
+build it via
 `EngineServices::from_kit(&kit)`, overriding `permission: None` for
 cron/background-task engines that must fail closed. `QueryEngineConfig` and
 `QueryLoopConfig` remain separate structs — the loop config carries per-query

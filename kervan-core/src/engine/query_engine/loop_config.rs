@@ -14,8 +14,12 @@ use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::query_engine::{QueryEngine, QueryLoopConfig};
 use crate::engine::token_counter::BudgetStatus;
 
+/// Project-instructions loader seam type (#1098): given a workspace cwd,
+/// return the combined instruction block, if any.
+pub type ProjectInstructionsLoader = Arc<dyn Fn(&std::path::Path) -> Option<String> + Send + Sync>;
+
 /// Daemon-injected services grouped into one value (#962), so headless
-/// constructors pass a single bundle instead of eight `Option` fields on
+/// constructors pass a single bundle instead of nine `Option` fields on
 /// `QueryEngineConfig`. `Default` is the all-`None` bundle.
 #[derive(Clone, Default)]
 pub struct EngineServices {
@@ -40,6 +44,13 @@ pub struct EngineServices {
     pub permission: Option<crate::permissions::PermissionBridge>,
     /// Optional custom sessions directory (defaults to ~/.kervan/sessions).
     pub sessions_dir: Option<PathBuf>,
+    /// Project-instructions loader seam (#1098): `QueryEngine::new` and
+    /// `refresh_context_cache` call this instead of
+    /// `load_project_instructions` when set. Production leaves it `None`
+    /// (the real loader: state-root global layer first, then the project
+    /// trio); tests inject a loader that never touches the real
+    /// `~/.kervan/AGENTS.md`, so engine construction stays hermetic.
+    pub project_instructions_loader: Option<ProjectInstructionsLoader>,
 }
 
 impl EngineServices {
@@ -59,6 +70,16 @@ impl EngineServices {
             memory_store: kit.memory_store.clone(),
             permission: kit.permission.clone(),
             sessions_dir: kit.sessions_dir.clone(),
+            project_instructions_loader: None,
+        }
+    }
+
+    /// Load project instructions through the injected seam when present,
+    /// else the production loader (#1098).
+    pub fn load_project_instructions(&self, cwd: &std::path::Path) -> Option<String> {
+        match &self.project_instructions_loader {
+            Some(loader) => loader(cwd),
+            None => crate::engine::api_builder::load_project_instructions(cwd),
         }
     }
 }

@@ -96,6 +96,7 @@ fn make_engine(sessions_dir: &std::path::Path) -> QueryEngine {
         session_memory: Some(memory),
         services: EngineServices {
             sessions_dir: Some(sessions_dir.to_path_buf()),
+            project_instructions_loader: Some(std::sync::Arc::new(|_| None)),
             ..EngineServices::default()
         },
         micro_compact: MicroCompactConfig::disabled(),

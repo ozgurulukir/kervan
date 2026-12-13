@@ -417,7 +417,7 @@ impl QueryEngine {
             ),
         ));
         // Pre-load caches (once, avoid re-reading every turn)
-        let cached_project_instructions = load_project_instructions(&config.cwd);
+        let cached_project_instructions = config.services.load_project_instructions(&config.cwd);
         let cached_rules_raw = load_all_rule_files(&config.cwd);
         let cached_git_info = get_git_info(&config.cwd);
 
@@ -471,7 +471,10 @@ impl QueryEngine {
 
     /// Manually refresh the cached project instructions and rules.
     pub fn refresh_context_cache(&mut self) {
-        self.cached_project_instructions = load_project_instructions(&self.config.cwd);
+        self.cached_project_instructions = self
+            .config
+            .services
+            .load_project_instructions(&self.config.cwd);
         self.cached_rules_raw = load_all_rule_files(&self.config.cwd);
         self.cached_git_info = get_git_info(&self.config.cwd);
     }
@@ -1450,7 +1453,12 @@ mod tests {
             team_id: None,
             task_id: None,
             session_memory: None,
-            services: EngineServices::default(),
+            services: EngineServices {
+                // #1098: hermetic construction — never read the real
+                // ~/.kervan/AGENTS.md from engine-construction tests.
+                project_instructions_loader: Some(Arc::new(|_| None)),
+                ..EngineServices::default()
+            },
             micro_compact: MicroCompactConfig::default(),
             api_timeout_secs: 300,
         }
@@ -2875,7 +2883,12 @@ mod cleanup_pass0_tests {
             team_id: None,
             task_id: None,
             session_memory: None,
-            services: EngineServices::default(),
+            services: EngineServices {
+                // #1098: hermetic construction — never read the real
+                // ~/.kervan/AGENTS.md from engine-construction tests.
+                project_instructions_loader: Some(Arc::new(|_| None)),
+                ..EngineServices::default()
+            },
             api_timeout_secs: 300,
         };
         let mut engine = QueryEngine::new(config);
