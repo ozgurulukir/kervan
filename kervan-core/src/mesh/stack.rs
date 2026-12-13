@@ -67,8 +67,11 @@ impl MeshStack {
     /// Test seam (#960): assemble a stack from pre-built handles
     /// without starting listeners, so handle-derivation at bind sites
     /// is unit-testable. Production code always goes through `start`.
-    #[cfg(test)]
-    pub(crate) fn for_test(
+    /// `pub` (hidden) rather than `pub(crate)`/`cfg(test)` because
+    /// integration tests link the non-test lib build and bind real
+    /// servers through this seam (#1077 Option B).
+    #[doc(hidden)]
+    pub fn for_test(
         server: Option<Arc<MeshTransportServer>>,
         discovery: Option<Arc<MeshDiscoveryManager>>,
         bridge: Option<Arc<MeshEventBridge>>,

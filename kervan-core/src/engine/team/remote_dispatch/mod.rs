@@ -125,13 +125,15 @@ impl super::executor::TeamExecutor {
         // Late-bind reads: the kit's mesh cell may be populated any time
         // after this executor (and the TeamTool kit it cloned from) were
         // constructed — read at call time, never frozen at construction.
-        let kit_peers = self.kit.mesh.peers();
+        // One atomic snapshot (#1077): all three handles derive from the
+        // same stack generation, never a half-bound mix.
+        let snap = self.kit.mesh.snapshot();
         (
             self.remote_dispatcher
                 .clone()
-                .or_else(|| self.kit.mesh.remote_dispatcher()),
-            self.mesh_peers.clone().or(kit_peers),
-            self.kit.mesh.server(),
+                .or_else(|| snap.remote_dispatcher()),
+            self.mesh_peers.clone().or_else(|| snap.peers()),
+            snap.server(),
         )
     }
 
@@ -144,14 +146,16 @@ impl super::executor::TeamExecutor {
         }
 
         let mut pinned_peers = Vec::new();
-        // Late-bind reads (kit cell may be filled any time after construction).
-        let kit_peers = self.kit.mesh.peers();
-        let registry_handle = self.mesh_peers.as_ref().or(kit_peers.as_ref());
+        // Late-bind reads (kit cell may be filled any time after
+        // construction) via one atomic snapshot (#1077). Under the
+        // stack-cell shape, `peers()` derives from the server's own
+        // registry, so a missing peers handle implies no server — the
+        // former server-registry branch is subsumed by derivation.
+        let snap = self.kit.mesh.snapshot();
+        let snap_peers = snap.peers();
+        let registry_handle = self.mesh_peers.as_ref().or(snap_peers.as_ref());
         if let Some(reg_lock) = registry_handle {
             let reg = reg_lock.read().await;
-            pinned_peers = reg.list_peers();
-        } else if let Some(ref server) = self.kit.mesh.server() {
-            let reg = server.state.registry.read().await;
             pinned_peers = reg.list_peers();
         } else {
             // No live registry handle: fall back to the on-disk pinned registry. The
@@ -171,14 +175,14 @@ impl super::executor::TeamExecutor {
         // Only peers with a live transport session are considered reachable. Without a
         // mesh server this set is empty: endpoints recorded on disk prove pairing, not
         // reachability, and stale entries would surface as confusing dispatch errors.
-        let active_peer_ids: HashSet<String> = if let Some(ref server) = self.kit.mesh.server() {
+        let active_peer_ids: HashSet<String> = if let Some(server) = snap.server() {
             server.list_active_peers().await.into_iter().collect()
         } else {
             HashSet::new()
         };
 
         let mut discovered_caps: HashMap<String, Vec<String>> = HashMap::new();
-        if let Some(ref disc) = self.kit.mesh.discovery() {
+        if let Some(disc) = snap.discovery() {
             for d in disc.list_discovered().await {
                 discovered_caps.insert(d.node_id, d.capabilities);
             }

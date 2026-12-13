@@ -92,11 +92,22 @@ async fn bind_stack_binds_full_stack_handles() {
 
     let kit = HeadlessEngineKit::for_test();
     let clone = kit.clone();
-    kit.mesh.bind_stack(Some(&stack));
+    kit.mesh.bind_stack(Some(Arc::clone(&stack)));
 
     assert!(clone.mesh.server().is_some(), "server bound");
     assert!(clone.mesh.peers().is_some(), "peers bound");
     assert!(clone.mesh.remote_dispatcher().is_some(), "dispatcher bound");
+    // (#1077) Discovery binding is asserted against the stack, not
+    // assumed: whatever the stack carries (manager constructed even
+    // with discovery disabled), the clone derives the same slot.
+    assert_eq!(
+        clone.mesh.discovery().is_some(),
+        stack.discovery().is_some(),
+        "discovery derivation must mirror the stack"
+    );
+    if let Some(disc) = stack.discovery() {
+        assert!(Arc::ptr_eq(&clone.mesh.discovery().unwrap(), disc));
+    }
     let server = stack.server().expect("stack has a server");
     assert!(
         Arc::ptr_eq(&clone.mesh.peers().unwrap(), &server.state.registry),

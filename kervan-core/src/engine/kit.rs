@@ -25,7 +25,7 @@ use crate::engine::telemetry::collector::TelemetryCollector;
 use crate::engine::tool_health::ToolHealthTracker;
 use crate::engine::tool_result_store::ToolResultStore;
 
-pub use super::mesh_handle_set::MeshHandleSet;
+pub use super::mesh_handle_set::{MeshHandleSet, MeshHandleSnapshot};
 
 /// Cloneable bundle of shared engine resources for headless engines.
 #[derive(Clone)]
@@ -193,12 +193,14 @@ mod tests {
         assert!(clone.mesh.peers().is_none());
     }
 
-    /// Router-only test stack (bind-failure shape: no server).
-    fn router_only_stack() -> (crate::mesh::MeshStack, std::path::PathBuf) {
+    /// Router-only test stack (bind-failure shape: no server). The
+    /// TempDir owns the registry file for the test's lifetime (#1077:
+    /// the former temp_dir()+uuid path leaked on panic).
+    fn router_only_stack() -> (crate::mesh::MeshStack, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
         let identity = crate::mesh::NodeIdentity::generate(Some("kit-bind-test".to_string()));
-        let reg_path =
-            std::env::temp_dir().join(format!("kervan-kit-bind-{}.json", uuid::Uuid::new_v4()));
-        let registry = crate::mesh::PeerRegistry::load_or_create(&reg_path).unwrap();
+        let registry =
+            crate::mesh::PeerRegistry::load_or_create(dir.path().join("peers.json")).unwrap();
         let router = crate::mesh::MeshStreamRouter::new(
             identity,
             Arc::new(tokio::sync::RwLock::new(registry)),
@@ -207,7 +209,7 @@ mod tests {
         );
         (
             crate::mesh::MeshStack::for_test(None, None, None, Some(router)),
-            reg_path,
+            dir,
         )
     }
 
@@ -216,17 +218,16 @@ mod tests {
     /// left `None` — visible to a pre-bind clone.
     #[test]
     fn bind_stack_partial_stack_binds_dispatcher_only() {
-        let (stack, reg_path) = router_only_stack();
+        let (stack, _dir) = router_only_stack();
         let kit = HeadlessEngineKit::for_test();
         let clone = kit.clone();
 
-        kit.mesh.bind_stack(Some(&stack));
+        kit.mesh.bind_stack(Some(Arc::new(stack)));
 
         assert!(clone.mesh.remote_dispatcher().is_some());
         assert!(clone.mesh.server().is_none());
         assert!(clone.mesh.discovery().is_none());
         assert!(clone.mesh.peers().is_none());
-        let _ = std::fs::remove_file(reg_path);
     }
 
     /// (#960) `bind_stack(None)` is a no-op, and `bind_stack_if_empty`
@@ -251,7 +252,7 @@ mod tests {
             }
         }
 
-        let (stack, reg_path) = router_only_stack();
+        let (stack, _dir) = router_only_stack();
         let kit = HeadlessEngineKit::for_test();
 
         kit.mesh.bind_stack(None);
@@ -260,9 +261,26 @@ mod tests {
         let preset: Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher> =
             Arc::new(NoopDispatcher);
         kit.mesh.set_remote_dispatcher(Some(Arc::clone(&preset)));
-        kit.mesh.bind_stack_if_empty(Some(&stack));
+        kit.mesh.bind_stack_if_empty(Some(Arc::new(stack)));
         let bound = kit.mesh.remote_dispatcher().expect("preset preserved");
         assert!(Arc::ptr_eq(&preset, &bound));
-        let _ = std::fs::remove_file(reg_path);
+
+        // (#1077) Empty-cell fill is pinned: bind_stack_if_empty on an
+        // untouched set binds the stack (dispatcher derives from its
+        // router), and a second if-empty bind never replaces it.
+        let (stack2, _dir2) = router_only_stack();
+        let fresh = HeadlessEngineKit::for_test();
+        let stack2 = Arc::new(stack2);
+        fresh.mesh.bind_stack_if_empty(Some(Arc::clone(&stack2)));
+        assert!(fresh.mesh.remote_dispatcher().is_some());
+        let snap = fresh.mesh.snapshot();
+        assert!(Arc::ptr_eq(snap.stack().unwrap(), &stack2));
+        let (stack3, _dir3) = router_only_stack();
+        fresh.mesh.bind_stack_if_empty(Some(Arc::new(stack3)));
+        let snap = fresh.mesh.snapshot();
+        assert!(
+            Arc::ptr_eq(snap.stack().unwrap(), &stack2),
+            "if-empty must not replace a bound stack"
+        );
     }
 }
