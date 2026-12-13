@@ -91,7 +91,7 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 | WhatsApp        | Supported | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                                                                   |
 | Feishu          | Supported | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required.                                             |
 | Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                                                                       |
-| Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                                                                  |
+| Linux           | Supported | Rust daemon and Unix-socket IPC; CI check and test coverage runs on Ubuntu.                                                                                                                                                                                                                                                                  |
 | macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                                                                   |
 | Windows         | Supported | Native named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. Platform smoke compiles the windows-only modules on `windows-latest` (service install stays manual) — verify with `deploy/windows/verify-install.ps1`. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md). |
 
@@ -269,7 +269,8 @@ trade-offs, logs and troubleshooting:
 [`docs/USAGE.md`](docs/USAGE.md#windows-native).
 
 > **Windows service install is not exercised by CI.** The platform smoke matrix
-> covers `ubuntu-latest`, `macos-latest` and `windows-latest`: the Windows leg
+> covers `macos-latest` and `windows-latest` (Linux is covered by the `check`
+> and `test` jobs on `ubuntu-latest`): the Windows leg
 > compiles the `cfg(windows)` service path and runs the Windows IPC,
 > installer-hardening, and self-contained-installer tests, but installing the
 > service and running the
