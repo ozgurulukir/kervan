@@ -361,6 +361,12 @@ pub struct EvolutionEngine {
     /// exclusion two concurrent updaters could land writes out of order and
     /// let an older snapshot win on disk.
     stats_write_lock: tokio::sync::Mutex<()>,
+    /// Serializes every trajectory-store writer (append+compact in
+    /// `record_trajectory`, whole-file rewrite in `rate_last_trajectory`)
+    /// so a concurrent rate+append cannot lose an update (#1073). A
+    /// `std` mutex because the guard must cross into `spawn_blocking`
+    /// closures; held only inside them, never across an await.
+    trajectory_lock: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl EvolutionEngine {
@@ -385,6 +391,7 @@ impl EvolutionEngine {
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
             stats_write_lock: tokio::sync::Mutex::new(()),
+            trajectory_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
         }
     }
 
@@ -405,6 +412,7 @@ impl EvolutionEngine {
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
             stats_write_lock: tokio::sync::Mutex::new(()),
+            trajectory_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
         }
     }
 
@@ -426,7 +434,12 @@ impl EvolutionEngine {
             scrub_trajectory_secrets(&mut trajectory);
             if let Ok(line) = serde_json::to_string(&trajectory) {
                 let dir_clone = dir.clone();
+                let trajectory_lock = self.trajectory_lock.clone();
                 tokio::task::spawn_blocking(move || {
+                    // Append+compact must be atomic against a concurrent
+                    // rate rewrite, or the rate's whole-file write can
+                    // clobber this append (and vice versa) (#1073).
+                    let _guard = trajectory_lock.lock().unwrap_or_else(|e| e.into_inner());
                     if let Err(e) = std::fs::create_dir_all(&dir_clone) {
                         crate::log_lifecycle!(
                             warn,
@@ -667,11 +680,19 @@ impl EvolutionEngine {
     ) -> Result<RatedTrajectory, EvolutionError> {
         let traj_path = self.base_dir.join(TRAJECTORY_FILE);
         let session_id = session_id.map(str::to_string);
+        let trajectory_lock = self.trajectory_lock.clone();
 
         // Read all trajectories, update the match, rewrite — the rewrite
         // touches the whole store, so run it off the async runtime (#953).
+        // The blocking body takes the trajectory lock so the rewrite is
+        // atomic against a concurrent append+compact (#1073).
         tokio::task::spawn_blocking(move || {
-            rate_last_trajectory_blocking(&traj_path, session_id.as_deref(), rating)
+            rate_last_trajectory_blocking(
+                &traj_path,
+                session_id.as_deref(),
+                rating,
+                &trajectory_lock,
+            )
         })
         .await
         .map_err(|e| EvolutionError::TaskFailed(format!("trajectory rating task failed: {e}")))?

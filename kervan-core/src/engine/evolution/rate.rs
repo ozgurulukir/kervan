@@ -59,12 +59,17 @@ impl std::error::Error for EvolutionError {}
 /// any session), stamp the rating, rewrite the store. Unparsable lines
 /// are skipped (legacy-corrupt rows never block a rating); a scoped
 /// miss is an error, never a silent fall-through to another session's
-/// turn (#1052).
+/// turn (#1052). `store_lock` serializes the read-modify-write against
+/// concurrent append/compact so neither side loses an update (#1073);
+/// a scoped rating against a store with no parseable line at all is
+/// `UnparsableStore`, not a scoped miss (#1071).
 pub(super) fn rate_last_trajectory_blocking(
     traj_path: &Path,
     session_id: Option<&str>,
     rating: TrajectoryRating,
+    store_lock: &std::sync::Mutex<()>,
 ) -> Result<RatedTrajectory, EvolutionError> {
+    let _guard = store_lock.lock().unwrap_or_else(|e| e.into_inner());
     let content = match std::fs::read_to_string(traj_path) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -92,10 +97,12 @@ pub(super) fn rate_last_trajectory_blocking(
         });
     }
 
+    let mut any_parseable = false;
     for idx in (0..lines.len()).rev() {
         let Ok(mut traj) = serde_json::from_str::<Trajectory>(&lines[idx]) else {
             continue;
         };
+        any_parseable = true;
         if let Some(sid) = session_id {
             if traj.session_id.as_deref() != Some(sid) {
                 continue;
@@ -116,6 +123,13 @@ pub(super) fn rate_last_trajectory_blocking(
         });
     }
 
+    // No parseable line at all is a corrupt store, whatever the scope:
+    // telling the operator "nothing completed in this session yet" for
+    // a store that simply cannot be read sends them hunting the wrong
+    // problem (#1071).
+    if !any_parseable {
+        return Err(EvolutionError::UnparsableStore);
+    }
     Err(match session_id {
         Some(sid) => EvolutionError::NoTrajectoryForSession(sid.to_string()),
         None => EvolutionError::UnparsableStore,
@@ -123,131 +137,4 @@ pub(super) fn rate_last_trajectory_blocking(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::{
-        EvolutionEngine, Trajectory, TrajectoryAction, TrajectoryOutcome, TRAJECTORY_FILE,
-    };
-    use super::EvolutionError;
-    use crate::engine::evolution::TrajectoryRating;
-
-    fn test_engine() -> (EvolutionEngine, std::path::PathBuf) {
-        let base = std::env::temp_dir().join(format!("kervan-evo-rate-{}", uuid::Uuid::new_v4()));
-        (EvolutionEngine::with_base_dir(base.clone()), base)
-    }
-
-    fn rated_traj(prompt: &str, session_id: Option<&str>) -> Trajectory {
-        Trajectory {
-            id: uuid::Uuid::new_v4().to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            cwd: "/tmp".to_string(),
-            user_prompt: prompt.to_string(),
-            assistant_actions: vec![TrajectoryAction {
-                tool_name: "Bash".to_string(),
-                input_summary: "echo hi".to_string(),
-                output_summary: "ok".to_string(),
-                is_error: false,
-            }],
-            outcome: TrajectoryOutcome::Aborted,
-            tool_count: 1,
-            duration_ms: 42,
-            user_rating: None,
-            schema_version: super::super::TRAJECTORY_SCHEMA_VERSION,
-            agent_label: None,
-            parent_turn_id: None,
-            session_id: session_id.map(str::to_string),
-            team_id: None,
-            task_id: None,
-        }
-    }
-
-    /// (#1052) A scoped rating stamps only the caller's session turn,
-    /// even when another session wrote later.
-    #[tokio::test]
-    async fn rate_scopes_to_caller_session() {
-        let (engine, base) = test_engine();
-
-        let a1 = rated_traj("session A turn", Some("session-a"));
-        let a1_id = a1.id.clone();
-        let b1 = rated_traj("session B turn", Some("session-b"));
-        let b1_id = b1.id.clone();
-        engine.record_trajectory(a1).await;
-        engine.record_trajectory(b1).await;
-
-        let rated = engine
-            .rate_last_trajectory(Some("session-a"), TrajectoryRating::Good)
-            .await
-            .unwrap();
-        assert_eq!(rated.id, a1_id);
-        assert_eq!(rated.session_id.as_deref(), Some("session-a"));
-
-        let content = std::fs::read_to_string(base.join(TRAJECTORY_FILE)).unwrap();
-        let by_id: std::collections::HashMap<String, Trajectory> = content
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| {
-                let t: Trajectory = serde_json::from_str(l).unwrap();
-                (t.id.clone(), t)
-            })
-            .collect();
-        assert!(matches!(
-            by_id[&a1_id].user_rating,
-            Some(TrajectoryRating::Good)
-        ));
-        assert!(by_id[&b1_id].user_rating.is_none());
-        let _ = std::fs::remove_dir_all(base);
-    }
-
-    /// (#1052) Scoped rating against an empty store is a typed error
-    /// naming the session, never a silent success.
-    #[tokio::test]
-    async fn rate_scoped_empty_store_errors() {
-        let (engine, base) = test_engine();
-        let err = engine
-            .rate_last_trajectory(Some("session-a"), TrajectoryRating::Good)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, EvolutionError::NoTrajectoryForSession(_)));
-        assert!(
-            err.to_string()
-                .contains("no trajectory to rate in this session"),
-            "unexpected error text: {err}"
-        );
-        let _ = std::fs::remove_dir_all(base);
-    }
-
-    /// (#1052) Unscoped rating against an empty store errors too.
-    #[tokio::test]
-    async fn rate_unscoped_empty_store_errors() {
-        let (engine, base) = test_engine();
-        let err = engine
-            .rate_last_trajectory(None, TrajectoryRating::Good)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, EvolutionError::EmptyStore));
-        let _ = std::fs::remove_dir_all(base);
-    }
-
-    /// (#1052) A store that cannot be read surfaces as an error, not a
-    /// logged-and-lost rating. The store path is replaced with a
-    /// directory so the read fails deterministically.
-    #[tokio::test]
-    async fn rate_unreadable_store_surfaces() {
-        let (engine, base) = test_engine();
-        engine
-            .record_trajectory(rated_traj("doomed rating", None))
-            .await;
-        let traj_path = base.join(TRAJECTORY_FILE);
-        std::fs::remove_file(&traj_path).unwrap();
-        std::fs::create_dir(&traj_path).unwrap();
-
-        let err = engine
-            .rate_last_trajectory(None, TrajectoryRating::Good)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, EvolutionError::Io(_)),
-            "unexpected error: {err}"
-        );
-        let _ = std::fs::remove_dir_all(base);
-    }
-}
+mod tests;

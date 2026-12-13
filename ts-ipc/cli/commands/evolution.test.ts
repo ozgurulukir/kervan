@@ -21,10 +21,20 @@ describe("parseEvolutionArgs candidates (#1053)", () => {
       "candidates --limit 0",
       "candidates --limit -3",
       "candidates --limit abc",
+      // Trailing junk must not silently parse as a prefix (#1071).
+      "candidates --limit 5abc",
+      "candidates --limit 5.9",
     ]) {
       const parsed = parseEvolutionArgs(args);
       assert.equal(parsed.sub, "error", args);
     }
+  });
+
+  it("clamps an oversize --limit to the 200 store cap (#1071)", () => {
+    assert.deepEqual(parseEvolutionArgs("candidates --limit 9999"), {
+      sub: "candidates",
+      limit: 200,
+    });
   });
 
   it("keeps unknown subcommands as errors, not stats", () => {

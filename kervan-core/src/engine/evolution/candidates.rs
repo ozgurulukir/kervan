@@ -139,13 +139,17 @@ mod tests {
             .unwrap();
         }
 
-        let (summaries, total) = engine.list_candidate_summaries(2).await;
+        let (summaries, total) = engine.list_candidate_summaries(3).await;
         assert_eq!(total, 3);
-        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries.len(), 3);
         assert_eq!(summaries[0].name, "newest-rated");
         assert_eq!(summaries[0].rating.as_deref(), Some("good"));
         assert_eq!(summaries[1].name, "older-unrated");
         assert_eq!(summaries[1].rating, None);
+        // The orphan candidate's source trajectory is gone: its rating
+        // stays None rather than borrowing a neighbour's (#1071).
+        assert_eq!(summaries[2].name, "orphan");
+        assert_eq!(summaries[2].rating, None);
         let _ = std::fs::remove_dir_all(base);
     }
 

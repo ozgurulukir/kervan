@@ -75,7 +75,11 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
   if (sub === "candidates") {
     const limitIdx = parts.findIndex((p) => p === "--limit");
     if (limitIdx < 0) return { sub: "candidates" };
-    const n = Number.parseInt(parts[limitIdx + 1] ?? "", 10);
+    // Strict digits only (#1071): parseInt alone would silently accept
+    // "5abc" and "5.9" as 5. Oversize values clamp to the daemon's
+    // 200-file store cap instead of failing daemon-side.
+    const raw = parts[limitIdx + 1] ?? "";
+    const n = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : NaN;
     if (!Number.isFinite(n) || n <= 0) {
       return {
         sub: "error",
@@ -83,7 +87,7 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
           "candidates --limit needs a positive number: /evolution candidates [--limit N]",
       };
     }
-    return { sub: "candidates", limit: n };
+    return { sub: "candidates", limit: Math.min(n, 200) };
   }
 
   if (sub === "export") {
