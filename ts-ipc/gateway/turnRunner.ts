@@ -204,8 +204,14 @@ export class TurnRunner<TKey> {
   private schedule(): void {
     const pending = this.pending;
     if (!pending) return;
-    const ms = this.getWatchdogMs();
-    if (ms <= 0) return;
+    // Sanitize like the settle-hook bound (#1072): raw NaN passes the
+    // old `ms <= 0` guard (NaN comparisons are false) and Infinity /
+    // oversize reach `setTimeout`, which clamps them to ~1 ms and
+    // settles a live turn. Non-positive or non-finite disables the
+    // watchdog; finite oversize clamps to MAX_TIMEOUT_MS.
+    const requested = this.getWatchdogMs();
+    if (!(requested > 0) || !Number.isFinite(requested)) return;
+    const ms = Math.min(requested, MAX_TIMEOUT_MS);
     if (pending.watchdog != null) this.timers.clearTimeout(pending.watchdog);
     const gen = this.generation;
     pending.watchdog = this.timers.setTimeout(() => {
@@ -228,11 +234,16 @@ export class TurnRunner<TKey> {
     // values clamp to MAX_TIMEOUT_MS: raw NaN/Infinity/>2^31-1 would
     // reach `setTimeout` and clamp to ~1 ms, instantly counting every
     // probe as not busy and letting the watchdog settle a live turn
-    // (#1051, mirroring the settle-hook hardening in #1050).
+    // (#1051, mirroring the settle-hook hardening in #1050). Negative
+    // finite values also fall back to the default (#1072): they used
+    // to pass `Math.min` unchanged into `setTimeout` (clamped to 1 ms
+    // with a warning) while -Infinity fell back — asymmetric. `0` is
+    // preserved: it times out immediately by design.
     const requested = this.opts.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-    const probeTimeoutMs = Number.isFinite(requested)
-      ? Math.min(requested, MAX_TIMEOUT_MS)
-      : DEFAULT_PROBE_TIMEOUT_MS;
+    const probeTimeoutMs =
+      Number.isFinite(requested) && requested >= 0
+        ? Math.min(requested, MAX_TIMEOUT_MS)
+        : DEFAULT_PROBE_TIMEOUT_MS;
     const timer: { handle?: WatchdogHandle } = {};
     const timeout = new Promise<boolean>((resolve) => {
       timer.handle = this.timers.setTimeout(

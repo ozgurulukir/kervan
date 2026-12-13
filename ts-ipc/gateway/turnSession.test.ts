@@ -503,6 +503,106 @@ describe("TurnSession concurrency protocol", () => {
     assert.equal(clock.size, 0);
   });
 
+  test("non-finite or negative watchdogMs disables the watchdog (#1072)", async () => {
+    for (const watchdogMs of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -250,
+    ]) {
+      let watchdogCalls = 0;
+      const { clock, gates, session } = harness({
+        watchdogMs,
+        onWatchdog: () => {
+          watchdogCalls++;
+        },
+      });
+
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      await tick();
+
+      // Raw NaN/Infinity would clamp to ~1 ms in Node and settle the
+      // live turn; sanitized, no watchdog timer exists at all.
+      clock.advance(60_000);
+      await tick();
+      assert.equal(session.isProcessing, true, `watchdogMs=${watchdogMs}`);
+      assert.equal(watchdogCalls, 0, `watchdogMs=${watchdogMs}`);
+
+      session.handleStreamEvent(terminal());
+      gates.shift()!.resolve();
+      const result = await turn;
+      assert.equal(result.reason, "terminal");
+      assert.equal(clock.size, 0);
+    }
+  });
+
+  test("oversize watchdogMs clamps to MAX_TIMEOUT_MS (#1072)", async () => {
+    let watchdogCalls = 0;
+    const { clock, session } = harness({
+      watchdogMs: MAX_TIMEOUT_MS + 1_000,
+      onWatchdog: () => {
+        watchdogCalls++;
+      },
+    });
+
+    const turn = session.run("a", "m1");
+    void turn.catch(() => {});
+    await tick();
+
+    clock.advance(MAX_TIMEOUT_MS - 1);
+    await tick();
+    assert.equal(session.isProcessing, true);
+    assert.equal(watchdogCalls, 0);
+
+    clock.advance(1); // the clamped deadline fires
+    await tick();
+    await assert.rejects(turn, /timed out waiting for the daemon response/);
+    assert.equal(watchdogCalls, 1);
+    assert.equal(session.isProcessing, false);
+    assert.equal(clock.size, 0);
+  });
+
+  test("negative or -Infinity probeTimeoutMs falls back to the 5000 default (#1072)", async () => {
+    for (const probeTimeoutMs of [Number.NEGATIVE_INFINITY, -5]) {
+      let watchdogCalls = 0;
+      const { clock, session } = harness({
+        watchdogMs: 1_000,
+        probeTimeoutMs,
+        isTurnBusy: () => new Promise<boolean>(() => {}),
+        onWatchdog: () => {
+          watchdogCalls++;
+        },
+      });
+
+      const turn = session.run("a", "m1");
+      void turn.catch(() => {});
+      await tick();
+
+      clock.advance(1_000); // watchdog fires; the probe is in flight
+      await tick();
+      assert.equal(session.isProcessing, true);
+
+      // A negative finite bound used to clamp to ~1 ms (instant
+      // not-busy); the fallback is the 5000 ms default instead.
+      clock.advance(4_999);
+      await tick();
+      assert.equal(
+        session.isProcessing,
+        true,
+        `probeTimeoutMs=${probeTimeoutMs}`,
+      );
+      assert.equal(watchdogCalls, 0);
+
+      clock.advance(1); // the default bound expires
+      await tick();
+      await assert.rejects(turn, /timed out waiting for the daemon response/);
+      assert.equal(watchdogCalls, 1);
+      assert.equal(session.isProcessing, false);
+      assert.equal(clock.size, 0);
+    }
+  });
+
   test("dispose during an in-flight probe cannot settle a disposed turn", async () => {
     let resolveProbe!: (busy: boolean) => void;
     const probe = new Promise<boolean>((resolve) => {

@@ -49,6 +49,7 @@ import {
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
+import { decideTurnError } from "./turnErrorDecision.js";
 import {
   isAllowedChat,
   isAllowedSender,
@@ -98,6 +99,17 @@ process.on("unhandledRejection", (err) => {
 });
 
 const MAX_TG_MSG = 4096;
+
+/**
+ * Opt-in bound on the `onSettled` hook wait (#1076): the hook drains
+ * the presentation chain and sends the final answer (chunked text +
+ * photos) over grammy fetches with no transport timeout, so without a
+ * bound one hung send wedges the turn slot until dispose. 30 s is
+ * generous for legitimate multi-chunk/photo sends; on expiry the
+ * runner releases the slot and the still-running hook bails
+ * cooperatively between sends (see `settleTokens`).
+ */
+const TELEGRAM_SETTLE_HOOK_TIMEOUT_MS = 30_000;
 /** Characters of thinking text / tool input shown as a preview. */
 const PREVIEW_CHARS = 200;
 /** Hard cap on queued messages per chat; over-cap messages get a clear notice. */
@@ -714,6 +726,18 @@ async function main() {
   // awaited each event inline), and onTurnSettled drains it before
   // sending the final answer. Never rejects.
   let eventChain: Promise<void> = Promise.resolve();
+
+  // Cooperative bail for an abandoned settle hook (#1076): when the
+  // `settleHookTimeoutMs` bound expires, the runner releases the slot
+  // but this hook keeps running unobserved. The next turn's hook for
+  // the same chat marks the previous token abandoned, and
+  // `sendAccumulated` checks it between sends so a stale answer
+  // cannot interleave with the new turn's output.
+  const settleTokens = new Map<number, { abandoned: boolean }>();
+  // Chats whose backstop answer `onTurnSettled` already delivered:
+  // the `processQueue` catch reads (and clears) this so it does not
+  // append a contradictory ❌ line after the answer (#1076).
+  const backstopDeliveredChats = new Set<number>();
   function queueTurnEventWork(work: () => Promise<void>): void {
     eventChain = eventChain.then(work).catch((err) => {
       logger.error(
@@ -761,11 +785,21 @@ async function main() {
   }
 
   /** Send the accumulated final answer (text chunks, then images).
-   *  Moved verbatim from the former result-event case (#959). */
+   *  Moved verbatim from the former result-event case (#959). Bails
+   *  between sends when its settle token was abandoned by a newer
+   *  turn's hook (#1076 cooperative bail). */
   async function sendAccumulated(
     chatId: number,
     accumulated: string,
+    settleToken?: { abandoned: boolean },
   ): Promise<void> {
+    const abandoned = () => {
+      if (!settleToken?.abandoned) return false;
+      logger.warn(
+        `settle hook for chat ${chatId} abandoned by a newer turn; skipping remaining sends`,
+      );
+      return true;
+    };
     if (accumulated.length > 0) {
       // Extract and send base64 images as real photos
       const { text, images } = extractBase64Images(accumulated);
@@ -778,6 +812,7 @@ async function main() {
       if (text.trim().length > 0) {
         const chunks = splitMessage(text, MAX_TG_MSG);
         for (const chunk of chunks) {
+          if (abandoned()) return;
           try {
             await sendMessage(chatId, markdownToTelegramHtml(chunk), {
               parse_mode: "HTML",
@@ -793,6 +828,7 @@ async function main() {
       }
       // Then send images
       for (const img of images) {
+        if (abandoned()) return;
         const tmpFile = path.join(
           os.tmpdir(),
           `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
@@ -825,6 +861,14 @@ async function main() {
     chatId: number,
     result: TurnResult,
   ): Promise<void> {
+    // A newer turn's hook abandons any still-running predecessor
+    // (#1076 cooperative bail), and a fresh turn starts with no
+    // backstop delivery to suppress on.
+    const previous = settleTokens.get(chatId);
+    if (previous) previous.abandoned = true;
+    const settleToken = { abandoned: false };
+    settleTokens.set(chatId, settleToken);
+    backstopDeliveredChats.delete(chatId);
     // Drain queued presentation work (e.g. a tool-result photo) so
     // the final answer cannot overtake it.
     await eventChain;
@@ -843,14 +887,17 @@ async function main() {
       } else if (result.reason === "backstop" && result.text.length > 0) {
         // Terminal event lost but the RPC answered: deliver the
         // accumulated answer instead of dropping it silently (the
-        // pre-migration backstop resolved without sending).
-        await sendAccumulated(chatId, result.text);
+        // pre-migration backstop resolved without sending). Record
+        // the delivery so the queue catch suppresses its ❌ line
+        // instead of contradicting the answer just sent (#1076).
+        await sendAccumulated(chatId, result.text, settleToken);
+        backstopDeliveredChats.add(chatId);
       }
       // rpc_error/disposed: processQueue's catch reports (busy notice /
       // ❌ message); no second send here.
       return;
     }
-    await sendAccumulated(chatId, result.text);
+    await sendAccumulated(chatId, result.text, settleToken);
   }
 
   function ensureTurnSession(): TurnSession<number> {
@@ -871,6 +918,7 @@ async function main() {
         },
         onEvent: (chatId, event) => onTurnEvent(chatId, event),
         onSettled: (chatId, result) => onTurnSettled(chatId, result),
+        settleHookTimeoutMs: TELEGRAM_SETTLE_HOOK_TIMEOUT_MS,
       });
     }
     return turnSession;
@@ -954,7 +1002,22 @@ async function main() {
         try {
           await session.run(chatId, text);
         } catch (err: any) {
-          if (err instanceof TurnBusyError) {
+          const msg = err.message || "";
+          // One terminal notice per failed turn, decided in exactly
+          // one place (#1076): terminal/watchdog errors were already
+          // reported by onTurnSettled (the coded ❌ line), and a
+          // delivered backstop answer already reached the user — the
+          // catch must not duplicate either. WhatsApp parity: its
+          // catch branches on turnReason the same way.
+          const action = decideTurnError({
+            isBusyError: err instanceof TurnBusyError,
+            turnReason: (err as Error & { turnReason?: string }).turnReason,
+            backstopDelivered: backstopDeliveredChats.delete(chatId),
+            // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
+            sessionBusy:
+              err?.code === JSONRPC_SESSION_BUSY || /session busy/i.test(msg),
+          });
+          if (action === "requeue") {
             // Defensive: the activeKey check above plus run()'s
             // synchronous slot claim leave no race in single-threaded
             // JS; if that ever changes, keep the message queued.
@@ -963,31 +1026,20 @@ async function main() {
             waitingChats.add(chatId);
             break;
           }
-          const msg = err.message || "";
-          // Terminal (and watchdog) errors were already reported by
-          // onTurnSettled — the coded ❌ line — so sending again here
-          // would duplicate the notice (WhatsApp parity: its catch
-          // branches on turnReason the same way).
-          const reason = (err as Error & { turnReason?: string }).turnReason;
-          if (reason !== "terminal" && reason !== "watchdog") {
-            // Same busy predicate as the web gateway's `isBusyRefusal` (#978).
-            if (
-              err?.code === JSONRPC_SESSION_BUSY ||
-              /session busy/i.test(msg)
-            ) {
-              try {
-                await sendMessage(
-                  chatId,
-                  "⏳ Session busy — another client is submitting a message. Please try again later.",
-                );
-              } catch {}
-            } else {
-              logger.error(`submitMessage error for chat ${chatId}: ${msg}`);
-              try {
-                await sendMessage(chatId, `❌ ${msg}`);
-              } catch {}
-            }
+          if (action === "busy-notice") {
+            try {
+              await sendMessage(
+                chatId,
+                "⏳ Session busy — another client is submitting a message. Please try again later.",
+              );
+            } catch {}
+          } else if (action === "error-notice") {
+            logger.error(`submitMessage error for chat ${chatId}: ${msg}`);
+            try {
+              await sendMessage(chatId, `❌ ${msg}`);
+            } catch {}
           }
+          // "suppress": already reported by onTurnSettled.
         } finally {
           pendingAttachments.delete(chatId);
         }

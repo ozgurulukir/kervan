@@ -50,7 +50,11 @@ export interface TurnSessionOptions<TKey> {
   submit: (text: string, key: TKey) => Promise<unknown>;
   /** Max queued messages per key. Default 5. */
   maxQueueLength?: number;
-  /** Watchdog delay in ms; 0 disables it. Mutable at runtime. Default 0. */
+  /** Watchdog delay in ms; 0 disables it. Mutable at runtime. Default 0.
+   *  Non-positive or non-finite values (negative, NaN, ±Infinity)
+   *  disable it; finite oversize values clamp to `MAX_TIMEOUT_MS` —
+   *  raw values would otherwise reach `setTimeout` and clamp to ~1 ms,
+   *  settling a live turn (#1072). */
   watchdogMs?: number;
   /** Backoff base/cap for client_id_changed waiting-set retries. */
   retryBaseMs?: number;
@@ -108,9 +112,10 @@ export interface TurnSessionOptions<TKey> {
   /** AUTHORITATIVE bound on every `isTurnBusy` call; a timeout counts as not busy.
    *  Default 5000. Transport-level timeouts are only a hint (see §4.4).
    *  `0` times out immediately — unlike `settleHookTimeoutMs`, whose
-   *  `0` means unbounded. Non-finite values (NaN/Infinity) fall back to
-   *  the 5000 default — raw values would reach `setTimeout` and clamp
-   *  to ~1 ms, instantly counting every probe as not busy (#1051).
+   *  `0` means unbounded. Non-finite values (NaN/±Infinity) and
+   *  negative finite values fall back to the 5000 default — raw values
+   *  would reach `setTimeout` and clamp to ~1 ms, instantly counting
+   *  every probe as not busy (#1051, #1072).
    *  Finite values above `MAX_TIMEOUT_MS` are clamped to it. */
   probeTimeoutMs?: number;
   /** Called when a key is parked because another key holds the slot. */

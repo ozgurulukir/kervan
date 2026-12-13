@@ -11,10 +11,10 @@ import {
   resolveDaemonConnectPath,
 } from "../platform.js";
 import type { HealthResult, ProcessStats } from "../protocol/payloads.js";
+import { MAX_TIMEOUT_MS } from "../gateway/turnSessionTypes.js";
 import { formatUptime } from "./status.js";
 
 const DEFAULT_TIMEOUT_MS = 2500;
-const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface DiagReport {
   health: HealthResult;
