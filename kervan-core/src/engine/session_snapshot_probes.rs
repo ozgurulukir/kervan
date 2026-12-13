@@ -66,11 +66,14 @@ pub struct SchedulerProbes {
 }
 
 impl SchedulerProbes {
-    /// Probe every wired handle once. Each probe is a short lock-free or
-    /// single-lock read (`CronManager::health_counts`,
-    /// `WakeManager::fired_skipped_totals`, `TaskManager::running_health`,
-    /// `TeamManager::running_health`) — no lock is held across an await
-    /// point beyond acquiring the read itself, and no new state is kept.
+    /// Probe every wired handle once. Each probe reads existing counters
+    /// under at most two short locks taken in sequence: cron's two mutexes
+    /// (`CronManager::health_counts`), the teams' two separate read passes
+    /// (`TeamManager::running_health`, not one atomic snapshot), tasks' one
+    /// read pass (`TaskManager::running_health`), and wake's lock-free
+    /// atomics (`WakeManager::fired_skipped_totals`) — no lock is held
+    /// across an await point beyond acquiring the read itself, and no new
+    /// state is kept.
     pub async fn sample(&self) -> SchedulersSnapshot {
         let cron = match &self.cron {
             Some(manager) => {

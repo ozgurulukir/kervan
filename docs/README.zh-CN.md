@@ -270,8 +270,9 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
   在守护进程路径上从有状态工具包的句柄采样——cron 任务总数/启用数、
   在途运行数与最近一次启用任务触发的年龄（`last_fire_age_secs`，
   触发前为 `null`）、wake 生命周期内 fired/skipped 累计、运行中后台任务数与最长已运行年龄、
-  存活的团队运行数与运行中的代理数。每个探针只读取已有计数器（至多一次短读锁；
-  wake 为无锁原子量），不新增存储；句柄未接线时报零，因此该块始终存在；
+  存活的团队运行数与运行中的代理数。每个探针只读取已有计数器（至多两次依次获取的
+  短锁——cron 依次取两把 Mutex、团队分两趟读锁读取而非一次原子快照，后台任务为一趟
+  读锁；wake 为无锁原子量），不新增存储；句柄未接线时报零，因此该块始终存在；
   它与 `sessionsList` 同属本地 IPC 信任类别——仅聚合计数器，不含任务提示词或任务结果。
 - 会话注册表保留期（`session_retention_days`，默认 7 天；`session_prune_interval_hours`，默认 6 小时；`session_archive_max_days`，默认 30 天）：守护进程启动时执行一次、之后按周期执行，把长期不活跃的行连同其全部文件（快照、转录、记忆、基线、工具结果目录）移入 `sessions/archive/` 并从 `registry.json` 中移除；归档代（generation）进入归档时会刷新 mtime，同一次保留期内按 `session_archive_max_days` 从进入归档的时间起裁剪（每次最多 64 代，跳过符号链接，永不触碰活跃会话）；归档会话不会被恢复，`initialize` 对归档 id 返回 `archived: true` 并跳过转录回退，避免借用同一工作目录的其它转录；本进程内存中的会话（空闲、已连接、正在执行）永不归档。计数同时出现在 `kervan sessions` 输出中，归档动作因此可见而非静默。
 - 守护进程运行期的全部生命周期与告警日志统一通过 `log_lifecycle!` 经由 `tracing` 输出 ISO-8601 时间戳及 `kind="lifecycle"`、`session_id`、`client_id`、`run_id`、`cwd` 等结构化字段（支持文本与 `KERVAN_LOG_FORMAT=json`）；面向操作者的 CLI 命令错误/帮助路径（`main.rs` 预启动校验退出及 CLI 子命令模块）保留 `eprintln!`，`kervan-core/tests/daemon_logging_guard_test.rs` 负责守卫该边界及时间戳/重连关联格式。
