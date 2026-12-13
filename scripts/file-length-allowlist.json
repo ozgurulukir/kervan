@@ -312,8 +312,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5235,
-    "reason": "guard dependency-failed skip sweep to pending agents (#1104 review fix)"
+    "max": 5296,
+    "reason": "skip-sweep guard (#1104 review fix) + live-handle during-run test (#1099)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -652,8 +652,8 @@
     "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2564,
-    "reason": "fix-loop envelope teaching (#1101)"
+    "max": 2611,
+    "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
     "max": 414,

@@ -4257,6 +4257,67 @@ mod tests {
         assert_eq!(listed[0].id, result.team.id);
     }
 
+    /// (#1099) The headline #1093 claim: a live handle is observable
+    /// DURING the run, so teamEvents/teamPause/teamAbort can reach a
+    /// TeamTool-launched team mid-flight — not only after the terminal
+    /// snapshot lands. A step-by-step checkpoint gate holds the run
+    /// open deterministically; polling waits for the paused state
+    /// instead of sleeping a fixed duration.
+    #[tokio::test]
+    async fn live_handle_is_observable_during_run() {
+        let shared = Arc::new(crate::engine::team::manager::TeamManager::new());
+        let gate = CheckpointGate::new(true);
+        let executor = make_executor()
+            .with_shared_manager(Arc::clone(&shared))
+            .with_checkpoint_gate(gate.clone());
+        let mut team = executor
+            .create_team("Live visibility".to_string(), TeamConfig::default())
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "Task 1"))
+            .await
+            .unwrap();
+        let team_id = team.id.clone();
+
+        let run = tokio::spawn(async move { executor.execute(team).await });
+
+        // Poll with a deadline until the run is registered AND parked
+        // at the checkpoint — the deterministic in-flight window.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let live = shared.get_active(&team_id).await.is_some();
+            if live && gate.is_paused() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "live handle never became observable during the run"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // During-run surface: handle resolvable, event subscription
+        // open (the teamEvents path), display list reads Running.
+        assert!(shared.get_active(&team_id).await.is_some());
+        assert!(
+            shared.subscribe(&team_id).await.is_some(),
+            "teamEvents subscription must open against the live handle"
+        );
+        let listed = shared.list_teams_with_live_status().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].status,
+            crate::engine::team::types::TeamStatus::Running
+        );
+
+        gate.resume();
+        let result = run.await.expect("execute task");
+        assert!(shared.get_active(&team_id).await.is_none());
+        let stored = shared.get_team(&result.team.id).await.expect("published");
+        assert_eq!(stored.status, result.team.status);
+    }
+
     #[test]
     fn test_build_agent_policy_with_metadata() {
         let team_policy = crate::engine::team::policy::TeamPolicy {
