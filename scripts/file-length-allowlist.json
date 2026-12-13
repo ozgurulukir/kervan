@@ -8,8 +8,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1342,
-    "reason": "TurnSession migration glue + serialized presentation chain (#959); duplicate terminal-error notice suppressed in processQueue catch"
+    "max": 1394,
+    "reason": "settle-hook bound and backstop suppression (#1076)"
   },
   "gateways/web/public/app.js": {
     "max": 3043,
@@ -746,6 +746,10 @@
   "ts-ipc/gateway/commandBridge.ts": {
     "max": 842,
     "reason": "/evolution dispatch and handler (#1053)"
+  },
+  "ts-ipc/gateway/turnRunner.ts": {
+    "max": 311,
+    "reason": "watchdog/probe timeout sanitization (#1072)"
   },
   "ts-ipc/markdownRenderer.ts": {
     "max": 309,
