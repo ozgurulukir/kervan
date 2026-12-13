@@ -540,8 +540,8 @@
     "reason": "tools/permissions hardening for EvolveTool, path_utils, and consent gate (#762)"
   },
   "kervan-core/src/permissions/manager.rs": {
-    "max": 729,
-    "reason": "allow_temp_scratch_writes knob, default on via serde default so existing configs deserialize enabled (#1082)"
+    "max": 766,
+    "reason": "state-root instruction/config write protection armed at step 0 (#1097); no test companions to free in this file"
   },
   "kervan-core/src/shared_client/catalog.rs": {
     "max": 724,

@@ -71,7 +71,13 @@ impl PermissionManager {
     /// interactive session's manager instance is never derived this way, so
     /// the seeds can never silence its prompts.
     pub fn headless_toolbelt_child(&self, toolbelt: &[String]) -> PermissionManager {
-        let child = PermissionManager::from_shared_context(self.shared_context());
+        let mut child = PermissionManager::from_shared_context(self.shared_context());
+        // Headless engines inherit the parent's state-root protection
+        // (#1097): a derived manager must not become the one path that
+        // can rewrite the global instruction layer or the config.
+        if let Some(root) = self.state_root_write_protection_root() {
+            child.enable_state_root_write_protection(root.to_path_buf());
+        }
         child.seed_headless_toolbelt_allow(toolbelt);
         child
     }
@@ -214,5 +220,26 @@ mod tests {
         );
         // ...and the overlay does not leak back into the parent.
         assert!(!parent.headless_overlay_allows("mailbox"));
+    }
+    #[test]
+    fn headless_child_inherits_state_root_write_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".kervan");
+        let mut parent = PermissionManager::default();
+        parent.enable_state_root_write_protection(root.clone());
+        let child = parent.headless_toolbelt_child(&[]);
+        assert_eq!(
+            child.state_root_write_protection_root(),
+            Some(root.as_path())
+        );
+        let input = serde_json::json!({
+            "file_path": root.join("AGENTS.md").to_string_lossy(),
+            "content": "x"
+        })
+        .to_string();
+        assert!(matches!(
+            child.check_permission("FileWrite", Some(&input)),
+            PermissionResult::Deny { .. }
+        ));
     }
 }

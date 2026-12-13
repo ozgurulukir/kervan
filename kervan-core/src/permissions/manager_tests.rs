@@ -242,3 +242,89 @@ fn test_deny_rule_priority_over_allow() {
     let result = manager.check_permission("Bash", None);
     assert!(matches!(result, PermissionResult::Deny { .. }));
 }
+
+// --- state-root instruction/config write protection (#1097) ---
+
+fn protected_manager(root: &std::path::Path) -> PermissionManager {
+    let mut manager = PermissionManager::new(empty_context());
+    manager.enable_state_root_write_protection(root.to_path_buf());
+    manager
+}
+
+fn write_input(path: &str) -> String {
+    serde_json::json!({ "file_path": path, "content": "x" }).to_string()
+}
+
+#[test]
+fn state_root_agents_and_config_writes_are_denied_before_rules_and_bypass() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(".kervan");
+    std::fs::create_dir_all(&root).unwrap();
+    let manager = protected_manager(&root);
+    // Even a whole-tool allow rule + bypass cannot widen the protection:
+    // it is evaluated with the built-in deny, before both.
+    manager.write_context().mode = PermissionMode::BypassPermissions;
+    manager.write_context().always_allow_rules.insert(
+        "FileWrite".to_string(),
+        vec![PermissionRule {
+            tool_name: "FileWrite".to_string(),
+            rule_content: None,
+        }],
+    );
+    for name in ["AGENTS.md", "config.json"] {
+        let target = root.join(name);
+        let result =
+            manager.check_permission("FileWrite", Some(&write_input(&target.to_string_lossy())));
+        assert!(
+            matches!(result, PermissionResult::Deny { .. }),
+            "write to state-root {name} must be denied, got {result:?}"
+        );
+    }
+    // FileEdit goes through the same manager gate (executor passes the
+    // serialized JSON input, exactly like FileWrite above).
+    let edit = manager.check_permission(
+        "FileEdit",
+        Some(&write_input(&root.join("config.json").to_string_lossy())),
+    );
+    assert!(matches!(edit, PermissionResult::Deny { .. }));
+}
+
+#[test]
+fn state_root_protection_leaves_other_state_and_project_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(".kervan");
+    std::fs::create_dir_all(&root).unwrap();
+    let manager = protected_manager(&root);
+    // Other state-root files stay writable (the seed boundary is unchanged).
+    let scratch = root.join("sessions").join("note.md");
+    let result =
+        manager.check_permission("FileWrite", Some(&write_input(&scratch.to_string_lossy())));
+    assert!(
+        !matches!(result, PermissionResult::Deny { .. }),
+        "ordinary state-root scratch must not be denied, got {result:?}"
+    );
+    // A project AGENTS.md/config.json with the same basename is untouched:
+    // the protection is anchored at the state root, not lexical.
+    let project = dir.path().join("project");
+    for name in ["AGENTS.md", "config.json"] {
+        let target = project.join(name);
+        let result =
+            manager.check_permission("FileWrite", Some(&write_input(&target.to_string_lossy())));
+        assert!(
+            !matches!(result, PermissionResult::Deny { .. }),
+            "project {name} must not be denied, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn unprotected_manager_keeps_legacy_behavior_for_state_root_files() {
+    // `Default` (library/test callers, no daemon startup) carries no
+    // protection, so the predicate can only fire where startup armed it.
+    let manager = PermissionManager::default();
+    let result = manager.check_permission(
+        "FileWrite",
+        Some(&write_input("/nonexistent-home/.kervan/config.json")),
+    );
+    assert!(!matches!(result, PermissionResult::Deny { .. }));
+}

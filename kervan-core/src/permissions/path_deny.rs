@@ -1,4 +1,6 @@
-//! Built-in write-path deny: `.env`, `.git/*`, `*/.ssh/*` (#636).
+//! Built-in write-path deny: `.env`, `.git/*`, `*/.ssh/*` (#636); plus
+//! the state-root instruction/config files, anchored at the resolved
+//! state root (#1097).
 //!
 //! Some paths are never a legitimate agent deliverable. They hold credentials
 //! (`.env` files, `.ssh` keys and `authorized_keys`) or the repository's own
@@ -103,6 +105,67 @@ pub fn denied_write_target(tool_name: &str, input_description: Option<&str>) -> 
     ))
 }
 
+/// State-root instruction/config files protected from agent writes
+/// (#1097): the user-level global instruction layer and the daemon
+/// config, both loaded unconditionally into every session.
+///
+/// The comparison is anchored: only a target that resolves (lexically)
+/// to exactly `<state_root>/<name>` is protected. A project `AGENTS.md`
+/// or `config.json` anywhere else stays writable — the lexical deny
+/// above cannot express "this directory only" without also banning
+/// legitimate project files, which is why this predicate takes the
+/// resolved root explicitly instead of joining the basename rules.
+/// `..`/`.` resolve textually first, so `~/.kervan/sub/../AGENTS.md`
+/// still names the protected file; a target that cancels out of the
+/// root (`~/.kervan/../AGENTS.md`) does not.
+pub fn is_protected_state_root_file(target: &str, state_root: &std::path::Path) -> bool {
+    let Some(root) = state_root.to_str() else {
+        return false;
+    };
+    let root_components = lexical_components(root);
+    if root_components.is_empty() {
+        return false;
+    }
+    let target_components = lexical_components(target);
+    // Case-insensitive component equality: the protected basenames are
+    // exact names, and the root components come from the operator's own
+    // environment, so a differently-cased spelling of the same path on a
+    // case-insensitive filesystem must not slip past.
+    let inside_root = target_components.len() > root_components.len()
+        && target_components[..root_components.len()]
+            .iter()
+            .zip(&root_components)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b));
+    if !inside_root {
+        return false;
+    }
+    let rest = &target_components[root_components.len()..];
+    rest.len() == 1
+        && (rest[0].eq_ignore_ascii_case("AGENTS.md")
+            || rest[0].eq_ignore_ascii_case("config.json"))
+}
+
+/// Deny message when a write targets one of the protected state-root
+/// files (#1097), or `None` when out of scope (not a path-taking write
+/// tool, no serialized input, or the target is not protected). Mirrors
+/// [`denied_write_target`] so the manager evaluates both built-in
+/// denies together at step 0.
+pub fn denied_state_root_target(
+    tool_name: &str,
+    input_description: Option<&str>,
+    state_root: &std::path::Path,
+) -> Option<String> {
+    let field = target_field(tool_name)?;
+    let input: serde_json::Value = serde_json::from_str(input_description?).ok()?;
+    let raw = input.get(field)?.as_str()?;
+    if !is_protected_state_root_file(raw, state_root) {
+        return None;
+    }
+    Some(format!(
+        "path '{raw}' is protected: it is a state-root instruction or config file          (AGENTS.md / config.json under the daemon state root), which every future          session loads unconditionally. This built-in rule is checked before every          permission rule and mode, so no allow rule, grant, or BypassPermissions          mode can override it. Have the operator change this file directly, or          write instructions for this project to the project's own AGENTS.md."
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +238,42 @@ mod tests {
         assert!(denied("FileWrite", serde_json::json!({ "content": "x" })).is_none());
         assert!(denied("FileWrite", serde_json::json!({ "file_path": 7 })).is_none());
         assert!(denied_write_target("FileWrite", Some("not json")).is_none());
+    }
+
+    #[test]
+    fn state_root_files_are_protected_only_at_the_root() {
+        let root = std::path::Path::new("/home/op/.kervan");
+        for path in [
+            "/home/op/.kervan/AGENTS.md",
+            "/home/op/.kervan/config.json",
+            "/home/op/.kervan/sub/../AGENTS.md",
+            "./home/op/.kervan/AGENTS.md",
+        ] {
+            assert!(
+                is_protected_state_root_file(path, root),
+                "{path} must be protected"
+            );
+        }
+        for path in [
+            "/home/op/project/AGENTS.md",
+            "/home/op/project/config.json",
+            "/home/op/.kervan/sessions/note.md",
+            "/home/op/.kervan/nested/AGENTS.md",
+            "/home/op/.kervan/../AGENTS.md",
+            "/home/op/.kervan/AGENTS.md.bak",
+            "AGENTS.md",
+        ] {
+            assert!(
+                !is_protected_state_root_file(path, root),
+                "{path} must not be protected"
+            );
+        }
+        // Relative root spelling denies the matching relative target.
+        let rel_root = std::path::Path::new(".kervan");
+        assert!(is_protected_state_root_file(
+            ".kervan/config.json",
+            rel_root
+        ));
     }
 
     #[test]

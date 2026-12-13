@@ -1342,6 +1342,13 @@ pub(super) async fn build_permission_state(
         let mgr = permission_manager.write().await;
         mgr.update_context(|c| *c = ctx);
     }
+    // Arm state-root instruction/config write protection (#1097) on the
+    // live daemon manager (and, via inheritance, every headless child
+    // derived from it). No resolved root = nothing to protect.
+    if let Some(root) = crate::brand::home_opt() {
+        let mut mgr = permission_manager.write().await;
+        mgr.enable_state_root_write_protection(root);
+    }
     (permission_gate, permission_manager)
 }
 
