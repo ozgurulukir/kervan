@@ -256,8 +256,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 3032,
-    "reason": "user-level AGENTS.md loader tests incl. production-wrapper and symlinked-path cases (#1092)"
+    "max": 3045,
+    "reason": "injected instructions loader seams construction and refresh hermetically (#1098)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1983,
@@ -288,8 +288,8 @@
     "reason": "record the model on newly-stalled sessions sampled by the health path so kervan diag can render it (#944)"
   },
   "kervan-core/src/engine/shared_session.rs": {
-    "max": 1519,
-    "reason": "doc comment names JSONRPC_SESSION_MUTATION_BUSY and wraps at the 100-col rustfmt width (#956)"
+    "max": 1522,
+    "reason": "hermetic instructions loader in the test engine helper (#1098)"
   },
   "kervan-core/src/engine/spec_engine.rs": {
     "max": 736,

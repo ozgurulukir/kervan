@@ -902,7 +902,10 @@ pub(crate) mod tests {
             team_id: None,
             task_id: None,
             session_memory,
-            services: EngineServices::default(),
+            services: EngineServices {
+                project_instructions_loader: Some(Arc::new(|_| None)),
+                ..EngineServices::default()
+            },
             api_timeout_secs: 0,
         }
     }

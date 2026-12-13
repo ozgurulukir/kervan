@@ -442,6 +442,9 @@ fn build_shared_engine(
                 skill_script_dirs: Some(Arc::clone(&shared.skill_script_dirs)),
             }),
             sessions_dir: None,
+            // Production loader (None seam): the state-root global layer
+            // plus the project trio, loaded at construction (#1098).
+            project_instructions_loader: None,
         },
         api_timeout_secs: cfg.network.api_timeout_secs,
     })

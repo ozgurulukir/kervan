@@ -16,6 +16,15 @@ use kervan_core::ipc::router::{parse_client_method, ClientMethod};
 use serde_json::json;
 use tempfile::tempdir;
 
+/// Hermetic services bundle (#1098): construction never reads the real
+/// state-root global layer.
+fn hermetic_services() -> EngineServices {
+    EngineServices {
+        project_instructions_loader: Some(std::sync::Arc::new(|_| None)),
+        ..EngineServices::default()
+    }
+}
+
 fn make_engine(cwd: &std::path::Path, session_id: &str, model: &str) -> QueryEngine {
     QueryEngine::new(QueryEngineConfig {
         cwd: cwd.to_path_buf(),
@@ -47,7 +56,7 @@ fn make_engine(cwd: &std::path::Path, session_id: &str, model: &str) -> QueryEng
         team_id: None,
         task_id: None,
         session_memory: None,
-        services: EngineServices::default(),
+        services: hermetic_services(),
         api_timeout_secs: 0,
     })
 }

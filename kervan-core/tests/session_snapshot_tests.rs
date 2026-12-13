@@ -13,6 +13,15 @@ use kervan_core::engine::session_persistence::upsert_registry_entry;
 use kervan_core::engine::session_snapshot::{health_payload, sample};
 use kervan_core::engine::shared_session::SessionRegistry;
 
+/// Hermetic services bundle (#1098): construction never reads the real
+/// state-root global layer.
+fn hermetic_services() -> EngineServices {
+    EngineServices {
+        project_instructions_loader: Some(std::sync::Arc::new(|_| None)),
+        ..EngineServices::default()
+    }
+}
+
 fn engine_config(cwd: &Path, session_id: &str) -> QueryEngineConfig {
     QueryEngineConfig {
         cwd: cwd.to_path_buf(),
@@ -44,7 +53,7 @@ fn engine_config(cwd: &Path, session_id: &str) -> QueryEngineConfig {
         team_id: None,
         task_id: None,
         session_memory: None,
-        services: EngineServices::default(),
+        services: hermetic_services(),
         api_timeout_secs: 0,
     }
 }

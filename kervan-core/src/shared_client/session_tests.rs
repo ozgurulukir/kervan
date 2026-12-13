@@ -68,7 +68,11 @@ fn test_engine_config(dir: &std::path::Path, session_id: &str) -> QueryEngineCon
         team_id: None,
         task_id: None,
         session_memory: None,
-        services: EngineServices::default(),
+        services: EngineServices {
+            // #1098: hermetic construction — never read the real global layer.
+            project_instructions_loader: Some(Arc::new(|_| None)),
+            ..EngineServices::default()
+        },
         api_timeout_secs: 0,
     }
 }

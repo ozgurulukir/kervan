@@ -80,7 +80,19 @@ fn base_config() -> QueryEngineConfig {
         team_id: None,
         task_id: None,
         session_memory: None,
-        services: EngineServices::default(),
+        services: EngineServices {
+            // #1098: hermetic construction — the project trio without the
+            // real state-root global layer.
+            project_instructions_loader: Some(Arc::new(|cwd| {
+                crate::engine::api_builder::load_project_instructions_with_caps_in(
+                    cwd,
+                    None,
+                    crate::config::project_instructions_max_file_bytes(),
+                    crate::config::project_instructions_max_total_bytes(),
+                )
+            })),
+            ..EngineServices::default()
+        },
         micro_compact: MicroCompactConfig::default(),
         api_timeout_secs: 300,
     }
@@ -305,4 +317,20 @@ async fn tool_health_reuses_configured_tracker_else_fresh_per_query() {
     let first = QueryLoopConfig::from_engine(&engine, no_budget()).await;
     let second = QueryLoopConfig::from_engine(&engine, no_budget()).await;
     assert!(!Arc::ptr_eq(&first.tool_health, &second.tool_health));
+}
+
+#[tokio::test]
+async fn injected_instructions_loader_supplies_the_cached_instructions() {
+    // #1098 regression: an injected loader (not the production one) feeds
+    // the cached project instructions, so construction never reads the
+    // real state-root global layer.
+    let mut config = base_config();
+    config.services.project_instructions_loader =
+        Some(Arc::new(|_| Some("INJECTED_INSTRUCTIONS_1098".to_string())));
+    let engine = QueryEngine::new(config);
+    let loop_config = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(
+        loop_config.project_instructions.as_deref(),
+        Some("INJECTED_INSTRUCTIONS_1098")
+    );
 }
