@@ -76,28 +76,22 @@ const messagesEl = $("messages"),
   btnCompact = $("btn-compact");
 const railStatusEl = $("rail-status");
 const slashMenuEl = $("slash-menu");
-// #1083: index.html loads slashMenu.js before app.js, so the menu's own
-// "input" listener re-renders on every keystroke from the first one. The
-// instance is still built on the first keystroke that needs it, and
-// `notifySlashInput` primes that one render only — after it, a second call
-// per keystroke would just render the same menu twice.
-let _slashMenu = null;
-function slashMenu() {
-  if (!_slashMenu) {
-    _slashMenu = moduleGuard.loadModule(
-      "slashMenu.js",
-      window.KervanSlashMenu,
-      { inputEl, menuEl: slashMenuEl },
-    );
-  }
-  return _slashMenu;
-}
-// Absent during tests / half-deploys: the menu joining the page must not
-// throw on the first keystroke.
+// #1083 + #1090: index.html loads slashMenu.js before app.js, so the
+// menu's own "input" listener re-renders on every keystroke from the
+// first one. The instance is built eagerly at boot (like every other
+// moduleGuard module) so a half-deploy names the missing file in the
+// transcript at boot instead of on the first keystroke; the stub makes
+// every call a no-op. `notifySlashInput` still primes the one render
+// the module missed by being built before its listener attached —
+// after it, a second call per keystroke would just render twice.
+const _slashMenu = moduleGuard.loadModule(
+  "slashMenu.js",
+  window.KervanSlashMenu,
+  { inputEl, menuEl: slashMenuEl },
+);
 function notifySlashInput() {
-  if (_slashMenu) return;
   try {
-    slashMenu()?.onInput();
+    _slashMenu?.onInput();
   } catch (_) {
     /* the menu is an affordance, never a gate on typing */
   }

@@ -24,6 +24,7 @@ const MODULES = [
   "graphVisualizer.js",
   "livePanel.js",
   "mailboxPanel.js",
+  "slashMenu.js",
 ];
 
 /**
