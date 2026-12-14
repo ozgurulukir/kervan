@@ -3,7 +3,7 @@ use tempfile::tempdir;
 
 use super::collector::TelemetryCollector;
 use super::retention::TelemetryRetentionPolicy;
-use super::types::{ToolCallRecord, TurnOutcome};
+use super::types::{ToolCallRecord, TurnOrigin, TurnOutcome};
 use crate::engine::tool_health::{ToolHealthTracker, ToolStatus};
 use crate::tools::execution_result::ToolExecutionKind;
 
@@ -248,4 +248,76 @@ fn aborted_and_blocked_are_excluded_from_tool_usage() {
     assert_eq!(stat.call_count, 1);
     assert_eq!(stat.error_count, 1);
     assert_eq!(stat.success_count, 0);
+}
+
+/// (#1106) Origin attribution: stats split turns/tokens by origin
+/// (NULL-origin ordinary turns excluded), events carry the origin,
+/// and a pre-origin DB migrates without backfilling.
+#[test]
+fn origin_splits_stats_and_events() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("origin_telemetry.db");
+    // Pre-#1106 shape: no origin column. Migration must add it NULL.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL DEFAULT 0.0,
+                response_time_ms INTEGER NOT NULL DEFAULT 0,
+                tools_used TEXT NOT NULL DEFAULT '[]'
+            );
+            INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used)
+            VALUES ('legacy', 1700000000, 10, 5, 0.001, 100, '[]');",
+        )
+        .unwrap();
+    }
+    let collector = TelemetryCollector::with_path(&db_path).unwrap();
+
+    let record = |session: &str, origin: Option<TurnOrigin>, tin: u64, tout: u64| {
+        collector
+            .record_turn_detailed_with_nudge(
+                session,
+                tin,
+                tout,
+                0.001,
+                100,
+                TurnOutcome::Completed,
+                None,
+                "mock-model",
+                vec![],
+                None,
+                origin,
+            )
+            .unwrap();
+    };
+    record("cron-a", Some(TurnOrigin::Cron), 100, 50);
+    record("cron-b", Some(TurnOrigin::Cron), 10, 5);
+    record("wake-a", Some(TurnOrigin::Wake), 20, 10);
+    record("home", None, 1000, 500);
+
+    let stats = collector.get_stats().unwrap();
+    // 1 legacy + 4 new turns; only the 3 attributed ones split out.
+    assert_eq!(stats.total_turns, 5);
+    assert_eq!(stats.turns_by_origin.get("cron"), Some(&2));
+    assert_eq!(stats.turns_by_origin.get("wake"), Some(&1));
+    assert_eq!(stats.tokens_by_origin.get("cron"), Some(&165));
+    assert_eq!(stats.tokens_by_origin.get("wake"), Some(&30));
+    assert!(!stats.turns_by_origin.contains_key("user"));
+
+    let page = collector.query_events(Some(10), None, None).unwrap();
+    let by_session: std::collections::HashMap<&str, Option<&str>> = page
+        .events
+        .iter()
+        .filter(|e| e.kind == "turn")
+        .filter_map(|e| e.session_id.as_deref().map(|s| (s, e.origin.as_deref())))
+        .collect();
+    assert_eq!(by_session.get("cron-a"), Some(&Some("cron")));
+    assert_eq!(by_session.get("wake-a"), Some(&Some("wake")));
+    assert_eq!(by_session.get("home"), Some(&None));
+    assert_eq!(by_session.get("legacy"), Some(&None));
 }

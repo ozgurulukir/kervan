@@ -151,7 +151,7 @@ fn collect_turn_events(
 ) -> Result<(), String> {
     const BASE: &str = "SELECT id, session_id, timestamp, tokens_in, tokens_out, cost_usd, \
          response_time_ms, outcome, error_code, model, tool_calls, tools_used, \
-         nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call FROM turns";
+         nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call, origin FROM turns";
     let (sql, bound) = build_paged_sql(BASE, 0, true, since_ts, fetch_limit, cursor);
     let mut stmt = conn
         .prepare(&sql)
@@ -175,6 +175,7 @@ fn collect_turn_events(
                 row.get::<_, Option<i64>>(13)?,
                 row.get::<_, Option<i64>>(14)?,
                 row.get::<_, Option<i64>>(15)?,
+                row.get::<_, Option<String>>(16)?,
             ))
         })
         .map_err(|e| format!("Failed to map turn events: {e}"))?;
@@ -221,6 +222,9 @@ fn collect_turn_events(
                 nudge_text_chars: row.13.map(|v| v.max(0) as u64),
                 nudge_user_is_question: row.14.map(|v| v != 0),
                 retry_had_tool_call: row.15.map(|v| v != 0),
+                // Spawning-path origin (#1106): closed-enum wire names
+                // from the store; scrubbed like every other field.
+                origin: scrub_opt(scrubber, row.16),
             },
         ));
     }
@@ -282,6 +286,7 @@ fn collect_health_events(
                 nudge_text_chars: None,
                 nudge_user_is_question: None,
                 retry_had_tool_call: None,
+                origin: None,
             },
         ));
     }

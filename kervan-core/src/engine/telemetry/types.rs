@@ -5,6 +5,33 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Spawning-path attribution for a recorded turn (#1106): which
+/// headless-autonomous path launched the turn, so cost questions like
+/// "what did the nightly cron sweep cost this week?" have an answer.
+/// Ordinary user turns store `NULL` (no origin), mirroring the
+/// promise-guard columns — `User` is therefore not a stored value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnOrigin {
+    Cron,
+    Wake,
+    Task,
+    Team,
+    Fixture,
+}
+
+impl TurnOrigin {
+    /// Stable stored/serialized wire name.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TurnOrigin::Cron => "cron",
+            TurnOrigin::Wake => "wake",
+            TurnOrigin::Task => "task",
+            TurnOrigin::Team => "team",
+            TurnOrigin::Fixture => "fixture",
+        }
+    }
+}
+
 /// Aggregated usage statistics across all sessions.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UsageStats {
@@ -42,6 +69,14 @@ pub struct UsageStats {
     /// Firings whose retry turn produced a tool call (#1058).
     #[serde(default)]
     pub promise_nudge_retry_tool_calls: u64,
+    /// Turns by spawning-path origin (#1106); NULL-origin ordinary
+    /// turns are excluded, so an all-interactive window reads empty.
+    #[serde(default)]
+    pub turns_by_origin: std::collections::BTreeMap<String, u64>,
+    /// Tokens (in + out) by spawning-path origin (#1106), same window
+    /// and NULL exclusion as `turns_by_origin`.
+    #[serde(default)]
+    pub tokens_by_origin: std::collections::BTreeMap<String, u64>,
 }
 
 impl Default for UsageStats {
@@ -61,6 +96,8 @@ impl Default for UsageStats {
             aborted_turns: 0,
             promise_nudges_by_trigger: Default::default(),
             promise_nudge_retry_tool_calls: 0,
+            turns_by_origin: Default::default(),
+            tokens_by_origin: Default::default(),
         }
     }
 }

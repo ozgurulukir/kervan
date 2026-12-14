@@ -38,6 +38,34 @@ where
     .map_err(|e| (JSONRPC_APP_ERROR, format!("Telemetry task failed: {e}")))?
 }
 
+/// Build the `telemetryStats` payload from a stats snapshot. Extracted so
+/// the always-present fields can be regression-tested without a live
+/// `SharedState` or collector (#1119 review fix).
+fn stats_payload(stats: &engine::telemetry::types::UsageStats, enabled: bool) -> Value {
+    serde_json::json!({
+        "total_turns": stats.total_turns,
+        "total_tokens": stats.total_tokens,
+        "total_cost_usd": stats.total_cost_usd,
+        "total_tools_called": stats.total_tools_called,
+        "sessions_count": stats.sessions_count,
+        "files_modified": stats.files_modified,
+        "avg_response_time_ms": stats.avg_response_time_ms,
+        "most_used_tool": stats.most_used_tool,
+        "first_recorded_at": stats.first_recorded_at,
+        "last_recorded_at": stats.last_recorded_at,
+        "failed_turns": stats.failed_turns,
+        "aborted_turns": stats.aborted_turns,
+        "enabled": enabled,
+        // Per-origin aggregates are computed by get_stats_since and
+        // declared on TelemetryStatsResult; the hand-built RPC payload
+        // used to drop them, so `telemetryStats` never exposed the
+        // #1106 attribution (#1119 review fix). Always present, empty
+        // maps for all-interactive windows.
+        "turns_by_origin": stats.turns_by_origin,
+        "tokens_by_origin": stats.tokens_by_origin,
+    })
+}
+
 pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> RpcOut {
     let enabled = shared
         .telemetry
@@ -75,21 +103,7 @@ pub(crate) async fn reply_stats(shared: &SharedState, since: Option<i64>) -> Rpc
         tracing::warn!("load_shell_usage failed; omitting shell_usage from stats: {e}");
         Vec::new()
     });
-    let mut payload = serde_json::json!({
-        "total_turns": stats.total_turns,
-        "total_tokens": stats.total_tokens,
-        "total_cost_usd": stats.total_cost_usd,
-        "total_tools_called": stats.total_tools_called,
-        "sessions_count": stats.sessions_count,
-        "files_modified": stats.files_modified,
-        "avg_response_time_ms": stats.avg_response_time_ms,
-        "most_used_tool": stats.most_used_tool,
-        "first_recorded_at": stats.first_recorded_at,
-        "last_recorded_at": stats.last_recorded_at,
-        "failed_turns": stats.failed_turns,
-        "aborted_turns": stats.aborted_turns,
-        "enabled": enabled,
-    });
+    let mut payload = stats_payload(&stats, enabled);
     if !shell_rows.is_empty() {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
@@ -302,5 +316,22 @@ mod config_path_authority_tests {
             kervan_core::config::load_config_from(&path).telemetry_enabled,
             "the injected path must carry the persisted toggle"
         );
+    }
+
+    #[test]
+    fn telemetry_stats_payload_always_carries_origin_maps() {
+        let mut stats = engine::telemetry::types::UsageStats::default();
+        stats.turns_by_origin.insert("cron".to_string(), 3);
+        stats.tokens_by_origin.insert("cron".to_string(), 1200);
+        let payload = stats_payload(&stats, true);
+        assert_eq!(payload["turns_by_origin"]["cron"], 3);
+        assert_eq!(payload["tokens_by_origin"]["cron"], 1200);
+
+        // An all-interactive window has empty maps, but the keys must
+        // still be present so consumers never read "missing" as "none".
+        let empty = stats_payload(&engine::telemetry::types::UsageStats::default(), false);
+        assert_eq!(empty["turns_by_origin"], serde_json::json!({}));
+        assert_eq!(empty["tokens_by_origin"], serde_json::json!({}));
+        assert_eq!(empty["enabled"], false);
     }
 }

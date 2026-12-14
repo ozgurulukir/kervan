@@ -284,8 +284,8 @@
     "reason": "archive moves stamp a fresh mtime on every platform and report a failed stamp (#861)"
   },
   "kervan-core/src/engine/session_snapshot.rs": {
-    "max": 352,
-    "reason": "schedulers health block threads kit probes into the sampler (#1105); test extractions in cron/wake/task/team freed the budget"
+    "max": 359,
+    "reason": "session_kind cron/wake classification (#1106)"
   },
   "kervan-core/src/engine/shared_session.rs": {
     "max": 1522,
@@ -352,8 +352,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 628,
-    "reason": "nudge columns on record_turn and nudge aggregates in get_stats_since (#1058)"
+    "max": 659,
+    "reason": "origin column write and per-origin stats (#1106)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {
     "max": 415,
@@ -580,8 +580,8 @@
     "reason": "teamExecute re-runs reset via AgentTeam::reset_for_rerun; IPC spawn paths attach the shared manager (#1086)"
   },
   "kervan-core/src/shared_client/telemetry.rs": {
-    "max": 306,
-    "reason": "error-code constants replace raw send-site numbers; longer identifier names wrapped lines (#956)"
+    "max": 337,
+    "reason": "wire per-origin stats fields into telemetryStats payload with regression test (#1119 review fix)"
   },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 314,

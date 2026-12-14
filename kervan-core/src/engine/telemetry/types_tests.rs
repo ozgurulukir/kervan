@@ -121,6 +121,8 @@ fn test_usage_stats_serialization() {
         aborted_turns: 0,
         promise_nudges_by_trigger: Default::default(),
         promise_nudge_retry_tool_calls: 0,
+        turns_by_origin: Default::default(),
+        tokens_by_origin: Default::default(),
     };
     let json = serde_json::to_string(&stats).unwrap();
     let deserialized: UsageStats = serde_json::from_str(&json).unwrap();
