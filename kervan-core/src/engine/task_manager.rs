@@ -7,6 +7,7 @@ use crate::api::unified::UnifiedClient;
 use crate::engine::query_engine::{
     EngineEvent, EngineServices, QueryEngine, QueryEngineConfig, ThinkingConfig,
 };
+use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 use crate::tools::trait_def::Tool;
 
 /// Status of a background task.
@@ -235,6 +236,15 @@ impl TaskManager {
         // Store the task
         self.tasks.write().await.insert(task_id.clone(), task);
 
+        // Feed lifecycle (#1104): background-task start reaches the
+        // operator timeline, not only the wake bus at terminal.
+        emit_global(
+            FeedEvent::new(EventKind::TaskStarted)
+                .agent(task_id.clone())
+                .correlation_id(task_id.clone())
+                .reason(description.chars().take(120).collect::<String>()),
+        );
+
         // Create abort channel for this task — the receiver stays in the
         // spawned task and REALLY stops the engine (mirrors the team
         // executor's per-agent abort wiring).
@@ -337,6 +347,19 @@ impl TaskManager {
             // Event-driven wake: notify pattern subscribers and run the
             // completion hook (subscription name or inline follow-up).
             if let Some(status) = terminal {
+                // Feed terminal (#1104): emitted unconditionally — the
+                // wake publish below is skipped when no wake manager is
+                // wired, but the timeline must still see the outcome.
+                // `ok` mirrors the team executor's task.completed.
+                emit_global(
+                    FeedEvent::new(EventKind::TaskCompleted)
+                        .agent(tid.clone())
+                        .correlation_id(tid.clone())
+                        .extra(
+                            "ok",
+                            serde_json::json!(matches!(status, BgTaskStatus::Completed)),
+                        ),
+                );
                 Self::notify_wake(
                     wake.as_ref(),
                     &tid,
@@ -485,6 +508,17 @@ impl TaskManager {
             // #424: the flip to a terminal status may push the registry past
             // the completed-task cap.
             evict_terminal_tasks(&mut tasks);
+            drop(tasks);
+            // Feed terminal for the operator-abort path (#1104): the
+            // runner's own terminal computation skips already-Aborted
+            // tasks, so this is the only feed record an abort gets.
+            emit_global(
+                FeedEvent::new(EventKind::TaskCompleted)
+                    .agent(task_id.to_string())
+                    .correlation_id(task_id.to_string())
+                    .reason("aborted")
+                    .extra("ok", serde_json::json!(false)),
+            );
             return true;
         }
         drop(tasks);

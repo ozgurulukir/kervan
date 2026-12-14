@@ -485,6 +485,16 @@ fn subagent_engine_config(
     }
 }
 
+/// Pure construction of the per-agent skip feed record (#1104), split
+/// out so the event shape is testable without a feed (same rationale
+/// as `rollup_event_for` below).
+fn agent_skipped_event(team_id: &str, agent_id: &str, reason: &str) -> FeedEvent {
+    FeedEvent::new(EventKind::TaskSkipped)
+        .agent(agent_id.to_string())
+        .correlation_id(team_id.to_string())
+        .reason(reason.to_string())
+}
+
 /// Pure 24C rollup decision: the executor-level knob and the team-level
 /// opt-out must both allow the write. Returns the line to emit, or `None`.
 /// Split out so the decision — not just a predicate — is testable without a
@@ -1353,6 +1363,13 @@ impl TeamExecutor {
         }
     }
 
+    /// Feed record for one skipped agent (#1104): in a fix-loop DAG the
+    /// skipped reviewer is precisely the timeline signal, and until now
+    /// skips set status/`skip_reason` metadata but emitted nothing.
+    fn emit_agent_skipped(&self, team_id: &str, agent_id: &str, reason: &str) {
+        emit_global(agent_skipped_event(team_id, agent_id, reason));
+    }
+
     fn emit_agent_completed(
         &self,
         team_id: &str,
@@ -1737,9 +1754,12 @@ impl TeamExecutor {
                 .filter(|a| a.status != SubAgentStatus::Completed)
                 .map(|a| a.id.clone())
                 .collect();
+            let team_id = team.id.clone();
             for agent in &mut team.agents {
                 if !agent.status.is_terminal() {
+                    let agent_id = agent.id.clone();
                     agent.skip("Team aborted".to_string());
+                    self.emit_agent_skipped(&team_id, &agent_id, "Team aborted");
                 }
             }
             team.abort("User requested abort");
@@ -1864,6 +1884,7 @@ impl TeamExecutor {
                 if let Some(agent) = team.get_agent_mut(&agent_id) {
                     agent.skip(reason.clone());
                 }
+                self.emit_agent_skipped(&team_id, &agent_id, &reason);
                 any_failed = true;
                 continue;
             }
@@ -2064,12 +2085,16 @@ impl TeamExecutor {
 
         for (wave_idx, agent) in team.agents.iter_mut().enumerate() {
             if *abort_rx.borrow() {
+                let agent_id = agent.id.clone();
                 agent.skip("Team aborted".to_string());
+                self.emit_agent_skipped(&team_id, &agent_id, "Team aborted");
                 any_failed = true;
                 continue;
             }
             if let Some(reason) = self.check_budget_breach_and_emit(&budget, &team_id, &agent.id) {
+                let agent_id = agent.id.clone();
                 agent.skip(reason.clone());
+                self.emit_agent_skipped(&team_id, &agent_id, &reason);
                 any_failed = true;
                 continue;
             }
@@ -2365,7 +2390,9 @@ impl TeamExecutor {
             if *abort_rx.borrow() {
                 for agent in &mut team.agents {
                     if agent.status == SubAgentStatus::Pending {
+                        let agent_id = agent.id.clone();
                         agent.skip("Team aborted".to_string());
+                        self.emit_agent_skipped(&team_id, &agent_id, "Team aborted");
                         let _ = scheduler.fail_node(&agent.id, Some("Team aborted"));
                     }
                 }
@@ -2403,11 +2430,14 @@ impl TeamExecutor {
                     if let Some(agent) = team.get_agent_mut(&agent_id) {
                         agent.skip(reason.clone());
                     }
+                    self.emit_agent_skipped(&team_id, &agent_id, &reason);
                     for team_agent in &mut team.agents {
                         if team_agent.status == SubAgentStatus::Pending {
                             if let Some(node) = scheduler.get_node(&team_agent.id) {
                                 if node.status == NodeStatus::Skipped {
+                                    let skipped_id = team_agent.id.clone();
                                     team_agent.skip(reason.clone());
+                                    self.emit_agent_skipped(&team_id, &skipped_id, &reason);
                                 }
                             }
                         }
@@ -2598,8 +2628,14 @@ impl TeamExecutor {
                     .collect();
                 for agent in &mut team.agents {
                     if !agent.status.is_terminal() {
+                        let agent_id = agent.id.clone();
                         agent.skip(
                             "Unreachable: no runnable DAG node and no task in flight".to_string(),
+                        );
+                        self.emit_agent_skipped(
+                            &team_id,
+                            &agent_id,
+                            "Unreachable: no runnable DAG node and no task in flight",
                         );
                     }
                 }
@@ -2641,10 +2677,24 @@ impl TeamExecutor {
                             } else {
                                 let _ = scheduler.fail_node(&agent_id, failure_reason.as_deref());
                                 let _ = scheduler.skip_dependents(&agent_id, "Dependency failed");
+                                // Only skip (and emit) agents still pending: a
+                                // node stays `Skipped` permanently, so without
+                                // this guard a second failed root re-skips and
+                                // re-emits agents skipped by the first one,
+                                // overwriting their reason in the feed (#1104
+                                // review). Mirrors the budget-breach sweep.
                                 for team_agent in &mut team.agents {
-                                    if let Some(node) = scheduler.get_node(&team_agent.id) {
-                                        if node.status == NodeStatus::Skipped {
-                                            team_agent.skip("Dependency failed".to_string());
+                                    if team_agent.status == SubAgentStatus::Pending {
+                                        if let Some(node) = scheduler.get_node(&team_agent.id) {
+                                            if node.status == NodeStatus::Skipped {
+                                                let skipped_id = team_agent.id.clone();
+                                                team_agent.skip("Dependency failed".to_string());
+                                                self.emit_agent_skipped(
+                                                    &team_id,
+                                                    &skipped_id,
+                                                    "Dependency failed",
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -3267,6 +3317,18 @@ impl TeamExecutor {
 mod tests {
     use super::*;
     use crate::api::protocol::ApiClientConfig;
+
+    /// (#1104) A skipped agent's feed record names the agent, correlates
+    /// to its team, and carries the skip reason verbatim.
+    #[test]
+    fn agent_skipped_event_names_agent_team_and_reason() {
+        let ev = agent_skipped_event("team-1", "reviewer", "budget reached");
+        assert_eq!(ev.kind, EventKind::TaskSkipped);
+        assert_eq!(ev.kind.as_str(), "task.skipped");
+        assert_eq!(ev.agent.as_deref(), Some("reviewer"));
+        assert_eq!(ev.correlation_id.as_deref(), Some("team-1"));
+        assert_eq!(ev.reason.as_deref(), Some("budget reached"));
+    }
 
     #[test]
     fn rollup_gate_requires_both_flags() {
