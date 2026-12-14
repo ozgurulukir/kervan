@@ -3144,7 +3144,7 @@ mod team_permission_tests {
 mod team_guidance_prompt_tests {
     use super::{build_team_guidance_prompt, DOMAIN_SKILL_HINTS};
 
-    /// All four first-party companion skills resolved for the session — the
+    /// All first-party companion skills resolved for the session — the
     /// "everything shipped" shape the wording was authored against.
     fn all_domain_skills() -> Vec<String> {
         DOMAIN_SKILL_HINTS
