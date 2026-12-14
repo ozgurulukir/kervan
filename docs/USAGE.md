@@ -936,7 +936,7 @@ removed:
 
 `node_modules/` is outside the set: the enumeration sees it, the prune removes
 nothing inside it. The
-per-workspace tree (`ts-ipc/node_modules/ink` and friends) is deleted and
+per-workspace tree (`gateways/web/node_modules/jsdom` and friends) is deleted and
 re-mirrored by `scripts/install-ts-deps.sh` on every install — that mirror is
 unconditional, unlike the root tree's, which is refreshed only when the lockfile
 moved or the tree is missing. So a stale dependency is replaced by the mirror,
