@@ -300,6 +300,16 @@ fn trivial_opener_shapes_are_structural_only() {
         Some("hello there"),
         Some("How can I help you today?”")
     ));
+    // Markdown syntax after the `?` is formatting, not a closer/emoji
+    // trailer — a promise-to-act must still earn its nudge (#1080 review).
+    assert!(!is_trivial_opener(
+        Some("hello there"),
+        Some("I'll do `it?`")
+    ));
+    assert!(!is_trivial_opener(
+        Some("hello there"),
+        Some("I'll do it **now?**")
+    ));
     // A bare exclamation is not a question back.
     assert!(!is_trivial_opener(
         Some("hello there"),

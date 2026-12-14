@@ -1320,10 +1320,8 @@ fn last_user_message_text(messages: &[Message]) -> Option<String> {
 /// emoji/pictographs (including variation selectors, ZWJ sequences
 /// and skin-tone modifiers, which live in the pictograph ranges).
 fn is_question_trailer(c: char) -> bool {
-    matches!(
-        c,
-        '"' | '\'' | '’' | '”' | '»' | '›' | ')' | ']' | '}' | '>' | '*' | '_' | '`'
-    ) || ('\u{1F000}'..='\u{1FAFF}').contains(&c)
+    matches!(c, '"' | '\'' | '’' | '”' | '»' | '›' | ')' | ']' | '}')
+        || ('\u{1F000}'..='\u{1FAFF}').contains(&c)
         || ('\u{2600}'..='\u{27BF}').contains(&c)
         || matches!(c, '\u{FE0F}' | '\u{200D}' | '\u{20E3}')
 }
