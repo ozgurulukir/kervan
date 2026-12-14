@@ -2677,16 +2677,24 @@ impl TeamExecutor {
                             } else {
                                 let _ = scheduler.fail_node(&agent_id, failure_reason.as_deref());
                                 let _ = scheduler.skip_dependents(&agent_id, "Dependency failed");
+                                // Only skip (and emit) agents still pending: a
+                                // node stays `Skipped` permanently, so without
+                                // this guard a second failed root re-skips and
+                                // re-emits agents skipped by the first one,
+                                // overwriting their reason in the feed (#1104
+                                // review). Mirrors the budget-breach sweep.
                                 for team_agent in &mut team.agents {
-                                    if let Some(node) = scheduler.get_node(&team_agent.id) {
-                                        if node.status == NodeStatus::Skipped {
-                                            let skipped_id = team_agent.id.clone();
-                                            team_agent.skip("Dependency failed".to_string());
-                                            self.emit_agent_skipped(
-                                                &team_id,
-                                                &skipped_id,
-                                                "Dependency failed",
-                                            );
+                                    if team_agent.status == SubAgentStatus::Pending {
+                                        if let Some(node) = scheduler.get_node(&team_agent.id) {
+                                            if node.status == NodeStatus::Skipped {
+                                                let skipped_id = team_agent.id.clone();
+                                                team_agent.skip("Dependency failed".to_string());
+                                                self.emit_agent_skipped(
+                                                    &team_id,
+                                                    &skipped_id,
+                                                    "Dependency failed",
+                                                );
+                                            }
                                         }
                                     }
                                 }

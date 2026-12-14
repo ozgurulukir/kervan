@@ -164,8 +164,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 566,
-    "reason": "cron scheduler feed emits (#1104)"
+    "max": 573,
+    "reason": "classify cron run_ok from in-band failure result (#1104 review fix)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
     "max": 789,
@@ -312,8 +312,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5227,
-    "reason": "per-agent skip feed emits (#1104)"
+    "max": 5235,
+    "reason": "guard dependency-failed skip sweep to pending agents (#1104 review fix)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,

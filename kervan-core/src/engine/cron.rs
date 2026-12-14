@@ -500,9 +500,16 @@ impl CronManager {
                     tokio::spawn(async move {
                         let handle = run_fn_clone(job_clone.prompt.clone(), job_clone.cwd.clone());
                         let joined = handle.await;
-                        let run_ok = joined.is_ok();
                         let result_text =
                             joined.unwrap_or_else(|e| format!("Cron job error: {}", e));
+                        // A healthy JoinHandle is not a successful run: the
+                        // headless runner reports engine failures in-band as
+                        // "(failed: …)" (build_headless_runner), so a failed
+                        // cron job used to reach the feed with `ok: true` and
+                        // render green in SmartUI. Classify the same text the
+                        // job store records (#1104 review).
+                        let run_ok = !result_text.starts_with("(failed:")
+                            && !result_text.starts_with("Cron job error:");
                         emit_global(
                             FeedEvent::new(EventKind::CronRunEnd)
                                 .agent(job_clone.name.clone())
