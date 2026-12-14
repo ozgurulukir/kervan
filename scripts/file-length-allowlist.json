@@ -256,8 +256,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 3045,
-    "reason": "injected instructions loader seams construction and refresh hermetically (#1098)"
+    "max": 3139,
+    "reason": "reasoning_details token estimate review fix: count details without mirrored thinking + regression test (#1080)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1983,
@@ -296,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 1491,
-    "reason": "open-block stack ingest for interleaved reasoning_details/tool blocks + regression tests (#1078); leftover-block drain at message_stop + tests (PR #1079 review fix)"
+    "max": 1716,
+    "reason": "empty-delta guard, phantom drop, details cap + tests (#1080, #1075)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 498,
@@ -528,8 +528,8 @@
     "reason": "sanitize_detail wraps at mesh_cli error print and construction sites (#1021)"
   },
   "kervan-core/src/models/message.rs": {
-    "max": 527,
-    "reason": "ContentBlock::Thinking.reasoning_details passthrough field (#1055)"
+    "max": 530,
+    "reason": "signature_delta drop documented (#1080)"
   },
   "kervan-core/src/models/task.rs": {
     "max": 506,

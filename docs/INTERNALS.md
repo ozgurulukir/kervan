@@ -695,7 +695,14 @@ empty thinking chunk (web surfaces rendered those as "Thinking...
 (0 tok)") or counting as emitted output for truncated-stream retries.
 Blocks still open at `message_stop` are finalized in start order
 instead of being dropped, so a gateway that omits a block stop cannot
-lose a tool call the same way.
+lose a tool call the same way. An empty text delta neither marks the turn
+as having emitted output nor sends an empty assistant chunk, and an
+`input_json_delta` with no started tool block is dropped as a phantom
+instead of materializing a tool call (#1080). Each thinking block keeps
+at most 64 `reasoning_details` entries and ignores `signature_delta`
+(unsigned Anthropic signatures are not replayed); token estimates count
+the serialized details instead of the mirrored `thinking` text so
+readable reasoning is not double-counted (#1075, #1080).
 
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per
