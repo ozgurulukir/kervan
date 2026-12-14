@@ -513,3 +513,69 @@ async fn test_list_huge_offset_and_limit_do_not_overflow() {
     assert_eq!(result.data["items"].as_array().unwrap().len(), 1);
     assert_eq!(result.data["items"][0]["index"], 1);
 }
+
+/// Write a todo store with two open items and one completed item.
+fn write_todo_store(cwd: &std::path::Path) {
+    let dir = cwd.join(".kervan");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("todo.json"),
+        r#"[
+            {"text":"open one","completed":false,"priority":"high","created_at":"2026-12-12T00:00:00Z"},
+            {"text":"done one","completed":true,"priority":"low","created_at":"2026-12-12T00:00:00Z"},
+            {"text":"open two","completed":false,"priority":"medium","created_at":"2026-12-12T00:00:00Z"}
+        ]"#,
+    )
+    .unwrap();
+}
+
+/// (#1074) A store written after `since` counts its open items.
+#[tokio::test]
+async fn open_todo_count_written_since_fresh_store_counts_open_items() {
+    let tmp = TempDir::new().unwrap();
+    write_todo_store(tmp.path());
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    assert_eq!(
+        TodoWriteTool::open_todo_count_written_since(tmp.path(), since).await,
+        Some(2)
+    );
+}
+
+/// (#1074) A store last written before `since` is an earlier query's
+/// leftovers: it reports `Some(0)`, not its stale open count.
+#[tokio::test]
+async fn open_todo_count_written_since_stale_store_reports_zero() {
+    let tmp = TempDir::new().unwrap();
+    write_todo_store(tmp.path());
+    let since = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    assert_eq!(
+        TodoWriteTool::open_todo_count_written_since(tmp.path(), since).await,
+        Some(0)
+    );
+}
+
+/// (#1074) No store file reads as `None` ("no pending-work source").
+#[tokio::test]
+async fn open_todo_count_written_since_missing_store_is_none() {
+    let tmp = TempDir::new().unwrap();
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    assert_eq!(
+        TodoWriteTool::open_todo_count_written_since(tmp.path(), since).await,
+        None
+    );
+}
+
+/// (#1074) A corrupt store also reads as `None` (fail-closed), never
+/// as a count and never as a panic.
+#[tokio::test]
+async fn open_todo_count_written_since_corrupt_store_is_none() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join(".kervan");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("todo.json"), "not json at all").unwrap();
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    assert_eq!(
+        TodoWriteTool::open_todo_count_written_since(tmp.path(), since).await,
+        None
+    );
+}

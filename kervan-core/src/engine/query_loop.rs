@@ -1315,6 +1315,34 @@ fn last_user_message_text(messages: &[Message]) -> Option<String> {
     None
 }
 
+/// Trailing characters that may follow a terminal question mark
+/// without changing the reply's shape (#1074): closers, quotes, and
+/// emoji/pictographs (including variation selectors, ZWJ sequences
+/// and skin-tone modifiers, which live in the pictograph ranges).
+fn is_question_trailer(c: char) -> bool {
+    matches!(c, '"' | '\'' | '’' | '”' | '»' | '›' | ')' | ']' | '}')
+        || ('\u{1F000}'..='\u{1FAFF}').contains(&c)
+        || ('\u{2600}'..='\u{27BF}').contains(&c)
+        || matches!(c, '\u{FE0F}' | '\u{200D}' | '\u{20E3}')
+}
+
+/// True when `reply` ends with a question mark, allowing trailing
+/// closers/emoji/quotes and `?!`/`!?` sequences after it (#1074):
+/// "How can I help? 😊", "…today?!", "…today?”" all count, while a
+/// bare exclamation ("Ready when you are!") does not.
+fn reply_ends_with_question(reply: &str) -> bool {
+    let mut reversed = reply.trim_end().chars().rev();
+    loop {
+        match reversed.next() {
+            None => return false,
+            Some(c) if QUESTION_CHARS.contains(&c) => return true,
+            Some('!') => continue,
+            Some(c) if c.is_whitespace() || is_question_trailer(c) => continue,
+            Some(_) => return false,
+        }
+    }
+}
+
 /// True when the exchange is a trivial opener rather than a task
 /// (#1056): the user prompt is ultra-short (`hi`, `hey`, `你好`), or
 /// short and answered with a question back ("Hello! How can I help
@@ -1331,7 +1359,7 @@ fn is_trivial_opener(user_text: Option<&str>, reply_text: Option<&str>) -> bool 
     if user_chars <= 8 {
         return true;
     }
-    user_chars <= 32 && reply_text.is_some_and(|r| r.trim().ends_with(QUESTION_CHARS))
+    user_chars <= 32 && reply_text.is_some_and(reply_ends_with_question)
 }
 
 /// Push the one-shot correction for a text-only turn that promised action

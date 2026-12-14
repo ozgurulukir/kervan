@@ -286,6 +286,35 @@ fn trivial_opener_shapes_are_structural_only() {
         Some("hello there"),
         Some("Hello! How can I help you today?")
     ));
+    // Trailing emoji/closers/quotes and ?! sequences after the
+    // question mark still count as a question back (#1074).
+    assert!(is_trivial_opener(
+        Some("hello there"),
+        Some("How can I help? 😊")
+    ));
+    assert!(is_trivial_opener(
+        Some("hello there"),
+        Some("How can I help you today?!")
+    ));
+    assert!(is_trivial_opener(
+        Some("hello there"),
+        Some("How can I help you today?”")
+    ));
+    // Markdown syntax after the `?` is formatting, not a closer/emoji
+    // trailer — a promise-to-act must still earn its nudge (#1080 review).
+    assert!(!is_trivial_opener(
+        Some("hello there"),
+        Some("I'll do `it?`")
+    ));
+    assert!(!is_trivial_opener(
+        Some("hello there"),
+        Some("I'll do it **now?**")
+    ));
+    // A bare exclamation is not a question back.
+    assert!(!is_trivial_opener(
+        Some("hello there"),
+        Some("Ready when you are!")
+    ));
     // Terse tasks stay actionable: over the ultra-short bound, or not
     // answered with a question.
     assert!(!is_trivial_opener(

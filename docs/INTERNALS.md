@@ -717,7 +717,9 @@ self-check. Two precision bounds keep the heuristic triggers from
 spending the one-shot on legitimate replies (#1056, #1061): the
 first-turn trigger stays silent for trivial openers (ultra-short user
 prompt, or a short prompt answered with a question back — `hi` →
-"Hello! How can I help you today?" completes in one turn), and the
+"Hello! How can I help you today?" completes in one turn; a trailing
+closer, quote or emoji after the `?` still counts, but markdown syntax
+does not — #1074), and the
 mid-task trigger only counts todos from a store written during the
 current query (mtime at/after query start), so leftovers from an
 earlier query in the same cwd never fire it. The injected correction

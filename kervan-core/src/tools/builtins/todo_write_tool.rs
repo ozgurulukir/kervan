@@ -19,19 +19,18 @@ impl TodoWriteTool {
     }
 
     /// Count open (not completed) items in `<cwd>/.kervan/todo.json`, the
-    /// store this tool writes (#1059). `None` when no file exists — the
-    /// caller reads that as "no pending-work source on this surface". A
-    /// corrupt file also reads as `None` here (fail-closed: the promise
-    /// guard's mid-task path stays off), but is logged so the two cases
-    /// stay distinguishable in logs — `TodoWriteTool::call` itself
-    /// hard-errors on the same corruption.
-    /// Count open items, but only when the store was written at or
-    /// after `since` (#1061): a todo file untouched since before the
-    /// current query started holds an earlier query's leftovers, not
-    /// this query's pending work, so it reports `Some(0)` instead of
-    /// counting stale items into the promise guard's mid-task trigger.
-    /// A store the current query engages with (creating or updating
-    /// items) has a fresh mtime and counts normally.
+    /// store this tool writes (#1059), but only when the store was written
+    /// at or after `since` (#1061): a todo file untouched since before the
+    /// current query started holds an earlier query's leftovers, not this
+    /// query's pending work, so it reports `Some(0)` instead of counting
+    /// stale items into the promise guard's mid-task trigger. A store the
+    /// current query engages with (creating or updating items) has a fresh
+    /// mtime and counts normally. `None` when no file exists — the caller
+    /// reads that as "no pending-work source on this surface". A corrupt
+    /// file also reads as `None` here (fail-closed: the promise guard's
+    /// mid-task path stays off), but is logged so the two cases stay
+    /// distinguishable in logs — `TodoWriteTool::call` itself hard-errors
+    /// on the same corruption.
     pub async fn open_todo_count_written_since(
         cwd: &std::path::Path,
         since: std::time::SystemTime,
