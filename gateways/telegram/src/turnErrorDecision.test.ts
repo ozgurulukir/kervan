@@ -17,7 +17,7 @@ describe("decideTurnError (#1076)", () => {
     );
   });
 
-  it("suppresses terminal and watchdog errors already reported by onTurnSettled", () => {
+  it("suppresses terminal (already reported) and watchdog (silent) settles", () => {
     for (const turnReason of ["terminal", "watchdog"]) {
       assert.equal(
         decideTurnError({ ...base, turnReason }),

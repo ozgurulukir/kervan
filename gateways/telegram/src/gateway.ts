@@ -888,10 +888,17 @@ async function main() {
         // Terminal event lost but the RPC answered: deliver the
         // accumulated answer instead of dropping it silently (the
         // pre-migration backstop resolved without sending). Record
-        // the delivery so the queue catch suppresses its ❌ line
-        // instead of contradicting the answer just sent (#1076).
-        await sendAccumulated(chatId, result.text, settleToken);
+        // the attempt BEFORE awaiting: a send that stalls past the
+        // settle-hook bound must still suppress the queue catch's
+        // contradictory ❌ line (#1076). If it throws instead, clear
+        // the flag so the failure is reported rather than swallowed.
         backstopDeliveredChats.add(chatId);
+        try {
+          await sendAccumulated(chatId, result.text, settleToken);
+        } catch (err) {
+          backstopDeliveredChats.delete(chatId);
+          throw err;
+        }
       }
       // rpc_error/disposed: processQueue's catch reports (busy notice /
       // ❌ message); no second send here.
@@ -999,16 +1006,23 @@ async function main() {
           typeof item === "string" ? undefined : item.attachments;
         pendingAttachments.set(chatId, attachments);
         thinkingPreviews.beginTurn(chatId);
+        // A new turn claims the chat's slot: abandon any predecessor's
+        // still-running settle hook NOW, not at this turn's settle, so
+        // a stalled answer cannot interleave with this turn's streamed
+        // photos/notices (#1076 cooperative bail).
+        const priorSettleToken = settleTokens.get(chatId);
+        if (priorSettleToken) priorSettleToken.abandoned = true;
         try {
           await session.run(chatId, text);
         } catch (err: any) {
           const msg = err.message || "";
           // One terminal notice per failed turn, decided in exactly
-          // one place (#1076): terminal/watchdog errors were already
-          // reported by onTurnSettled (the coded ❌ line), and a
-          // delivered backstop answer already reached the user — the
-          // catch must not duplicate either. WhatsApp parity: its
-          // catch branches on turnReason the same way.
+          // one place (#1076): terminal errors were already reported
+          // by onTurnSettled (the coded ❌ line), watchdog settles
+          // silently (this gateway registers no onWatchdog — preserved
+          // behaviour), and a delivered backstop answer already
+          // reached the user — the catch must not duplicate either.
+          // WhatsApp parity: its catch branches on turnReason too.
           const action = decideTurnError({
             isBusyError: err instanceof TurnBusyError,
             turnReason: (err as Error & { turnReason?: string }).turnReason,

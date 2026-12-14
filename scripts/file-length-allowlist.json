@@ -8,8 +8,8 @@
     "reason": "WhatsApp/Telegram/Feishu gateway hardening and media/tailing fixes (#759)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1394,
-    "reason": "settle-hook bound and backstop suppression (#1076)"
+    "max": 1408,
+    "reason": "settle-hook bound, backstop suppression and turn-start cooperative bail (#1076, review fix)"
   },
   "gateways/web/public/app.js": {
     "max": 3043,

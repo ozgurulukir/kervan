@@ -7,8 +7,9 @@
  * - `requeue`: the run never started (`TurnBusyError`) — the message
  *   goes back on the chat queue and the chat parks until the slot
  *   frees.
- * - `suppress`: the user was already told — terminal/watchdog errors
- *   got the coded ❌ line from `onTurnSettled`, and a backstop settle
+ * - `suppress`: no second notice is needed — terminal errors got the
+ *   coded ❌ line from `onTurnSettled`, watchdog settles silently
+ *   (this gateway registers no `onWatchdog`), and a backstop settle
  *   whose accumulated answer was delivered must not be followed by a
  *   contradictory "please retry" ❌ line (#1076).
  * - `busy-notice`: the daemon refused with session-busy.
