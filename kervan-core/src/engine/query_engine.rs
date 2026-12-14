@@ -1311,17 +1311,24 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
                     // #1068/#1079 and are persisted/replayed verbatim:
                     // their serialized size counts (#1075), or
                     // encrypted payloads undercount against budget
-                    // and compaction heuristics.
+                    // and compaction heuristics. When details carry
+                    // readable text, that text is ALSO in `thinking`
+                    // (ingest emits both), but replay sends only the
+                    // details — counting both would double-count the
+                    // reasoning and trigger premature compaction.
                     ContentBlock::Thinking {
                         thinking,
                         reasoning_details,
-                    } => {
-                        thinking.len()
-                            + reasoning_details
-                                .as_ref()
-                                .map(|d| serde_json::to_string(d).unwrap_or_default().len())
-                                .unwrap_or(0)
-                    }
+                    } => match reasoning_details.as_ref() {
+                        Some(details)
+                            if details
+                                .as_array()
+                                .is_some_and(|entries| !entries.is_empty()) =>
+                        {
+                            serde_json::to_string(details).unwrap_or_default().len()
+                        }
+                        _ => thinking.len(),
+                    },
                     ContentBlock::Image { source } => source.data.len(),
                     ContentBlock::Document { source } => source.data.len(),
                 })
@@ -2466,10 +2473,46 @@ mod tests {
         assert_eq!(bare, 1, "4 thinking chars / 4");
         assert_eq!(
             with_details,
-            ((4 + details_len) as u64) / 4,
-            "serialized reasoning_details must be counted"
+            (details_len as u64) / 4,
+            "serialized reasoning_details are counted without the mirrored thinking"
         );
         assert!(with_details > bare);
+    }
+
+    /// (#1080 review) Readable reasoning_details duplicate `thinking`:
+    /// ingest mirrors the readable text into both fields, but replay
+    /// sends only the details, so the estimate must not count the copy.
+    #[test]
+    fn test_estimate_tokens_readable_details_do_not_double_count() {
+        let text = "x".repeat(400);
+        let details = json!([{"type": "reasoning.text", "text": text}]);
+        let details_len = serde_json::to_string(&details).unwrap().len();
+        let make = |reasoning_details: Option<serde_json::Value>, thinking: &str| {
+            vec![Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                content: MessageContent::Assistant {
+                    message: ApiAssistantMessage {
+                        role: "assistant".to_string(),
+                        content: vec![ContentBlock::Thinking {
+                            thinking: thinking.to_string(),
+                            reasoning_details,
+                        }],
+                        stop_reason: None,
+                        usage: None,
+                    },
+                    cost_usd: 0.0,
+                    duration_ms: 0,
+                },
+            }]
+        };
+        let mirrored = estimate_tokens(&make(Some(details.clone()), &text));
+        let no_thinking = estimate_tokens(&make(Some(details), ""));
+        assert_eq!(
+            mirrored, no_thinking,
+            "thinking duplicate must not be counted"
+        );
+        assert_eq!(mirrored, (details_len as u64) / 4);
     }
 
     #[test]

@@ -256,8 +256,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 3096,
-    "reason": "reasoning_details in token estimates + test (#1075)"
+    "max": 3139,
+    "reason": "reasoning_details token estimate review fix: count details without mirrored thinking + regression test (#1080)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 1983,
