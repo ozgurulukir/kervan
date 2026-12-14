@@ -545,7 +545,14 @@ describe("prompt history (#1083)", () => {
 
 describe("paste & drop staging (#1083)", () => {
   const page = bootPage({ autoTail: true });
-  after(() => page.close());
+  // The paste test gets its own page: the drop test's FileReader is async
+  // in jsdom and a shared page lets a straggler land mid-paste, which is
+  // exactly the cross-test race that produced the #1113 red.
+  const pastePage = bootPage({ autoTail: true });
+  after(() => {
+    page.close();
+    pastePage.close();
+  });
 
   // jsdom has no DataTransfer constructor; the drop handler only reads
   // `dataTransfer.files`, so a plain object with that shape is the honest
@@ -568,63 +575,36 @@ describe("paste & drop staging (#1083)", () => {
   test("a dropped image stages through the attachments pipeline", async () => {
     await live(page);
     dropFiles(`new window.File(["x"], "pic.png", { type: "image/png" })`);
-    // FileReader is async in jsdom; poll for the staged count.
+    // FileReader is async in jsdom; poll for the staged count. Compare
+    // NUMBERS: `$eval` returns a number for `.length`, so the old
+    // `!== "0"` was always true and the test never drained its read
+    // (#1113 root cause).
+    const thumbs = () =>
+      Number($eval(page, `document.querySelectorAll(".preview-thumb").length`));
     await waitFor(
       page,
       "image staged",
       () =>
         evalWith(page, {}, `window.KervanAttachments ? 1 : 0`) === 1 &&
-        ($eval(
-          page,
-          `document.querySelectorAll(".preview-thumb").length`,
-        ) as unknown as string) !== "0",
+        thumbs() > 0,
     );
-    const thumbs = $eval(
-      page,
-      `document.querySelectorAll(".preview-thumb").length`,
-    );
-    assert.notEqual(thumbs, "0", "the drop produced a preview");
+    assert.ok(thumbs() > 0, "the drop produced a preview");
   });
 
   // Paste is scoped to the composer: a document-wide listener would stage
   // a copied image while the operator is typing in search or a panel,
   // silently changing the next prompt submitted from the composer.
   test("paste stages only inside the composer", async () => {
-    await live(page);
-    // The previous test staged an image on this shared page AND its
-    // FileReader may still be in flight when this test starts — a pending
-    // read landing mid-test would look exactly like an out-of-composer
-    // paste staged. Wait for the queue to drain, then clear the slate so
-    // the counts below measure only this test's pastes.
+    // A fresh page has no FileReader from the drop test in flight, so the
+    // staged counts below measure only this test's pastes.
+    await live(pastePage);
     const stagedCount = () =>
-      Number($eval(page, `document.querySelectorAll(".preview-thumb").length`));
-    // Deterministic drain (#1113): a fixed sleep loses this race under
-    // parallel load — the previous test's FileReader can still be in
-    // flight after 30 ms, land after the clear below, and masquerade
-    // as an out-of-composer paste staging. Poll until the staged count
-    // is stable across consecutive checks (10 ms apart; a started read
-    // is queued ahead of the next poll, so stability means no read is
-    // pending), clear, then re-stabilize so a straggler landing during
-    // the clear is absorbed into `base` instead of the assert window.
-    const waitStable = async (what: string) => {
-      let last = -1;
-      await waitFor(page, what, () => {
-        const now = stagedCount();
-        const stable = now === last;
-        last = now;
-        return stable;
-      });
-    };
-    await waitStable("previous test's staged image settled");
-    evalWith(
-      page,
-      {},
-      `(() => { clearPendingImages(); clearPendingDocuments(); })()`,
-    );
-    await waitStable("post-clear staged count stable");
+      Number(
+        $eval(pastePage, `document.querySelectorAll(".preview-thumb").length`),
+      );
     const paste = (build: string, intoComposer: boolean) =>
       evalWith(
-        page,
+        pastePage,
         { intoComposer },
         `(() => {
           const file = ${build};
@@ -638,13 +618,30 @@ describe("paste & drop staging (#1083)", () => {
           ).dispatchEvent(ev);
         })()`,
       );
+    // Count staging reads instead of sleeping: a wrong out-of-composer
+    // staging starts a FileReader synchronously, so the assertion needs
+    // no timing window that a loaded runner could outrun.
+    pastePage.window.eval(`(() => {
+      window.__stagingReads = 0;
+      for (const method of ["readAsDataURL", "readAsArrayBuffer"]) {
+        const original = FileReader.prototype[method];
+        FileReader.prototype[method] = function (...args) {
+          window.__stagingReads++;
+          return original.apply(this, args);
+        };
+      }
+    })()`);
+    const reads = () => Number(pastePage.window.eval(`window.__stagingReads`));
     const base = stagedCount();
     paste(
       `new window.File(["x"], "elsewhere.png", { type: "image/png" })`,
       false,
     );
-    // Give any (wrong) async staging a chance to land before asserting.
-    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(
+      reads(),
+      0,
+      "a paste outside the composer starts no staging read",
+    );
     assert.equal(
       stagedCount(),
       base,
@@ -654,7 +651,12 @@ describe("paste & drop staging (#1083)", () => {
       `new window.File(["x"], "composer.png", { type: "image/png" })`,
       true,
     );
-    await waitFor(page, "composer paste staged", () => stagedCount() > base);
+    await waitFor(
+      pastePage,
+      "composer paste staged",
+      () => stagedCount() > base,
+    );
+    assert.ok(reads() > 0, "a composer paste starts a staging read");
     assert.ok(stagedCount() > base, "a composer paste stages");
   });
 
