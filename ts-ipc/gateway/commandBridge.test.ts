@@ -160,6 +160,32 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /9 pending, cap 200/);
   });
 
+  it("rejects trailing-junk --limit and clamps oversize (#1071)", async () => {
+    const strictClient = {
+      async request() {
+        assert.fail("junk --limit must not reach the daemon");
+      },
+    };
+    const bridge = new GatewayCommandBridge(strictClient, markdownFormatter);
+    for (const bad of ["candidates --limit 5abc", "candidates --limit 5.9"]) {
+      const output = await bridge.handleEvolution(bad);
+      assert.match(output, /Invalid --limit/, bad);
+    }
+
+    const clampClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "evolution.candidates");
+        assert.deepEqual(params, { limit: 200 });
+        return { success: true, total: 0, candidates: [] };
+      },
+    };
+    const clamped = new GatewayCommandBridge(clampClient, markdownFormatter);
+    assert.match(
+      await clamped.handleEvolution("candidates --limit 9999"),
+      /No pending skill candidates/,
+    );
+  });
+
   it("surfaces /rate RPC failure as an error, never as recorded (#1052)", async () => {
     const mockClient = {
       async request(method: string) {

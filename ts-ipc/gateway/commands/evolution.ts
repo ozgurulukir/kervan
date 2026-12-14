@@ -28,14 +28,17 @@ export async function handleGatewayEvolution(
   let limit: number | undefined;
   const limitIdx = parts.findIndex((p) => p === "--limit");
   if (limitIdx >= 0) {
-    const n = Number.parseInt(parts[limitIdx + 1] ?? "", 10);
+    // Strict digits only (#1071): parseInt alone would silently accept
+    // "5abc" and "5.9" as 5. Oversize clamps to the 200 store cap.
+    const raw = parts[limitIdx + 1] ?? "";
+    const n = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : NaN;
     if (!Number.isFinite(n) || n <= 0) {
       return formatError(
         "Invalid --limit",
         `Usage: ${fmt.code("/evolution candidates [--limit N]")} — N must be a positive number.`,
       );
     }
-    limit = n;
+    limit = Math.min(n, 200);
   }
 
   try {

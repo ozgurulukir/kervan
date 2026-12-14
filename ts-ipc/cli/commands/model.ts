@@ -156,12 +156,7 @@ export const rateCommand: CliCommand = {
         rating,
         session_id: ctx.sessionId,
       });
-      const rated = result as {
-        timestamp?: string;
-        trajectory_id?: string;
-        candidate_name?: string | null;
-        pending_candidates?: number;
-      };
+      const rated = result;
       const where = rated.timestamp
         ? `Rated: ${rated.timestamp} (trajectory ${String(rated.trajectory_id ?? "").slice(0, 8)})`
         : `Rated last interaction: ${rating}`;

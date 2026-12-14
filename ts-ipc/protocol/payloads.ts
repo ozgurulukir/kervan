@@ -826,6 +826,8 @@ export interface EvolutionRateParams {
 
 export interface EvolutionRateResult {
   success: boolean;
+  /** Human-readable confirmation the handler sends (#1071). */
+  message: string;
   /** Id of the trajectory the rating landed on. */
   trajectory_id: string;
   /** Timestamp of the rated trajectory. */

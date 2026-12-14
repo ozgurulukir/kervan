@@ -12,7 +12,7 @@
     "reason": "TurnSession migration glue + serialized presentation chain (#959); duplicate terminal-error notice suppressed in processQueue catch"
   },
   "gateways/web/public/app.js": {
-    "max": 3057,
+    "max": 3043,
     "reason": "web shell surface (#1083)"
   },
   "gateways/web/public/graphVisualizer.js": {
@@ -172,8 +172,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/evolution.rs": {
-    "max": 3004,
-    "reason": "candidate summaries delegation and module wiring; avg_rating removal (#1053)"
+    "max": 3025,
+    "reason": "trajectory store lock field and writer serialization (#1073)"
   },
   "kervan-core/src/engine/failover.rs": {
     "max": 513,
@@ -428,8 +428,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1813,
-    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969); EngineServices import for grouped services bundle (#962)"
+    "max": 1816,
+    "reason": "merged #1097 stack growth re-baselined to master size"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,
@@ -596,8 +596,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3589,
-    "reason": "OS temp dir seeded into the write boundary behind allow_temp_scratch_writes; cron/wake runner inherits the headless bridge via an extracted config builder (#1082 #1087); Bypass bridge inherits armed state-root protection + regression test in startup team_permission_tests (#1097)"
+    "max": 3593,
+    "reason": "merged #1097 stack growth re-baselined to master size"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,
@@ -707,8 +707,12 @@
     "max": 301,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
+  "ts-ipc/cli/commands/evolution.ts": {
+    "max": 303,
+    "reason": "strict candidates --limit parsing (#1071)"
+  },
   "ts-ipc/cli/commands/model.ts": {
-    "max": 461,
+    "max": 456,
     "reason": "/rate candidate note (#1053)"
   },
   "ts-ipc/cli/commands/permissions.ts": {
@@ -756,8 +760,8 @@
     "reason": "evolution.candidates typed entry (#1053)"
   },
   "ts-ipc/protocol/payloads.ts": {
-    "max": 1058,
-    "reason": "candidates payload types and rate candidate fields (#1053)"
+    "max": 1060,
+    "reason": "EvolutionRateResult message field parity (#1071)"
   },
   "ts-ipc/providerProbe.ts": {
     "max": 379,
