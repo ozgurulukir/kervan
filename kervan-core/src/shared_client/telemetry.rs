@@ -63,6 +63,8 @@ fn stats_payload(stats: &engine::telemetry::types::UsageStats, enabled: bool) ->
         // maps for all-interactive windows.
         "turns_by_origin": stats.turns_by_origin,
         "tokens_by_origin": stats.tokens_by_origin,
+        "promise_nudges_by_trigger": stats.promise_nudges_by_trigger,
+        "promise_nudge_retry_tool_calls": stats.promise_nudge_retry_tool_calls,
     })
 }
 
@@ -323,15 +325,23 @@ mod config_path_authority_tests {
         let mut stats = engine::telemetry::types::UsageStats::default();
         stats.turns_by_origin.insert("cron".to_string(), 3);
         stats.tokens_by_origin.insert("cron".to_string(), 1200);
+        stats
+            .promise_nudges_by_trigger
+            .insert("error".to_string(), 2);
+        stats.promise_nudge_retry_tool_calls = 1;
         let payload = stats_payload(&stats, true);
         assert_eq!(payload["turns_by_origin"]["cron"], 3);
         assert_eq!(payload["tokens_by_origin"]["cron"], 1200);
+        assert_eq!(payload["promise_nudges_by_trigger"]["error"], 2);
+        assert_eq!(payload["promise_nudge_retry_tool_calls"], 1);
 
         // An all-interactive window has empty maps, but the keys must
         // still be present so consumers never read "missing" as "none".
         let empty = stats_payload(&engine::telemetry::types::UsageStats::default(), false);
         assert_eq!(empty["turns_by_origin"], serde_json::json!({}));
         assert_eq!(empty["tokens_by_origin"], serde_json::json!({}));
+        assert_eq!(empty["promise_nudges_by_trigger"], serde_json::json!({}));
+        assert_eq!(empty["promise_nudge_retry_tool_calls"], 0);
         assert_eq!(empty["enabled"], false);
     }
 }
