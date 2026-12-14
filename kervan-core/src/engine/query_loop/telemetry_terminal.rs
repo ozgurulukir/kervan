@@ -114,7 +114,9 @@ pub(super) fn derive_turn_origin(
     if label == "wake" || session.starts_with("wake-") {
         return Some(TurnOrigin::Wake);
     }
-    if session.contains("fixture") {
+    // Prefix, not substring: a live cwd-derived or peer-supplied session
+    // id that merely contains "fixture" is not a fixture run (#1119 review).
+    if session.starts_with("fixture-") {
         return Some(TurnOrigin::Fixture);
     }
     None

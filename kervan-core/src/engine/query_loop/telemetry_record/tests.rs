@@ -268,6 +268,11 @@ fn derive_turn_origin_reads_existing_stamps() {
         derive_turn_origin(None, None, None, Some("fixture-run-3")),
         Some(TurnOrigin::Fixture)
     );
+    // A session merely containing "fixture" is not a fixture run (#1119 review).
+    assert_eq!(
+        derive_turn_origin(None, None, None, Some("my-fixture-app")),
+        None
+    );
     // Ordinary interactive turns stay unattributed (NULL origin).
     assert_eq!(derive_turn_origin(None, None, None, Some("home")), None);
     assert_eq!(

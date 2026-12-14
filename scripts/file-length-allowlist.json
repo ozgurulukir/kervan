@@ -580,8 +580,8 @@
     "reason": "teamExecute re-runs reset via AgentTeam::reset_for_rerun; IPC spawn paths attach the shared manager (#1086)"
   },
   "kervan-core/src/shared_client/telemetry.rs": {
-    "max": 306,
-    "reason": "error-code constants replace raw send-site numbers; longer identifier names wrapped lines (#956)"
+    "max": 337,
+    "reason": "wire per-origin stats fields into telemetryStats payload with regression test (#1119 review fix)"
   },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 314,
