@@ -1662,7 +1662,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // any other tool) cloned this kit BEFORE the mesh server started; every
     // clone holds the same cell, so binding here is visible to all of them
     // at call time — the frozen-None clone bug is gone.
-    headless_kit.mesh.bind_stack(mesh_stack.as_deref());
+    headless_kit.mesh.bind_stack(mesh_stack.clone());
 
     // Spawn periodic background registry reload watcher so external changes
     // (CLI pinning, edits) are observed without restarting daemon.

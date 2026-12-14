@@ -266,8 +266,17 @@ impl ProgressSender for NoopProgress {
 fn teamtool_for_caller(caller: &FixtureNode) -> TeamTool {
     let mut kit = kervan_core::engine::kit::HeadlessEngineKit::for_test();
     kit.catalog = Some(Arc::clone(&caller.catalog));
-    kit.mesh.set_peers(Some(Arc::clone(&caller.registry)));
-    kit.mesh.set_server(Some(Arc::clone(&caller.server)));
+    // Option B (#960/#1077): bind the whole stack once; peers derive
+    // from the server's registry (the same Arc as caller.registry).
+    // The 30 s-timeout dispatcher stays a test override — derivation
+    // would wrap the router with the default timeout.
+    let stack = Arc::new(kervan_core::mesh::MeshStack::for_test(
+        Some(Arc::clone(&caller.server)),
+        None,
+        None,
+        Some(Arc::clone(&caller.router)),
+    ));
+    kit.mesh.bind_stack(Some(stack));
     kit.mesh.set_remote_dispatcher(Some(Arc::new(
         MeshToolDispatcher::new(Arc::clone(&caller.router)).with_timeout(Duration::from_secs(30)),
     )));

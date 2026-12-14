@@ -1654,7 +1654,7 @@ pub(super) async fn assemble_shared_state(
             // Late-bind backstop: only fill slots the kit doesn't
             // already carry (main binds first; this covers assembly
             // paths that reach here without that bind).
-            kit.mesh.bind_stack_if_empty(mesh.as_deref());
+            kit.mesh.bind_stack_if_empty(mesh.clone());
             kit
         },
         team_executor,
