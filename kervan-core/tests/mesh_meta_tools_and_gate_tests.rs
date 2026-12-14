@@ -888,7 +888,8 @@ async fn test_team_executor_remote_node_selector_dispatch() {
     init_git_repo_at(temp_dir.path()).await;
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1272,7 +1273,8 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
     init_git_repo_at(temp_dir.path()).await;
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1408,7 +1410,8 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
     init_git_repo_at(temp_dir.path()).await;
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
