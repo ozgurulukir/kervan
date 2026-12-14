@@ -249,14 +249,9 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 - **无头工具带种子（#164）**：固定装置（fixture）循环启用时，无头运行所声明的工具带名称会在启动时播种为仅运行时的允许规则（仅限无头安全清单中的工具，如 `mailbox`）；交互式会话仍照常提示，拒绝规则始终优先，且种子绝不写入配置文件（详见 [PERMISSIONS.md](PERMISSIONS.md)）
 - **状态根写入保护（#1097）**：Agent 对状态根下 `AGENTS.md` 与 `config.json` 的写入被无条件拒绝（在锁定的管理器第 0 步评估，根目录由守护进程启动时布防并由无头子会话继承）；任何规则、授权或 BypassPermissions 模式都不能放宽，状态根下其他文件与项目自己的 `AGENTS.md`/`config.json` 仍可写（详见 [PERMISSIONS.md](PERMISSIONS.md)）
 
-### 🖥️ CLI 和 TUI
+### 🖥️ CLI
 
 - **18 个新 CLI 命令**，覆盖 5 个模块（`/template`、`/git`、`/model`、`/telemetry`、`/permission`）
-- **终端 UI（TUI）**，基于 Ink（React 终端框架）构建：
-  - 分栏布局：消息列表 + 流式输出
-  - 工具执行面板，实时状态显示
-  - 语法高亮代码块
-  - 快捷键帮助面板（`Ctrl+H`）
 - **Unix socket IPC**：基于 Unix 域套接字的 JSON-RPC 2.0 + NDJSON 流
 - 自动发现 daemon socket：优先使用固定 socket（Linux 为 `$XDG_RUNTIME_DIR/kervan.sock`，macOS 为 `/tmp/kervan-sockets/kervan.sock`），再回退到 cwd-hash socket
 
@@ -712,7 +707,7 @@ cd kervan
 PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 ```
 
-`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、把 TS 表面及其依赖树部署成**自包含目的地**（#930）、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-tui`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务/计划任务（支持 `-Mode Auto|ScheduledTask|MachineService`、`-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs LocalSystem|CurrentUser`、`-NonInteractive`；交互桌面默认 `-Mode Auto` 注册**无需管理员权限**的每用户 `ScheduledTask`，与 CLI 共享 `%USERPROFILE%\.kervan` 及 Windows Credential Manager，#940；`MachineService` 适合无头/开机常驻）。工作区依赖在 `package-lock.json` 相比上次安装发生变化时会自动重装（其哈希记录于 `node_modules\.kervan-deps-stamp`），因此 `git pull` 后重跑同一条命令通常即是完整升级（daemon 从构建输出运行时的镜像锁注意事项见下文）；非管理员交互 shell 遇到运行中的服务锁住二进制时，会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示），`-NonInteractive` 保持手动路径。已注册 `KervanDaemon` 服务时 `-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改用每用户计划任务，先以管理员权限运行 `deploy\windows\uninstall.ps1` 移除服务。安装/更新结束时，若（尽力）探测到仍在运行的 kervan-web 网关会给出重启提示——运行中的网关只保留其启动时加载的模块，半升级的进程会一边从磁盘提供新 `public/*.js` 一边沿用旧 `src/` 模块的准入规则（#952）；探测不可靠时无条件打印提示（`install.sh` 与 `install.ps1` 行为一致）。
+`install.ps1` 会构建 Rust 核心（`kervan-core.exe`、`kervan-team.exe`）、安装 npm 工作区依赖、打包 `ts-ipc\dist\kervan.mjs`、把 TS 表面及其依赖树部署成**自包含目的地**（#930）、安装内置技能、在 `%USERPROFILE%\.kervan\bin\` 生成全局 `.cmd` 启动器（`kervan`、`kervan-web` 等）并加入用户 `PATH`，传入 `-InstallService` 时还会调用 `deploy\windows\install.ps1` 注册并启动 `KervanDaemon` 服务/计划任务（支持 `-Mode Auto|ScheduledTask|MachineService`、`-SkipBuild`、`-ForceDeps`、`-NoPath`、`-RunAs LocalSystem|CurrentUser`、`-NonInteractive`；交互桌面默认 `-Mode Auto` 注册**无需管理员权限**的每用户 `ScheduledTask`，与 CLI 共享 `%USERPROFILE%\.kervan` 及 Windows Credential Manager，#940；`MachineService` 适合无头/开机常驻）。工作区依赖在 `package-lock.json` 相比上次安装发生变化时会自动重装（其哈希记录于 `node_modules\.kervan-deps-stamp`），因此 `git pull` 后重跑同一条命令通常即是完整升级（daemon 从构建输出运行时的镜像锁注意事项见下文）；非管理员交互 shell 遇到运行中的服务锁住二进制时，会得到一次自提权重跑确认（`[Y/n]`，一次 UAC 提示），`-NonInteractive` 保持手动路径。已注册 `KervanDaemon` 服务时 `-Mode Auto` 保持 `MachineService`（自提权重跑升级同样如此，#943）；要改用每用户计划任务，先以管理员权限运行 `deploy\windows\uninstall.ps1` 移除服务。安装/更新结束时，若（尽力）探测到仍在运行的 kervan-web 网关会给出重启提示——运行中的网关只保留其启动时加载的模块，半升级的进程会一边从磁盘提供新 `public/*.js` 一边沿用旧 `src/` 模块的准入规则（#952）；探测不可靠时无条件打印提示（`install.sh` 与 `install.ps1` 行为一致）。
 
 安装脚本会注册开机自启 + 崩溃自动重启的服务，并钉住 `KERVAN_SOCKET_DIR`，使服务与用户会话解析到同一个管道与发现元数据，随后打印管道名、配置位置与后续步骤。Rust CLI（`kervan mesh …`、`kervan-team`）现在直接尝试命名管道连接（命名管道无法 stat，不再因为缺少 socket 文件而短路）；因此运行中的 `KervanDaemon` 可被正确访问，而不会误报 “daemon 未运行”，连接失败时会报出 `\\.\pipe\kervan-kervan.sock`（#892）。TS 侧（交互式 CLI、各网关）的元数据扫描发现用零信号 `process.kill(pid, 0)` 探测注册存活：格式良好的探测只回答 `ESRCH`（进程已不存在）或 `EPERM`（存活但无权发信号）两种 —— `EPERM` 视为存活（非提升客户端探测 SYSTEM 服务进程正得此码），其余失败一律视为死亡（#915），因此服务的注册会被采纳，而不是触发一个注定失败的第二个守护进程。spawn 的引擎在打印 socket 行之前退出时，CLI 立即以捕获的 stderr 报错，而不再挂在 60 秒启动计时器的转轮上。本段及下文的播种/ACL 说明仅适用于**提升的 `-Mode MachineService -RunAs LocalSystem` 安装** —— 默认的 ScheduledTask 与 `-RunAs CurrentUser` 共享用户 profile，均无需播种。`LocalSystem` 账户下安装器还会把 `HOME` 钉到 `C:\ProgramData\kervan\home`、把 `KERVAN_HOME` 钉到其下的 `.kervan` 子目录 —— 服务拥有独立的状态根，用户 CLI 看不到它，因此首次使用前需要播种配置：
 
@@ -819,8 +814,8 @@ kervan
 - `CUDA_PATH` — 网格能力探测：已设置（或存在 `/dev/nvidia0`、`/usr/local/cuda`）时，守护进程在配对期间向集群节点通告 `cuda` 硬件能力
 - `KERVAN_WAKE_WEBHOOK_TOKEN` — 可选的唤醒 webhook 监听器（`wake.webhook_bind`）的 bearer 令牌，请求头不匹配则拒绝；配置见 EVENT-WAKEUPS 文档
 - `WATCHDOG_PID` / `WATCHDOG_USEC` — 由 systemd 在 unit 配置 `WatchdogSec=` 时自行设置；守护进程在存在时遵循 sd_watchdog 协议（无需运维配置）
-- `KERVAN_LOG_FORMAT` — 设置为 `json` 时，TS 端（CLI/TUI/网关）与 Rust 核心守护进程均输出结构化 JSON 日志行；默认输出文本格式。随附的 systemd unit 与 launchd plist 已设为 `json`；Rust 核心的两种格式都会为每行加上 ISO-8601 时间戳（`YYYY-MM-DDTHH:MM:SS.ssssssZ`）。守护进程生命周期日志（客户端连接/断开、会话关闭、关停、accept 错误）改由 `tracing` 输出，携带 `kind="lifecycle"` 以及可得时的 `session_id`、`client_id`、`cwd`；人类可读文案保持不变，原有 grep 仍然有效
-- `RUST_LOG` — Rust 核心日志的追踪过滤指令（例如 `debug` 或 `kervan_core=trace,warn`）；未设置或为空时默认 `info`。与 `KERVAN_LOG_FORMAT=json` 配合可输出结构化日志；CLI/TUI 在 stdout 上的程序输出不受影响。宽泛的 `debug` 等指令也会开启依赖库的详细日志，建议用 `kervan_core=debug` 限定范围
+- `KERVAN_LOG_FORMAT` — 设置为 `json` 时，TS 端（CLI/网关）与 Rust 核心守护进程均输出结构化 JSON 日志行；默认输出文本格式。随附的 systemd unit 与 launchd plist 已设为 `json`；Rust 核心的两种格式都会为每行加上 ISO-8601 时间戳（`YYYY-MM-DDTHH:MM:SS.ssssssZ`）。守护进程生命周期日志（客户端连接/断开、会话关闭、关停、accept 错误）改由 `tracing` 输出，携带 `kind="lifecycle"` 以及可得时的 `session_id`、`client_id`、`cwd`；人类可读文案保持不变，原有 grep 仍然有效
+- `RUST_LOG` — Rust 核心日志的追踪过滤指令（例如 `debug` 或 `kervan_core=trace,warn`）；未设置或为空时默认 `info`。与 `KERVAN_LOG_FORMAT=json` 配合可输出结构化日志；CLI 在 stdout 上的程序输出不受影响。宽泛的 `debug` 等指令也会开启依赖库的详细日志，建议用 `kervan_core=debug` 限定范围
 - `KERVAN_DEBUG` — 设置为任意非空且非 `0` 的值以启用 Rust API 客户端的诊断性 stderr 日志（端点 URL 构造与请求形态）；默认不设置，请求内部信息不会进入日志
 
 ## 完整命令列表

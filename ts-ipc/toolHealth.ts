@@ -1,6 +1,6 @@
 /**
  * Tool health formatting shared by every /health surface (Telegram,
- * WhatsApp, Feishu, web, TUI, and the one-shot CLI). Pure formatting —
+ * WhatsApp, Feishu, web, and the one-shot CLI). Pure formatting —
  * the payload comes from the daemon's `toolHealth` RPC.
  */
 

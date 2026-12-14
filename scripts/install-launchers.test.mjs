@@ -103,14 +103,14 @@ function makeFixture({ unitExecStart = null } = {}) {
   const lock = `${JSON.stringify({ name: "fake", version: "1.2.3", lockfileVersion: 3, packages: {} })}\n`;
   fs.writeFileSync(path.join(repo, "package-lock.json"), lock);
 
-  // Launcher entries, and the TUI's own dependency tree (#743). npm does not
-  // hoist react/ink — the lockfile pins them under ts-ipc/node_modules — so a
-  // destination that only mirrors the root tree cannot run the TUI.
+  // Launcher entries, and the web gateway's own dependency tree (#743).
+  // npm does not hoist jsdom — the lockfile pins it under
+  // gateways/web/node_modules — so a destination that only mirrors the
+  // root tree cannot run the web gateway.
   const entries = {
     "ts-ipc/cli.ts": 'import fs from "node:fs";\nexport default fs;\n',
-    "ts-ipc/tui/index.tsx":
-      'import React from "react";\nexport const App = () => React;\n',
-    "gateways/web/src/server.ts": "export const port = 0;\n",
+    "gateways/web/src/server.ts":
+      'import { JSDOM } from "jsdom";\nexport const port = 0;\n',
     "gateways/telegram/src/gateway.ts": "export const bot = 0;\n",
     "gateways/feishu/src/gateway.ts": "export const bot = 0;\n",
     "gateways/whatsapp/src/gateway.ts": "export const bot = 0;\n",
@@ -119,14 +119,14 @@ function makeFixture({ unitExecStart = null } = {}) {
     fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
     fs.writeFileSync(path.join(repo, rel), body);
   }
-  const nestedReact = path.join(repo, "ts-ipc/node_modules/react");
-  fs.mkdirSync(nestedReact, { recursive: true });
+  const nestedJsdom = path.join(repo, "gateways/web/node_modules/jsdom");
+  fs.mkdirSync(nestedJsdom, { recursive: true });
   fs.writeFileSync(
-    path.join(nestedReact, "package.json"),
-    `${JSON.stringify({ name: "react", version: "19.3.1", main: "index.js" })}\n`,
+    path.join(nestedJsdom, "package.json"),
+    `${JSON.stringify({ name: "jsdom", version: "26.0.0", main: "index.js" })}\n`,
   );
   fs.writeFileSync(
-    path.join(nestedReact, "index.js"),
+    path.join(nestedJsdom, "index.js"),
     "module.exports = {};\n",
   );
   fs.mkdirSync(path.join(repo, "gateways/whatsapp/scripts"), {
@@ -243,12 +243,7 @@ describe("install.sh launchers and systemd guard", () => {
     const homeBefore = snapshot(fixture.home);
     runInstaller(fixture);
 
-    for (const name of [
-      "kervan",
-      "kervan-web",
-      "kervan-telegram",
-      "kervan-tui",
-    ]) {
+    for (const name of ["kervan", "kervan-web", "kervan-telegram"]) {
       const launcher = path.join(fixture.binDir, name);
       assert.equal(
         resolvedHome(launcher),
@@ -325,21 +320,21 @@ test("mirrors a workspace's own node_modules into the destination (#743)", () =>
   const fixture = makeFixture();
   runInstaller(fixture);
 
-  // `import React from "react"` resolves only through ts-ipc/node_modules;
-  // the hoisted root tree has no react at all, which is why kervan-tui died
-  // with ERR_MODULE_NOT_FOUND after a fresh install.
-  const installedReact = path.join(
+  // `import { JSDOM } from "jsdom"` resolves only through
+  // gateways/web/node_modules; the hoisted root tree has no jsdom at
+  // all (#743 failure class).
+  const installedJsdom = path.join(
     fixture.installDir,
-    "ts-ipc/node_modules/react/index.js",
+    "gateways/web/node_modules/jsdom/index.js",
   );
   assert.ok(
-    fs.existsSync(installedReact),
-    "the TUI's nested dependency tree was not installed",
+    fs.existsSync(installedJsdom),
+    "the web gateway's nested dependency tree was not installed",
   );
   assert.equal(
-    fs.readFileSync(installedReact, "utf8"),
+    fs.readFileSync(installedJsdom, "utf8"),
     fs.readFileSync(
-      path.join(fixture.repo, "ts-ipc/node_modules/react/index.js"),
+      path.join(fixture.repo, "gateways/web/node_modules/jsdom/index.js"),
       "utf8",
     ),
   );
@@ -347,9 +342,9 @@ test("mirrors a workspace's own node_modules into the destination (#743)", () =>
 
 test("refuses to finish when a launcher entry cannot resolve its imports (#743)", () => {
   const fixture = makeFixture();
-  // The repo npm would hand the TUI its react tree; the destination must not
-  // be reported as successfully installed without it.
-  fs.rmSync(path.join(fixture.repo, "ts-ipc/node_modules"), {
+  // The repo npm would hand the web gateway its jsdom tree; the
+  // destination must not be reported as successfully installed without it.
+  fs.rmSync(path.join(fixture.repo, "gateways/web/node_modules"), {
     recursive: true,
     force: true,
   });
@@ -357,7 +352,7 @@ test("refuses to finish when a launcher entry cannot resolve its imports (#743)"
 
   assert.match(
     result.stderr,
-    /ts-ipc\/tui\/index\.tsx: cannot resolve 'react'/,
+    /gateways\/web\/src\/server\.ts: cannot resolve 'jsdom'/,
     `the failure did not name the entry and package:\n${result.stderr}`,
   );
   assert.match(result.stderr, /ERR_MODULE_NOT_FOUND/);
@@ -571,7 +566,7 @@ test("prunes files an older installer copied but this one never will (#773)", ()
   // the install set by design: pruning them would delete the runtime deps.
   assert.ok(
     fs.existsSync(
-      path.join(fixture.installDir, "ts-ipc/node_modules/react/index.js"),
+      path.join(fixture.installDir, "gateways/web/node_modules/jsdom/index.js"),
     ),
     "the prune ate a mirrored workspace dependency",
   );
@@ -594,11 +589,11 @@ test("never prunes inside the dependency trees (#773)", () => {
   );
   assert.equal(
     fs.readFileSync(
-      path.join(fixture.installDir, "ts-ipc/node_modules/react/index.js"),
+      path.join(fixture.installDir, "gateways/web/node_modules/jsdom/index.js"),
       "utf8",
     ),
     fs.readFileSync(
-      path.join(fixture.repo, "ts-ipc/node_modules/react/index.js"),
+      path.join(fixture.repo, "gateways/web/node_modules/jsdom/index.js"),
       "utf8",
     ),
   );

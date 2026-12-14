@@ -46,9 +46,5 @@
   "ts-ipc/cli.ts::main": {
     "max": 811,
     "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
-  },
-  "ts-ipc/tui/components/App.tsx::<arrow>": {
-    "max": 341,
-    "reason": "over-limit component arrow the first-brace locator used to under-measure; split tracked in #608"
   }
 }

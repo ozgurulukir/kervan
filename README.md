@@ -51,7 +51,7 @@ Kervan can retain selected knowledge about you and your projects over time. Self
 **Features at a glance**
 
 - **Persistent memory** — per-project + global memory injected into every session; cross-session full-text search (SQLite FTS5)
-- **One daemon, every surface** — CLI/TUI, Telegram, WhatsApp, Feishu, and the Web UI share sessions and stream tool calls live
+- **One daemon, every surface** — CLI, Telegram, WhatsApp, Feishu, and the Web UI share sessions and stream tool calls live
 - **Multi-agent teams** — DAG-orchestrated background teams with budgets, deliverables, and Home-HQ dispatch into any registered project
 - **Fleet Mesh (distributed)** — Ed25519 node identities, Noise XX channels, LAN discovery: remote team dispatch, agent mailbox, federated search, CAS artifact transfer
 - **Automation** — cron scheduler, event-driven wake-ups (`team.completed`, webhooks, completion hooks), background task tools
@@ -70,7 +70,7 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 ```text
 .
 ├── kervan-core/          # Rust daemon & CLI binaries (kervan-core, kervan-team)
-├── ts-ipc/                # Shared IPC client library (kervan-ipc), CLI, and Ink TUI
+├── ts-ipc/                # Shared IPC client library (kervan-ipc) and CLI
 ├── gateways/              # Surface-specific chat gateways
 │   ├── telegram/          # Telegram bot gateway (kervan-telegram)
 │   ├── feishu/            # Feishu/Lark bot gateway (kervan-feishu)
@@ -126,7 +126,7 @@ kervan init        # set up your LLM provider (interactive wizard)
 kervan             # start chatting
 ```
 
-The installer builds the Rust core, installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in `~/.local/bin/`.
+The installer builds the Rust core, installs Node.js dependencies at the npm workspace root (and mirrors them into a self-contained destination so the launchers never need the clone — Unix #743 parity), pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-web`, etc.) in `~/.local/bin/`.
 
 `kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
@@ -151,7 +151,7 @@ PowerShell -ExecutionPolicy Bypass -File .\install.ps1 -InstallService
 installs npm workspace dependencies, builds `ts-ipc\dist\kervan.mjs`, deploys
 the TS surfaces and their dependency trees into a self-contained destination
 (#930), installs bundled skills, creates global `.cmd` launchers (`kervan`,
-`kervan-tui`, `kervan-web`, `kervan-telegram`, `kervan-feishu`,
+`kervan-web`, `kervan-telegram`, `kervan-feishu`,
 `kervan-whatsapp`) in `%USERPROFILE%\.kervan\bin\` (and adds it to your User
 `PATH`), and — with `-InstallService` — delegates to
 `deploy\windows\install.ps1` to register and start `KervanDaemon`. By default on
@@ -348,7 +348,7 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ```
 ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│  CLI (TUI)   │  │  CLI (TUI)   │  │  Chat GWs    │  │  Web UI      │
+│  CLI         │  │  CLI         │  │  Chat GWs    │  │  Web UI      │
 │  cwd: proj-a │  │  cwd: proj-b │  │ TG·WA·Feishu │  │  (browser)   │
 └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
        │                 │                 │                 │

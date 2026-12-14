@@ -1,9 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "jsx": "react-jsx",
-    "jsxImportSource": "react",
     "resolveJsonModule": true
   },
-  "include": ["*.ts", "tui/**/*.ts", "tui/**/*.tsx", "cli/**/*.ts"]
+  "include": ["*.ts", "cli/**/*.ts"]
 }

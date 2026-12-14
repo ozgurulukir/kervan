@@ -224,7 +224,7 @@ pub(super) async fn scm_permissions_set_auto_allow(
     enabled: bool,
 ) {
     // Persisted knob for clients that answer their own
-    // permission prompts (the TUI toggle; see ToolPermissionContext::
+    // permission prompts (the surface toggle; see ToolPermissionContext::
     // auto_allow_channels). Enforcement is client-side.
     {
         let mgr = shared.permission_manager.write().await;

@@ -212,7 +212,7 @@ Three details the snippet simplifies:
   decisions produce one of three grants, derived server-side in
   `kervan-core/src/tools/allow_always.rs` - never taken from the wire as-is:
   - **whole-tool** when the surface echoes the prompted tool name, which is the
-    "always allow this tool" every surface offers (CLI `[a]`, TUI, gateways).
+    "always allow this tool" every surface offers (CLI `[a]`, gateways).
     The echo is verified against the tool the prompt was about, so a rule naming
     another tool, or `"*"`, is ignored (#442) and the grant falls back to the
     input scope below. Stored as a rule with no `rule_content`.
@@ -647,7 +647,7 @@ field on the `permission_request` event; every gateway renders it, e.g.
     "always_ask_rules": {
       "builtin": [{ "tool_name": "Shell", "rule_content": "*" }]
     },
-    "auto_allow_channels": { "tui": true },
+    "auto_allow_channels": { "web": true },
     "ask_timeout_secs": 300,
     "persist_grants": true
   }
@@ -742,7 +742,6 @@ Via IPC methods or slash commands:
 - `/permissions timeout <5-3600>` — set the prompt timeout (seconds, takes effect immediately)
 - `/permissions persist <on|off>` — toggle whether allow-always rules are written to config
 - `/permissions remove <allow|deny|ask> <tool> [glob]` — remove a rule (`*` wildcards allowed)
-- TUI: `p` / `Ctrl+P` — toggle auto-allow for the TUI channel (`permissions.setAutoAllow`)
 
 ### Backward compatibility
 

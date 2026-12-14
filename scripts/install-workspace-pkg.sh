@@ -55,7 +55,7 @@ EXISTING="$(mktemp "$TMP_BASE/kervan-existing.XXXXXXXXXX")"
 # delete the install set itself, then report success.
 trap 'exit 130' INT TERM HUP
 
-# Sources, subdirectories preserved (cli, gateway, protocol, tui, src, …), test
+# Sources, subdirectories preserved (cli, gateway, protocol, src, …), test
 # files and build artifacts excluded.
 # The walk's failure is fatal: a `cd` or `find` error would otherwise present as
 # "this package has no sources" and let the prune delete the installed ones.

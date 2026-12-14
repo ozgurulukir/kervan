@@ -226,16 +226,16 @@ fn additional_write_dirs_round_trip() {
 #[test]
 fn auto_allow_channel_defaults_on_and_round_trips() {
     let ctx = empty_context();
-    // Missing key => empty map; clients (the TUI, via permissions.info)
+    // Missing key => empty map; clients (via permissions.info)
     // treat a missing channel as auto-allow ON (legacy behavior).
     let serialized = serde_json::to_value(&ctx).expect("serialize");
     assert_eq!(serialized["auto_allow_channels"], serde_json::json!({}));
 
     let ctx: ToolPermissionContext =
-        serde_json::from_value(serde_json::json!({"auto_allow_channels": {"tui": false}}))
+        serde_json::from_value(serde_json::json!({"auto_allow_channels": {"web": false}}))
             .expect("knob-only json must deserialize");
     let serialized = serde_json::to_value(&ctx).expect("serialize");
-    assert_eq!(serialized["auto_allow_channels"]["tui"], false);
+    assert_eq!(serialized["auto_allow_channels"]["web"], false);
 }
 
 #[test]

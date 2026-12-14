@@ -232,7 +232,7 @@ if ((Test-Path $skillsSrc) -and (Test-Path $installedCore)) {
 #    the repo are absolute junctions to the clone and must never be copied).
 $workspacePkgs = @('ts-ipc', 'gateways\telegram', 'gateways\web', 'gateways\feishu', 'gateways\whatsapp')
 $depsEntries = @(
-    'ts-ipc/cli.ts', 'ts-ipc/tui/index.tsx', 'gateways/web/src/server.ts',
+    'ts-ipc/cli.ts', 'gateways/web/src/server.ts',
     'gateways/telegram/src/gateway.ts', 'gateways/feishu/src/gateway.ts',
     'gateways/whatsapp/src/gateway.ts'
 )
@@ -314,7 +314,6 @@ if exist "%KERVAN_HOME%\ts-ipc\dist\kervan.mjs" (
 "@)
 
 $launchers = @(
-    @{ Name = 'kervan-tui';      Entry = 'ts-ipc\tui\index.tsx' },
     @{ Name = 'kervan-web';      Entry = 'gateways\web\src\server.ts'; Extra = "`nif not defined KERVAN_WEB_DEFAULT_ROOTS if defined USERPROFILE set `"KERVAN_WEB_DEFAULT_ROOTS=%USERPROFILE%`"" },
     @{ Name = 'kervan-telegram'; Entry = 'gateways\telegram\src\gateway.ts' },
     @{ Name = 'kervan-feishu';   Entry = 'gateways\feishu\src\gateway.ts' },

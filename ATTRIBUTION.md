@@ -82,8 +82,6 @@ Runtime dependencies:
 | socks-proxy-agent       | MIT          | kervan-whatsapp             |
 | node-telegram-bot-api   | MIT          | kervan-telegram             |
 | ws                      | MIT          | kervan-web                  |
-| ink                     | MIT          | ts-ipc (TUI)                |
-| react                   | MIT          | ts-ipc (TUI)                |
 | mammoth                 | BSD-2-Clause | ts-ipc, kervan-telegram     |
 | pdf-parse               | Apache-2.0   | ts-ipc, kervan-telegram     |
 | pdfkit                  | MIT          | ts-ipc (export), kervan-web |

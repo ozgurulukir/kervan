@@ -1,7 +1,7 @@
 /**
  * Degrade a `smartui` fenced JSON spec to readable plain text (#889).
  *
- * Only the Kervan web gateway renders rich UI. Every other surface (CLI, TUI,
+ * Only the Kervan web gateway renders rich UI. Every other surface (CLI,
  * Telegram, Feishu, WhatsApp) calls `replaceSmartuiFences` on the whole message
  * so the raw JSON never reaches the user. Pure and dependency-free: no imports,
  * no DOM, no Node APIs, so the same summary is produced everywhere.

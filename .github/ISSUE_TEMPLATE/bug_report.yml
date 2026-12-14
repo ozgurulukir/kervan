@@ -35,7 +35,6 @@ body:
       options:
         - daemon (kervan-core)
         - CLI
-        - TUI
         - Telegram gateway
         - Feishu gateway
         - WhatsApp gateway

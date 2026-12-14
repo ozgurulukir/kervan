@@ -44,7 +44,7 @@ In scope:
 - Fleet Mesh: Ed25519 sovereign identity, Noise XX transport, LAN discovery
   and pairing, multi-stream router, distributed consent gate.
 - Gateways and surfaces: Telegram, Feishu, WhatsApp, Web gateways, the
-  `ts-ipc` IPC library, CLI and TUI.
+  `ts-ipc` IPC library and CLI.
 - Credential handling: secret redaction on the wire, in telemetry, and in
   stored transcripts.
 
@@ -112,11 +112,11 @@ There is no headless mode of the gate. One gate answers for every way a
 workspace is used; headlessness changes only the shape of a refusal, because
 a process with no TTY has nobody to ask.
 
-| Gate point                                          | Workspace it decides                                                       | When it refuses (gate enabled)                                                                             |
-| --------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Daemon startup, before the socket binds             | the daemon's own workspace (`--cwd`)                                       | interactive: the trust card, whose default and Enter both exit; non-interactive: `exit 1` with remediation |
-| Every IPC `initialize`                              | the workspace a session is bound to — CLI, TUI, web and every chat gateway | structured `workspace_untrusted` deny; a daemon has no TTY, so it never prompts                            |
-| Project switch, `/projects new`, team spawn and run | the target workspace of that one operation                                 | structured deny, and nothing durable is written before it passes (#867)                                    |
+| Gate point                                          | Workspace it decides                                                  | When it refuses (gate enabled)                                                                             |
+| --------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Daemon startup, before the socket binds             | the daemon's own workspace (`--cwd`)                                  | interactive: the trust card, whose default and Enter both exit; non-interactive: `exit 1` with remediation |
+| Every IPC `initialize`                              | the workspace a session is bound to — CLI, web and every chat gateway | structured `workspace_untrusted` deny; a daemon has no TTY, so it never prompts                            |
+| Project switch, `/projects new`, team spawn and run | the target workspace of that one operation                            | structured deny, and nothing durable is written before it passes (#867)                                    |
 
 A team is re-gated at run time, so a pass recorded at spawn cannot be reused
 to execute it later.

@@ -1,8 +1,8 @@
 //! What an interactive "Always allow" decision is allowed to grant.
 //!
-//! Three surfaces ask the operator the same question - the CLI (`[a] Always`),
-//! the TUI and the gateways ("always allow this tool") - and all three answer
-//! it by echoing the tool name from the prompt back over the wire. The daemon
+//! Two surface families ask the operator the same question - the CLI
+//! (`[a] Always`) and the gateways ("always allow this tool") - and both
+//! answer it by echoing the tool name from the prompt back over the wire. The daemon
 //! treats that echo as a CLAIM to verify, never as an instruction (#442): it is
 //! honored only when it names the tool the prompt was actually about, so the
 //! most a compromised surface can grant is the tool the operator was looking

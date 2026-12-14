@@ -72,7 +72,7 @@ export async function readAllStdin(): Promise<StdinRead> {
 /** Generous but finite ceiling for one-shot turns: a silent daemon fails CI
  * instead of hanging it, while long legitimate agent runs still finish. */
 export const ONE_SHOT_INIT_TIMEOUT_MS = 60_000;
-/** Ceiling for ANY interactive turn — one-shot, typed REPL, TUI and `/voice`
+/** Ceiling for ANY interactive turn — one-shot, typed REPL and `/voice`
  * (`cli/voiceCommand.ts:submitVoiceTurn`) — not only one-shot runs. The name
  * predates the other submit sites; renaming it would ripple through the CLI
  * without changing behaviour, so read it as "the turn ceiling". Every
@@ -150,7 +150,7 @@ export async function executeOneShot(
       return;
     }
     if (params.type === "assistant_chunk" && params.content) {
-      // Current stream vocabulary (same as the interactive REPL and TUI).
+      // Current stream vocabulary (same as the interactive REPL).
       fullResponse += params.content;
       pushAssistantText(params.content);
     } else if (params.type === "text_delta" && params.text) {
@@ -234,7 +234,7 @@ export async function executeOneShot(
         );
       }
     } else {
-      // Degrade then sanitize, like the TUI (#889): whatever the filter held
+      // Degrade then sanitize (#889): whatever the filter held
       // back (an open fence) converts now — the fallback note, never raw JSON.
       smartuiFilter?.flush();
       if (!fullResponse.endsWith("\n")) {

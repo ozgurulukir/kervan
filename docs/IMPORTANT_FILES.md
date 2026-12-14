@@ -28,7 +28,6 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **ts-ipc/daemon.ts** — socket discovery conventions across Linux/macOS/Windows.
 - **ts-ipc/socketTestSupport.ts** — the platform seams the socket suites share: `unixSocketTest()`, which reports a case as skipped with a reason where the host cannot `listen()` on AF_UNIX paths, and `withSocketRoots()`, which pins `KERVAN_SOCKET_DIR` (and `XDG_RUNTIME_DIR` on Linux) at a temp dir so a probe never dials the real rendezvous of the host; `fixedSocketRelocationUnavailable()` names the one platform with no such seam — win32 dials the machine-global `\\.\pipe\kervan-kervan.sock`.
 - **ts-ipc/logger.ts** — logging with redaction and rotation.
-- **ts-ipc/tui/** — Ink-based terminal UI app.
 
 ### Gateways (`gateways/`)
 
@@ -53,7 +52,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **deploy/** — systemd, launchd, and Windows service units, plus `Dockerfile.sandbox` (Node 24 image).
 - **scripts/build-sandbox.sh** — builds the sandbox image/artifacts.
 - **scripts/install-binary.sh** — the one binary-install path (`install.sh` and the manual deploy recipe both call it): staged copy, `chmod 0755`, `.prev` backup, rename.
-- **scripts/install-ts-deps.sh** — installs the destination's Node dependencies: the hoisted `node_modules` **and** each workspace's own tree (npm does not hoist everything — the TUI's `ink`/`react` live under `ts-ipc/node_modules`), then fails the install if a launcher entry cannot resolve a package it imports (#743).
+- **scripts/install-ts-deps.sh** — installs the destination's Node dependencies: the hoisted `node_modules` **and** each workspace's own tree (npm does not hoist everything — e.g. the gateways' `@types`/`undici-types` and web's `jsdom` live under their own `node_modules`), then fails the install if a launcher entry cannot resolve a package it imports (#743).
 - **scripts/install-workspace-pkg.sh** — installs one workspace package into `$KERVAN_HOME` and prunes everything outside the resulting install set: it builds that set while copying, then removes each remaining file under the package (`node_modules` and `dist` excepted) and prints `pruned stale <pkg>/<path>` per removal (#773). `--dry-run` prints the same line with a `(dry run)` suffix and removes nothing; `--no-prune` counts would-be removals instead (#778).
 - **scripts/install-flags.sh** — sourced (not executed) by `install.sh`: parses the three flags, exports the prune-mode env vars, and creates the temporary counts side-channel; sourcing is what lets the values land in the installer's own shell (#778).
 - **scripts/install-prune.mjs** — removes retired installer-created gateway directories (a non-known name whose `package.json` `name` starts with `kervan-`) and prints the final `Prune totals` banner from the side-channel file (#778).
