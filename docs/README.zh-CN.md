@@ -682,6 +682,8 @@ QueryEngine.submit_message_with_attachments()
 
 **承诺守护：** 纯文本轮次若未执行任何操作，以前会直接完成查询，让用户困在“继续”上。现在当情形表明仍有待办工作时，循环每查询最多提醒一次——上一工具轮次失败、非问题提示的简短首轮回复（问题检测读取字符串与文本块两种用户轮次形态，并跳过 meta/工具延续消息），或工作区 todo 商店（`<cwd>/.kervan/todo.json`，与 `TodoWriteTool` 写入的同一商店；无 todo 来源的界面 fail-closed 到前两种触发）中仍有未完成项时的简短中途回复——系统提示词也携带对应的自检。两条精度边界避免启发式触发器把一次性提醒浪费在合法回复上（#1056、#1061）：首轮触发器对琐碎开场保持沉默（超短用户提示，或短提示被以问题回问——`hi` → “Hello! How can I help you today?” 一轮即完成），中途触发器只统计当前查询期间写入的 todo 商店中的未完成项（mtime 不早于查询开始），因此同一 cwd 中更早查询的残留永远不会触发它。注入的纠正按触发器区分：error 触发器断言失败的调用，启发式触发器使用更柔和的措辞并给出最终答案的退出路径。压缩摘要保留未完成承诺，使提醒上下文在压缩后存活。每次触发都被度量（#1058）：重试轮次的 `turns` 行携带 `nudge_trigger`（`error`/`first_turn`/`mid_task_pending`）、`nudge_text_chars`、`nudge_user_is_question` 与 `retry_had_tool_call`，查询终止时仍待定的触发会刷新到终止行并记 `retry_had_tool_call = false`——因此 `telemetryStats` 按触发器与重试工具调用数聚合，在 `kervan telemetry` 与 `/evolution stats` 中展示。
 
+**Telegram 回合收尾（#1076）：** Telegram 网关为 `onSettled` 钩子设置了 30 秒上限（`settleHookTimeoutMs`），挂起的发送不会无限期占用回合槽位；超时后被放弃的钩子在新回合取代它时会在发送间隙协作退出；当回退（backstop）答案已送达时，队列捕获不再追加矛盾的 ❌ 提示（决策集中在 `turnErrorDecision.ts`，每个失败回合恰好一条终局通知）。
+
 ## 安装
 
 ### 前置条件
