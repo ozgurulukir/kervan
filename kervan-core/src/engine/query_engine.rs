@@ -1319,6 +1319,7 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
                     ContentBlock::Thinking {
                         thinking,
                         reasoning_details,
+                        signature: _,
                     } => match reasoning_details.as_ref() {
                         Some(details)
                             if details
@@ -2459,6 +2460,7 @@ mod tests {
                         content: vec![ContentBlock::Thinking {
                             thinking: "abcd".to_string(),
                             reasoning_details,
+                            signature: None,
                         }],
                         stop_reason: None,
                         usage: None,
@@ -2497,6 +2499,7 @@ mod tests {
                         content: vec![ContentBlock::Thinking {
                             thinking: thinking.to_string(),
                             reasoning_details,
+                            signature: None,
                         }],
                         stop_reason: None,
                         usage: None,

@@ -164,6 +164,24 @@ fn strip_reasoning_details_drops_encrypted_only_thinking_blocks() {
 }
 
 #[test]
+fn strip_reasoning_details_preserves_thinking_signature() {
+    // #1055: the Anthropic-native signature is native Anthropic wire
+    // shape — stripping OpenRouter `reasoning_details` must forward
+    // it (and the thinking text) untouched.
+    let mut messages = vec![serde_json::json!({
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "plan", "signature": "sig-abc", "reasoning_details": [{"type": "reasoning.encrypted", "data": "gAAAA"}]},
+        ],
+    })];
+    super::strip_reasoning_details(&mut messages);
+    let blocks = messages[0]["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["signature"], "sig-abc");
+    assert_eq!(blocks[0]["thinking"], "plan");
+    assert!(blocks[0].get("reasoning_details").is_none());
+}
+
+#[test]
 fn test_client_custom_config() {
     let client = AnthropicClient::new(ApiClientConfig {
         api_key: "sk-ant-test".to_string(),

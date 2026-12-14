@@ -20,8 +20,8 @@
     "reason": "query_started_at for freshness-scoped pending work (#1061)"
   },
   "kervan-core/src/engine/stream_ingest.rs::ingest_stream_events": {
-    "max": 349,
-    "reason": "empty-delta guard and reasoning_details cap (#1080, #1075)"
+    "max": 404,
+    "reason": "signature_delta capture arm grows the ingest loop (#1055)"
   },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {
     "max": 456,

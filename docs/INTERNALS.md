@@ -699,8 +699,11 @@ lose a tool call the same way. An empty text delta neither marks the turn
 as having emitted output nor sends an empty assistant chunk, and an
 `input_json_delta` with no started tool block is dropped as a phantom
 instead of materializing a tool call (#1080). Each thinking block keeps
-at most 64 `reasoning_details` entries and ignores `signature_delta`
-(unsigned Anthropic signatures are not replayed); token estimates count
+at most 64 `reasoning_details` entries and captures the Anthropic
+`signature_delta` onto the thinking block
+(`ContentBlock::Thinking.signature`, #1055) — replayed verbatim on the
+Anthropic wire and stripped by the OpenAI adapter, whose wire shape has
+no signature slot; token estimates count
 the serialized details instead of the mirrored `thinking` text so
 readable reasoning is not double-counted (#1075, #1080).
 

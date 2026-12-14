@@ -368,6 +368,34 @@ fn non_openrouter_drops_reasoning_details_keeps_plaintext() {
 }
 
 #[test]
+fn thinking_signature_is_never_emitted_on_openai_wire() {
+    // #1055: `ContentBlock::Thinking.signature` is Anthropic dialect.
+    // The OpenAI adapter reads only the thinking text (plus
+    // OpenRouter `reasoning_details` entries, whose inner signature
+    // is a different field), so the block-level signature must not
+    // leak on either dialect path.
+    let content = json!([
+        {"type": "thinking", "thinking": "weighing options", "signature": "sig-1"},
+        {"type": "text", "text": "done"}
+    ]);
+    for is_openrouter in [true, false] {
+        let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", is_openrouter);
+        assert!(
+            msgs[0].get("signature").is_none(),
+            "signature must not be emitted (openrouter={is_openrouter}): {:?}",
+            msgs[0]
+        );
+        assert!(
+            !serde_json::to_string(&msgs).unwrap().contains("sig-1"),
+            "signature value must not leak anywhere (openrouter={is_openrouter})"
+        );
+    }
+    // Plaintext replay still carries the readable thinking.
+    let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", true);
+    assert_eq!(msgs[0]["reasoning"], "weighing options");
+}
+
+#[test]
 fn tool_result_error_is_marked_in_band_for_openai_role() {
     let content = json!([
         {"type": "tool_result", "tool_use_id": "c1", "content": "Validation error: bad input", "is_error": true}
