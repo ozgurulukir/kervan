@@ -61,4 +61,52 @@ describe("graphVisualizer dependency wiring (#770)", () => {
       "a background tab's fan-out copy must not issue duplicate RPCs",
     );
   });
+
+  // (#1099) teamList handling: prefer the live run over list order
+  // (the daemon already sorts live-first; the panel must not regress
+  // to teams[0] when a running entry exists anywhere in the list).
+  test("teamList prefers the running entry, falls back to the first, then to none", async () => {
+    await waitFor(
+      page,
+      "both restored sockets",
+      () =>
+        page.window.eval(
+          `[${JSON.stringify(ALPHA)},${JSON.stringify(BETA)}].every(c => tabs.get(c)?.ws?.readyState === 1)`,
+        ) === true,
+    );
+    const badge = (): { text: string; cls: string } =>
+      page.window.eval(
+        `(() => { const b = document.getElementById("graph-team-status-badge"); return { text: b.textContent, cls: b.className }; })()`,
+      ) as { text: string; cls: string };
+    const team = (id: string, status: string) => ({
+      id,
+      status,
+      agents: [{ id: "a1", status }],
+    });
+
+    page.deliver(ALPHA, {
+      type: "rpcResult",
+      method: "teamList",
+      data: {
+        teams: [team("newer-done", "completed"), team("older-live", "running")],
+      },
+    });
+    assert.equal(badge().text, "running");
+    assert.equal(badge().cls, "graph-badge active");
+
+    page.deliver(ALPHA, {
+      type: "rpcResult",
+      method: "teamList",
+      data: { teams: [team("newest", "completed"), team("older", "failed")] },
+    });
+    assert.equal(badge().text, "completed");
+    assert.equal(badge().cls, "graph-badge");
+
+    page.deliver(ALPHA, {
+      type: "rpcResult",
+      method: "teamList",
+      data: { teams: [] },
+    });
+    assert.equal(badge().text, "No teams", "an empty list reads as no teams");
+  });
 });

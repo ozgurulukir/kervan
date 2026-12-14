@@ -1700,6 +1700,53 @@ mod tests {
         assert_eq!(resolved_cwd2, mock_backend);
     }
 
+    /// (#1099) The TeamTool path resolves the daemon's shared
+    /// TeamManager through `ProjectRegistry::team_manager()` (the
+    /// late-bound getter) and publishes its run there — the #1086
+    /// visibility fix. Asserting on the exact Arc attached to the
+    /// registry proves the resolution path: the manager starts empty
+    /// and the only writer is the tool's own publication.
+    #[tokio::test]
+    async fn team_tool_publishes_run_to_registry_shared_manager() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let temp = tempfile::tempdir().unwrap();
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            temp.path().join("projects.json"),
+        ));
+        let shared = Arc::new(crate::engine::team::TeamManager::new());
+        reg.set_team_manager(Arc::clone(&shared));
+        assert!(shared.list_teams().await.is_empty());
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_project_registry(reg);
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+        let mut ctx = make_context();
+        ctx.cwd = temp.path().to_path_buf();
+        let input = serde_json::json!({ "prompt": "Publish visibility probe" });
+        let res = tool.call(input, &ctx, &NoopProgress).await.unwrap();
+        // The mock upstream 401s, so the run itself fails — publication
+        // is the claim under test, not agent success.
+        let reported_id = res
+            .data
+            .get("team_id")
+            .and_then(|v| v.as_str())
+            .expect("result carries team_id")
+            .to_string();
+
+        let teams = shared.list_teams().await;
+        assert_eq!(teams.len(), 1, "run must publish to the registry manager");
+        assert_eq!(teams[0].id, reported_id);
+        assert!(
+            shared.get_active(&teams[0].id).await.is_none(),
+            "handle must unregister when the run ends"
+        );
+    }
+
     #[tokio::test]
     async fn test_team_tool_defaults_to_caller_cwd() {
         let client = make_api_client();
