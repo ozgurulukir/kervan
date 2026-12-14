@@ -94,7 +94,10 @@ impl MeshHandleSnapshot {
 }
 
 impl MeshHandleSet {
-    /// Atomic snapshot of both cells (#1077).
+    /// Snapshot of both cells (#1077). Each cell is read under its own
+    /// lock; the dispatcher override is test-only and never written
+    /// concurrently in production, so the two reads cannot observe a
+    /// torn production state.
     pub fn snapshot(&self) -> MeshHandleSnapshot {
         MeshHandleSnapshot {
             stack: self.stack.read().ok().and_then(|i| i.clone()),
