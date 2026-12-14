@@ -69,6 +69,8 @@ pub mod image_gen_tool_tests;
 pub mod memory_tool_tests;
 pub mod project_tool_remove_tests;
 pub mod project_tool_tests;
+#[cfg(test)]
+pub mod prompt_teaching_tests;
 // task_tool_tests has top-level imports, so it must stay cfg(test)-gated.
 #[cfg(test)]
 pub mod task_tool_tests;

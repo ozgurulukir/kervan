@@ -731,6 +731,10 @@ To deeply inspect a project and its active/recent teams:
 
 ---
 
+## 7. The Issue Fix-Loop Skill
+
+The repeatable queue procedure — pick the next ready issue by dependency order, resolve on a fresh branch, open the PR, pass the independent review gate (§5 payloads, `AGENTS.md` §4 merge gate), merge only on `VERDICT=APPROVE` with no `BLOCKING`, otherwise fix in-PR and re-review — is codified as the `fix-loop` domain skill (`.kervan/skills/fix-loop/SKILL.md`, advertised via `DOMAIN_SKILL_HINTS` in `startup.rs`). It names the stop rules explicitly (max-rounds ceiling, human-required signals, never merge on your own verdict), the file-based result channel (verdicts travel as deliverable files; the 2 000-char follow-up snippet is a pointer, not the payload), and the todo-list queue state the next wake reads.
+
 ## See also
 
 - [Features & command reference](FEATURES.md)

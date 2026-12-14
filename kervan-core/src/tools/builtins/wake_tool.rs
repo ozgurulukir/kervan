@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::engine::wake::{WakeManager, WakeSubscription};
+use crate::engine::wake::{WakeManager, WakeSubscription, HISTORY_RESULT_SNIPPET_CHARS};
 use crate::tools::trait_def::*;
 
 /// Built-in tool for event-driven wake subscriptions.
@@ -100,12 +100,17 @@ impl Tool for WakeTool {
     }
 
     fn prompt(&self) -> String {
-        "Subscribe agent sessions to daemon events (event-driven wake-ups). \
-         Use operation 'add' with a unique name, an event_pattern (e.g. 'team.completed', 'task.completed', 'artifact.created', 'cron.job_finished', 'task.*', or '*'), and a prompt; \
-         when a matching event fires, a fresh session runs that prompt with the event payload as context and the result is broadcast to all clients. \
-         Use 'list' to view subscriptions, 'get' to inspect one, 'history' to see recent fired/skipped wakes, \
-         'toggle' to enable/disable, and 'remove' to delete by subscription_id or name."
-            .to_string()
+        format!(
+            "Subscribe agent sessions to daemon events (event-driven wake-ups). \
+             Use operation 'add' with a unique name, an event_pattern (e.g. 'team.completed', 'task.completed', 'artifact.created', 'cron.job_finished', 'task.*', or '*'), and a prompt; \
+             when a matching event fires, a fresh session runs that prompt with the event payload as context and the result is broadcast to all clients. \
+             Use 'list' to view subscriptions, 'get' to inspect one, 'history' to see recent fired/skipped wakes, \
+             'toggle' to enable/disable, and 'remove' to delete by subscription_id or name. \
+             Envelope: subscriptions inherit a {default_interval} s default rate limit (min_interval_secs: 0 disables it; a per-subscription value overrides) and identical summaries inside a subscription's dedup window (dedup_window_secs, unset = off) are suppressed. Wake history and last_result truncate results to {HISTORY_RESULT_SNIPPET_CHARS} chars — read full verdicts from the deliverable file the woken session writes. Guard skips (rate limit, dedup, quiet hours, concurrency cap) are recorded in history and emitted as wake.skipped feed events; woken turns carry origin=wake in telemetryStats.",
+            default_interval =
+                crate::config::WakeConfig::default().default_min_interval_secs,
+            HISTORY_RESULT_SNIPPET_CHARS = HISTORY_RESULT_SNIPPET_CHARS
+        )
     }
 
     fn is_read_only(&self, input: &Value) -> bool {

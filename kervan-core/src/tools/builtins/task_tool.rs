@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::engine::task_manager::{BackgroundTask, TaskManager};
+use crate::engine::wake::FOLLOWUP_SNIPPET_CHARS;
 use crate::tools::trait_def::*;
 
 /// Built-in tool for managing asynchronous background tasks.
@@ -149,13 +150,16 @@ impl Tool for TaskTool {
     }
 
     fn prompt(&self) -> String {
-        "Launch and manage asynchronous background tasks in the Kervan daemon. \
-         Use operation 'start' with 'description' and 'prompt' to offload long-running builds, tests, or benchmarks to the background without blocking conversation. \
-         Pass 'on_completion' (a wake subscription name or a follow-up prompt) so a fresh session reacts to the result automatically instead of polling status. \
-         Use 'status' with 'task_id' to inspect execution state and retrieve final output. \
-         Use 'list' to see all active and completed background tasks. \
-         Use 'stop' with 'task_id' to abort a running task."
-            .to_string()
+        format!(
+            "Launch and manage asynchronous background tasks in the Kervan daemon. \
+             Use operation 'start' with 'description' and 'prompt' to offload long-running builds, tests, or benchmarks to the background without blocking conversation. \
+             Pass 'on_completion' (a wake subscription name or a follow-up prompt) so a fresh session reacts to the result automatically instead of polling status. \
+             Use 'status' with 'task_id' to inspect execution state and retrieve final output. \
+             Use 'list' to see all active and completed background tasks. \
+             Use 'stop' with 'task_id' to abort a running task. \
+             Chaining envelope: results travel as files, not prompt text — an on_completion follow-up prompt is seeded with only the first {FOLLOWUP_SNIPPET_CHARS} characters of the result (a pointer, not the payload), so have the task write its full verdict/report to a deliverable file and name that file in its output; the follow-up session reads the file. Example chain: Task 'review PR #N, write the verdict to verdict.md' with on_completion 'read verdict.md; if APPROVE, merge; otherwise start a follow-up Task to fix and re-review — stop after 3 rounds'. Declare a max-rounds budget in the chain prompt and stop at it; an unbounded self-chain burns budget forever. Lifecycle is observable: task.started/task.completed events in the events feed, and origin=task turns in telemetryStats.",
+            FOLLOWUP_SNIPPET_CHARS = FOLLOWUP_SNIPPET_CHARS
+        )
     }
 
     fn is_read_only(&self, input: &Value) -> bool {

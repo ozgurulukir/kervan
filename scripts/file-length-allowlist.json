@@ -396,8 +396,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/wake.rs": {
-    "max": 981,
-    "reason": "wake guard-skip feed emit (#1104)"
+    "max": 983,
+    "reason": "wake guard-skip feed emit (#1104) + HISTORY_RESULT_SNIPPET_CHARS prompt teaching (#1103)"
   },
   "kervan-core/src/engine/wake_webhook.rs": {
     "max": 656,
@@ -596,8 +596,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3593,
-    "reason": "merged #1097 stack growth re-baselined to master size"
+    "max": 3597,
+    "reason": "fix-loop skill hint (#1102)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,
@@ -608,8 +608,8 @@
     "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only); CatalogSelector enum replaces CatalogTarget options (#963)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
-    "max": 404,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 411,
+    "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
     "max": 356,
@@ -648,16 +648,16 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/builtins/task_tool.rs": {
-    "max": 398,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 402,
+    "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/team_tool.rs": {
-    "max": 2561,
-    "reason": "resolve the shared TeamManager at run time and attach it to the executor (#1086)"
+    "max": 2564,
+    "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 411,
-    "reason": "freshness-scoped open_todo_count_written_since (#1061)"
+    "max": 414,
+    "reason": "corruption/pagination teaching (#1103)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
     "max": 313,
@@ -668,8 +668,8 @@
     "reason": "unified search resolves the calling session's store (#588)"
   },
   "kervan-core/src/tools/builtins/wake_tool.rs": {
-    "max": 357,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 362,
+    "reason": "fix-loop envelope teaching (#1101)"
   },
   "kervan-core/src/tools/builtins/web_fetch_tool.rs": {
     "max": 517,

@@ -147,7 +147,14 @@ impl Tool for CronTool {
          timezone when telling the operator when a job will fire. Every job \
          needs an existing working directory (defaults to the caller's cwd); \
          daily and weekly windows catch up once if their scheduled time was \
-         missed."
+         missed. \
+         Unattended queues: a cron prompt can itself start a background Task \
+         with an on_completion chain — the durable way to run a multi-step \
+         queue, since each cron run is a fresh session with no memory of the \
+         last; carry queue state in files (e.g. the todo list), not in the \
+         prompt. Cron lifecycles emit cron.run.start/end/skip feed events \
+         (skips name the refusal: concurrency cap or missing working \
+         directory), and cron turns carry origin=cron in telemetryStats."
             .to_string()
     }
 

@@ -378,7 +378,10 @@ impl Tool for TeamTool {
          Sub-agents share a blackboard state (SharedState) for passing structured findings and \
          can declare 'output_file' for deliverable persistence. Pass 'if_stale: true' to skip execution \
          if target deliverables are already fresh. Supports 'required_deliverables: [\"urn:kervan:artifact:...\"]' \
-         to require upstream deliverables before execution. For simple single-agent tasks, supply 'prompt'."
+         to require upstream deliverables before execution. For simple single-agent tasks, supply 'prompt'. \
+         Verdicts and reports travel as deliverable files (output_file) — read the file, not agent chatter, and have reviewers write verdicts there. \
+         A Skipped agent is terminal for this run (never retried) and carries its skip_reason in metadata; budget breaches, dependency failures, and operator aborts skip with a reason, each emitted as a task.skipped feed event. \
+         In a fix-loop, declare the max-rounds budget in the task text and stop at it; sub-agent turns carry origin=team in telemetryStats."
             .to_string()
     }
 
