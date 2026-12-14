@@ -69,6 +69,33 @@ export function formatPromiseNudges(
   return lines;
 }
 
+/**
+ * Per-origin turns/tokens (#1106): union of both maps' keys, sorted for
+ * deterministic output, every key/value sanitized. Always rendered — a
+ * window with no attributed turns shows `none`, never an absent section
+ * (mirrors formatPromiseNudges).
+ */
+function formatTurnsByOrigin(
+  result: Pick<TelemetryStatsResult, "turns_by_origin" | "tokens_by_origin">,
+): string[] {
+  const turnsByOrigin = result.turns_by_origin ?? {};
+  const tokensByOrigin = result.tokens_by_origin ?? {};
+  const origins = [
+    ...new Set([...Object.keys(turnsByOrigin), ...Object.keys(tokensByOrigin)]),
+  ].sort();
+  if (origins.length === 0) {
+    return [`  ${FG_WHITE}Turns by Origin:${RESET} none`];
+  }
+  const lines = [`  ${FG_WHITE}Turns by Origin:${RESET}`];
+  for (const origin of origins) {
+    const name = sanitizeTerminalText(origin);
+    const turns = sanitizeTerminalText(turnsByOrigin[origin] ?? 0);
+    const tokens = sanitizeTerminalText(tokensByOrigin[origin] ?? 0);
+    lines.push(`    ${DIM}${name}${RESET} ${turns} turns · ${tokens} tok`);
+  }
+  return lines;
+}
+
 export function formatTelemetryStats(result: TelemetryStatsResult): string {
   const lines = [
     `\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`,
@@ -88,6 +115,7 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
     lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
   }
   lines.push(...formatPromiseNudges(result));
+  lines.push(...formatTurnsByOrigin(result));
   if (result.shell_usage?.programs.length) {
     lines.push(`  ${DIM}Shell Usage (lifetime):${RESET}`);
     for (const p of result.shell_usage.programs.slice(0, 8)) {
@@ -136,7 +164,11 @@ function formatEventLine(ev: TelemetryEventRecord): string {
     "";
   const toolsSuffix = tools ? ` · tools=[${tools}]` : "";
   const outcome = sanitizeTerminalText(ev.outcome ?? "turn");
-  return `  ${ts}  ${statusColor}${outcome}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}`;
+  // Origin is absent on ordinary turns; an origin that sanitizes to empty
+  // (e.g. only escape sequences) renders no tag at all.
+  const origin = ev.origin ? sanitizeTerminalText(ev.origin) : "";
+  const originSuffix = origin ? ` · origin=${origin}` : "";
+  return `  ${ts}  ${statusColor}${outcome}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}${originSuffix}`;
 }
 
 export function formatTelemetryEvents(page: TelemetryEventsResult): string {

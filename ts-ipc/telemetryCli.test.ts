@@ -220,4 +220,98 @@ describe("telemetry CLI formatting and helpers", () => {
       /Unexpected argument: 'extra'/,
     );
   });
+
+  const baseStats = {
+    enabled: true,
+    total_turns: 0,
+    total_tokens: 0,
+    total_cost_usd: 0,
+    total_tools_called: 0,
+    most_used_tool: null,
+    sessions_count: 0,
+    files_modified: 0,
+    avg_response_time_ms: 0,
+  };
+
+  it("renders per-origin turns and tokens sorted, with a stable none line when empty", () => {
+    const output = stripVTControlCharacters(
+      formatTelemetryStats({
+        ...baseStats,
+        turns_by_origin: { team: 2, cron: 5 },
+        tokens_by_origin: { wake: 900, cron: 12_345 },
+      }),
+    );
+    assert.match(output, /Turns by Origin:/);
+    assert.match(output, /cron 5 turns · 12345 tok/);
+    assert.match(output, /team 2 turns · 0 tok/);
+    assert.match(output, /wake 0 turns · 900 tok/);
+    // Sorted union of both maps' keys, regardless of insertion order.
+    const cronAt = output.indexOf("cron 5 turns");
+    const teamAt = output.indexOf("team 2 turns");
+    const wakeAt = output.indexOf("wake 0 turns");
+    assert.ok(cronAt >= 0 && cronAt < teamAt && teamAt < wakeAt);
+
+    for (const empty of [
+      { ...baseStats },
+      { ...baseStats, turns_by_origin: {}, tokens_by_origin: {} },
+    ]) {
+      assert.match(
+        stripVTControlCharacters(formatTelemetryStats(empty)),
+        /Turns by Origin: none/,
+      );
+    }
+  });
+
+  it("sanitizes hostile origin keys and event origins, omitting an empty-after-sanitize origin tag", () => {
+    const evilCron = "cron\u001b]52;c;ZXQEVIL\u0007";
+    const rawStats = formatTelemetryStats({
+      ...baseStats,
+      turns_by_origin: { [evilCron]: 5, "wa\u001b[999mke": 1 },
+      tokens_by_origin: { [evilCron]: 42 },
+    });
+    // Raw output: the OSC-52 payload and the bogus CSI must not survive.
+    assert.ok(!rawStats.includes("ZXQEVIL"));
+    assert.ok(!rawStats.includes("\u001b]52"));
+    assert.ok(!rawStats.includes("[999m"));
+    const stats = stripVTControlCharacters(rawStats);
+    assert.match(stats, /cron 5 turns · 42 tok/);
+    assert.match(stats, /wake 1 turns · 0 tok/);
+
+    const baseEvent = {
+      id: 1,
+      kind: "turn",
+      timestamp: 1_700_000_100,
+      session_id: "s1",
+      model: null,
+      outcome: "completed",
+      error_code: null,
+      duration_ms: 10,
+      tokens_in: 1,
+      tokens_out: 2,
+      cost_usd: 0,
+      tool_name: null,
+      tool_status: null,
+      detail: null,
+    };
+    const rawEvents = formatTelemetryEvents({
+      events: [
+        {
+          ...baseEvent,
+          id: 3,
+          origin: "\u001b]8;;https://ZXQEVIL.example\u0007cron",
+        },
+        { ...baseEvent, id: 2, origin: "\u001b[999m" },
+        { ...baseEvent, id: 1 },
+      ],
+      next_cursor: null,
+      has_more: false,
+    });
+    assert.ok(!rawEvents.includes("ZXQEVIL"));
+    assert.ok(!rawEvents.includes("[999m"));
+    const events = stripVTControlCharacters(rawEvents);
+    assert.match(events, /origin=cron/);
+    // Only the first event carries a visible origin tag: the second
+    // sanitizes to empty and the third has no origin at all.
+    assert.equal(events.match(/origin=/g)?.length ?? 0, 1);
+  });
 });
