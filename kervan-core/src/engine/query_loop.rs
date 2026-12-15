@@ -477,6 +477,7 @@ pub async fn run_query_loop(
         if let Err(err) =
             enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await
         {
+            let _ = tx.send(EngineEvent::Error(err.clone())).await;
             finalize_error_query(
                 &config,
                 &traj_prompt,
