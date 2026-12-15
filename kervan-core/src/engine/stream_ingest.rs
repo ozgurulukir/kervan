@@ -1311,8 +1311,8 @@ mod tests {
                 let capped = signatures[0].as_deref().expect("oversized seed kept");
                 assert_eq!(
                     capped.chars().count(),
-                    MAX_SIGNATURE_CHARS,
-                    "oversized seed must truncate at the ingest cap"
+                    16_384,
+                    "oversized seed must truncate at the ingest cap (#1139 literal pin)"
                 );
                 assert!(capped.chars().all(|c| c == 'a'));
                 assert_eq!(
@@ -1321,6 +1321,82 @@ mod tests {
                     "normal seed survives verbatim"
                 );
                 assert_eq!(signatures[2], None, "empty seed stays None");
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        }
+    }
+
+    /// (#1139) An oversized `signature_delta` must be bounded by the
+    /// same cap as the `content_block_start` seed (#1055): ingest
+    /// truncates to `MAX_SIGNATURE_CHARS`, so an unbounded provider
+    /// stream cannot grow the persisted block without limit.
+    #[tokio::test]
+    async fn oversized_signature_delta_is_capped() {
+        // #1139: oversized input and expected length are literals, NOT
+        // derived from MAX_SIGNATURE_CHARS — a test built from the
+        // constant cannot catch the constant being raised/removed.
+        let oversized = "a".repeat(16_384 + 100);
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}"#,
+            ),
+            sse(&format!(
+                r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"signature_delta","signature":"{oversized}"}}}}"#
+            )),
+            sse(r#"{"type":"content_block_stop","index":0}"#),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                assert_eq!(turn.content_blocks.len(), 1);
+                match &turn.content_blocks[0] {
+                    ContentBlock::Thinking {
+                        thinking,
+                        signature,
+                        ..
+                    } => {
+                        assert_eq!(thinking, "plan");
+                        let capped = signature.as_deref().expect("oversized delta kept");
+                        assert_eq!(
+                            capped.chars().count(),
+                            16_384,
+                            "oversized signature_delta must truncate at the ingest cap (#1139 literal pin)"
+                        );
+                        assert!(capped.chars().all(|c| c == 'a'));
+                    }
+                    other => panic!("expected thinking block, got {other:?}"),
+                }
             }
             StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
             StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
