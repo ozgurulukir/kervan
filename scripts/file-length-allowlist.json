@@ -84,7 +84,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1466,
+    "max": 1412,
     "reason": "signature-aware content check plus request-emission pin test (#1055)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
@@ -296,7 +296,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 1953,
+    "max": 1867,
     "reason": "shared cap_signature helper for seed and delta arms plus seed-cap regression test (#1055)"
   },
   "kervan-core/src/engine/task_manager.rs": {
