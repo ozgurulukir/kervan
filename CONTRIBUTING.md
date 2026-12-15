@@ -118,11 +118,11 @@ relevant gates pass locally before pushing.
 
 - Tests are hermetic: injected tempdir seams only, never the real
   `~/.kervan`; regression tests accompany bug fixes.
-- Wire-or-remove: the default is wire. `AGENTS.md` §4 and
-  [`docs/WIRE-OR-REMOVE.md`](docs/WIRE-OR-REMOVE.md) hold the five ordered
-  arms; a "reserved" note only counts when it predates the PR, the item is
-  compiler-reachable, and removing it would break configuration a user
-  already persists.
+- Wire-or-remove: apply the five ordered arms in `AGENTS.md` §4 and
+  [`docs/WIRE-OR-REMOVE.md`](docs/WIRE-OR-REMOVE.md), first match wins; wire
+  is the fallback only when arms 1–4 do not apply. A "reserved" note only
+  counts when it predates the PR, the item is compiler-reachable, and
+  removing it would break configuration a user already persists.
 - Never commit real credentials — config lives in `~/.kervan/config.json`
   and examples must use placeholders.
 - Attribution discipline: describe mechanisms, keep third-party project
