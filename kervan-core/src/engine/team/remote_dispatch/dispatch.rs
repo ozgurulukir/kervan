@@ -550,6 +550,40 @@ mod tests {
             .clone()
             .expect("request captured");
         assert_eq!(input["deliverables"], serde_json::json!([]));
+
+        // Exact wire-shape pin (#958): the `subagent_task` input object
+        // is a cross-node contract — a renamed/added/dropped key must
+        // fail here, not silently at the peer. Keep in lockstep with
+        // the `json!` payload in `execute_remote_subagent`.
+        let keys: std::collections::BTreeSet<&str> = input
+            .as_object()
+            .expect("captured input is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "agent_id",
+            "cwd",
+            "deliverables",
+            "isolate_worktrees",
+            "max_cost_usd",
+            "max_tokens",
+            "max_turns",
+            "model",
+            "name",
+            "node_affinity",
+            "project_slug",
+            "prompt",
+            "required_capabilities",
+            "role",
+            "session_id",
+            "team_id",
+            "team_task",
+            "timeout_secs",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, expected, "subagent_task wire keys must match exactly");
     }
 
     #[tokio::test]
