@@ -59,10 +59,10 @@ const fn default_max_parallel_tools() -> usize {
     8
 }
 
-/// Default minimum age (seconds) a tool result must reach before
-/// micro-compact may replace it with a placeholder (24 hours).
+/// Default minimum age (seconds) before micro-compact clears a large payload;
+/// `0` clears outside the recent-4-message guard (within the session).
 fn default_micro_compact_min_age_secs() -> u64 {
-    86_400
+    0
 }
 
 /// Default session-registry retention window in days (#805). Mirrors

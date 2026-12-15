@@ -1,4 +1,4 @@
-use super::*;
+use crate::engine::compact::{adaptive_keep_recent, record_compact_feedback};
 use crate::engine::query_engine::{AdaptiveCompactTracker, CompactResult};
 
 #[test]

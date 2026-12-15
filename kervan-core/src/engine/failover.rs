@@ -282,7 +282,7 @@ async fn handle_bad_request(
         }
         let keep = adaptive_keep_recent(&config.adaptive_compact);
         let tokens_before = estimate_tokens(messages);
-        match compact_messages(messages, tx.clone(), &*config, keep).await {
+        match compact_messages(messages, tx.clone(), &*config, keep, true).await {
             Ok(_) => {
                 if let Some(ref sm) = config.session_memory {
                     sm.rebase(messages.len());

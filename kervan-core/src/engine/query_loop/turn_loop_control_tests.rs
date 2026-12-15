@@ -32,7 +32,7 @@ impl TempHome {
 
 /// Minimal `QueryLoopConfig` for loop-control tests. No network use: the
 /// closed-channel test exits before the first API call is built.
-fn make_loop_config() -> QueryLoopConfig {
+pub(super) fn make_loop_config() -> QueryLoopConfig {
     let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
     QueryLoopConfig {
         expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
