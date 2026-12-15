@@ -341,6 +341,11 @@ async fn refresh_context_cache_uses_the_injected_instructions_loader() {
     // not the production load_project_instructions (no state-root layer).
     // The loader returns a distinct sentinel per call: construction takes
     // the first, refresh_context_cache must take the second.
+    // Hermetic pin (#1143): hold HomeEnv so a parallel test flipping
+    // KERVAN_HOME cannot change the stat signature's user candidate
+    // mid-test and trigger an extra per-turn reload.
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let loader_calls = Arc::clone(&calls);
     let mut config = base_config();
@@ -360,4 +365,77 @@ async fn refresh_context_cache_uses_the_injected_instructions_loader() {
         Some("REFRESHED_1098")
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn instructions_reload_mid_session_when_file_changes() {
+    // #1143 regression: an AGENTS.md edit mid-engine-life must land on the
+    // next per-turn config build, through the real loader seam.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let agents = dir.path().join("AGENTS.md");
+    std::fs::write(&agents, "VERSION_ONE_RULES").expect("seed v1");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let loader_calls = Arc::clone(&calls);
+    let mut config = base_config();
+    config.cwd = dir.path().to_path_buf();
+    config.services.project_instructions_loader = Some(Arc::new(move |cwd| {
+        loader_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::engine::api_builder::load_project_instructions_with_caps_in(
+            cwd,
+            None,
+            crate::config::project_instructions_max_file_bytes(),
+            crate::config::project_instructions_max_total_bytes(),
+        )
+    }));
+    let engine = QueryEngine::new(config);
+
+    let first = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let text = first.project_instructions.expect("v1 instructions");
+    assert!(text.contains("VERSION_ONE_RULES"), "{text}");
+
+    // Unchanged files: stat-unchanged fast path — no re-read.
+    let second = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(second.project_instructions.as_deref(), Some(text.as_str()));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "unchanged signature must not re-invoke the loader"
+    );
+
+    // Mid-session edit (different size): next turn picks it up.
+    std::fs::write(&agents, "VERSION_TWO_RULES_WITH_MORE_TEXT").expect("edit v2");
+    let third = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    let text = third.project_instructions.expect("v2 instructions");
+    assert!(text.contains("VERSION_TWO_RULES_WITH_MORE_TEXT"), "{text}");
+    assert!(!text.contains("VERSION_ONE_RULES"), "{text}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn instructions_clear_when_file_deleted_mid_session() {
+    // #1143: deleting the last candidate file drops the cached block on
+    // the next turn instead of serving the stale text forever.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("tempdir");
+    let _env = HomeEnv::new(Some(home.path()), Some(home.path()));
+    let agents = dir.path().join("AGENTS.md");
+    std::fs::write(&agents, "ONLY_VERSION").expect("seed");
+    let mut config = base_config();
+    config.cwd = dir.path().to_path_buf();
+    let engine = QueryEngine::new(config);
+    let first = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert!(
+        first
+            .project_instructions
+            .as_deref()
+            .is_some_and(|t| t.contains("ONLY_VERSION")),
+        "{:?}",
+        first.project_instructions
+    );
+
+    std::fs::remove_file(&agents).expect("delete");
+    let second = QueryLoopConfig::from_engine(&engine, no_budget()).await;
+    assert_eq!(second.project_instructions, None);
 }

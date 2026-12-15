@@ -44,12 +44,12 @@ pub struct EngineServices {
     pub permission: Option<crate::permissions::PermissionBridge>,
     /// Optional custom sessions directory (defaults to ~/.kervan/sessions).
     pub sessions_dir: Option<PathBuf>,
-    /// Project-instructions loader seam (#1098): `QueryEngine::new` and
-    /// `refresh_context_cache` call this instead of
-    /// `load_project_instructions` when set. Production leaves it `None`
-    /// (the real loader: state-root global layer first, then the project
-    /// trio); tests inject a loader that never touches the real
-    /// `~/.kervan/AGENTS.md`, so engine construction stays hermetic.
+    /// Project-instructions loader seam (#1098): `QueryEngine::new`,
+    /// `refresh_context_cache`, and the per-turn stat refresh (#1143) call
+    /// this instead of `load_project_instructions` when set. Production
+    /// leaves it `None` (the real loader: state-root global layer first,
+    /// then the project trio); tests inject a loader that never touches
+    /// the real `~/.kervan/AGENTS.md`, so engine construction stays hermetic.
     pub project_instructions_loader: Option<ProjectInstructionsLoader>,
 }
 
@@ -84,6 +84,74 @@ impl EngineServices {
     }
 }
 
+/// Cheap stat fingerprint of the instruction candidates (#1143): one
+/// `(len, mtime)` per candidate path, `None` when the file is absent or
+/// unstatable. Compared per turn so an unchanged tree never re-reads the
+/// files. Known blind spot, accepted for a stat-only check: a rewrite that
+/// preserves both size and mtime is invisible until the next real change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionSignature(pub Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>);
+
+/// Stat the current candidates — the same list the loader reads, resolved
+/// through the state-root seam (never an inline home join, #669).
+fn current_instruction_signature(cwd: &std::path::Path) -> InstructionSignature {
+    let user_agents_md = crate::brand::home_opt().map(|root| root.join("AGENTS.md"));
+    InstructionSignature(
+        crate::engine::api_builder::instruction_candidate_paths(cwd, user_agents_md.as_deref())
+            .into_iter()
+            .map(|(_, path)| {
+                let stamp = std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok().map(|t| (m.len(), t)));
+                (path, stamp)
+            })
+            .collect(),
+    )
+}
+
+/// The engine's project-instructions cache cell (#1143): loaded text plus
+/// the stat signature it was loaded under. Behind `Arc<Mutex<..>>` so the
+/// per-turn refresh runs from `from_engine`'s shared `&QueryEngine`
+/// reference; the lock is held only for the stat + conditional reload,
+/// never across an await.
+pub struct CachedInstructions {
+    text: Option<String>,
+    signature: InstructionSignature,
+}
+
+impl CachedInstructions {
+    /// Load through the services seam and fingerprint the candidates.
+    pub fn load(services: &EngineServices, cwd: &std::path::Path) -> Self {
+        Self {
+            text: services.load_project_instructions(cwd),
+            signature: current_instruction_signature(cwd),
+        }
+    }
+
+    /// Reload only when a candidate's `(len, mtime)` changed since the
+    /// last load; stat errors read as "unchanged" (a failed stat must
+    /// never fail the turn). Scope decision (#1143): instructions ONLY —
+    /// rules and git keep their construction-time/`refresh_context_cache`
+    /// semantics, so the per-turn path never silently widens.
+    pub fn refresh_if_changed(&mut self, services: &EngineServices, cwd: &std::path::Path) {
+        let fresh = current_instruction_signature(cwd);
+        if fresh != self.signature {
+            self.text = services.load_project_instructions(cwd);
+            self.signature = fresh;
+        }
+    }
+
+    /// Unconditional reload (the manual `refresh_context_cache` path).
+    pub fn reload(&mut self, services: &EngineServices, cwd: &std::path::Path) {
+        *self = Self::load(services, cwd);
+    }
+
+    /// The cached instruction block, if any.
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+}
+
 /// Per-query inputs to `QueryLoopConfig::from_engine` that are not
 /// derivable from the engine at submit time (#962).
 pub struct PerQueryParams {
@@ -101,6 +169,18 @@ impl QueryLoopConfig {
     /// engine has none configured.
     pub async fn from_engine(engine: &QueryEngine, per_query: PerQueryParams) -> Self {
         let config = &engine.config;
+        // Per-turn change-detected instructions reload (#1143): stat the
+        // four candidates and re-read only on a size/mtime change, so a
+        // mid-session AGENTS.md edit lands next turn instead of never.
+        // Instructions only — rules/git keep their existing semantics.
+        let project_instructions = {
+            let mut cached = engine
+                .cached_project_instructions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            cached.refresh_if_changed(&config.services, &config.cwd);
+            cached.text().map(str::to_string)
+        };
         Self {
             api_client: Arc::clone(&config.api_client),
             tools: match &config.tool_registry {
@@ -172,7 +252,7 @@ impl QueryLoopConfig {
                 }
                 prompt
             },
-            project_instructions: engine.cached_project_instructions.clone(),
+            project_instructions,
             git_info: engine.cached_git_info.clone(),
             thinking_config: config.thinking_config.clone(),
             abort_rx: engine.abort_rx.clone(),

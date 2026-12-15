@@ -118,6 +118,30 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The instruction candidates in load order (#508/#1092): the user-level
+/// global layer first (when the state root resolves and it is not the same
+/// file as the project `AGENTS.md`), then the project trio. Shared by the
+/// loader and the per-turn stat signature (#1143) so both always agree on
+/// which files count — never re-derive the list at a call site.
+pub(crate) fn instruction_candidate_paths(
+    cwd: &Path,
+    user_agents_md: Option<&Path>,
+) -> Vec<(&'static str, PathBuf)> {
+    let mut candidates: Vec<(&'static str, PathBuf)> = Vec::new();
+    if let Some(path) = user_agents_md {
+        // A relocated state root that IS the project cwd (KERVAN_HOME=<project>)
+        // would inline the same file twice under two labels, double-spending
+        // the shared budget; the project candidate already covers it.
+        if !same_file(path, &cwd.join("AGENTS.md")) {
+            candidates.push(("~/.kervan/AGENTS.md", path.to_path_buf()));
+        }
+    }
+    candidates.push(("AGENTS.md", cwd.join("AGENTS.md")));
+    candidates.push((".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")));
+    candidates.push(("KERVAN.md", cwd.join("KERVAN.md")));
+    candidates
+}
+
 /// `_in` seam: the user-level candidate is injected so tests never depend on
 /// the real state root (`None` = no global file) (#1092).
 pub fn load_project_instructions_with_caps_in(
@@ -130,18 +154,7 @@ pub fn load_project_instructions_with_caps_in(
     // candidate exists only when the state root resolves — never a
     // cwd-relative fallback onto an empty sentinel (#669). A missing or
     // empty file is skipped silently, like any other candidate.
-    let mut candidates: Vec<(&str, PathBuf)> = Vec::new();
-    if let Some(path) = user_agents_md {
-        // A relocated state root that IS the project cwd (KERVAN_HOME=<project>)
-        // would inline the same file twice under two labels, double-spending
-        // the shared budget; the project candidate already covers it.
-        if !same_file(path, &cwd.join("AGENTS.md")) {
-            candidates.push(("~/.kervan/AGENTS.md", path.to_path_buf()));
-        }
-    }
-    candidates.push(("AGENTS.md", cwd.join("AGENTS.md")));
-    candidates.push((".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")));
-    candidates.push(("KERVAN.md", cwd.join("KERVAN.md")));
+    let candidates = instruction_candidate_paths(cwd, user_agents_md);
 
     let mut blocks: Vec<String> = Vec::new();
     let mut breakdown: Vec<String> = Vec::new();

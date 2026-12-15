@@ -394,8 +394,8 @@ pub struct QueryEngine {
     token_counter: Arc<tokio::sync::Mutex<crate::engine::token_counter::TokenCounter>>,
     /// Consecutive compact failures — triggers circuit breaker at MAX_COMPACT_FAILURES.
     compact_fail_count: usize,
-    /// Cached project instructions (loaded once in new()).
-    cached_project_instructions: Option<String>,
+    /// Cached project instructions + stat signature; stat-refreshed per turn (#1143).
+    cached_project_instructions: Arc<std::sync::Mutex<loop_config::CachedInstructions>>,
     /// Cached rule files (loaded once in new()).
     cached_rules_raw: Vec<CachedRule>,
     /// Cached git info (loaded once in new(), refreshed async each turn).
@@ -416,8 +416,10 @@ impl QueryEngine {
                 config.auto_compact_threshold_ratio,
             ),
         ));
-        // Pre-load caches (once, avoid re-reading every turn)
-        let cached_project_instructions = config.services.load_project_instructions(&config.cwd);
+        // Pre-load caches (instructions stat-refresh per turn, #1143)
+        let cached_project_instructions = Arc::new(std::sync::Mutex::new(
+            loop_config::CachedInstructions::load(&config.services, &config.cwd),
+        ));
         let cached_rules_raw = load_all_rule_files(&config.cwd);
         let cached_git_info = get_git_info(&config.cwd);
 
@@ -471,10 +473,11 @@ impl QueryEngine {
 
     /// Manually refresh the cached project instructions and rules.
     pub fn refresh_context_cache(&mut self) {
-        self.cached_project_instructions = self
-            .config
-            .services
-            .load_project_instructions(&self.config.cwd);
+        let mut cached = self
+            .cached_project_instructions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cached.reload(&self.config.services, &self.config.cwd);
         self.cached_rules_raw = load_all_rule_files(&self.config.cwd);
         self.cached_git_info = get_git_info(&self.config.cwd);
     }
