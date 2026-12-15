@@ -12,3 +12,6 @@ pub mod trait_def;
 pub use trait_def::{
     ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
 };
+
+#[cfg(test)]
+mod executor_alias_collision_tests;

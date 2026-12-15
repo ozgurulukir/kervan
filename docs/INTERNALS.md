@@ -796,6 +796,8 @@ The tool execution engine (`kervan-core/src/tools/executor.rs`) routes and runs 
 | **Batch Resolution Index** | `ToolMap` hash index for multiple requests (`requests.len() > 1`)       | Replaces $O(N \times M)$ linear scans with $O(1)$ hash map lookups.                        |
 | **Search Boundary Cache**  | Fast-path empty checks and slice comparisons in `dir_granted`           | Minimizes lock holding time on `GrantedSearchDirs` during parallel tool execution.         |
 
+**Alias resolution and collision warnings (#1168):** `ToolMap` indexes tool names and aliases case-insensitively. An alias that resolves to the registering tool itself — a case variant of its own name or a duplicate own alias — is redundant and skipped silently; a genuine cross-tool alias collision logs one `WARNING: Tool alias collision` per alias per `ToolMap` build. Builtin tools keep only non-redundant aliases (the case-insensitive primary name already covers lowercase spellings): `Skill` → `LoadSkill`, `Evolve` → `self_improve`, `mailbox` → `MailboxTool`.
+
 **Out-of-cwd grant scoping (issue #417):** an interactive "Always allow" on an
 out-of-cwd target grants EXACTLY the path the prompt showed — approving a
 single file (FileRead / FileWrite / FileEdit / NotebookEdit) records that file

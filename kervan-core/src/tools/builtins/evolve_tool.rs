@@ -48,7 +48,7 @@ impl Tool for EvolveTool {
     }
 
     fn aliases(&self) -> Vec<&str> {
-        vec!["evolve", "self_improve"]
+        vec!["self_improve"]
     }
 
     fn input_schema(&self) -> JsonSchema {
