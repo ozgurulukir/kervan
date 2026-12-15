@@ -1076,7 +1076,12 @@ const toolCards = moduleGuard.loadModule(
     $,
   },
 );
-const { addToolCall, addToolResult, showDiffPreview } = toolCards;
+const { addToolCall, addToolResult, toolOutputText } = toolCards;
+const { showDiffPreview } = moduleGuard.loadModule(
+  "diffPanel.js",
+  window.KervanDiffPanel,
+  { $ },
+);
 
 function addStatsBar(result) {
   const stick = beginStick();
@@ -2285,10 +2290,8 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     case "tool_result": {
       s.lastStreamType = "tool_result";
       addToolResult(e.tool_use_id, e.output, e.is_error, tab);
-      const outStr =
-        typeof e.output === "string"
-          ? e.output
-          : JSON.stringify(e.output || "");
+      // #1160: extract text BEFORE the diff sniff (stringifying collapsed \n).
+      const outStr = toolOutputText(e.tool_name, e.output);
       if (
         outStr.includes("@@") ||
         outStr.startsWith("diff --git") ||

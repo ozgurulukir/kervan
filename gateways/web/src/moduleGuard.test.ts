@@ -55,6 +55,7 @@ const MODULES = [
   "tabHistory.js",
   "turnState.js",
   "toolCards.js",
+  "diffPanel.js",
   "attachments.js",
   "panels.js",
   "graphVisualizer.js",

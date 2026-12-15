@@ -1990,6 +1990,60 @@ body {
   color: var(--text-dim);
 }
 
+/* Per-file sections in the diff panel (#1160): a flat unified diff is read
+   file by file, so each `diff --git` chunk becomes a collapsible section
+   whose head names the file and its +/-/hunk counts. The first section
+   starts open; the rest start collapsed so a multi-file diff opens as a
+   file list. Copied-diff text stays the raw unified diff. */
+.diff-file {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.diff-file-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.diff-file-head::-webkit-details-marker {
+  display: none;
+}
+
+/* The native marker is hidden above, so the disclosure cue is drawn here:
+   a chevron that points right when collapsed and down when open. */
+.diff-file-head::before {
+  content: "\25B8";
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.diff-file[open] > .diff-file-head::before {
+  content: "\25BE";
+}
+
+.diff-file-name {
+  font-weight: 600;
+  color: var(--text-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-file-meta {
+  color: var(--text-dim);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ═══════════════════════════════════════════════════════════════
    Graph & DAG Visualizer Panel
    ═══════════════════════════════════════════════════════════════ */

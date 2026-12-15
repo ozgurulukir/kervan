@@ -12,8 +12,8 @@
     "reason": "settle-hook bound, backstop suppression and turn-start cooperative bail (#1076, review fix)"
   },
   "gateways/web/public/app.js": {
-    "max": 3043,
-    "reason": "web shell surface (#1083)"
+    "max": 3046,
+    "reason": "web shell: diffPanel wiring for the diff extraction fix (#1160)"
   },
   "gateways/web/public/graphVisualizer.js": {
     "max": 1035,
