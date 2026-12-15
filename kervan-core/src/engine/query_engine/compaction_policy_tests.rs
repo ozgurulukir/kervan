@@ -372,3 +372,101 @@ async fn few_giant_messages_over_500k_tokens_compact_successfully() {
     assert_eq!(engine.get_messages().len(), 2, "boundary + retained tail");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
+
+/// Regression: the split gate must use the calibrated TokenCounter budget, not
+/// the crude chars/4 `estimate_tokens` (which undercounts CJK). A short CJK
+/// history whose calibrated estimate is over threshold must still compact.
+#[tokio::test]
+async fn compact_uses_calibrated_token_counter_budget_for_cjk_history() {
+    let (base_url, requests) = spawn_scripted_sse_server(vec![sse_text_turn("short summary")]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Fewer messages than keep_recent, so only the over_budget gate can make
+    // the split non-zero.
+    let messages = vec![user_text(&"你".repeat(4_000)), assistant_text("tail")];
+    let mut engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+    assert!(
+        estimate_tokens(engine.get_messages()) < 140_000,
+        "chars/4 estimate must undercount below the 200k*0.7 threshold"
+    );
+    engine
+        .token_counter_arc()
+        .lock()
+        .await
+        .calibrate(150_000, 0);
+
+    let result = engine
+        .compact()
+        .await
+        .expect("calibrated over-budget compact must progress");
+    assert!(result.tokens_after < result.tokens_before);
+    assert_eq!(engine.get_messages().len(), 2, "boundary + retained tail");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
+/// Regression: `context_overflow_compact` must not report success when the
+/// token-drop gate rejected the candidate and history was left untouched.
+#[tokio::test]
+async fn context_overflow_compact_reports_no_progress_when_history_untouched() {
+    use crate::engine::compact::context_overflow_compact;
+    use crate::engine::query_engine::loop_config::PerQueryParams;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = vec![user_text("only message")];
+    let engine = engine_with(None, dir.path().to_path_buf(), messages);
+    let config = QueryLoopConfig::from_engine(
+        &engine,
+        PerQueryParams {
+            initial_budget: None,
+        },
+    )
+    .await;
+    let mut messages = engine.get_messages().to_vec();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+
+    context_overflow_compact(&mut messages, &tx, &config).await;
+
+    assert_eq!(messages.len(), 1, "history must be left untouched");
+    let mut chunks = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let EngineEvent::AssistantChunk { content, .. } = event {
+            chunks.push(content);
+        }
+    }
+    assert!(
+        chunks.iter().all(|c| !c.contains("Compaction complete")),
+        "no-progress path must not claim compaction completed: {chunks:?}"
+    );
+    assert!(
+        chunks.iter().any(|c| c.contains("no progress")),
+        "expected a no-progress event, got {chunks:?}"
+    );
+}
+
+/// Regression: a provider-reported context overflow forces the token-aware
+/// split even when the crude estimate is below the threshold.
+#[tokio::test]
+async fn compact_messages_accepts_forced_over_budget_flag() {
+    use crate::engine::compact::compact_messages;
+    use crate::engine::query_engine::loop_config::PerQueryParams;
+
+    let (base_url, requests) = spawn_scripted_sse_server(vec![sse_text_turn("short summary")]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = vec![user_text(&"x".repeat(4_000)), assistant_text("tail")];
+    let engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+    let config = QueryLoopConfig::from_engine(
+        &engine,
+        PerQueryParams {
+            initial_budget: None,
+        },
+    )
+    .await;
+    let mut messages = engine.get_messages().to_vec();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+
+    compact_messages(&mut messages, tx, &config, 10, true)
+        .await
+        .expect("forced over-budget compact must split the short history");
+
+    assert_eq!(messages.len(), 2, "boundary + retained tail");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}

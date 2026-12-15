@@ -30,21 +30,20 @@ use crate::models::message::{Message, MessageContent};
 ///
 /// Uses the shared token-aware split boundary and only succeeds when the
 /// estimated token count strictly drops; otherwise history is left untouched
-/// and `compact_no_progress` is returned.
+/// and `compact_no_progress` is returned. `over_budget` must come from the
+/// caller's budget signal (TokenCounter status or a provider context-overflow
+/// error) rather than a fresh chars/4 estimate, which undercounts CJK history
+/// and calibrated baselines.
 pub async fn compact_messages(
     messages: &mut Vec<Message>,
     tx: mpsc::Sender<EngineEvent>,
     config: &QueryLoopConfig,
     keep_recent: usize,
+    over_budget: bool,
 ) -> Result<(), EngineError> {
     let tokens_before = estimate_tokens(messages);
-    let over_budget = exceeds_compact_threshold(
-        tokens_before,
-        config.context_window,
-        config.auto_compact_threshold_ratio,
-    );
     let old_count = token_aware_compact_split(messages, keep_recent, over_budget);
-    if old_count == 0 {
+    if old_count == 0 || old_count >= messages.len() {
         return Err(EngineError {
             code: "compact_no_progress".to_string(),
             message: "Compaction made no progress: no old messages to summarize".to_string(),
@@ -241,7 +240,8 @@ pub async fn context_overflow_compact(
         adaptive_keep_recent(&config.adaptive_compact).min(messages.len().saturating_sub(2).max(1));
     let tokens_before = estimate_tokens(messages);
     let split = token_aware_compact_split(messages, keep_recent, true);
-    if split > 0 {
+    let mut compacted = false;
+    if split > 0 && split < messages.len() {
         let old_messages = &messages[..split];
         let summary_prompt = format!(
             "Summarize the following conversation history concisely, \
@@ -366,6 +366,7 @@ pub async fn context_overflow_compact(
             let tokens_after = estimate_tokens(&next);
             if tokens_after < tokens_before {
                 *messages = next;
+                compacted = true;
                 crate::log_lifecycle!(
                     info,
                     "Auto-compact done, {} messages remaining ({} -> {} est. tokens)",
@@ -387,9 +388,14 @@ pub async fn context_overflow_compact(
     if let Some(msg) = user_msg {
         messages.push(msg);
     }
+    let status = if compacted {
+        "✅ Compaction complete — retrying...\n\n"
+    } else {
+        "⚠️ Compaction made no progress — retrying with unchanged context...\n\n"
+    };
     let _ = tx
         .send(EngineEvent::AssistantChunk {
-            content: "✅ Compaction complete — retrying...\n\n".to_string(),
+            content: status.to_string(),
             tool_use_id: None,
         })
         .await;

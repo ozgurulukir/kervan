@@ -365,7 +365,11 @@ Kervan 以 200K token 上下文窗口为目标，采用多层压缩策略和校�
 从代价最低到最高依次尝试。每一级共用同一套切分边界策略
 （`token_aware_compact_split` → `adjust_compact_split`）：保留有限的最近消息窗口；
 当历史超出预算时，把保留窗口限制在估算 token 总量的一半以内，使少量超大消息也能被摘要。
-只有估算 token 数严格下降时压缩才算成功；否则历史保持不变并返回 `compact_no_progress`。
+API 驱动的压缩路径（`compact_messages` 与 `QueryEngine::compact`）只有在估算 token 数
+严格下降时才会提交；否则历史保持不变并返回 `compact_no_progress`。
+`session_memory_compact` 使用相同的 token 下降门槛，但以布尔值报告未生效；
+内联的上下文溢出路径（`context_overflow_compact`）在无进展时保持历史不变并记录日志，
+同时循环继续重试。
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐

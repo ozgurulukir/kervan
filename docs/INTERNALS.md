@@ -199,9 +199,13 @@ Compaction is tried from cheapest to most expensive. Every level uses the
 same split-boundary policy (`token_aware_compact_split` →
 `adjust_compact_split`): keep up to the recent-message window, and while the
 history is over budget cap the retained window at half of the estimated
-tokens so a few giant messages can still be summarized. A compact only
-succeeds when its estimated token count strictly drops; otherwise history is
-left untouched and it reports `compact_no_progress`.
+tokens so a few giant messages can still be summarized. The API-driven
+compaction paths (`compact_messages` and `QueryEngine::compact`) only commit
+when the estimated token count strictly drops; otherwise history is left
+untouched and they return `compact_no_progress`. `session_memory_compact`
+applies the same token-drop gate but reports a boolean no-op, and the inline
+context-overflow path (`context_overflow_compact`) leaves history untouched
+and logs that it made no progress while the loop retries.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐

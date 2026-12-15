@@ -114,6 +114,36 @@ pub fn exceeds_compact_threshold(estimate: u64, context_window: u64, threshold_r
     estimate > threshold
 }
 
+/// Start index of the atomic retained unit ending at `idx`: a User
+/// `tool_result` message drags its matching Assistant `tool_use` message (and
+/// anything between them) into the same unit, so the retained window can never
+/// begin between a tool call and its result.
+fn retained_unit_start(messages: &[Message], idx: usize) -> usize {
+    let MessageContent::User { message, .. } = &messages[idx].content else {
+        return idx;
+    };
+    let result_ids = extract_tool_result_ids(message);
+    if result_ids.is_empty() {
+        return idx;
+    }
+    messages[..idx]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, candidate)| match &candidate.content {
+            MessageContent::Assistant { message, .. }
+                if message.content.iter().any(|block| match block {
+                    ContentBlock::ToolUse { id, .. } => result_ids.iter().any(|rid| rid == id),
+                    _ => false,
+                }) =>
+            {
+                Some(i)
+            }
+            _ => None,
+        })
+        .unwrap_or(idx)
+}
+
 /// Unified split boundary for every compaction path.
 ///
 /// Count policy retains up to `keep_recent` messages. When the history is
@@ -122,6 +152,10 @@ pub fn exceeds_compact_threshold(estimate: u64, context_window: u64, threshold_r
 /// older messages move into the summarized prefix once the cap would be
 /// crossed. This lets a few giant messages (or a short history) still shrink
 /// under compaction instead of failing as `compact_no_progress`.
+///
+/// The newest message (or trailing tool_use/tool_result turn) is always
+/// retained, even when it alone exceeds the cap, so a split can never consume
+/// the entire history. Returns `0` when there is no old prefix to summarize.
 ///
 /// The resulting index is passed through `adjust_compact_split` so no path
 /// can split a tool_use/tool_result pair or leave an orphaned tool_result.
@@ -137,8 +171,11 @@ pub fn token_aware_compact_split(
     if !over_budget && len <= keep_recent {
         return 0;
     }
-
     let keep_limit = keep_recent.min(len);
+    if keep_limit == 0 {
+        return 0;
+    }
+
     let total_tokens = estimate_tokens(messages);
     let token_cap = if over_budget && total_tokens > 0 {
         total_tokens / 2
@@ -147,20 +184,37 @@ pub fn token_aware_compact_split(
     };
 
     let mut split = len;
+    let mut retained_messages = 0usize;
     let mut retained_tokens = 0u64;
-    for (retained_count, i) in (0..len).rev().enumerate() {
-        if retained_count >= keep_limit {
+    let mut cursor = len;
+    while cursor > 0 {
+        if retained_messages >= keep_limit {
             break;
         }
-        let msg_tokens = estimate_tokens(std::slice::from_ref(&messages[i]));
-        let next_tokens = retained_tokens.saturating_add(msg_tokens);
-        if over_budget && total_tokens > 0 && next_tokens > token_cap {
-            // Over budget: stop retaining even if the window has no messages
-            // yet, so a single giant newest message can still be summarized.
+        let end = cursor - 1;
+        let start = retained_unit_start(messages, end);
+        let unit_len = end - start + 1;
+        if retained_messages > 0 && retained_messages + unit_len > keep_limit {
+            break;
+        }
+        let unit_tokens = estimate_tokens(&messages[start..=end]);
+        let next_tokens = retained_tokens.saturating_add(unit_tokens);
+        if over_budget && total_tokens > 0 && next_tokens > token_cap && retained_messages > 0 {
+            // Over budget: stop retaining older messages once the cap would
+            // be crossed. The first unit (the newest message/turn) is always
+            // kept, so the split never consumes the entire history.
             break;
         }
         retained_tokens = next_tokens;
-        split = i;
+        retained_messages += unit_len;
+        split = start;
+        cursor = start;
     }
-    adjust_compact_split(messages, split)
+
+    let adjusted = adjust_compact_split(messages, split);
+    if adjusted >= len {
+        // Safety net: an empty retained window is never a valid split.
+        return 0;
+    }
+    adjusted
 }

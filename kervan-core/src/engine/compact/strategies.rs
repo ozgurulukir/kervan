@@ -58,7 +58,7 @@ pub fn session_memory_compact_with_budget(
     // start the retained window between an assistant tool_use message and
     // its tool_result turn — shift the split so the pair stays together.
     let old_count = token_aware_compact_split(messages, DEFAULT_KEEP_RECENT, over_budget);
-    if old_count == 0 {
+    if old_count == 0 || old_count >= messages.len() {
         return false;
     }
 

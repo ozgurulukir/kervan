@@ -138,6 +138,55 @@ fn token_aware_split_shrinks_recent_window_for_giant_payload() {
 }
 
 #[test]
+fn token_aware_split_keeps_newest_giant_message_retained() {
+    // Newest message alone exceeds the token cap: it must still be retained
+    // (the split moves the older message into the prefix) instead of consuming
+    // the entire history.
+    let messages = vec![user("older"), user(&"x".repeat(2_100_000))];
+    let split = token_aware_compact_split(&messages, 10, true);
+    assert_eq!(split, 1, "only the older message may be summarized");
+    assert!(split < messages.len());
+    assert_eq!(messages.len() - split, 1, "newest message stays recent");
+}
+
+#[test]
+fn token_aware_split_returns_zero_for_single_giant_message() {
+    // A single over-cap message has no old prefix to summarize and must never
+    // be summarized away into a boundary-only history.
+    let messages = vec![user(&"x".repeat(2_100_000))];
+    assert_eq!(token_aware_compact_split(&messages, 10, true), 0);
+}
+
+#[test]
+fn token_aware_split_keeps_trailing_tool_pair_recent() {
+    // The trailing tool_result alone exceeds the cap; its assistant tool_use
+    // must be retained with it, never moved into the summarized prefix.
+    let messages = vec![
+        user("older"),
+        assistant_tool_use("t1", "Bash", json!({})),
+        tool_result("t1", json!("x".repeat(2_100_000))),
+    ];
+    let split = token_aware_compact_split(&messages, 10, true);
+    assert_eq!(
+        split, 1,
+        "older user message summarized, tool pair retained"
+    );
+    assert!(contains_tool_use_id(&messages[split], "t1"));
+    assert!(contains_tool_use_id(&messages[split + 1], "t1"));
+}
+
+#[test]
+fn session_memory_compact_refuses_single_giant_message() {
+    // Empty retained window must be refused: a lone giant message cannot be
+    // replaced with just a [Session Memory] boundary.
+    let mut messages = vec![user(&"x".repeat(2_100_000))];
+    let before = messages[0].uuid.clone();
+    assert!(!session_memory_compact(&mut messages, "summary"));
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].uuid, before);
+}
+
+#[test]
 fn reactive_compact_drops_giant_oldest_turn_without_under_dropping() {
     let giant = "g".repeat(4000);
     let mut messages = vec![

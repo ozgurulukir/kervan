@@ -21,8 +21,7 @@ use crate::engine::compact::pre_query::{
     EMERGENCY_TAIL_KEEP,
 };
 use crate::engine::compact::{
-    exceeds_compact_threshold, session_memory_compact_with_budget, token_aware_compact_split,
-    DEFAULT_KEEP_RECENT,
+    session_memory_compact_with_budget, token_aware_compact_split, DEFAULT_KEEP_RECENT,
 };
 use crate::engine::git_info::{get_git_info, GitInfo};
 use crate::engine::session_memory::SessionMemory;
@@ -738,13 +737,15 @@ impl QueryEngine {
     /// pair) and only succeeds when the estimated token count strictly drops.
     pub async fn compact(&mut self) -> Result<CompactResult, EngineError> {
         let tokens_before = estimate_tokens(&self.messages);
-        let over_budget = exceeds_compact_threshold(
-            tokens_before,
-            self.config.context_window,
-            self.config.auto_compact_threshold_ratio,
-        );
+        // Use the same calibrated TokenCounter estimate that drives
+        // budget_status/should_compact instead of a fresh chars/4 count.
+        let over_budget = {
+            let counter = self.token_counter.lock().await;
+            let est = counter.current_estimate(&self.messages);
+            counter.should_compact_given(est)
+        };
         let split = token_aware_compact_split(&self.messages, DEFAULT_KEEP_RECENT, over_budget);
-        if split == 0 {
+        if split == 0 || split >= self.messages.len() {
             return Err(EngineError {
                 code: "compact_no_progress".to_string(),
                 message: "Compaction made no progress: no old messages to summarize".to_string(),
