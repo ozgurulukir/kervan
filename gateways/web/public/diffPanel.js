@@ -57,17 +57,23 @@
     return secs;
   }
 
-  // The card's diff gate (#1164): the same markers the old app.js sniff
-  // used, moved here with the panel. Counting is hunk-aware like
+  // The card's diff gate (#1164): the old app.js sniff's markers, moved
+  // here with the panel — minus the bare `@@` substring arm. That arm used
+  // to merely also open the panel next to a verbatim dump; as a card gate
+  // it would collapse a Shell result like `grep "@@"` output behind a
+  // mislabeled `Diff:` summary (round-1 review MINOR). A hunk header is
+  // `@@ ... @@`-shaped instead, and the `+++ b/`/`--- a/` file markers
+  // already cover every real unified diff. Counting is hunk-aware like
   // `diffFileSections` below: `+++`/`---` markers and `++`-prefixed content
-  // never count as changes, and a new `diff --git` header resets the hunk.
+  // never count as changes, and a `diff --git` header — or a headerless
+  // `--- `/`+++ ` chunk boundary — resets the hunk.
   function looksLikeDiff(text) {
     return (
       typeof text === "string" &&
-      (text.includes("@@") ||
-        text.startsWith("diff --git") ||
+      (text.startsWith("diff --git") ||
         text.includes("--- a/") ||
-        text.includes("+++ b/"))
+        text.includes("+++ b/") ||
+        /@@ .* @@/.test(text))
     );
   }
 
@@ -75,18 +81,29 @@
     let add = 0;
     let del = 0;
     let files = 0;
+    let headerless = 0;
     let inHunk = false;
     for (const raw of text.split("\n")) {
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
       if (line.startsWith("diff --git ")) {
         files++;
         inHunk = false;
+        continue;
+      }
+      // A headerless `diff -u` chunk boundary: `--- ` while a hunk is open
+      // (and no git header has been seen) starts the next file there, so
+      // its marker lines are headers again, not changes.
+      if (line.startsWith("--- ") && inHunk && files === 0) {
+        headerless++;
+        inHunk = false;
+        continue;
       }
       if (line.startsWith("@@")) inHunk = true;
       else if (inHunk && line.startsWith("+")) add++;
       else if (inHunk && line.startsWith("-")) del++;
     }
-    const fileCount = Math.max(files, 1);
+    // No git headers: one file, plus one per headerless boundary above.
+    const fileCount = files > 0 ? files : headerless + 1;
     return {
       add,
       del,
@@ -101,7 +118,6 @@
         (fileCount === 1 ? " file" : " files"),
     };
   }
-
   function create(deps) {
     const { $ } = deps;
     let currentDiffText = "";

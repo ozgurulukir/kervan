@@ -226,13 +226,10 @@ describe("diff panel text extraction (#1160)", () => {
   });
 
   test("the diff sniff fires on the extracted text", () => {
+    // The gate lives in diffPanel.js since #1164 (lifted, production code).
+    const looksLikeDiff = lift(DIFF_PANEL, "looksLikeDiff");
     const outStr = toolOutputText("Shell", shellOutput);
-    assert.ok(
-      outStr.includes("@@") ||
-        outStr.startsWith("diff --git") ||
-        outStr.includes("--- a/") ||
-        outStr.includes("+++ b/"),
-    );
+    assert.equal(looksLikeDiff(outStr), true);
     // And it does not fire for a non-diff Shell result (no false panel).
     const plain = toolOutputText("Shell", {
       stdout: "hello\n",
@@ -240,14 +237,13 @@ describe("diff panel text extraction (#1160)", () => {
       exit_code: 0,
       output: "hello\n",
     });
-    assert.ok(
-      !(
-        plain.includes("@@") ||
-        plain.startsWith("diff --git") ||
-        plain.includes("--- a/") ||
-        plain.includes("+++ b/")
-      ),
-    );
+    assert.equal(looksLikeDiff(plain), false);
+    // #1164 round-1 review MINOR: a bare `@@` substring (e.g. `grep "@@"`
+    // output) must NOT collapse the card behind a mislabeled summary.
+    assert.equal(looksLikeDiff("a@@b\n"), false);
+    assert.equal(looksLikeDiff('src/x.ts:1: const s = "@@";\n'), false);
+    // A real hunk header still fires even without any file marker.
+    assert.equal(looksLikeDiff("@@ -1 +1 @@\n+x\n"), true);
   });
 
   test("a plain-string result passes through unchanged", () => {
@@ -307,8 +303,12 @@ describe("diff panel text extraction (#1160)", () => {
       APP,
       /showDiffPreview,\s*\n\s*looksLikeDiff,\s*\n\s*diffSummary,/,
     );
+    const toolResultCase = APP.match(
+      /case "tool_result": \{[\s\S]*?\n    case "permission_request":/,
+    );
+    assert.ok(toolResultCase, "tool_result case must exist");
     assert.ok(
-      !/case "tool_result":[\s\S]{0,300}?showDiffPreview\(/.test(APP),
+      !toolResultCase![0].includes("showDiffPreview("),
       "tool_result must not open the diff panel",
     );
     assert.ok(
@@ -665,6 +665,25 @@ describe("diff panel text extraction (#1160)", () => {
           files: 1,
           label: "+2 \u22122 \u00B7 1 file",
         },
+      );
+      // Headerless concatenated `diff -u` chunks: the second chunk's
+      // ---/+++ markers are file headers, not changes, and each chunk is a
+      // file (round-1 review MINOR).
+      const headerless = [
+        "--- a/one",
+        "+++ b/one",
+        "@@ -1,1 +1,1 @@",
+        "-old1",
+        "+new1",
+        "--- a/two",
+        "+++ b/two",
+        "@@ -1,1 +1,1 @@",
+        "-old2",
+        "+new2",
+      ].join("\n");
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(diffPanel.diffSummary(headerless))),
+        { add: 2, del: 2, files: 2, label: "+2 \u22122 \u00B7 2 files" },
       );
       // A headerless `git log -p` preamble still counts as one file and its
       // pre-hunk +/- lines never count.
