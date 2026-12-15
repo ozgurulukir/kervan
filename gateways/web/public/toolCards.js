@@ -1,5 +1,6 @@
 /**
- * Tool call/result cards and diff preview panel (#726, #724).
+ * Tool call/result cards (#726, #724). The diff preview panel lives in
+ * diffPanel.js since #1160.
  *
  * Tool cards render into the owning tab's transcript container whether or not
  * that tab is currently active, so backgrounded tabs never lose tool cards or

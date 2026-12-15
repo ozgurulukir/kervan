@@ -249,6 +249,19 @@ describe("diff panel text extraction (#1160)", () => {
     assert.equal(toolOutputText("Bash", DIFF), DIFF);
   });
 
+  test("combined output wins over stdout when both are present (#1160 review F1)", () => {
+    // Every other fixture sets stdout === output, which cannot distinguish
+    // the priority: swapping the fields must fail somewhere. bash_tool.rs
+    // builds `output` as the COMBINED stream (stdout+stderr), so it wins.
+    const combined = toolOutputText("Shell", {
+      stdout: "noise-only line\n",
+      stderr: "",
+      exit_code: 0,
+      output: DIFF + "\n",
+    });
+    assert.equal(combined, DIFF + "\n");
+  });
+
   test("a stdout-only Shell result (no combined output field) still extracts", () => {
     assert.equal(
       toolOutputText("Shell", { stdout: DIFF, stderr: "", exit_code: 0 }),
@@ -264,6 +277,11 @@ describe("diff panel text extraction (#1160)", () => {
     assert.equal(sections[0].del, 1);
     assert.equal(sections[0].hunks, 1);
     assert.equal(sections[1].path, "src/app.ts");
+    // Paths with spaces survive (slice, not split, on the +++ b/ prefix).
+    const spaced = diffFileSections(
+      "diff --git a/my file.txt b/my file.txt\n+++ b/my file.txt\n@@ -1 +1 @@\n+x",
+    );
+    assert.equal(spaced[0].path, "my file.txt");
     assert.equal(sections[1].add, 1);
     assert.equal(sections[1].del, 0);
     assert.equal(sections[1].hunks, 1);
@@ -284,11 +302,33 @@ describe("diff panel text extraction (#1160)", () => {
   });
 
   test("the module-guard stub keeps the string case (dead toolCards degrades, not escapes)", () => {
-    const guard = fs.readFileSync(
-      new URL("../public/moduleGuard.js", import.meta.url),
-      "utf8",
+    // Behavioral, through the REAL guard: a dead bundle must keep the
+    // plain-string case and yield "" for objects — a stub body change to
+    // JSON.stringify would pass a source-text pin but fails here.
+    const dom = new JSDOM("", {
+      runScripts: "outside-only",
+      url: "https://example.invalid/",
+    });
+    dom.window.eval(
+      fs.readFileSync(
+        new URL("../public/moduleGuard.js", import.meta.url),
+        "utf8",
+      ),
     );
-    assert.match(guard, /toolOutputText: \(_name, output\)/);
+    const guard = dom.window.KervanModuleGuard?.create({
+      setStatus: () => {},
+      addSystemMessage: () => {},
+      esc: (s: unknown) => String(s ?? ""),
+      isBooted: () => true,
+    });
+    assert.ok(guard, "real module guard must load");
+    const stub = guard.loadModule("toolCards.js", undefined, {});
+    assert.equal(stub.toolOutputText("Shell", DIFF), DIFF);
+    assert.equal(
+      stub.toolOutputText("Shell", { stdout: DIFF, output: DIFF }),
+      "",
+    );
+    assert.equal(stub.toolOutputText("Shell", null), "");
   });
 
   test("non-string fields never reach the gate (#1160 review #1)", () => {
@@ -318,12 +358,9 @@ describe("diff panel text extraction (#1160)", () => {
     // Section 0 = headerless preamble; the first FILE section is index 1.
     assert.equal(sections[0].header, "");
     assert.equal(sections[1].path, "bun.lock");
-    // showDiffPreview opens the first section with a header (findIndex) —
-    // pin that here via the same lookup the renderer uses.
-    assert.equal(
-      sections.findIndex((s: any) => s.header),
-      1,
-    );
+    // The open-slot rule itself is pinned by the rendered jsdom test below
+    // (a preamble must not steal it); here only the section SHAPE matters.
+    assert.equal(sections[1].header.startsWith("diff --git"), true);
   });
 
   test("++ / -- content lines inside a hunk are counted (#1160 review #4)", () => {

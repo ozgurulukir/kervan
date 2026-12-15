@@ -1374,7 +1374,7 @@ function openProject(p) {
   activateTab(p.cwd);
 }
 
-// Diff preview moved to toolCards.js (#726).
+// Diff preview lives in diffPanel.js (#1160; toolCards.js before that, #726).
 
 /**
  * Resolve the placeholder `__default__` / `__home__` tab key once `init` names
