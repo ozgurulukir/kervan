@@ -1238,62 +1238,8 @@ mod compact_boundary_tests {
         );
     }
 
-    /// (#1055) Request emission is generic serde over `ContentBlock`:
-    /// a captured Anthropic signature must ride the request JSON when
-    /// present and leave no field behind when absent.
-    #[test]
-    fn thinking_signature_rides_request_json_when_present_and_omitted_when_absent() {
-        let config = make_config();
-        let make = |signature: Option<String>| {
-            vec![
-                user_message("work on it"),
-                Message {
-                    uuid: uuid::Uuid::new_v4().to_string(),
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                    content: MessageContent::Assistant {
-                        message: crate::models::message::ApiAssistantMessage {
-                            role: "assistant".to_string(),
-                            content: vec![ContentBlock::Thinking {
-                                thinking: "plan".to_string(),
-                                reasoning_details: None,
-                                signature,
-                            }],
-                            stop_reason: Some("end_turn".to_string()),
-                            usage: None,
-                        },
-                        cost_usd: 0.0,
-                        duration_ms: 0,
-                    },
-                },
-                user_message("continue"),
-            ]
-        };
-
-        let signed = build_api_request(&make(Some("sig-abc".to_string())), &config);
-        assert!(
-            signed.messages.iter().any(|m| {
-                m.get("content")
-                    .and_then(|c| c.as_array())
-                    .is_some_and(|blocks| {
-                        blocks
-                            .iter()
-                            .any(|b| b.get("signature").and_then(|s| s.as_str()) == Some("sig-abc"))
-                    })
-            }),
-            "signature must reach the wire request: {:?}",
-            signed.messages
-        );
-
-        let unsigned = build_api_request(&make(None), &config);
-        assert!(
-            !serde_json::to_string(&unsigned.messages)
-                .unwrap()
-                .contains("signature"),
-            "absent signature must leave no field: {:?}",
-            unsigned.messages
-        );
-    }
-
+    #[cfg(test)]
+    mod signature_tests;
     /// Other system subtypes (local command output, attachments) are still
     /// local-only and must not reach the wire.
     #[test]
