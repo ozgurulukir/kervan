@@ -28,6 +28,7 @@ pub(crate) mod system;
 pub(crate) mod tasks;
 pub(crate) mod team;
 pub(crate) mod telemetry;
+pub(crate) mod telemetry_reply;
 pub(crate) mod template;
 pub(crate) mod tools;
 pub(crate) mod trust;
@@ -46,8 +47,6 @@ use kervan_core::engine::shared_session::{ClientId, SharedSession};
 use kervan_core::ipc::protocol::JsonRpcMessage;
 use kervan_core::ipc::router::{parse_client_method, ClientMethod};
 use kervan_core::ipc::server::{IpcConnection, IpcError, IpcWriter};
-
-use crate::SharedState;
 
 use self::catalog::*;
 use self::cron::*;
@@ -69,6 +68,7 @@ use self::template::*;
 use self::tools::*;
 use self::trust::*;
 use self::wake::*;
+use crate::SharedState;
 
 /// Loop control returned by `scm_*` handlers that contain early exits.
 pub(super) enum ScmFlow {
