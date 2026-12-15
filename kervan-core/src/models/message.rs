@@ -82,11 +82,16 @@ pub enum ContentBlock {
         /// preserved verbatim for replay on the same provider (#1055).
         /// `None` on every other path; the Anthropic adapter strips
         /// it before sending (unknown field on its wire shape).
-        /// Anthropic's native `signature_delta` is dropped at ingest
-        /// (#1080): this shape has no signature slot, so Anthropic
-        /// thinking blocks replay unsigned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_details: Option<Value>,
+        /// Anthropic-native thinking signature, captured from the
+        /// stream's `signature_delta` at ingest (#1055) and replayed
+        /// verbatim on the Anthropic wire. The OpenAI adapter never
+        /// reads this field (its wire shape has no signature slot
+        /// outside OpenRouter `reasoning_details` entries), so it is
+        /// stripped there. `None` on every other path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     #[serde(rename = "image")]
     Image { source: ImageSource },
@@ -443,11 +448,14 @@ mod tests {
         let thinking = ContentBlock::Thinking {
             thinking: "let me think".to_string(),
             reasoning_details: None,
+            signature: None,
         };
         let json = serde_json::to_string(&thinking).unwrap();
         assert!(json.contains("\"type\":\"thinking\""));
         // Absent details stay absent on the wire (no null field).
         assert!(!json.contains("reasoning_details"));
+        // Absent signature stays absent too (#1055).
+        assert!(!json.contains("signature"));
 
         // Present details round-trip verbatim (#1055 passthrough).
         let with_details = ContentBlock::Thinking {
@@ -455,6 +463,7 @@ mod tests {
             reasoning_details: Some(serde_json::json!([
                 {"type": "reasoning.encrypted", "data": "gAAAA", "id": "r1"},
             ])),
+            signature: None,
         };
         let json = serde_json::to_string(&with_details).unwrap();
         let parsed: ContentBlock = serde_json::from_str(&json).unwrap();
@@ -465,6 +474,22 @@ mod tests {
                 let details = reasoning_details.expect("details preserved");
                 assert_eq!(details[0]["type"], "reasoning.encrypted");
                 assert_eq!(details[0]["data"], "gAAAA");
+            }
+            _ => panic!("thinking block must round-trip as thinking"),
+        }
+
+        // Present signature round-trips (#1055 Anthropic replay slot).
+        let with_signature = ContentBlock::Thinking {
+            thinking: "let me think".to_string(),
+            reasoning_details: None,
+            signature: Some("sig-xyz".to_string()),
+        };
+        let json = serde_json::to_string(&with_signature).unwrap();
+        assert!(json.contains("\"signature\":\"sig-xyz\""));
+        let parsed: ContentBlock = serde_json::from_str(&json).unwrap();
+        match parsed {
+            ContentBlock::Thinking { signature, .. } => {
+                assert_eq!(signature.as_deref(), Some("sig-xyz"));
             }
             _ => panic!("thinking block must round-trip as thinking"),
         }

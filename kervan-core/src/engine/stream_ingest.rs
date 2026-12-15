@@ -119,6 +119,32 @@ pub fn parse_tool_input_json(buffer: &str) -> ToolInputJson {
 /// is dropped loudly in the thinking-delta arm.
 const MAX_REASONING_DETAIL_ENTRIES: usize = 64;
 
+/// Per-thinking-block cap on the captured Anthropic `signature`
+/// (#1055), mirroring the `reasoning_details` bound above: the
+/// signature is persisted verbatim in session transcripts, so ingest
+/// bounds it; overflow is truncated loudly by `cap_signature`, shared
+/// by the `content_block_start` seed and the `signature_delta` arm.
+/// Real Anthropic signatures are a few hundred base64 chars.
+const MAX_SIGNATURE_CHARS: usize = 16_384;
+
+/// Bound a captured signature to `MAX_SIGNATURE_CHARS`, truncating
+/// loudly: the value is persisted verbatim in session transcripts, so
+/// an unbounded provider stream cannot grow the block without limit.
+/// `source` names the capture site in the warning.
+fn cap_signature(sig: &str, source: &str) -> String {
+    if sig.chars().count() > MAX_SIGNATURE_CHARS {
+        crate::log_lifecycle!(
+            warn,
+            "[WARN] {} exceeds {} chars; truncating (#1055)",
+            source,
+            MAX_SIGNATURE_CHARS
+        );
+        sig.chars().take(MAX_SIGNATURE_CHARS).collect()
+    } else {
+        sig.to_string()
+    }
+}
+
 /// Bounded snippet of a malformed input buffer for error logs.
 fn tool_input_snippet(buffer: &str) -> String {
     const MAX_SNIPPET_CHARS: usize = 200;
@@ -222,6 +248,9 @@ enum OpenBlockKind {
         /// Provider-native detail entries (`reasoning_details`) riding
         /// thinking deltas, accumulated verbatim for replay (#1055).
         reasoning_details: Vec<Value>,
+        /// Anthropic-native signature from `signature_delta`,
+        /// captured verbatim for replay (#1055).
+        signature: Option<String>,
     },
     ToolUse {
         id: String,
@@ -327,11 +356,13 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>) {
         OpenBlockKind::Thinking {
             text,
             reasoning_details,
+            signature,
         } => {
-            if !text.is_empty() || !reasoning_details.is_empty() {
+            if !text.is_empty() || !reasoning_details.is_empty() || signature.is_some() {
                 // Encrypted-only reasoning (no readable text) still
                 // yields a block so its details survive for
-                // same-provider replay (#1055).
+                // same-provider replay (#1055); a signature-only
+                // block is preserved the same way.
                 out.push(ContentBlock::Thinking {
                     thinking: text,
                     reasoning_details: if reasoning_details.is_empty() {
@@ -339,6 +370,7 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>) {
                     } else {
                         Some(Value::Array(reasoning_details))
                     },
+                    signature,
                 });
             }
         }
@@ -472,6 +504,15 @@ pub async fn ingest_stream_events(
                         "thinking" => OpenBlockKind::Thinking {
                             text: String::new(),
                             reasoning_details: Vec::new(),
+                            // A start block may carry a signature
+                            // (non-streaming-shaped gateways); the
+                            // streaming shape leaves it empty here
+                            // and fills it via `signature_delta`.
+                            signature: content_block
+                                .get("signature")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(|s| cap_signature(s, "content_block_start signature")),
                         },
                         _ => OpenBlockKind::Unknown,
                     };
@@ -544,6 +585,7 @@ pub async fn ingest_stream_events(
                                         kind: OpenBlockKind::Thinking {
                                             text: String::new(),
                                             reasoning_details: Vec::new(),
+                                            signature: None,
                                         },
                                     });
                                     open_blocks.len() - 1
@@ -551,6 +593,7 @@ pub async fn ingest_stream_events(
                             if let OpenBlockKind::Thinking {
                                 text: acc,
                                 reasoning_details,
+                                signature: _,
                             } = &mut open_blocks[pos].kind
                             {
                                 if let Some(t) = text {
@@ -598,13 +641,41 @@ pub async fn ingest_stream_events(
                             }
                         }
                         // Anthropic `signature_delta` carries the
-                        // thinking-block signature. It is dropped by
-                        // design (#1080): `ContentBlock::Thinking` has
-                        // no signature slot and the Anthropic adapter
-                        // strips `reasoning_details` before sending, so
-                        // a native signature cannot survive replay
-                        // today — thinking blocks replay unsigned.
-                        "signature_delta" => {}
+                        // thinking-block signature in the delta's
+                        // `signature` field. Anthropic sends exactly
+                        // one per thinking block, just before
+                        // `content_block_stop`, holding the full
+                        // signature (streaming docs; the SDK snapshot
+                        // SETS the field) — so capture is a set, not
+                        // an append, and a repeat delta replaces.
+                        // The value rides the thinking block for
+                        // verbatim Anthropic replay (#1055); the
+                        // OpenAI adapter never reads it.
+                        "signature_delta" => {
+                            if let Some(sig) = delta.get("signature").and_then(|v| v.as_str()) {
+                                if !sig.is_empty() {
+                                    let pos = find_open_block(&open_blocks, index, "thinking")
+                                        .unwrap_or_else(|| {
+                                            open_blocks.push(OpenBlock {
+                                                index,
+                                                kind: OpenBlockKind::Thinking {
+                                                    text: String::new(),
+                                                    reasoning_details: Vec::new(),
+                                                    signature: None,
+                                                },
+                                            });
+                                            open_blocks.len() - 1
+                                        });
+                                    if let OpenBlockKind::Thinking { signature, .. } =
+                                        &mut open_blocks[pos].kind
+                                    {
+                                        // Bound via the shared cap
+                                        // helper (see `cap_signature`).
+                                        *signature = Some(cap_signature(sig, "signature_delta"));
+                                    }
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1076,14 +1147,180 @@ mod tests {
                     ContentBlock::Thinking {
                         thinking,
                         reasoning_details,
+                        signature,
                     } => {
                         assert_eq!(thinking, "step by step");
+                        assert_eq!(signature, &None, "OpenAI path carries no signature");
                         let details = reasoning_details.as_ref().expect("details preserved");
                         assert_eq!(details[0]["signature"], "sig-9");
                         assert_eq!(details[1]["data"], "gAAAA");
                     }
                     other => panic!("expected thinking block, got {other:?}"),
                 }
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        }
+    }
+
+    /// (#1055) Anthropic `signature_delta` must land on the ingested
+    /// thinking block. Anthropic sends exactly one per block, just
+    /// before `content_block_stop`, carrying the full signature in
+    /// the delta's `signature` field; capture is a SET (a repeat
+    /// delta replaces, matching the documented single-delta shape),
+    /// pinned by the stale first delta below.
+    #[tokio::test]
+    async fn signature_delta_lands_on_thinking_block() {
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"stale"}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-final"}}"#,
+            ),
+            sse(r#"{"type":"content_block_stop","index":0}"#),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                assert_eq!(turn.content_blocks.len(), 1);
+                match &turn.content_blocks[0] {
+                    ContentBlock::Thinking {
+                        thinking,
+                        reasoning_details,
+                        signature,
+                    } => {
+                        assert_eq!(thinking, "plan");
+                        assert_eq!(reasoning_details, &None);
+                        assert_eq!(
+                            signature.as_deref(),
+                            Some("sig-final"),
+                            "signature_delta sets (last delta wins)"
+                        );
+                    }
+                    other => panic!("expected thinking block, got {other:?}"),
+                }
+            }
+            StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
+            StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
+            StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        }
+    }
+
+    /// (#1055) A `content_block_start` seed signature must be bounded
+    /// by the same cap as `signature_delta`: oversized seeds truncate
+    /// to `MAX_SIGNATURE_CHARS`, a normal seed survives verbatim, and
+    /// an empty seed stays `None` (the empty-filter is preserved).
+    #[tokio::test]
+    async fn signature_seed_is_capped_and_normal_seed_preserved() {
+        let oversized = "a".repeat(MAX_SIGNATURE_CHARS + 100);
+        let frames = [
+            sse(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            ),
+            sse(&format!(
+                r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"thinking","thinking":"","signature":"{oversized}"}}}}"#
+            )),
+            sse(
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan-a"}}"#,
+            ),
+            sse(r#"{"type":"content_block_stop","index":0}"#),
+            sse(
+                r#"{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":"sig-seed"}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"plan-b"}}"#,
+            ),
+            sse(r#"{"type":"content_block_stop","index":1}"#),
+            sse(
+                r#"{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            ),
+            sse(
+                r#"{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"plan-c"}}"#,
+            ),
+            sse(r#"{"type":"content_block_stop","index":2}"#),
+            sse(r#"{"type":"message_stop"}"#),
+        ];
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            anthropic_stream(&frames),
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => {
+                assert_eq!(turn.content_blocks.len(), 3);
+                let signatures: Vec<Option<String>> = turn
+                    .content_blocks
+                    .iter()
+                    .map(|b| match b {
+                        ContentBlock::Thinking { signature, .. } => signature.clone(),
+                        other => panic!("expected thinking block, got {other:?}"),
+                    })
+                    .collect();
+                let capped = signatures[0].as_deref().expect("oversized seed kept");
+                assert_eq!(
+                    capped.chars().count(),
+                    MAX_SIGNATURE_CHARS,
+                    "oversized seed must truncate at the ingest cap"
+                );
+                assert!(capped.chars().all(|c| c == 'a'));
+                assert_eq!(
+                    signatures[1].as_deref(),
+                    Some("sig-seed"),
+                    "normal seed survives verbatim"
+                );
+                assert_eq!(signatures[2], None, "empty seed stays None");
             }
             StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
             StreamIngest::Aborted => panic!("expected Continue, got Aborted"),

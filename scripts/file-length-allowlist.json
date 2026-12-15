@@ -84,8 +84,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1403,
-    "reason": "user-level AGENTS.md global layer: state-root candidate resolution and canonical same-file guard (#1092)"
+    "max": 1466,
+    "reason": "signature-aware content check plus request-emission pin test (#1055)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 570,
@@ -256,8 +256,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 3139,
-    "reason": "reasoning_details token estimate review fix: count details without mirrored thinking + regression test (#1080)"
+    "max": 3142,
+    "reason": "compile-forced signature field in estimate match and test constructions (#1055)"
   },
   "kervan-core/src/engine/query_loop.rs": {
     "max": 2013,
@@ -296,8 +296,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 1716,
-    "reason": "empty-delta guard, phantom drop, details cap + tests (#1080, #1075)"
+    "max": 1953,
+    "reason": "shared cap_signature helper for seed and delta arms plus seed-cap regression test (#1055)"
   },
   "kervan-core/src/engine/task_manager.rs": {
     "max": 532,
@@ -528,8 +528,8 @@
     "reason": "sanitize_detail wraps at mesh_cli error print and construction sites (#1021)"
   },
   "kervan-core/src/models/message.rs": {
-    "max": 530,
-    "reason": "signature_delta drop documented (#1080)"
+    "max": 555,
+    "reason": "Thinking.signature slot beside reasoning_details plus serialization tests (#1055)"
   },
   "kervan-core/src/models/task.rs": {
     "max": 506,
