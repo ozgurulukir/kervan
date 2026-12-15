@@ -34,11 +34,14 @@ const API_TCP_KEEPALIVE_SECS: u64 = 30;
 /// Strip provider-native `reasoning_details` entries from thinking
 /// blocks (#1055): the internal model preserves them for OpenRouter
 /// replay, but they are an unknown field on the Anthropic wire shape.
-/// An encrypted-only block (no readable text) becomes an unsigned
-/// empty thinking block once its details are stripped, which the
-/// Anthropic API rejects; the details carry no continuity on this
-/// wire, so such blocks are dropped, along with any message left
-/// with an empty content array.
+/// An encrypted-only, unsigned block (no readable text and no
+/// signature) becomes an unsigned empty thinking block once its
+/// details are stripped, which the Anthropic API rejects; the
+/// details carry no continuity on this wire, so such blocks are
+/// dropped, along with any message left with an empty content array.
+/// A signed block — even an otherwise-empty one — is retained (#1138):
+/// its signature is native Anthropic wire shape and carries the
+/// continuity the stripped details cannot.
 fn strip_reasoning_details(messages: &mut Vec<serde_json::Value>) {
     for msg in messages.iter_mut() {
         if let Some(blocks) = msg.get_mut("content").and_then(|c| c.as_array_mut()) {
@@ -54,7 +57,11 @@ fn strip_reasoning_details(messages: &mut Vec<serde_json::Value>) {
                     .get("thinking")
                     .and_then(|t| t.as_str())
                     .is_none_or(|t| t.trim().is_empty());
-                !(had_details && text_empty)
+                let has_signature = obj
+                    .get("signature")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+                !(had_details && text_empty && !has_signature)
             });
         }
     }

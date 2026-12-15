@@ -182,6 +182,31 @@ fn strip_reasoning_details_preserves_thinking_signature() {
 }
 
 #[test]
+fn strip_reasoning_details_preserves_signed_empty_thinking_block() {
+    // #1138: an otherwise-empty thinking block carrying a non-empty
+    // signature must survive stripping — the signature is native
+    // Anthropic wire shape, so the block is signed, not the unsigned
+    // empty block the encrypted-only drop targets.
+    let mut messages = vec![serde_json::json!({
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "", "signature": "sig", "reasoning_details": [{"type": "reasoning.encrypted", "data": "x"}]},
+        ],
+    })];
+    super::strip_reasoning_details(&mut messages);
+    assert_eq!(
+        messages.len(),
+        1,
+        "signed empty block must not drop its message"
+    );
+    let blocks = messages[0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["signature"], "sig");
+    assert_eq!(blocks[0]["thinking"], "");
+    assert!(blocks[0].get("reasoning_details").is_none());
+}
+
+#[test]
 fn test_client_custom_config() {
     let client = AnthropicClient::new(ApiClientConfig {
         api_key: "sk-ant-test".to_string(),
