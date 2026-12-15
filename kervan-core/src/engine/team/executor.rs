@@ -5,7 +5,7 @@
 //!
 //! # Execution Modes
 //!
-//! - **Parallel**: All agents execute simultaneously, results are collected at the end.
+//! - **Parallel**: All agents execute simultaneously, results are joined at the wave barrier.
 //! - **Sequence**: Agents execute one after another, each receiving the previous result.
 //! - **DAG**: Agents execute according to a dependency graph, with parallel execution
 //!   of independent nodes.
@@ -2053,7 +2053,7 @@ impl TeamExecutor {
         // DAG paths (#641): a sequence team with `isolate_worktrees` used to
         // silently run unisolated on the operator's checkout. Local agents
         // now get a worktree each; a completed agent's commits merge into
-        // the target immediately (sweep covers leftovers), failing loudly.
+        // the target immediately (commit strategy; sweep covers leftovers), failing loudly.
         let TeamModePreamble {
             shared_state,
             team_id,
