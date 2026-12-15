@@ -1,6 +1,6 @@
 ---
 name: review-fix-loop
-description: Drive an existing PR through review rounds — read verdicts as files, fix BLOCKING findings in-PR, re-review, merge only on VERDICT=APPROVE with no BLOCKING. For authoring-side PR babysitting; distinct from the user pr-review skill (evaluates other people's PRs) and from issue-fix-loop (starts from issues). Shares the fix-loop contract.
+description: Drive an existing PR through review rounds — read verdicts as files, fix BLOCKING findings in-PR, re-review, merge only on VERDICT=APPROVE + TEAM_APPROVED=true. For authoring-side PR babysitting; distinct from the user pr-review skill (evaluates other people's PRs) and from issue-fix-loop (starts from issues). Shares the fix-loop contract.
 ---
 
 # Review Fix-Loop (`review-fix-loop`)
@@ -12,9 +12,10 @@ exists (opened by `issue-fix-loop`, or by the operator), so there is no
 queue to pick from and no branch to invent.
 
 The shared contract — loop budget and the smartui ask (§1–§2), verified
-identity (§3), stop rules (§4), queue state (§5), result channel (§6) —
-lives in the `fix-loop` skill; load it first and apply it unchanged. This
-file adds only what is specific to starting from a PR.
+identity (§3), stop rules (§4), queue state (§5), result channel (§6),
+observability pointers (§7) — lives in the `fix-loop` skill; load it first
+and apply it unchanged. This file adds only what is specific to starting
+from a PR.
 
 Not this skill: the user `pr-review` skill _evaluates_ other people's open
 PRs and posts a verdict (never merges). `review-fix-loop` is authoring-side:

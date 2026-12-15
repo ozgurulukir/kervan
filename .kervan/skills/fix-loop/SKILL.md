@@ -118,7 +118,8 @@ Record per-item state where the next wake/session can read it — the TodoWrite
 list is the durable surface (chat memory does not survive a fresh session):
 
 - issue # · branch · PR # · loop budget · current round (1..min(budget,
-  ceiling)) · current verdict · outcome file path
+  ceiling); for `until-all-solved`, budget := ceiling) · current verdict ·
+  outcome file path
 
 Update it at every transition (picked up → PR open → verdict → merged/
 closed). A session that finds state without a matching PR or verdict

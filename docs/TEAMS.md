@@ -757,9 +757,8 @@ the two entries cannot drift apart:
   dependencies are closed or resolved in an open stacked PR), or — for an
   ad-hoc report with no issue yet — create the issue first and use the number
   GitHub returns. One issue (or one tightly-coupled group) per PR, each on a
-  fresh branch named from the resolved number, through the independent
-  review gate (§5 payloads, `AGENTS.md` §4 merge gate): merge only on
-  `VERDICT=APPROVE` with no `BLOCKING`, otherwise fix in-PR and re-review.
+  fresh branch named from the resolved number. The moment the PR opens,
+  ownership hands off to `review-fix-loop` for the review rounds.
 - **`review-fix-loop`** (`.kervan/skills/review-fix-loop/SKILL.md`) — the PR
   entry, for babysitting an existing PR: verify the PR and check out its own
   head branch, then rounds of verdict-read → fix-in-PR → re-review until
@@ -770,8 +769,9 @@ the two entries cannot drift apart:
   evaluates other people's PRs and never merges.
 
 All three are advertised via `DOMAIN_SKILL_HINTS` in `startup.rs`. An
-`issue-fix-loop` run hands off to `review-fix-loop` once its PR is open and
-the remaining work is review rounds; the budget and queue state carry over.
+`issue-fix-loop` run hands off to `review-fix-loop` the moment its PR opens;
+the budget, the per-item round count (carried over, not reset), and the
+queue state carry over.
 
 ## See also
 

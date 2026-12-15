@@ -2574,6 +2574,10 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("issue-fix-loop"));
         assert!(prompt_str.contains("review-fix-loop"));
         assert!(prompt_str.contains("shared loop budget + identity contract"));
+        assert!(prompt_str
+            .contains("`Skill(skill: \"issue-fix-loop\")` for running an issue queue end to end"));
+        assert!(prompt_str
+            .contains("`Skill(skill: \"review-fix-loop\")` for review rounds on an existing PR"));
 
         // Lean sub-agent prompt (#141): names-only skills + profile, strictly
         // shorter, and never the team guidance sub-agents cannot act on.

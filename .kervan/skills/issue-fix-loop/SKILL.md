@@ -1,16 +1,18 @@
 ---
 name: issue-fix-loop
-description: Work the GitHub issue queue end to end — pick ready issues in dependency order (or create the issue for an ad-hoc report), resolve each on a fresh branch, open a PR, pass the independent review gate, merge or fix in-PR. Shares the loop-budget and stop-rule contract in the fix-loop skill.
+description: Work the GitHub issue queue — pick ready issues in dependency order (or create the issue for an ad-hoc report), resolve each on a fresh branch, open a PR, then hand off to review-fix-loop. Shares the loop-budget and stop-rule contract in the fix-loop skill.
 ---
 
 # Issue Fix-Loop (`issue-fix-loop`)
 
-Work a GitHub issue queue end to end: resolve → PR → independent adversarial
-review → merge, or fix inside the same PR and re-review. This skill owns the
-**queue entry point** only. The shared contract — loop budget and the smartui
-ask (§1–§2), verified issue identity (§3), stop rules (§4), queue state (§5),
-result channel (§6) — lives in the `fix-loop` skill; load it first and apply
-it unchanged. This file adds only what is specific to starting from issues.
+Work a GitHub issue queue: resolve each ready issue on a fresh branch and
+open its PR, then hand off — the review rounds that follow belong to
+`review-fix-loop`. This skill owns the **queue entry point** only. The
+shared contract — loop budget and the smartui ask (§1–§2), verified issue
+identity (§3), stop rules (§4), queue state (§5), result channel (§6),
+observability pointers (§7) — lives in the `fix-loop` skill; load it first
+and apply it unchanged. This file adds only what is specific to starting
+from issues.
 
 Load order: `Skill(skill: "fix-loop")` (contract) →
 `Skill(skill: "issue-fix-loop")` (this file). The hand-off to
@@ -71,5 +73,5 @@ PR.
   reference; queue state (contract §5) is updated — by whichever entry holds
   the item at that point — to closed with the PR number and verdict.
 - Stopped (budget, ceiling, human-required, environment): leave the PR open,
-  post the remaining-work summary on the issue, and record the state so the
+  post the remaining-work summary on the PR, and record the state so the
   next session resumes instead of restarting.

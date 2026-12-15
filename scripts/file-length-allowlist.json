@@ -592,8 +592,8 @@
     "reason": "inode identity check in the live-skill watcher to avoid APFS swap race (#833)"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3602,
-    "reason": "fix-loop trio end-to-end pins in test_system_prompt_contains_team_guidance (#1162)"
+    "max": 3606,
+    "reason": "bullet-format pins for fix-loop trio hints in test_system_prompt_contains_team_guidance (#1162)"
   },
   "kervan-core/src/tools/builtins/bash_tool.rs": {
     "max": 456,
