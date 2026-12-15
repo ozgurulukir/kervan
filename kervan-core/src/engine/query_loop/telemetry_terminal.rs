@@ -6,7 +6,7 @@
 use super::telemetry_record::record_turn_with_nudge_inner;
 use crate::engine::evolution::TrajectoryOutcome;
 use crate::engine::query_engine::QueryLoopConfig;
-use crate::engine::telemetry::types::{TurnOrigin, TurnOutcome};
+use crate::engine::telemetry::types::{TurnMetrics, TurnOrigin, TurnOutcome};
 
 pub(super) fn map_terminal_outcome(
     outcome: &TrajectoryOutcome,
@@ -39,6 +39,7 @@ pub(super) async fn record_terminal_outcome(
     config: &QueryLoopConfig,
     outcome: &TrajectoryOutcome,
     duration_ms: u64,
+    metrics: TurnMetrics,
 ) {
     let Some((turn_outcome, fixed_code)) = map_terminal_outcome(outcome) else {
         return;
@@ -53,6 +54,7 @@ pub(super) async fn record_terminal_outcome(
         Some(err_code),
         Vec::new(),
         None,
+        metrics,
     )
     .await;
 }
@@ -70,6 +72,7 @@ pub(super) async fn record_terminal_outcome_with_nudge(
     outcome: &TrajectoryOutcome,
     duration_ms: u64,
     nudge: crate::engine::telemetry::types::PromiseGuardRecord,
+    metrics: TurnMetrics,
 ) {
     let Some((turn_outcome, fixed_code)) = map_terminal_outcome(outcome) else {
         return;
@@ -84,6 +87,7 @@ pub(super) async fn record_terminal_outcome_with_nudge(
         Some(err_code),
         Vec::new(),
         Some(nudge),
+        metrics,
     )
     .await;
 }

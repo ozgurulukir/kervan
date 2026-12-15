@@ -16,11 +16,11 @@
     "reason": "keyed-only ConnectionIpc: mailbox dispatch now calls the dynamicIpcRequest helper (#1014)"
   },
   "kervan-core/src/engine/query_loop.rs::run_query_loop": {
-    "max": 830,
+    "max": 759,
     "reason": "query_started_at for freshness-scoped pending work (#1061)"
   },
   "kervan-core/src/engine/stream_ingest.rs::ingest_stream_events": {
-    "max": 404,
+    "max": 397,
     "reason": "signature_delta capture arm grows the ingest loop (#1055)"
   },
   "kervan-core/src/engine/team/executor.rs::execute_dag": {

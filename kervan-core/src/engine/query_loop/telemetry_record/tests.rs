@@ -3,7 +3,9 @@
 use super::super::telemetry_terminal::{derive_turn_origin, map_terminal_outcome};
 use super::*;
 use crate::engine::evolution::TrajectoryOutcome;
+use crate::engine::security::shell_usage_of;
 use crate::engine::security::SHAPE_PIPE;
+use crate::engine::telemetry::types::TurnMetrics;
 use crate::engine::tool_health::ToolHealthTracker;
 use crate::tools::execution_result::ToolExecutionKind;
 use crate::tools::executor::ToolUseRequest;
@@ -44,6 +46,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
         }],
         None,
         None,
+        TurnMetrics::default(),
     );
     for outcome in [
         TrajectoryOutcome::Completed {
@@ -80,6 +83,7 @@ fn terminal_and_turn_recorders_cover_all_outcomes_and_tool_health() {
             Vec::new(),
             None,
             None,
+            TurnMetrics::default(),
         );
     }
 

@@ -9,53 +9,7 @@ use super::types::{TelemetryEvent, TelemetryEventsPage, ToolCallRecord};
 pub const DEFAULT_EVENTS_COUNT: usize = 50;
 pub const MAX_EVENTS_COUNT: usize = 200;
 
-/// Parsed keyset cursor `<timestamp>:<kind_rank>:<row_id>`.
-/// `kind_rank`: 1 = tool_health event, 0 = turn event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CursorKey {
-    timestamp: i64,
-    kind_rank: u8,
-    id: i64,
-}
-
-impl CursorKey {
-    fn parse(raw: &str) -> Result<Self, String> {
-        let mut parts = raw.split(':');
-        let (Some(ts), Some(rank), Some(id), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err("Invalid telemetry cursor: expected '<ts>:<kind>:<id>'".to_string());
-        };
-        let timestamp = ts
-            .parse::<i64>()
-            .ok()
-            .filter(|v| *v >= 0)
-            .ok_or_else(|| "Invalid telemetry cursor timestamp".to_string())?;
-        let kind_rank = rank
-            .parse::<u8>()
-            .ok()
-            .filter(|r| *r <= 1)
-            .ok_or_else(|| "Invalid telemetry cursor kind".to_string())?;
-        let id = id
-            .parse::<i64>()
-            .ok()
-            .filter(|v| *v >= 0)
-            .ok_or_else(|| "Invalid telemetry cursor id".to_string())?;
-        Ok(Self {
-            timestamp,
-            kind_rank,
-            id,
-        })
-    }
-
-    fn encode(self) -> String {
-        format!("{}:{}:{}", self.timestamp, self.kind_rank, self.id)
-    }
-
-    fn sort_tuple(self) -> (i64, u8, i64) {
-        (self.timestamp, self.kind_rank, self.id)
-    }
-}
+use super::events_cursor::CursorKey;
 
 fn scrub_opt(scrubber: &WireScrubber, text: Option<String>) -> Option<String> {
     text.map(|s| scrubber.scrub_text(&s))
@@ -151,7 +105,8 @@ fn collect_turn_events(
 ) -> Result<(), String> {
     const BASE: &str = "SELECT id, session_id, timestamp, tokens_in, tokens_out, cost_usd, \
          response_time_ms, outcome, error_code, model, tool_calls, tools_used, \
-         nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call, origin FROM turns";
+         nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call, origin, \
+         first_token_ms, attempts FROM turns";
     let (sql, bound) = build_paged_sql(BASE, 0, true, since_ts, fetch_limit, cursor);
     let mut stmt = conn
         .prepare(&sql)
@@ -176,6 +131,8 @@ fn collect_turn_events(
                 row.get::<_, Option<i64>>(14)?,
                 row.get::<_, Option<i64>>(15)?,
                 row.get::<_, Option<String>>(16)?,
+                row.get::<_, Option<i64>>(17)?,
+                row.get::<_, Option<i64>>(18)?,
             ))
         })
         .map_err(|e| format!("Failed to map turn events: {e}"))?;
@@ -225,6 +182,8 @@ fn collect_turn_events(
                 // Spawning-path origin (#1106): closed-enum wire names
                 // from the store; scrubbed like every other field.
                 origin: scrub_opt(scrubber, row.16),
+                first_token_ms: row.17.filter(|v| *v >= 0).map(|v| v as u64),
+                attempts: row.18.map(|v| v.max(0) as u64),
             },
         ));
     }
@@ -287,6 +246,8 @@ fn collect_health_events(
                 nudge_user_is_question: None,
                 retry_had_tool_call: None,
                 origin: None,
+                first_token_ms: None,
+                attempts: None,
             },
         ));
     }

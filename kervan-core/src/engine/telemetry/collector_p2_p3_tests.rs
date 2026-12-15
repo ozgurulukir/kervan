@@ -321,3 +321,121 @@ fn origin_splits_stats_and_events() {
     assert_eq!(by_session.get("home"), Some(&None));
     assert_eq!(by_session.get("legacy"), Some(&None));
 }
+
+/// (#1167) Legacy rows get attempts = 1 and NULL TTFT through the idempotent
+/// migration; reopening the DB applies it a second time cleanly.
+#[test]
+fn ttft_and_attempts_migrate_legacy_rows_and_reopen_cleanly() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("ttft_legacy.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL DEFAULT 0.0,
+                response_time_ms INTEGER NOT NULL DEFAULT 0,
+                tools_used TEXT NOT NULL DEFAULT '[]'
+            );
+            INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used)
+            VALUES ('legacy', 1700000000, 10, 5, 0.001, 100, '[]');",
+        )
+        .unwrap();
+    }
+    let collector = TelemetryCollector::with_path(&db_path).unwrap();
+    let page = collector.query_events(Some(10), None, None).unwrap();
+    let legacy = page.events.first().expect("legacy row preserved");
+    assert_eq!(legacy.attempts, Some(1), "legacy rows default to 1 attempt");
+    assert_eq!(legacy.first_token_ms, None, "legacy rows have no TTFT");
+    assert_eq!(legacy.outcome.as_deref(), Some("completed"));
+    let stats = collector.get_stats().unwrap();
+    assert_eq!(stats.ttft_sample_count, 0);
+    assert!(
+        stats.ttft_ms_p50.is_none() && stats.ttft_ms_p90.is_none() && stats.ttft_ms_p99.is_none()
+    );
+    drop(collector);
+    // Reopen: migration must be idempotent (columns already exist).
+    let reopened = TelemetryCollector::with_path(&db_path).unwrap();
+    assert_eq!(
+        reopened
+            .query_events(Some(10), None, None)
+            .unwrap()
+            .events
+            .len(),
+        1
+    );
+}
+
+/// (#1167) Percentiles aggregate only non-null first_token_ms rows in the
+/// requested window via nearest-rank; attempts round-trip on turn rows.
+#[test]
+fn ttft_percentiles_attempts_and_since_window() {
+    use super::types::TurnMetrics;
+    let dir = tempdir().unwrap();
+    let collector = TelemetryCollector::with_path(&dir.path().join("ttft.db")).unwrap();
+    let metrics = |first_token_ms, attempts| TurnMetrics {
+        first_token_ms,
+        attempts,
+    };
+    for (session, ft, attempts) in [
+        ("old", Some(10), 1),
+        ("a", Some(100), 1),
+        ("b", Some(200), 2),
+        ("c", Some(300), 3),
+        ("d", Some(400), 1),
+        ("e", Some(500), 1),
+        ("no-token", None, 4),
+    ] {
+        collector
+            .record_turn_detailed_with_metrics(
+                session,
+                10,
+                5,
+                0.0,
+                100,
+                TurnOutcome::Completed,
+                None,
+                "mock-model",
+                vec![],
+                None,
+                None,
+                metrics(ft, attempts),
+            )
+            .unwrap();
+    }
+    // Move 'old' before the window cutoff (timestamp 2000).
+    let conn = Connection::open(dir.path().join("ttft.db")).unwrap();
+    conn.execute(
+        "UPDATE turns SET timestamp = 1000 WHERE session_id = 'old'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let stats = collector.get_stats_since(Some(2000)).unwrap();
+    assert_eq!(stats.total_turns, 6, "old row excluded by since filter");
+    assert_eq!(stats.ttft_sample_count, 5, "NULL first_token_ms excluded");
+    assert_eq!(stats.ttft_ms_p50, Some(300));
+    assert_eq!(stats.ttft_ms_p90, Some(500));
+    assert_eq!(stats.ttft_ms_p99, Some(500));
+
+    let page = collector.query_events(Some(20), None, None).unwrap();
+    let attempts: std::collections::HashMap<&str, Option<u64>> = page
+        .events
+        .iter()
+        .filter(|e| e.kind == "turn")
+        .filter_map(|e| e.session_id.as_deref().map(|s| (s, e.attempts)))
+        .collect();
+    assert_eq!(attempts.get("c"), Some(&Some(3)));
+    assert_eq!(attempts.get("no-token"), Some(&Some(4)));
+    let no_token = page
+        .events
+        .iter()
+        .find(|e| e.session_id.as_deref() == Some("no-token"))
+        .unwrap();
+    assert_eq!(no_token.first_token_ms, None);
+}

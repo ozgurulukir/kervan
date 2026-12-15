@@ -104,6 +104,14 @@ pub struct TelemetryEvent {
     /// `fixture`); absent on ordinary user turns and non-turn rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// Milliseconds from the API request start to the first assistant token
+    /// (#1167); absent when the turn never received one or predates #1167.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// API attempts made for this turn (#1167), retries included; absent on
+    /// pre-#1167 tool-health rows and present (default 1) on legacy turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u64>,
 }
 
 /// Cursor-paginated response from `telemetryEvents` (#800).

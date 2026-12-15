@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use super::retention::{self, TelemetryRetentionPolicy, PRUNE_EVERY_N_TURNS};
 use super::types::{
     DailyStats, PromiseGuardRecord, SessionSnapshot, ShellUsageEntry, TelemetryEventsPage,
-    ToolCallRecord, ToolUsageStat, TurnOutcome, UsageStats,
+    ToolCallRecord, ToolUsageStat, TurnMetrics, TurnOutcome, UsageStats,
 };
 use crate::engine::tool_health::ToolHealthRecord;
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -196,6 +196,8 @@ impl TelemetryCollector {
     /// scrubbed like every other free-text column even though the guard
     /// only ever writes its three literals; `origin` comes from the
     /// closed `TurnOrigin` enum, so its wire name needs no scrubbing.
+    /// Backward-compatible wrapper: `TurnMetrics::default()` (`first_token_ms`
+    /// NULL, `attempts` 1) keeps older callers unchanged (#1167).
     #[allow(clippy::too_many_arguments)]
     pub fn record_turn_detailed_with_nudge(
         &self,
@@ -210,6 +212,41 @@ impl TelemetryCollector {
         tool_calls: Vec<ToolCallRecord>,
         nudge: Option<PromiseGuardRecord>,
         origin: Option<super::types::TurnOrigin>,
+    ) -> Result<(), String> {
+        self.record_turn_detailed_with_metrics(
+            session_id,
+            tokens_in,
+            tokens_out,
+            cost,
+            response_time_ms,
+            outcome,
+            error_code,
+            model,
+            tool_calls,
+            nudge,
+            origin,
+            TurnMetrics::default(),
+        )
+    }
+
+    /// [`record_turn_detailed_with_nudge`] plus per-turn TTFT and attempt
+    /// count (#1167), stored on `first_token_ms`/`attempts`. `attempts` is
+    /// floored at 1 so a zero-attempt terminal row matches the legacy default.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_detailed_with_metrics(
+        &self,
+        session_id: &str,
+        tokens_in: u64,
+        tokens_out: u64,
+        cost: f64,
+        response_time_ms: u64,
+        outcome: TurnOutcome,
+        error_code: Option<&str>,
+        model: &str,
+        tool_calls: Vec<ToolCallRecord>,
+        nudge: Option<PromiseGuardRecord>,
+        origin: Option<super::types::TurnOrigin>,
+        metrics: TurnMetrics,
     ) -> Result<(), String> {
         if !self.is_enabled() {
             return Ok(());
@@ -239,9 +276,11 @@ impl TelemetryCollector {
                 ),
                 None => (None, None, None, None),
             };
+        let attempts = metrics.attempts.max(1) as i64;
+        let first_token_ms = metrics.first_token_ms.map(|v| v as i64);
         conn.execute(
-            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls, nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            "INSERT INTO turns (session_id, timestamp, tokens_in, tokens_out, cost_usd, response_time_ms, tools_used, outcome, error_code, model, tool_calls, nudge_trigger, nudge_text_chars, nudge_user_is_question, retry_had_tool_call, origin, first_token_ms, attempts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 session_id,
                 now,
@@ -259,6 +298,8 @@ impl TelemetryCollector {
                 nudge_user_is_question,
                 nudge_retry_had_tool_call,
                 origin.map(|o| o.as_str()),
+                first_token_ms,
+                attempts,
             ],
         )
         .map_err(|e| format!("Failed to record turn: {}", e))?;
@@ -457,6 +498,12 @@ impl TelemetryCollector {
             *stats.tokens_by_origin.entry(origin).or_insert(0) = tokens.max(0) as u64;
         }
 
+        let ttft = super::collector_queries::ttft_percentiles(&conn, since_ts)?;
+        stats.ttft_ms_p50 = ttft.p50;
+        stats.ttft_ms_p90 = ttft.p90;
+        stats.ttft_ms_p99 = ttft.p99;
+        stats.ttft_sample_count = ttft.samples;
+
         let mut tool_stmt = conn
             .prepare("SELECT tools_used FROM turns WHERE timestamp >= ?1")
             .map_err(|e| format!("Query error: {}", e))?;
@@ -568,56 +615,7 @@ impl TelemetryCollector {
     /// Get daily aggregated statistics for the last `days` days.
     pub fn get_daily_stats(&self, days: u32) -> Result<Vec<DailyStats>, String> {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
-
-        let cutoff = chrono::Utc::now().timestamp() - (days as i64 * 86400);
-
-        let mut stmt = conn
-            .prepare(
-                "SELECT date(timestamp, 'unixepoch') as day,
-                        COUNT(*) as turn_count,
-                        COALESCE(SUM(tokens_in + tokens_out), 0) as total_tokens,
-                        COALESCE(SUM(cost_usd), 0.0) as total_cost,
-                        COUNT(DISTINCT session_id) as session_count
-                 FROM turns
-                 WHERE timestamp >= ?1
-                 GROUP BY day
-                 ORDER BY day ASC",
-            )
-            .map_err(|e| format!("Query error: {}", e))?;
-
-        let rows = stmt
-            .query_map(params![cutoff], |row| {
-                Ok(DailyStats {
-                    date: row.get(0)?,
-                    turns: row.get::<_, i64>(1)? as u64,
-                    tokens: row.get::<_, i64>(2)? as u64,
-                    cost: row.get(3)?,
-                    tools: 0, // we'll fill these in a second pass
-                    sessions: row.get::<_, i64>(4)? as u64,
-                })
-            })
-            .map_err(|e| format!("Query error: {}", e))?;
-
-        let mut result: Vec<DailyStats> = Vec::new();
-        for row in rows {
-            let mut ds = row.map_err(|e| format!("Row error: {}", e))?;
-
-            // Count tools for this day
-            let tool_count: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(SUM(json_array_length(tools_used)), 0)
-                     FROM turns
-                     WHERE date(timestamp, 'unixepoch') = ?1",
-                    params![ds.date],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            ds.tools = tool_count as u64;
-
-            result.push(ds);
-        }
-
-        Ok(result)
+        super::collector_queries::get_daily_stats(&conn, days)
     }
 
     /// Get session snapshots, most recent first, up to `limit`.

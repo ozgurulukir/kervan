@@ -160,6 +160,16 @@ impl<C: Borrow<TelemetryCollector>> TelemetryExporter<C> {
             "| Avg Response Time | {:.0} ms |\n",
             stats.avg_response_time_ms
         ));
+        if let Some(p50) = stats.ttft_ms_p50 {
+            let ms = |v: Option<u64>| v.map_or_else(|| "n/a".to_string(), |n| format!("{n} ms"));
+            md.push_str(&format!(
+                "| TTFT p50 / p90 / p99 | {} / {} / {} ({} samples) |\n",
+                ms(Some(p50)),
+                ms(stats.ttft_ms_p90),
+                ms(stats.ttft_ms_p99),
+                stats.ttft_sample_count
+            ));
+        }
         if let Some(ref tool) = stats.most_used_tool {
             md.push_str(&format!("| Most Used Tool | `{}` |\n", tool));
         }

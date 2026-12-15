@@ -13,6 +13,8 @@ fn test_usage_stats_default() {
     assert!(stats.most_used_tool.is_none());
     assert!(stats.first_recorded_at.is_none());
     assert!(stats.last_recorded_at.is_none());
+    assert!(stats.ttft_ms_p50.is_none());
+    assert_eq!(stats.ttft_sample_count, 0);
 }
 
 #[test]
@@ -123,11 +125,18 @@ fn test_usage_stats_serialization() {
         promise_nudge_retry_tool_calls: 0,
         turns_by_origin: Default::default(),
         tokens_by_origin: Default::default(),
+        ttft_ms_p50: Some(120),
+        ttft_ms_p90: Some(240),
+        ttft_ms_p99: Some(300),
+        ttft_sample_count: 5,
     };
     let json = serde_json::to_string(&stats).unwrap();
     let deserialized: UsageStats = serde_json::from_str(&json).unwrap();
     assert_eq!(deserialized.total_turns, 42);
     assert_eq!(deserialized.most_used_tool, Some("Bash".to_string()));
+    assert_eq!(deserialized.ttft_ms_p50, Some(120));
+    assert_eq!(deserialized.ttft_ms_p99, Some(300));
+    assert_eq!(deserialized.ttft_sample_count, 5);
 }
 
 #[test]

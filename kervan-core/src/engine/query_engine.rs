@@ -2662,9 +2662,9 @@ mod tests {
             },
             12,
             None,
+            Default::default(),
         )
         .await;
-
         let store = base.join("trajectories.jsonl");
         let line = std::fs::read_to_string(&store).unwrap();
         let traj: crate::engine::evolution::Trajectory =

@@ -19,16 +19,22 @@ use crate::engine::query_engine::{
     estimate_tokens, EngineError, EngineEvent, NoopProgressSender, QueryLoopConfig, QueryStatus,
     EMPTY_USAGE,
 };
-use crate::engine::telemetry::types::{ToolCallRecord, TurnOutcome};
+use crate::engine::stream_watchdog::StreamTiming;
+use crate::engine::telemetry::types::{ToolCallRecord, TurnMetrics, TurnOutcome};
 use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_tool_uses};
 
 mod promise_guard_types;
+mod telemetry_exit;
 pub(crate) mod telemetry_record;
+mod telemetry_shell;
 mod telemetry_terminal;
+mod turn_metrics;
 mod turn_retry_state;
 mod turn_retry_state_budget;
 
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
+use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
+use turn_metrics::TurnMetricsTracker;
 use turn_retry_state::{
     BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState, MAX_FIRST_TURN_TEXT_CHARS,
 };
@@ -164,6 +170,8 @@ pub async fn run_query_loop(
     // turn — a tool turn stamps retry_had_tool_call = true, a text-only
     // finish stamps false.
     let mut pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord> = None;
+    // Per-logical-turn TTFT/attempt metrics (#1167), reset when a row is written.
+    let mut turn_metrics = TurnMetricsTracker::default();
 
     // Per-turn tracking for TurnStart/TurnEnd events
     let mut turn_id_counter: u32 = 0;
@@ -305,13 +313,13 @@ pub async fn run_query_loop(
                     fixed
                 );
             }
-            record_query_trajectory(
+            record_aborted_trajectory(
                 &config,
                 &traj_prompt,
-                std::mem::take(&mut traj_actions),
-                crate::engine::evolution::TrajectoryOutcome::Aborted,
-                start_time.elapsed().as_millis() as u64,
+                &mut traj_actions,
                 pending_nudge.take(),
+                start_time,
+                turn_metrics.snapshot(),
             )
             .await;
             return;
@@ -339,13 +347,13 @@ pub async fn run_query_loop(
             if fixed > 0 {
                 debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
             }
-            record_query_trajectory(
+            record_aborted_trajectory(
                 &config,
                 &traj_prompt,
-                std::mem::take(&mut traj_actions),
-                crate::engine::evolution::TrajectoryOutcome::Aborted,
-                start_time.elapsed().as_millis() as u64,
+                &mut traj_actions,
                 pending_nudge.take(),
+                start_time,
+                turn_metrics.snapshot(),
             )
             .await;
             send_terminal_result(
@@ -376,28 +384,19 @@ pub async fn run_query_loop(
         .await
         {
             let _ = tx.send(EngineEvent::Error(err.clone())).await;
-            record_query_trajectory(
+            finalize_error_query(
                 &config,
                 &traj_prompt,
-                std::mem::take(&mut traj_actions),
-                crate::engine::evolution::TrajectoryOutcome::Error {
-                    code: err.code.clone(),
-                    message: err.message.clone(),
-                },
-                start_time.elapsed().as_millis() as u64,
+                &mut traj_actions,
                 pending_nudge.take(),
-            )
-            .await;
-            send_terminal_result(
                 &tx,
                 start_time,
                 &cost_tracker,
                 total_usage,
                 turn_count,
-                QueryStatus::Error,
-                Some(err),
+                err,
                 None,
-                None,
+                turn_metrics.snapshot(),
             )
             .await;
             return;
@@ -435,6 +434,7 @@ pub async fn run_query_loop(
                         crate::engine::evolution::TrajectoryOutcome::MaxTurns,
                         start_time.elapsed().as_millis() as u64,
                         pending_nudge.take(),
+                        turn_metrics.snapshot(),
                     )
                     .await;
                     send_terminal_result(
@@ -475,6 +475,7 @@ pub async fn run_query_loop(
         enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await;
 
         // Call LLM API (streaming) with rate-limit fallback handling and timeout
+        let api_started_at = turn_metrics.begin_attempt();
         let stream = match call_api_with_fallback(
             messages,
             &tx,
@@ -502,28 +503,19 @@ pub async fn run_query_loop(
                         details: None,
                     };
                     let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                    record_query_trajectory(
+                    finalize_error_query(
                         &config,
                         &traj_prompt,
-                        std::mem::take(&mut traj_actions),
-                        crate::engine::evolution::TrajectoryOutcome::Error {
-                            code: err.code.clone(),
-                            message: err.message.clone(),
-                        },
-                        start_time.elapsed().as_millis() as u64,
+                        &mut traj_actions,
                         pending_nudge.take(),
-                    )
-                    .await;
-                    send_terminal_result(
                         &tx,
                         start_time,
                         &cost_tracker,
                         total_usage,
                         turn_count,
-                        QueryStatus::Error,
-                        Some(err),
+                        err,
                         None,
-                        None,
+                        turn_metrics.snapshot(),
                     )
                     .await;
                     return;
@@ -533,62 +525,45 @@ pub async fn run_query_loop(
             }
             ApiCallOutcome::Fatal(err) => {
                 // Record the failed query so evolution/rating sees it too.
-                record_query_trajectory(
+                // Failover already sent the Error event on this path.
+                finalize_error_query(
                     &config,
                     &traj_prompt,
-                    std::mem::take(&mut traj_actions),
-                    crate::engine::evolution::TrajectoryOutcome::Error {
-                        code: err.code.clone(),
-                        message: err.message.clone(),
-                    },
-                    start_time.elapsed().as_millis() as u64,
+                    &mut traj_actions,
                     pending_nudge.take(),
-                )
-                .await;
-                // Terminal Result mirroring the Error event — downstream
-                // layers key off Result to report failure (an Error event
-                // alone used to end the turn as an empty success).
-                send_terminal_result(
                     &tx,
                     start_time,
                     &cost_tracker,
                     total_usage,
                     turn_count,
-                    QueryStatus::Error,
-                    Some(err),
+                    err,
                     None,
-                    None,
+                    turn_metrics.snapshot(),
                 )
                 .await;
                 return;
             }
         };
 
-        // Process SSE stream events, accumulating content blocks. The same
-        // timeout budget that bounds header acquisition also bounds the body
-        // stream: a provider that accepts the connection and then stalls must
-        // not wedge the turn forever (issue #437).
-        let timeout_secs = if config.api_timeout_secs > 0 {
-            config.api_timeout_secs
-        } else {
-            crate::engine::failover::API_CALL_TIMEOUT_SECS
-        };
-        let ingest_result = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            ingest_stream_events(
-                stream,
-                messages,
-                &tx,
-                &config,
-                &mut total_usage,
-                &mut cost_tracker,
-                turn_count,
-                start_time,
-            ),
+        // Process SSE stream events, accumulating content blocks. The body
+        // ceiling and phase watchdog live in stream_ingest/stream_watchdog
+        // (#1167): timeout rows still record stream_timeout + TTFT/attempts.
+        let mut timing = StreamTiming::start(api_started_at);
+        let ingest_result = ingest_stream_events(
+            stream,
+            messages,
+            &tx,
+            &config,
+            &mut total_usage,
+            &mut cost_tracker,
+            turn_count,
+            start_time,
+            &mut timing,
         )
         .await;
+        turn_metrics.absorb(timing.first_token_ms);
         let turn = match ingest_result {
-            Err(_) => {
+            StreamIngest::Timeout { first_token_ms } => {
                 // One-shot turn timeout: terminal, never retried.
                 state.observe(StreamOutcome::Timeout);
                 // Match the stream-error path: drop the user message if no
@@ -602,44 +577,37 @@ pub async fn run_query_loop(
                         messages.pop();
                     }
                 }
+                turn_metrics.absorb(first_token_ms);
+                let timeout_secs = crate::engine::stream_ingest::stream_timeout_secs(&config);
                 let err = EngineError {
                     code: "stream_timeout".to_string(),
                     message: format!("Stream body timed out after {timeout_secs}s"),
                     details: None,
                 };
                 let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                record_query_trajectory(
+                finalize_error_query(
                     &config,
                     &traj_prompt,
-                    std::mem::take(&mut traj_actions),
-                    crate::engine::evolution::TrajectoryOutcome::Error {
-                        code: err.code.clone(),
-                        message: err.message.clone(),
-                    },
-                    start_time.elapsed().as_millis() as u64,
+                    &mut traj_actions,
                     pending_nudge.take(),
-                )
-                .await;
-                send_terminal_result(
                     &tx,
                     start_time,
                     &cost_tracker,
                     total_usage,
                     turn_count,
-                    QueryStatus::Error,
-                    Some(err),
+                    err,
                     None,
-                    None,
+                    turn_metrics.snapshot(),
                 )
                 .await;
                 return;
             }
-            Ok(StreamIngest::Continue(turn)) => {
+            StreamIngest::Continue(turn) => {
                 // A complete turn clears the truncated-stream streak.
                 state.observe(StreamOutcome::Complete);
                 turn
             }
-            Ok(StreamIngest::RetryableError(err)) => {
+            StreamIngest::RetryableError(err) => {
                 // If part of the answer already reached the client, retrying
                 // would stream a second, complete answer after the partial
                 // one instead of replacing it. Fail honestly so the user can
@@ -653,28 +621,19 @@ pub async fn run_query_loop(
                 let action = state.observe(StreamOutcome::Truncated { partial_output });
                 if let LoopAction::Stop { .. } = action {
                     let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                    record_query_trajectory(
+                    finalize_error_query(
                         &config,
                         &traj_prompt,
-                        std::mem::take(&mut traj_actions),
-                        crate::engine::evolution::TrajectoryOutcome::Error {
-                            code: err.code.clone(),
-                            message: err.message.clone(),
-                        },
-                        start_time.elapsed().as_millis() as u64,
+                        &mut traj_actions,
                         pending_nudge.take(),
-                    )
-                    .await;
-                    send_terminal_result(
                         &tx,
                         start_time,
                         &cost_tracker,
                         total_usage,
                         turn_count,
-                        QueryStatus::Error,
-                        Some(err),
+                        err,
                         None,
-                        None,
+                        turn_metrics.snapshot(),
                     )
                     .await;
                     return;
@@ -693,45 +652,35 @@ pub async fn run_query_loop(
                 apply_retry_delay(action).await;
                 continue;
             }
-            Ok(StreamIngest::Aborted) => {
+            StreamIngest::Aborted => {
                 // Parity with the loop-top abort: record before returning.
-                record_query_trajectory(
+                record_aborted_trajectory(
                     &config,
                     &traj_prompt,
-                    std::mem::take(&mut traj_actions),
-                    crate::engine::evolution::TrajectoryOutcome::Aborted,
-                    start_time.elapsed().as_millis() as u64,
+                    &mut traj_actions,
                     pending_nudge.take(),
+                    start_time,
+                    turn_metrics.snapshot(),
                 )
                 .await;
                 return;
             }
-            Ok(StreamIngest::Fatal(err)) => {
+            StreamIngest::Fatal(err) => {
                 // Record the failed query so evolution/rating sees it too.
-                record_query_trajectory(
+                // Ingest already sent the Error event.
+                finalize_error_query(
                     &config,
                     &traj_prompt,
-                    std::mem::take(&mut traj_actions),
-                    crate::engine::evolution::TrajectoryOutcome::Error {
-                        code: err.code.clone(),
-                        message: err.message.clone(),
-                    },
-                    start_time.elapsed().as_millis() as u64,
+                    &mut traj_actions,
                     pending_nudge.take(),
-                )
-                .await;
-                // Terminal Result mirroring the Error event (see the
-                // ApiCallOutcome::Fatal arm above).
-                send_terminal_result(
                     &tx,
                     start_time,
                     &cost_tracker,
                     total_usage,
                     turn_count,
-                    QueryStatus::Error,
-                    Some(err),
+                    err,
                     None,
-                    None,
+                    turn_metrics.snapshot(),
                 )
                 .await;
                 return;
@@ -772,28 +721,19 @@ pub async fn run_query_loop(
                         details: None,
                     };
                     let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                    record_query_trajectory(
+                    finalize_error_query(
                         &config,
                         &traj_prompt,
-                        std::mem::take(&mut traj_actions),
-                        crate::engine::evolution::TrajectoryOutcome::Error {
-                            code: err.code.clone(),
-                            message: err.message.clone(),
-                        },
-                        start_time.elapsed().as_millis() as u64,
+                        &mut traj_actions,
                         pending_nudge.take(),
-                    )
-                    .await;
-                    send_terminal_result(
                         &tx,
                         start_time,
                         &cost_tracker,
                         total_usage,
                         turn_count,
-                        QueryStatus::Error,
-                        Some(err),
-                        None,
+                        err,
                         stop_reason,
+                        turn_metrics.snapshot(),
                     )
                     .await;
                     return;
@@ -836,28 +776,19 @@ pub async fn run_query_loop(
                     details: None,
                 };
                 let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                record_query_trajectory(
+                finalize_error_query(
                     &config,
                     &traj_prompt,
-                    std::mem::take(&mut traj_actions),
-                    crate::engine::evolution::TrajectoryOutcome::Error {
-                        code: err.code.clone(),
-                        message: err.message.clone(),
-                    },
-                    start_time.elapsed().as_millis() as u64,
+                    &mut traj_actions,
                     pending_nudge.take(),
-                )
-                .await;
-                send_terminal_result(
                     &tx,
                     start_time,
                     &cost_tracker,
                     total_usage,
                     turn_count,
-                    QueryStatus::Error,
-                    Some(err),
-                    None,
+                    err,
                     stop_reason,
+                    turn_metrics.snapshot(),
                 )
                 .await;
                 return;
@@ -883,6 +814,7 @@ pub async fn run_query_loop(
             .await
             {
                 pending_nudge = Some(pending);
+                turn_metrics.reset();
                 continue;
             }
 
@@ -910,6 +842,7 @@ pub async fn run_query_loop(
                 turn_count,
                 stop_reason,
                 pending_nudge.take(),
+                turn_metrics.snapshot(),
             )
             .await;
             return;
@@ -943,11 +876,13 @@ pub async fn run_query_loop(
                 // This tool turn IS the guard's retry turn when one is
                 // pending: stamp retry_had_tool_call = true (#1058).
                 pending_nudge.take(),
+                turn_metrics.snapshot(),
             )
             .await,
         );
 
         turn_count += 1;
+        turn_metrics.reset();
 
         maybe_spawn_session_memory_update(messages, &config);
     }
@@ -1065,6 +1000,7 @@ async fn finish_query_without_tools(
     turn_count: u32,
     stop_reason: Option<String>,
     pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    metrics: TurnMetrics,
 ) {
     record_assistant_turn(
         assistant_msg,
@@ -1102,6 +1038,7 @@ async fn finish_query_without_tools(
                 total_usage.output_tokens,
                 turn_output_tokens_at_start,
                 nudge,
+                metrics,
             )
             .await;
         }
@@ -1113,6 +1050,7 @@ async fn finish_query_without_tools(
                 turn_input_tokens_at_start,
                 total_usage.output_tokens,
                 turn_output_tokens_at_start,
+                metrics,
             )
             .await;
         }
@@ -1126,6 +1064,7 @@ async fn finish_query_without_tools(
         },
         start_time.elapsed().as_millis() as u64,
         None,
+        metrics,
     )
     .await;
     maybe_spawn_session_memory_update(messages, config);
@@ -1644,6 +1583,7 @@ async fn execute_tool_turn(
     turn_input_tokens_at_start: u64,
     turn_output_tokens_at_start: u64,
     pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    metrics: TurnMetrics,
 ) -> bool {
     let mut turn_tool_count: u32 = 0;
 
@@ -1869,6 +1809,7 @@ async fn execute_tool_turn(
                 None,
                 tool_calls,
                 nudge,
+                metrics,
             )
             .await;
         }
@@ -1885,6 +1826,7 @@ async fn execute_tool_turn(
                 TurnOutcome::Completed,
                 None,
                 tool_calls,
+                metrics,
             )
             .await;
         }
@@ -1938,6 +1880,7 @@ pub(crate) async fn record_query_trajectory(
     outcome: crate::engine::evolution::TrajectoryOutcome,
     duration_ms: u64,
     pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    metrics: TurnMetrics,
 ) {
     // A still-pending guard firing (#1058) flushes here when the retry
     // turn never produced a recordable turn — the terminal row carries
@@ -1951,10 +1894,13 @@ pub(crate) async fn record_query_trajectory(
                 &outcome,
                 duration_ms,
                 nudge,
+                metrics,
             )
             .await;
         }
-        None => telemetry_record::record_terminal_outcome(config, &outcome, duration_ms).await,
+        None => {
+            telemetry_record::record_terminal_outcome(config, &outcome, duration_ms, metrics).await;
+        }
     }
     use crate::engine::evolution::{Trajectory, TRAJECTORY_SCHEMA_VERSION};
     let Some(evolution) = config.evolution.as_ref() else {
