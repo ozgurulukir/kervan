@@ -26,8 +26,20 @@ fn plain_user(text: &str) -> Message {
 }
 
 fn test_engine(session_id: &str, sessions_dir: &std::path::Path) -> QueryEngine {
+    test_engine_with_memory(session_id, sessions_dir, None)
+}
+
+fn test_engine_with_memory(
+    session_id: &str,
+    sessions_dir: &std::path::Path,
+    session_memory: Option<Arc<crate::engine::session_memory::SessionMemory>>,
+) -> QueryEngine {
+    let cwd = sessions_dir
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| sessions_dir.to_path_buf());
     let config = QueryEngineConfig {
-        cwd: PathBuf::from("/tmp"),
+        cwd,
         tool_registry: None,
         tools: vec![],
         excluded_tools: vec![],
@@ -54,7 +66,7 @@ fn test_engine(session_id: &str, sessions_dir: &std::path::Path) -> QueryEngine 
         agent_label: None,
         team_id: None,
         task_id: None,
-        session_memory: None,
+        session_memory,
         services: EngineServices {
             sessions_dir: Some(sessions_dir.to_path_buf()),
             project_instructions_loader: Some(Arc::new(|_| None)),
@@ -96,4 +108,68 @@ async fn pre_query_tail_trim_persists_history_without_duplicating_current_prompt
     let reloaded = crate::engine::transcript::rebuild_messages_from_transcript(&entries);
     let tokens_after = crate::engine::query_engine::estimate_tokens(&reloaded);
     assert!(tokens_after < tokens_before);
+}
+
+#[tokio::test]
+async fn pre_query_session_memory_compact_persists_transcript_and_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = temp.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let id = "pre-memory";
+    std::fs::write(
+        sessions.join(format!("{id}.memory.md")),
+        "SUMMARY: earlier work happened here.",
+    )
+    .unwrap();
+    let memory = Arc::new(crate::engine::session_memory::SessionMemory::load_in(
+        &sessions, id,
+    ));
+    let msgs: Vec<Message> = (0..30)
+        .map(|i| plain_user(&format!("m{i} {}", "detail ".repeat(80))))
+        .collect();
+    {
+        let mut writer = TranscriptWriter::open_in_dir(id, &sessions).await.unwrap();
+        for entry in transcript_persist::entries_from_messages(&msgs) {
+            writer.append(&entry).await.unwrap();
+        }
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    crate::engine::session_persistence::persist_session_state(
+        &sessions,
+        &crate::engine::session_persistence::PersistedSession {
+            schema_version: crate::engine::session_persistence::CURRENT_SCHEMA_VERSION,
+            session_id: id.to_string(),
+            cwd: temp.path().to_string_lossy().to_string(),
+            model: "claude-sonnet-4-20250514".to_string(),
+            created_at: now.clone(),
+            last_active: now,
+            messages: msgs.clone(),
+            memory_summary: Some("SUMMARY: earlier work happened here.".to_string()),
+            session_type: crate::engine::session_persistence::SessionType::User,
+            parent_id: None,
+        },
+    )
+    .unwrap();
+    let mut engine = test_engine_with_memory(id, &sessions, Some(Arc::clone(&memory)));
+    engine.set_messages(msgs);
+
+    let changed = engine
+        .execute_pre_query_compact(CompactPlan::SessionMemory, 0)
+        .await;
+    assert!(changed, "session-memory compaction must change history");
+    let entries = TranscriptWriter::load_from_dir(id, &sessions).unwrap();
+    assert_eq!(entries.len(), engine.get_messages().len() - 1);
+    let reloaded = crate::engine::transcript::rebuild_messages_from_transcript(&entries);
+    assert!(
+        reloaded.iter().any(|m| matches!(
+            &m.content,
+            MessageContent::System {
+                subtype: crate::models::message::SystemSubtype::CompactBoundary,
+                ..
+            }
+        )),
+        "rewritten transcript must keep the CompactBoundary marker"
+    );
+    let snapshot = crate::engine::session_persistence::load_session_state(&sessions, id).unwrap();
+    assert_eq!(snapshot.messages.len(), entries.len());
 }

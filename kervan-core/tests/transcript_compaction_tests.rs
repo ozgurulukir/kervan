@@ -292,3 +292,296 @@ async fn prune_pass_compacts_oversized_transcript_and_logs_counts_and_bytes() {
         "summary must report reclaimed bytes: {summary}"
     );
 }
+
+fn assistant_with_tool_use(id: &str, text: &str, input: Value) -> Message {
+    Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::Assistant {
+            message: ApiAssistantMessage {
+                role: "assistant".to_string(),
+                content: vec![
+                    ContentBlock::Text {
+                        text: text.to_string(),
+                    },
+                    ContentBlock::ToolUse {
+                        id: id.to_string(),
+                        name: "Bash".to_string(),
+                        input,
+                    },
+                ],
+                stop_reason: Some("tool_use".to_string()),
+                usage: None,
+            },
+            cost_usd: 0.0,
+            duration_ms: 0,
+        },
+    }
+}
+
+fn user_tool_result(id: &str, content: &str) -> Message {
+    Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::Array(vec![serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": id,
+                    "content": content,
+                    "is_error": false,
+                })]),
+            },
+            is_meta: false,
+            tool_use_result: None,
+        },
+    }
+}
+
+fn assert_no_orphan_tool_results(messages: &[Message]) {
+    let mut use_ids = HashSet::new();
+    for message in messages {
+        if let MessageContent::Assistant { message, .. } = &message.content {
+            for block in &message.content {
+                if let ContentBlock::ToolUse { id, .. } = block {
+                    use_ids.insert(id.clone());
+                }
+            }
+        }
+    }
+    for message in messages {
+        let MessageContent::User { message, .. } = &message.content else {
+            continue;
+        };
+        let Value::Array(blocks) = &message.content else {
+            continue;
+        };
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                let id = block
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .expect("tool_result id");
+                assert!(
+                    use_ids.contains(id),
+                    "orphan tool_result {id} survived shrinking"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shrink_keeps_tool_use_and_tool_result_in_the_same_retained_unit() {
+    let old = user_message(&"o".repeat(8_000));
+    let tool_use =
+        assistant_with_tool_use("tu-kept", "calling bash", serde_json::json!({"cmd": "ls"}));
+    let result = user_tool_result("tu-kept", &"y".repeat(3_000));
+    let (out, dropped, _) = compact_messages_for_budget(&[old, tool_use, result], 2_048, 1_024);
+    assert!(dropped > 0, "the old message must be dropped");
+    assert_no_orphan_tool_results(&out);
+    let json = serde_json::to_string(&out).unwrap();
+    assert!(json.contains("tu-kept"));
+    assert!(json.contains("calling bash"));
+}
+
+#[test]
+fn shrink_keeps_oversized_tool_use_payload_ids_instead_of_marker_replacement() {
+    let mut input = serde_json::Map::new();
+    for i in 0..200 {
+        input.insert(format!("arg{i}"), Value::String("v".repeat(200)));
+    }
+    let big = assistant_with_tool_use("tu-big", &"x".repeat(200), Value::Object(input));
+    let (out, _, truncated) = compact_messages_for_budget(&[big], 16_384, 1_000);
+    assert!(truncated > 0);
+    assert_no_orphan_tool_results(&out);
+    let json = serde_json::to_string(&out).unwrap();
+    assert!(json.contains("tu-big"), "tool_use id must survive: {json}");
+    assert!(
+        !json.contains("replaced an oversized"),
+        "tool-bearing message must not be replaced by a marker"
+    );
+}
+
+#[test]
+fn shrink_strips_preexisting_orphan_tool_results() {
+    let messages = vec![
+        user_message("old"),
+        assistant_message("reply"),
+        user_tool_result("missing-tool", "orphan output"),
+    ];
+    let (out, _, _) = compact_messages_for_budget(&messages, 2_048, 1_024);
+    assert_no_orphan_tool_results(&out);
+    let json = serde_json::to_string(&out).unwrap();
+    assert!(!json.contains("missing-tool"));
+    assert!(!json.contains("orphan output"));
+}
+
+fn set_modified(path: &Path, modified: std::time::SystemTime) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
+#[test]
+fn bound_prefers_a_newer_transcript_over_a_stale_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "stale-snapshot";
+    let old_messages = vec![
+        user_message("old"),
+        assistant_message(&"o".repeat(1_200_000)),
+        user_message("older tail"),
+    ];
+    persist_snapshot(&dir, id, &old_messages);
+    let mut newer = old_messages;
+    newer.push(user_message("NEWEST TAIL"));
+    write_transcript(&dir, id, &newer);
+    let now = std::time::SystemTime::now();
+    set_modified(
+        &dir.join(format!("{id}.json")),
+        now - std::time::Duration::from_secs(60),
+    );
+    set_modified(&dir.join(format!("{id}.jsonl")), now);
+
+    let outcome = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(outcome.compacted_sessions, 1);
+    let snapshot = load_session_state(&dir, id).unwrap();
+    let snapshot_json = serde_json::to_string(&snapshot.messages).unwrap();
+    assert!(
+        snapshot_json.contains("NEWEST TAIL"),
+        "snapshot update must keep the newer transcript tail"
+    );
+    let entries = TranscriptWriter::load_from_dir(id, &dir).unwrap();
+    let reloaded = rebuild_messages_from_transcript(&entries);
+    assert!(serde_json::to_string(&reloaded)
+        .unwrap()
+        .contains("NEWEST TAIL"));
+}
+
+#[test]
+fn bound_repairs_corrupt_snapshot_once_and_removes_untracked_corruption() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "corrupt-tracked";
+    let messages = huge_history();
+    persist_snapshot(&dir, id, &messages);
+    write_transcript(&dir, id, &messages);
+    std::fs::write(dir.join(format!("{id}.json")), "not json ".repeat(200_000)).unwrap();
+    let first = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(first.compacted_sessions, 1);
+    let repaired = load_session_state(&dir, id).expect("corrupt snapshot must be repaired");
+    assert!(!repaired.messages.is_empty());
+    let second = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(second.compacted_sessions, 0, "repair must not churn");
+
+    let temp2 = tempfile::tempdir().unwrap();
+    let dir2 = temp2.path().join("sessions");
+    let id2 = "corrupt-untracked";
+    std::fs::create_dir_all(&dir2).unwrap();
+    std::fs::write(dir2.join(format!("{id2}.json")), "bad ".repeat(400_000)).unwrap();
+    let removed = bound_live_transcripts(&dir2, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(removed.compacted_sessions, 1);
+    assert!(!dir2.join(format!("{id2}.json")).exists());
+    let again = bound_live_transcripts(&dir2, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(again.compacted_sessions, 0);
+}
+
+#[test]
+fn bound_live_transcripts_for_only_touches_listed_candidates() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let candidate = "candidate-1";
+    let other = "other-1";
+    let messages = huge_history();
+    persist_snapshot(&dir, candidate, &messages);
+    write_transcript(&dir, candidate, &messages);
+    persist_snapshot(&dir, other, &messages);
+    write_transcript(&dir, other, &messages);
+    let other_before = std::fs::metadata(dir.join(format!("{other}.jsonl")))
+        .unwrap()
+        .len();
+    let candidates: std::collections::BTreeSet<String> =
+        [candidate.to_string()].into_iter().collect();
+    let outcome = kervan_core::engine::session_transcript_maintenance::bound_live_transcripts_for(
+        &dir,
+        MIN_TRANSCRIPT_MAX_BYTES,
+        &candidates,
+        &HashSet::new(),
+    )
+    .unwrap();
+    assert_eq!(outcome.compacted_sessions, 1);
+    assert!(
+        std::fs::metadata(dir.join(format!("{candidate}.jsonl")))
+            .unwrap()
+            .len()
+            < other_before
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join(format!("{other}.jsonl")))
+            .unwrap()
+            .len(),
+        other_before,
+        "non-candidate live sessions must not be rewritten"
+    );
+}
+
+#[tokio::test]
+async fn micro_compacted_placeholders_are_restored_from_the_previous_transcript() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "micro-restore";
+    let full_assistant = assistant_with_tool_use(
+        "tu-fill",
+        "FULL ASSISTANT TEXT",
+        serde_json::json!({"cmd": "full"}),
+    );
+    let mut assistant_placeholder = full_assistant.clone();
+    if let MessageContent::Assistant { message, .. } = &mut assistant_placeholder.content {
+        if let ContentBlock::Text { text } = &mut message.content[0] {
+            *text = "[Old assistant message cleared — originally 9000 chars]".to_string();
+        }
+    }
+    let result_placeholder = user_tool_result(
+        "tu-fill",
+        "[Old tool result cleared — Bash output, originally 9000 chars]",
+    );
+    let messages = vec![
+        assistant_placeholder.clone(),
+        result_placeholder.clone(),
+        user_message("latest prompt"),
+    ];
+    {
+        let mut writer = TranscriptWriter::open_in_dir(id, &dir).await.unwrap();
+        for entry in transcript_persist::entries_from_messages(&[full_assistant]) {
+            writer.append(&entry).await.unwrap();
+        }
+        writer
+            .append(&kervan_core::engine::transcript::TranscriptEntry {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                entry_type: kervan_core::engine::transcript::TranscriptEntryType::ToolResult,
+                data: serde_json::json!({
+                    "tool_use_id": "tu-fill",
+                    "output": "FULL TOOL OUTPUT",
+                    "is_error": false,
+                }),
+            })
+            .await
+            .unwrap();
+    }
+    persist_snapshot(&dir, id, &messages);
+    transcript_persist::persist_compacted_transcript(Some(id), Some(&dir), &messages).await;
+    let raw = std::fs::read_to_string(dir.join(format!("{id}.jsonl"))).unwrap();
+    assert!(
+        raw.contains("FULL ASSISTANT TEXT"),
+        "assistant payload lost"
+    );
+    assert!(raw.contains("FULL TOOL OUTPUT"), "tool output lost");
+    assert!(!raw.contains("[Old assistant message cleared"));
+    assert!(!raw.contains("[Old tool result cleared"));
+    let snapshot = load_session_state(&dir, id).unwrap();
+    let snapshot_json = serde_json::to_string(&snapshot.messages).unwrap();
+    assert!(snapshot_json.contains("FULL ASSISTANT TEXT"));
+    assert!(snapshot_json.contains("FULL TOOL OUTPUT"));
+}

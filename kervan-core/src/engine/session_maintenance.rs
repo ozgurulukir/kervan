@@ -34,7 +34,8 @@ use super::session_dirs;
 use super::session_persistence;
 use super::session_prune_policy::MAINTENANCE_SUBMITTER;
 use super::session_transcript_maintenance::{
-    bound_live_transcripts, measure_session_footprint, TranscriptBoundOutcome,
+    bound_live_transcripts_for, measure_session_footprint, oversized_session_ids,
+    TranscriptBoundOutcome,
 };
 use super::shared_session::SessionRegistry;
 
@@ -63,7 +64,22 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
         );
         return Vec::new();
     }
-    // Held across the walk: see `SessionRegistry::lifecycle_guard`.
+    // Candidate scan and footprint measurement are blocking file walks: run
+    // them before taking the registry lifecycle lock.
+    let candidates_dir = sessions_dir.clone();
+    let max_bytes = policy.transcript_max_bytes;
+    let transcript_candidates =
+        tokio::task::spawn_blocking(move || oversized_session_ids(&candidates_dir, max_bytes))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+    let sizes_dir = sessions_dir.clone();
+    let sizes_before = tokio::task::spawn_blocking(move || measure_session_footprint(&sizes_dir))
+        .await
+        .unwrap_or_default();
+
+    // Held across the archive walk: see `SessionRegistry::lifecycle_guard`.
     let _lifecycle = registry.lifecycle_guard().await;
     let state_root = sessions_dir.parent().unwrap_or(&sessions_dir);
     if session_dirs::other_daemon_owns(state_root) {
@@ -83,10 +99,6 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
     }
 
     let keep: HashSet<String> = registry.live_session_ids().await;
-    let sizes_dir = sessions_dir.clone();
-    let sizes_before = tokio::task::spawn_blocking(move || measure_session_footprint(&sizes_dir))
-        .await
-        .unwrap_or_default();
     let result = session_persistence::archive_stale_sessions_async(
         sessions_dir.clone(),
         policy.after_days,
@@ -102,28 +114,33 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
     };
     let pruned_bytes: u64 = pruned.iter().filter_map(|id| sizes_before.get(id)).sum();
 
-    // Reserve idle live sessions for the transcript bound while still holding
-    // the lifecycle lock; mid-turn sessions are skipped and retried next pass.
+    // Reserve only oversized live candidates for the transcript bound while
+    // still holding the lifecycle lock; non-candidates keep accepting turns
+    // and mid-turn candidates are skipped and retried next pass.
     let live_sessions = registry.live_sessions().await;
     let mut maintenance_locks = Vec::new();
     let mut skip_ids = HashSet::new();
     for (id, session) in live_sessions {
+        if !transcript_candidates.contains(&id) {
+            continue;
+        }
         if session.try_acquire_submitter(MAINTENANCE_SUBMITTER).await {
             maintenance_locks.push(session);
         } else {
             skip_ids.insert(id);
         }
     }
+    drop(_lifecycle); // a large prune must not block new sessions (#861)
+
     let bound_dir = sessions_dir.clone();
-    let max_bytes = policy.transcript_max_bytes;
+    let candidates = transcript_candidates;
     let bound_result = tokio::task::spawn_blocking(move || {
-        bound_live_transcripts(&bound_dir, max_bytes, &skip_ids)
+        bound_live_transcripts_for(&bound_dir, max_bytes, &candidates, &skip_ids)
     })
     .await;
     for session in maintenance_locks {
         session.release_submitter(MAINTENANCE_SUBMITTER).await;
     }
-    drop(_lifecycle); // a large prune must not block new sessions (#861)
 
     let bound = match bound_result {
         Ok(Ok(bound)) => bound,

@@ -89,6 +89,38 @@ fn an_absurd_window_is_clamped_instead_of_going_negative() {
     );
 }
 
+#[test]
+fn transcript_limit_zero_degrades_and_bounds_are_clamped() {
+    use crate::engine::session_transcript_maintenance::{
+        normalize_transcript_max_bytes, DEFAULT_TRANSCRIPT_MAX_BYTES, MAX_TRANSCRIPT_MAX_BYTES,
+        MIN_TRANSCRIPT_MAX_BYTES,
+    };
+    assert_eq!(
+        PrunePolicy::with_transcript_limit(7, 6, 30, 0).transcript_max_bytes,
+        DEFAULT_TRANSCRIPT_MAX_BYTES
+    );
+    assert_eq!(
+        PrunePolicy::with_transcript_limit(7, 6, 30, 1).transcript_max_bytes,
+        MIN_TRANSCRIPT_MAX_BYTES
+    );
+    assert_eq!(
+        PrunePolicy::with_transcript_limit(7, 6, 30, u64::MAX).transcript_max_bytes,
+        MAX_TRANSCRIPT_MAX_BYTES
+    );
+    assert_eq!(
+        normalize_transcript_max_bytes(0),
+        DEFAULT_TRANSCRIPT_MAX_BYTES
+    );
+    assert_eq!(
+        normalize_transcript_max_bytes(MIN_TRANSCRIPT_MAX_BYTES - 1),
+        MIN_TRANSCRIPT_MAX_BYTES
+    );
+    assert_eq!(
+        normalize_transcript_max_bytes(MAX_TRANSCRIPT_MAX_BYTES + 1),
+        MAX_TRANSCRIPT_MAX_BYTES
+    );
+}
+
 #[tokio::test]
 async fn a_restore_in_flight_blocks_the_pass() {
     // The live-set snapshot is only sound if no session can be created or

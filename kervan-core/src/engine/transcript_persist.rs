@@ -9,9 +9,11 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+mod micro_restore;
+
 use crate::engine::query_engine::{estimate_tokens, QueryLoopConfig};
 use crate::engine::session_persistence;
-use crate::engine::transcript::{TranscriptEntry, TranscriptEntryType};
+use crate::engine::transcript::{TranscriptEntry, TranscriptEntryType, TranscriptWriter};
 use crate::models::message::{Message, MessageContent};
 
 const SYSTEM_EVENT_MARKER: &str = "message";
@@ -64,11 +66,6 @@ fn serialize_entries(entries: &[TranscriptEntry]) -> io::Result<String> {
         content.push('\n');
     }
     Ok(content)
-}
-
-/// Serialized JSONL byte length for `entries`, for size accounting.
-pub fn serialized_transcript_bytes(entries: &[TranscriptEntry]) -> io::Result<u64> {
-    Ok(serialize_entries(entries)?.len() as u64)
 }
 
 /// Atomically rewrite `<session_id>.jsonl` from `entries`.
@@ -132,8 +129,10 @@ pub async fn persist_compacted_transcript(
         return;
     }
     let sid = session_id.to_string();
-    let messages_owned = messages.to_vec();
+    let mut messages_owned = messages.to_vec();
     let outcome = tokio::task::spawn_blocking(move || -> io::Result<PersistOutcome> {
+        let existing = TranscriptWriter::load_from_dir(&sid, &dir).unwrap_or_default();
+        micro_restore::restore_micro_compacted(&mut messages_owned, &existing);
         let entries = entries_from_messages(&messages_owned);
         let transcript_bytes = rewrite_transcript_entries(&dir, &sid, &entries)?;
         let snapshot_updated = update_snapshot_if_present(&dir, &sid, &messages_owned)?;
@@ -201,6 +200,16 @@ fn update_snapshot_if_present(
     Ok(true)
 }
 
+/// Persist compacted history using a query-loop caller's session config.
+pub async fn persist_for_config(config: &QueryLoopConfig, messages: &[Message]) {
+    persist_compacted_transcript(
+        config.session_id.as_deref(),
+        config.sessions_dir.as_deref(),
+        messages,
+    )
+    .await;
+}
+
 /// `session_memory_compact` with persistence, for the query loop budget path.
 pub async fn session_memory_compact_and_persist(
     messages: &mut Vec<Message>,
@@ -211,11 +220,8 @@ pub async fn session_memory_compact_and_persist(
         return false;
     };
     let summary = sm.get();
-    if !crate::engine::compact::session_memory_compact_with_budget(
-        messages,
-        &summary,
-        over_budget,
-    ) {
+    if !crate::engine::compact::session_memory_compact_with_budget(messages, &summary, over_budget)
+    {
         return false;
     }
     persist_compacted_transcript(

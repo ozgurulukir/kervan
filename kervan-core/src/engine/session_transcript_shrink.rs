@@ -1,5 +1,9 @@
 //! Pure message shrinking/tail-budget logic for transcript maintenance.
 
+mod pairing;
+
+use pairing::{has_tool_payload, retained_unit_start, strip_orphan_tool_results};
+
 use serde_json::Value;
 
 use crate::engine::transcript_persist;
@@ -37,29 +41,32 @@ pub fn compact_messages_for_budget(
     let available = max_bytes.saturating_sub(BOUNDARY_RESERVE).max(1);
     let mut start = candidates.len();
     let mut used = 0usize;
-    for idx in (0..candidates.len()).rev() {
-        let size = candidates[idx].1;
-        if used + size <= available || start == candidates.len() {
-            used += size;
-            start = idx;
+    while start > 0 {
+        let end = start - 1;
+        let unit_start = retained_unit_start(&candidates, end);
+        let unit_size: usize = candidates[unit_start..start]
+            .iter()
+            .map(|(_, size)| size)
+            .sum();
+        if start == candidates.len() || used + unit_size <= available {
+            used += unit_size;
+            start = unit_start;
         } else {
             break;
         }
     }
-    while start < candidates.len() && is_tool_result_only_user(&candidates[start].0) {
-        start += 1;
-    }
-    let dropped = start;
-    let mut out = Vec::with_capacity(candidates.len() - start + 1);
+    let mut retained: Vec<Message> = candidates
+        .into_iter()
+        .skip(start)
+        .map(|(message, _)| message)
+        .collect();
+    let mut dropped = start;
+    dropped += strip_orphan_tool_results(&mut retained);
+    let mut out = Vec::with_capacity(retained.len() + 1);
     if dropped > 0 || truncated > 0 {
         out.push(boundary_message(dropped, truncated, messages.len()));
     }
-    out.extend(
-        candidates
-            .into_iter()
-            .skip(start)
-            .map(|(message, _)| message),
-    );
+    out.extend(retained);
     (out, dropped, truncated)
 }
 
@@ -78,16 +85,6 @@ fn boundary_message(dropped: usize, truncated: usize, total: usize) -> Message {
             ),
         },
     }
-}
-
-fn is_tool_result_only_user(message: &Message) -> bool {
-    matches!(
-        &message.content,
-        MessageContent::User { message, .. }
-            if matches!(&message.content, Value::Array(blocks)
-                if !blocks.is_empty()
-                    && blocks.iter().all(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")))
-    )
 }
 
 fn shrink_message(message: &Message, cap: usize) -> (Message, bool) {
@@ -157,7 +154,7 @@ fn shrink_message(message: &Message, cap: usize) -> (Message, bool) {
         MessageContent::System { content, .. } => *content = truncate_text(content, limit),
         MessageContent::Progress { data, .. } => shrink_json_strings(data, limit),
     }
-    if serialized_len(&out) > cap {
+    if serialized_len(&out) > cap && !has_tool_payload(&out) {
         let role = match &message.content {
             MessageContent::User { .. } => "user",
             MessageContent::Assistant { .. } => "assistant",

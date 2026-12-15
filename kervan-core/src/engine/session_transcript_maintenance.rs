@@ -13,10 +13,11 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+mod bound;
+
+use bound::bound_one;
+
 use crate::engine::session_persistence;
-use crate::engine::session_transcript_shrink::compact_messages_for_budget;
-use crate::engine::transcript::{rebuild_messages_from_transcript, TranscriptWriter};
-use crate::engine::transcript_persist;
 
 /// Documented default for `session_transcript_max_bytes` (16 MiB).
 pub const DEFAULT_TRANSCRIPT_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -52,13 +53,6 @@ impl TranscriptBoundOutcome {
     pub fn bytes_reclaimed(&self) -> u64 {
         self.bytes_before.saturating_sub(self.bytes_after)
     }
-}
-
-struct SessionBound {
-    bytes_before: u64,
-    bytes_after: u64,
-    dropped: usize,
-    truncated: usize,
 }
 
 /// Candidate session id for a live artifact filename (`<id>.jsonl`, the
@@ -121,24 +115,16 @@ pub fn measure_session_footprint(sessions_dir: &Path) -> HashMap<String, u64> {
     sizes
 }
 
-/// Compact every live session whose transcript or snapshot exceeds
-/// `max_bytes`. `skip_ids` are active/busy live sessions that must not be
-/// rewritten concurrently with a turn.
-pub fn bound_live_transcripts(
-    sessions_dir: &Path,
-    max_bytes: u64,
-    skip_ids: &HashSet<String>,
-) -> io::Result<TranscriptBoundOutcome> {
-    let mut outcome = TranscriptBoundOutcome::default();
-    if sessions_dir.as_os_str().is_empty() {
-        return Ok(outcome);
-    }
+/// Session ids with any live `.jsonl`/`.json` artifact larger than `max_bytes`.
+pub fn oversized_session_ids(sessions_dir: &Path, max_bytes: u64) -> io::Result<BTreeSet<String>> {
     let max_bytes = normalize_transcript_max_bytes(max_bytes);
     let mut candidates = BTreeSet::new();
+    if sessions_dir.as_os_str().is_empty() {
+        return Ok(candidates);
+    }
     for entry in fs::read_dir(sessions_dir)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
-        if !file_type.is_file() {
+        if !entry.file_type()?.is_file() {
             continue;
         }
         let name = entry.file_name();
@@ -155,12 +141,45 @@ pub fn bound_live_transcripts(
             candidates.insert(id.to_string());
         }
     }
+    Ok(candidates)
+}
+
+/// Compact every live session whose transcript or snapshot exceeds
+/// `max_bytes`. `skip_ids` are active/busy live sessions that must not be
+/// rewritten concurrently with a turn.
+pub fn bound_live_transcripts(
+    sessions_dir: &Path,
+    max_bytes: u64,
+    skip_ids: &HashSet<String>,
+) -> io::Result<TranscriptBoundOutcome> {
+    let max_bytes = normalize_transcript_max_bytes(max_bytes);
+    if sessions_dir.as_os_str().is_empty() {
+        return Ok(TranscriptBoundOutcome::default());
+    }
+    let candidates = oversized_session_ids(sessions_dir, max_bytes)?;
+    bound_live_transcripts_for(sessions_dir, max_bytes, &candidates, skip_ids)
+}
+
+/// As [`bound_live_transcripts`], restricted to an already-scanned candidate
+/// set so the retention pass only rewrites sessions it reserved/was allowed to
+/// touch.
+pub fn bound_live_transcripts_for(
+    sessions_dir: &Path,
+    max_bytes: u64,
+    candidates: &BTreeSet<String>,
+    skip_ids: &HashSet<String>,
+) -> io::Result<TranscriptBoundOutcome> {
+    let mut outcome = TranscriptBoundOutcome::default();
+    if sessions_dir.as_os_str().is_empty() {
+        return Ok(outcome);
+    }
+    let max_bytes = normalize_transcript_max_bytes(max_bytes);
     for id in candidates {
-        if skip_ids.contains(&id) {
+        if skip_ids.contains(id) {
             outcome.skipped_live += 1;
             continue;
         }
-        match bound_one(sessions_dir, &id, max_bytes) {
+        match bound_one(sessions_dir, id, max_bytes) {
             Ok(Some(bound)) => {
                 outcome.compacted_sessions += 1;
                 outcome.bytes_before += bound.bytes_before;
@@ -189,47 +208,4 @@ pub fn bound_live_transcripts(
         }
     }
     Ok(outcome)
-}
-
-fn bound_one(sessions_dir: &Path, id: &str, max_bytes: u64) -> io::Result<Option<SessionBound>> {
-    let transcript_path = session_persistence::session_artifact_path(sessions_dir, id, "jsonl")?;
-    let snapshot_path = session_persistence::session_artifact_path(sessions_dir, id, "json")?;
-    let Some(transcript_before) = regular_file_len(&transcript_path)? else {
-        return Ok(None);
-    };
-    let Some(snapshot_before) = regular_file_len(&snapshot_path)? else {
-        return Ok(None);
-    };
-    if transcript_before <= max_bytes && snapshot_before <= max_bytes {
-        return Ok(None);
-    }
-    let transcript_exists = transcript_before > 0 || transcript_path.exists();
-    let snapshot = session_persistence::load_session_state(sessions_dir, id);
-    let source_messages = match snapshot {
-        Some(ref state) => state.messages.clone(),
-        None => {
-            let entries = TranscriptWriter::load_from_dir(id, sessions_dir)?;
-            rebuild_messages_from_transcript(&entries)
-        }
-    };
-    let target_bytes = (max_bytes / 2).max(64 * 1024) as usize;
-    let single_cap = ((max_bytes / 4) as usize).clamp(64 * 1024, MAX_SINGLE_MESSAGE_BYTES);
-    let (compacted, dropped, truncated) =
-        compact_messages_for_budget(&source_messages, target_bytes, single_cap);
-    if transcript_exists {
-        let entries = transcript_persist::entries_from_messages(&compacted);
-        transcript_persist::rewrite_transcript_entries(sessions_dir, id, &entries)?;
-    }
-    if let Some(mut state) = snapshot {
-        state.messages = compacted;
-        session_persistence::persist_session_state(sessions_dir, &state)?;
-    }
-    let bytes_after = regular_file_len(&transcript_path)?.unwrap_or(0)
-        + regular_file_len(&snapshot_path)?.unwrap_or(0);
-    Ok(Some(SessionBound {
-        bytes_before: transcript_before + snapshot_before,
-        bytes_after,
-        dropped,
-        truncated,
-    }))
 }

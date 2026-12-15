@@ -633,3 +633,54 @@ fn test_load_surfaces_invalid_utf8_read_error() {
         "error should locate the bad line: {err}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn append_reasserts_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = CanonTestDir::new();
+    let sessions_dir = dir.path().join("sessions");
+    let id = "perm-session";
+    let mut writer = TranscriptWriter::open_in_dir(id, &sessions_dir)
+        .await
+        .unwrap();
+    let path = sessions_dir.join(format!("{id}.jsonl"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    writer
+        .append(&make_entry(
+            TranscriptEntryType::UserMessage,
+            json!({"content": "ok"}),
+        ))
+        .await
+        .unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "append must keep the transcript owner-only");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn append_rejects_a_symlinked_transcript_path() {
+    let dir = CanonTestDir::new();
+    let sessions_dir = dir.path().join("sessions");
+    let id = "symlink-session";
+    let mut writer = TranscriptWriter::open_in_dir(id, &sessions_dir)
+        .await
+        .unwrap();
+    let path = sessions_dir.join(format!("{id}.jsonl"));
+    let victim = dir.path().join("victim.txt");
+    std::fs::write(&victim, "safe").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&victim, &path).unwrap();
+    let err = writer
+        .append(&make_entry(
+            TranscriptEntryType::UserMessage,
+            json!({"content": "escape"}),
+        ))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("symbolic link"),
+        "append must reject a symlinked path: {err}"
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "safe");
+}

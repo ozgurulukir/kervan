@@ -6,12 +6,13 @@ use tracing::{info, warn};
 
 use crate::engine::compact::{
     adaptive_keep_recent, compact_messages, micro_compact, reactive_compact,
-    record_compact_feedback, session_memory_compact_and_persist,
+    record_compact_feedback,
 };
 use crate::engine::query_engine::{
     estimate_tokens, EngineError, EngineEvent, MicroCompactConfig, QueryLoopConfig,
 };
 use crate::engine::token_counter::BudgetStatus;
+use crate::engine::transcript_persist::session_memory_compact_and_persist;
 use crate::models::message::Message;
 
 /// How many compaction rounds a Blocking budget allows before giving up when

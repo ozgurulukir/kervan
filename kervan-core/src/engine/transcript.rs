@@ -174,14 +174,29 @@ impl TranscriptWriter {
         let payload = format!("{}\n", line);
         // Reopen per append so an atomic rewrite (compaction persistence, #1171)
         // is observed by the next entry instead of writing to an unlinked inode.
-        let mut file = tokio::fs::OpenOptions::new()
+        // Re-validate the path and mode on every reopen: a rewrite or local
+        // tamper must not turn the append handle into a symlink target or a
+        // group-readable file.
+        let dir = self.path.parent().unwrap_or_else(|| Path::new(""));
+        let path = crate::engine::session_persistence::session_artifact_path(
+            dir,
+            &self.session_id,
+            "jsonl",
+        )?;
+        let file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&self.path)
+            .open(&path)
             .await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
+        }
+        let mut file = file;
         let pre_write_len = file.metadata().await?.len();
         if let Err(e) = file.write_all(payload.as_bytes()).await {
-            Self::rollback_append_if_owned(&self.path, pre_write_len, payload.len() as u64).await;
+            Self::rollback_append_if_owned(&path, pre_write_len, payload.len() as u64).await;
             return Err(e);
         }
         file.flush().await
