@@ -88,10 +88,10 @@ fn boundary_message(dropped: usize, truncated: usize, total: usize) -> Message {
 }
 
 fn shrink_message(message: &Message, cap: usize) -> (Message, bool) {
-    if serde_json::to_string(message)
-        .map(|s| s.len() <= cap)
-        .unwrap_or(false)
-    {
+    let Ok(before) = serde_json::to_string(message) else {
+        return (message.clone(), false);
+    };
+    if before.len() <= cap {
         return (message.clone(), false);
     }
     let mut out = message.clone();
@@ -169,7 +169,10 @@ fn shrink_message(message: &Message, cap: usize) -> (Message, bool) {
             ),
         };
     }
-    (out, true)
+    let was_truncated = serde_json::to_string(&out)
+        .map(|after| after != before)
+        .unwrap_or(true);
+    (out, was_truncated)
 }
 
 fn serialized_len(value: &impl serde::Serialize) -> usize {

@@ -3,6 +3,8 @@ use crate::engine::session_persistence::{
     load_session_state, persist_session_state, PersistedSession, SessionType,
     CURRENT_SCHEMA_VERSION,
 };
+use crate::engine::session_prune_policy::MAINTENANCE_SUBMITTER;
+use crate::engine::session_transcript_reservation::TranscriptMaintenanceGuard;
 use std::path::Path;
 use std::time::Duration;
 
@@ -233,6 +235,133 @@ fn baseline_and_memory_artifacts_group_with_their_generation() {
     );
     assert_eq!(prune_archive(&sessions_dir, 30).unwrap(), 3);
     assert!(!snapshot.exists() && !baseline.exists() && !memory.exists());
+}
+
+#[tokio::test]
+async fn a_reserved_rewrite_blocks_restore_until_the_guard_drops() {
+    let dir = crate::test_support::CanonTestDir::new();
+    let registry = std::sync::Arc::new(registry_in(dir.path()));
+    let sessions_dir = registry.persistence_dir().clone();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let now = Utc::now().to_rfc3339();
+    persist_session_state(
+        &sessions_dir,
+        &PersistedSession {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            session_id: "reserved-restore".to_string(),
+            cwd: ws.to_string_lossy().to_string(),
+            model: "test-model".to_string(),
+            created_at: now.clone(),
+            last_active: now,
+            messages: Vec::new(),
+            memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
+        },
+    )
+    .unwrap();
+    let guard = TranscriptMaintenanceGuard::new(
+        &registry,
+        Vec::new(),
+        vec!["reserved-restore".to_string()],
+    );
+    let task_registry = std::sync::Arc::clone(&registry);
+    let mut handle = tokio::spawn(async move {
+        task_registry
+            .get_or_create_with_restore(
+                "reserved-restore",
+                || crate::engine::shared_session::tests::make_engine(ws, "reserved-restore"),
+                None,
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !handle.is_finished(),
+        "restore must wait while the transcript rewrite is reserved"
+    );
+    drop(guard);
+    let (session, is_new, _, _) = tokio::time::timeout(Duration::from_secs(2), &mut handle)
+        .await
+        .expect("restore resumes after the guard drops")
+        .unwrap();
+    assert!(is_new);
+    assert!(registry.contains("reserved-restore").await);
+    assert_eq!(session.engine_read().await.get_cwd(), dir.path().join("ws"));
+}
+
+#[tokio::test]
+async fn maintenance_guard_releases_submitter_and_reservation_on_cancel_or_panic() {
+    let dir = crate::test_support::CanonTestDir::new();
+    let registry = std::sync::Arc::new(registry_in(dir.path()));
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (session, _) = registry
+        .get_or_create("guard-cancel", || {
+            crate::engine::shared_session::tests::make_engine(ws, "guard-cancel")
+        })
+        .await;
+    let task_registry = std::sync::Arc::clone(&registry);
+    let task_session = std::sync::Arc::clone(&session);
+    let handle = tokio::spawn(async move {
+        assert!(
+            task_session
+                .try_acquire_submitter(MAINTENANCE_SUBMITTER)
+                .await
+        );
+        let _guard = TranscriptMaintenanceGuard::new(
+            &task_registry,
+            vec![task_session],
+            vec!["guard-cancel".to_string()],
+        );
+        std::future::pending::<()>().await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !registry
+            .transcript_reservations()
+            .is_reserved("guard-cancel")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("task takes the reservation");
+    assert!(!session.try_acquire_submitter(7).await);
+    handle.abort();
+    let _ = handle.await;
+    assert!(!registry
+        .transcript_reservations()
+        .is_reserved("guard-cancel"));
+    assert!(
+        session.try_acquire_submitter(7).await,
+        "sentinel released after cancellation"
+    );
+    session.release_submitter(7).await;
+
+    let task_registry = std::sync::Arc::clone(&registry);
+    let task_session = std::sync::Arc::clone(&session);
+    let panicking = tokio::spawn(async move {
+        assert!(
+            task_session
+                .try_acquire_submitter(MAINTENANCE_SUBMITTER)
+                .await
+        );
+        let _guard = TranscriptMaintenanceGuard::new(
+            &task_registry,
+            vec![task_session],
+            vec!["guard-cancel".to_string()],
+        );
+        panic!("simulated rewrite panic");
+    });
+    assert!(panicking.await.is_err());
+    assert!(!registry
+        .transcript_reservations()
+        .is_reserved("guard-cancel"));
+    assert!(
+        session.try_acquire_submitter(8).await,
+        "sentinel released after panic"
+    );
 }
 
 #[cfg(unix)]

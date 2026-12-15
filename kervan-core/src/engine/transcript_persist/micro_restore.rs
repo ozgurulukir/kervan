@@ -26,6 +26,9 @@ pub(super) fn restore_micro_compacted(messages: &mut [Message], entries: &[Trans
                     old_assistants.insert(message.uuid.clone(), message);
                 }
             }
+            TranscriptEntryType::UserMessage => {
+                collect_user_tool_results(&entry.data, &mut tool_results);
+            }
             TranscriptEntryType::ToolResult => {
                 let Some(id) = entry.data.get("tool_use_id").and_then(Value::as_str) else {
                     continue;
@@ -36,7 +39,7 @@ pub(super) fn restore_micro_compacted(messages: &mut [Message], entries: &[Trans
                     Value::Null => Value::String(String::new()),
                     other => Value::String(serde_json::to_string(&other).unwrap_or_default()),
                 };
-                tool_results.insert(id.to_string(), content);
+                insert_tool_result(&mut tool_results, id, content);
             }
             _ => {}
         }
@@ -72,6 +75,41 @@ pub(super) fn restore_micro_compacted(messages: &mut [Message], entries: &[Trans
                 block["content"] = content.clone();
             }
         }
+    }
+}
+
+/// A rewritten transcript stores user tool-result messages as `UserMessage`
+/// entries, so their content blocks are the source for restoration too.
+fn collect_user_tool_results(data: &Value, tool_results: &mut HashMap<String, Value>) {
+    let Ok(message) = serde_json::from_value::<Message>(data.clone()) else {
+        return;
+    };
+    let MessageContent::User { message, .. } = &message.content else {
+        return;
+    };
+    let Value::Array(blocks) = &message.content else {
+        return;
+    };
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+            continue;
+        }
+        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(content) = block.get("content") else {
+            continue;
+        };
+        insert_tool_result(tool_results, id, content.clone());
+    }
+}
+
+fn insert_tool_result(map: &mut HashMap<String, Value>, id: &str, content: Value) {
+    let is_placeholder = content
+        .as_str()
+        .is_some_and(|text| text.starts_with(TOOL_RESULT_PREFIX));
+    if !is_placeholder {
+        map.insert(id.to_string(), content);
     }
 }
 

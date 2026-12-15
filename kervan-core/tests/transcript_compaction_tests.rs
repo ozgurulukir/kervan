@@ -394,7 +394,10 @@ fn shrink_keeps_oversized_tool_use_payload_ids_instead_of_marker_replacement() {
     }
     let big = assistant_with_tool_use("tu-big", &"x".repeat(200), Value::Object(input));
     let (out, _, truncated) = compact_messages_for_budget(&[big], 16_384, 1_000);
-    assert!(truncated > 0);
+    assert_eq!(
+        truncated, 0,
+        "an unchanged oversized tool message is not counted as truncated"
+    );
     assert_no_orphan_tool_results(&out);
     let json = serde_json::to_string(&out).unwrap();
     assert!(json.contains("tu-big"), "tool_use id must survive: {json}");
@@ -402,6 +405,26 @@ fn shrink_keeps_oversized_tool_use_payload_ids_instead_of_marker_replacement() {
         !json.contains("replaced an oversized"),
         "tool-bearing message must not be replaced by a marker"
     );
+    assert!(
+        !json.contains("Transcript compacted"),
+        "no boundary is emitted when nothing changed"
+    );
+}
+
+#[test]
+fn shrink_truncates_long_tool_use_payload_strings_and_counts_change() {
+    let big = assistant_with_tool_use(
+        "tu-long",
+        "short",
+        serde_json::json!({"arg": "v".repeat(2_000)}),
+    );
+    let (out, dropped, truncated) = compact_messages_for_budget(&[big], 16_384, 1_000);
+    assert_eq!(dropped, 0);
+    assert_eq!(truncated, 1);
+    assert_no_orphan_tool_results(&out);
+    let json = serde_json::to_string(&out).unwrap();
+    assert!(json.contains("tu-long"), "tool_use id must survive: {json}");
+    assert!(json.contains("bytes omitted by session maintenance"));
 }
 
 #[test]
@@ -525,6 +548,89 @@ fn bound_live_transcripts_for_only_touches_listed_candidates() {
         other_before,
         "non-candidate live sessions must not be rewritten"
     );
+}
+
+#[test]
+fn bound_rewrites_stale_oversized_transcript_when_newer_snapshot_already_fits() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "crash-between-writes";
+    let messages = huge_history();
+    let (compacted, dropped, truncated) =
+        compact_messages_for_budget(&messages, 512 * 1024, 256 * 1024);
+    assert!(dropped > 0 || truncated > 0);
+    write_transcript(&dir, id, &messages);
+    persist_snapshot(&dir, id, &compacted);
+    let transcript = dir.join(format!("{id}.jsonl"));
+    let snapshot = dir.join(format!("{id}.json"));
+    let before = std::fs::metadata(&transcript).unwrap().len();
+    assert!(before > MIN_TRANSCRIPT_MAX_BYTES);
+    assert!(std::fs::metadata(&snapshot).unwrap().len() < MIN_TRANSCRIPT_MAX_BYTES);
+    let now = std::time::SystemTime::now();
+    set_modified(&snapshot, now);
+    set_modified(&transcript, now - std::time::Duration::from_secs(60));
+
+    let outcome = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(outcome.compacted_sessions, 1);
+    assert!(outcome.bytes_after < outcome.bytes_before);
+    let after = std::fs::metadata(&transcript).unwrap().len();
+    assert!(
+        after < before && after < MIN_TRANSCRIPT_MAX_BYTES,
+        "stale oversized transcript must be rewritten from the compacted snapshot"
+    );
+    let entries = TranscriptWriter::load_from_dir(id, &dir).unwrap();
+    let reloaded = rebuild_messages_from_transcript(&entries);
+    let json = serde_json::to_string(&reloaded).unwrap();
+    assert!(json.contains("recent reply"));
+    assert!(!json.contains(&"x".repeat(1_000_000)));
+
+    let second = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(second.compacted_sessions, 0, "repair must not churn");
+}
+
+#[tokio::test]
+async fn micro_compacted_tool_result_is_restored_from_user_message_transcript() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "micro-user-restore";
+    let full_result = user_tool_result("tu-user", "FULL USER TOOL OUTPUT");
+    persist_snapshot(&dir, id, std::slice::from_ref(&full_result));
+    transcript_persist::persist_compacted_transcript(
+        Some(id),
+        Some(&dir),
+        std::slice::from_ref(&full_result),
+    )
+    .await;
+    let entries = TranscriptWriter::load_from_dir(id, &dir).unwrap();
+    assert!(
+        entries.iter().all(|entry| {
+            entry.entry_type != kervan_core::engine::transcript::TranscriptEntryType::ToolResult
+        }),
+        "rewritten transcript stores the user tool result as a UserMessage entry"
+    );
+
+    let placeholder = user_tool_result(
+        "tu-user",
+        "[Old tool result cleared — Bash output, originally 9000 chars]",
+    );
+    persist_snapshot(&dir, id, std::slice::from_ref(&placeholder));
+    transcript_persist::persist_compacted_transcript(
+        Some(id),
+        Some(&dir),
+        std::slice::from_ref(&placeholder),
+    )
+    .await;
+
+    let raw = std::fs::read_to_string(dir.join(format!("{id}.jsonl"))).unwrap();
+    assert!(
+        raw.contains("FULL USER TOOL OUTPUT"),
+        "restore must read tool_result blocks from UserMessage entries"
+    );
+    assert!(!raw.contains("[Old tool result cleared"));
+    let snapshot = load_session_state(&dir, id).unwrap();
+    let snapshot_json = serde_json::to_string(&snapshot.messages).unwrap();
+    assert!(snapshot_json.contains("FULL USER TOOL OUTPUT"));
+    assert!(!snapshot_json.contains("[Old tool result cleared"));
 }
 
 #[tokio::test]

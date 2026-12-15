@@ -9,6 +9,7 @@ use crate::engine::session_persistence;
 use crate::engine::session_transcript_shrink::compact_messages_for_budget;
 use crate::engine::transcript::{rebuild_messages_from_transcript, TranscriptWriter};
 use crate::engine::transcript_persist;
+use crate::models::message::Message;
 
 pub(super) struct SessionBound {
     pub(super) bytes_before: u64,
@@ -40,9 +41,13 @@ pub(super) fn bound_one(
     let transcript_newer =
         transcript_exists && snapshot.is_some() && is_newer(&transcript_path, &snapshot_path);
     let use_transcript = transcript_exists && (snapshot.is_none() || transcript_newer);
+    let current_entries = if transcript_exists {
+        Some(TranscriptWriter::load_from_dir(id, sessions_dir)?)
+    } else {
+        None
+    };
     let source_messages = if use_transcript {
-        let entries = TranscriptWriter::load_from_dir(id, sessions_dir)?;
-        rebuild_messages_from_transcript(&entries)
+        rebuild_messages_from_transcript(current_entries.as_deref().unwrap_or(&[]))
     } else if let Some(ref state) = snapshot {
         state.messages.clone()
     } else {
@@ -52,11 +57,19 @@ pub(super) fn bound_one(
     let single_cap = ((max_bytes / 4) as usize).clamp(64 * 1024, MAX_SINGLE_MESSAGE_BYTES);
     let (compacted, dropped, truncated) =
         compact_messages_for_budget(&source_messages, target_bytes, single_cap);
-    let messages_changed = dropped > 0 || truncated > 0;
+    // A stale oversized transcript must be repaired even when the newer
+    // snapshot already holds the compacted messages, but an identical rewrite
+    // is skipped so an unshrinkable tool unit cannot churn every pass.
+    let target_entries =
+        transcript_exists.then(|| transcript_persist::entries_from_messages(&compacted));
+    let transcript_changed = match (&current_entries, &target_entries) {
+        (Some(existing), Some(target)) => existing != target,
+        _ => false,
+    };
     let snapshot_rewritten = if corrupt_snapshot {
         repair_corrupt_snapshot(sessions_dir, id, &compacted)?
     } else if let Some(mut state) = snapshot {
-        if messages_changed || transcript_newer {
+        if !messages_equal(&state.messages, &compacted) {
             state.messages = compacted.clone();
             session_persistence::persist_session_state(sessions_dir, &state)?;
             true
@@ -66,11 +79,12 @@ pub(super) fn bound_one(
     } else {
         false
     };
-    if (messages_changed || transcript_newer) && transcript_exists {
-        let entries = transcript_persist::entries_from_messages(&compacted);
-        transcript_persist::rewrite_transcript_entries(sessions_dir, id, &entries)?;
+    if transcript_changed {
+        if let Some(entries) = &target_entries {
+            transcript_persist::rewrite_transcript_entries(sessions_dir, id, entries)?;
+        }
     }
-    if !messages_changed && !snapshot_rewritten && !transcript_newer {
+    if !transcript_changed && !snapshot_rewritten {
         return Ok(None);
     }
     let bytes_after = regular_file_len(&transcript_path)?.unwrap_or(0)
@@ -81,6 +95,10 @@ pub(super) fn bound_one(
         dropped,
         truncated,
     }))
+}
+
+fn messages_equal(left: &[Message], right: &[Message]) -> bool {
+    left.len() == right.len() && serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
 }
 
 fn is_newer(candidate: &Path, baseline: &Path) -> bool {

@@ -49,6 +49,7 @@ pub mod session_memory_bg;
 pub mod session_persistence;
 pub mod session_prune_policy;
 pub mod session_transcript_maintenance;
+pub(crate) mod session_transcript_reservation;
 pub mod session_transcript_shrink;
 pub mod token_counter;
 pub use crate::infra::tool_result_store;

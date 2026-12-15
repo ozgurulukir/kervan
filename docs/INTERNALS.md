@@ -1878,10 +1878,13 @@ Micro-compact clears payloads in the in-memory message vector (ordinary
 turn-end snapshot persistence can still serialize those placeholders). Before a
 compaction rewrite serializes messages, `transcript_persist` restores cleared
 assistant messages (by uuid) and tool results (by tool-use id) from the
-pre-rewrite transcript, provided that transcript has the entry. A payload
-cleared only in memory with no prior transcript entry remains a placeholder; the
-byte-bound path may still truncate or replace oversized content with an explicit
-marker. The transcript and an existing snapshot are each rewritten with atomic
+pre-rewrite transcript, provided that transcript has the entry. Tool results are
+recovered from both `ToolResult` entries and the `tool_result` blocks of
+rewritten `UserMessage` entries (the shape `entries_from_messages` writes for
+user tool-result messages after the first rewrite). A payload cleared only in
+memory with no prior transcript entry remains a placeholder; the byte-bound
+path may still truncate or replace oversized content with an explicit marker.
+The transcript and an existing snapshot are each rewritten with atomic
 temp-file + rename, but they are separate persistence-lock critical sections
 (transcript first, then snapshot), so a crash or concurrent persist between the
 two writes can leave one artifact ahead of the other until the next turn-end
@@ -1891,13 +1894,18 @@ persistence or compaction.
 `<id>.jsonl`/`<id>.json` candidates above `session_transcript_max_bytes`
 (default 16 MiB, clamped `1 MiB..=1 GiB`, `0` degrades to default,
 global/`config.set` only) before taking the registry lifecycle lock. Under the
-lock it snapshots live sessions and reserves only the live sessions that are
-oversized candidates by setting their active-submitter slot to a maintenance
-sentinel; non-candidate live sessions keep accepting turns, and mid-turn
-candidates are skipped and retried next pass. The lifecycle lock is dropped
-before the blocking `session_transcript_maintenance` rewrite, so only candidate
-idle sessions are reserved while the rewrite runs (`skipped_live_sessions`
-counts busy candidates). Each oversized session is compacted to a target of half
+lock it snapshots live sessions, gives each idle live candidate a maintenance
+submitter sentinel, and records a registry-level reservation for every candidate
+it will rewrite (on-disk candidates without a live session included);
+non-candidate live sessions keep accepting turns, and mid-turn candidates are
+skipped and retried next pass. The lifecycle lock is dropped before the blocking
+`session_transcript_maintenance` rewrite. While the rewrite runs,
+`get_or_create_with_restore`, `switch_client`, and last-client cleanup wait for
+a reserved id's reservation to clear instead of restoring or persisting over
+the rewrite; the sentinels and reservations live in an RAII guard moved into
+the blocking rewrite closure, so cancellation or panic releases them once the
+rewrite returns (`skipped_live_sessions` counts busy candidates). Each
+oversized session is compacted to a target of half
 the limit: messages are shrunk first (individual messages capped at
 `min(limit/4, 512 KiB)`; oversized text/attachment/thinking content is truncated
 or replaced with an explicit marker, while a tool-bearing message whose payload
@@ -1910,10 +1918,16 @@ snapshot stays the source when it is at least as new as the transcript; a newer
 transcript is preferred so a lagging snapshot cannot drop its tail, and a
 corrupt snapshot is rebuilt from the transcript plus its registry metadata (or
 removed when no registry row exists) so it cannot be recompacted every pass. A
-pass that changes no messages skips rewriting instead of churning. The existing
-snapshot is rewritten with the same compacted messages and the transcript is
-atomically rewritten; per-session lifecycle logs record bytes before/after and
-omitted/truncated counts. The bound rewrites files only: an idle session still
+newer compacted snapshot repairs a stale oversized transcript even when its
+messages already fit the target (for example after a crash between the snapshot
+write and the transcript rewrite), while a rewrite whose target entries equal
+the current transcript is skipped instead of churning every pass; a snapshot is
+only rewritten when its compacted messages differ from what it holds, and a
+message counts as truncated only when its serialized content actually changed.
+The existing snapshot is rewritten with the same compacted messages and the
+transcript is atomically rewritten; per-session lifecycle logs record bytes
+before/after and omitted/truncated counts. The bound rewrites files only: an
+idle session still
 loaded in the daemon keeps its older in-memory messages, so its next turn's
 snapshot persistence can re-grow the snapshot until the next pass or
 compaction.

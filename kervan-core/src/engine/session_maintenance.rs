@@ -16,8 +16,9 @@
 //!   and hands that set to the archive walk, so those ids are exempt regardless
 //!   of their timestamps — and no restore can slip in between the snapshot and
 //!   the walk. Oversized live transcripts are compacted only while an idle
-//!   session's submitter slot is held for maintenance; a mid-turn session is
-//!   skipped and retried next pass.
+//!   session's submitter slot is held for maintenance and every rewrite
+//!   candidate is reserved in the registry (restores and cleanup wait out the
+//!   reservation); a mid-turn session is skipped and retried next pass.
 //! * **Maintenance is observable.** Each pass records how many rows it removed
 //!   and when, and logs an unconditional summary line with counts and bytes so
 //!   "nothing to prune" is distinguishable from "the pass never ran".
@@ -37,6 +38,7 @@ use super::session_transcript_maintenance::{
     bound_live_transcripts_for, measure_session_footprint, oversized_session_ids,
     TranscriptBoundOutcome,
 };
+use super::session_transcript_reservation::TranscriptMaintenanceGuard;
 use super::shared_session::SessionRegistry;
 
 pub use super::session_prune_policy::{
@@ -114,33 +116,39 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
     };
     let pruned_bytes: u64 = pruned.iter().filter_map(|id| sizes_before.get(id)).sum();
 
-    // Reserve only oversized live candidates for the transcript bound while
-    // still holding the lifecycle lock; non-candidates keep accepting turns
-    // and mid-turn candidates are skipped and retried next pass.
+    // Reserve the oversized candidates to rewrite while still holding the
+    // lifecycle lock: live idle sessions get the submitter sentinel, and every
+    // reserved id blocks restore/create until the guard drops after the
+    // blocking rewrite (even on cancellation or panic). Non-candidates keep
+    // accepting turns and mid-turn candidates are skipped and retried.
     let live_sessions = registry.live_sessions().await;
-    let mut maintenance_locks = Vec::new();
+    let mut maintenance_sessions = Vec::new();
     let mut skip_ids = HashSet::new();
     for (id, session) in live_sessions {
         if !transcript_candidates.contains(&id) {
             continue;
         }
         if session.try_acquire_submitter(MAINTENANCE_SUBMITTER).await {
-            maintenance_locks.push(session);
+            maintenance_sessions.push(session);
         } else {
             skip_ids.insert(id);
         }
     }
+    let reserved_ids: Vec<String> = transcript_candidates
+        .iter()
+        .filter(|id| !skip_ids.contains(*id))
+        .cloned()
+        .collect();
+    let guard = TranscriptMaintenanceGuard::new(registry, maintenance_sessions, reserved_ids);
     drop(_lifecycle); // a large prune must not block new sessions (#861)
 
     let bound_dir = sessions_dir.clone();
     let candidates = transcript_candidates;
     let bound_result = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
         bound_live_transcripts_for(&bound_dir, max_bytes, &candidates, &skip_ids)
     })
     .await;
-    for session in maintenance_locks {
-        session.release_submitter(MAINTENANCE_SUBMITTER).await;
-    }
 
     let bound = match bound_result {
         Ok(Ok(bound)) => bound,
