@@ -1,5 +1,6 @@
 /**
- * Tool call/result cards and diff preview panel (#726, #724).
+ * Tool call/result cards (#726, #724). The diff preview panel lives in
+ * diffPanel.js since #1160.
  *
  * Tool cards render into the owning tab's transcript container whether or not
  * that tab is currently active, so backgrounded tabs never lose tool cards or
@@ -124,6 +125,26 @@
     return false;
   }
 
+  // Plain text carried by a tool result, shared by the transcript card and
+  // the app.js diff gate. A Shell result is an object ({stdout, stderr,
+  // exit_code, output} — bash_tool.rs); stringifying it collapsed every
+  // diff newline into a literal \n (#1160). Only string fields count —
+  // array content blocks (MCP images) yield "", never a value the gate's
+  // `.includes` sniff would crash on.
+  function toolOutputText(name, output) {
+    if (typeof output === "string") return output;
+    if (!output || typeof output !== "object") return "";
+    const text = (v) => (typeof v === "string" && v ? v : "");
+    if (isShellToolName(name))
+      return text(output.output) || text(output.stdout);
+    return (
+      text(output.output) ||
+      text(output.stdout) ||
+      text(output.content) ||
+      text(output.result)
+    );
+  }
+
   function formatToolOutputText(name, output) {
     if (typeof output === "string") return output;
     if (!output || typeof output !== "object") return "";
@@ -163,7 +184,6 @@
       showImageModal,
       $,
     } = deps;
-    let currentDiffText = "";
 
     function addToolCall(toolName, input, toolUseId, tab) {
       const target = tab || getActiveTab();
@@ -222,45 +242,7 @@
       if (stick) endStick(stick);
     }
 
-    function showDiffPreview(title, diffText) {
-      const panel = $("diff-panel");
-      const titleEl = $("diff-title");
-      const bodyEl = $("diff-content");
-      if (!panel || !titleEl || !bodyEl) return;
-      currentDiffText = diffText || "";
-      titleEl.textContent = title || "\u{1F4C4} Diff Preview";
-      bodyEl.innerHTML = "";
-      currentDiffText.split("\n").forEach((line) => {
-        const lineEl = bodyEl.ownerDocument.createElement("div");
-        lineEl.className = "diff-line";
-        if (line.startsWith("+") && !line.startsWith("+++"))
-          lineEl.classList.add("diff-line-add");
-        else if (line.startsWith("-") && !line.startsWith("---"))
-          lineEl.classList.add("diff-line-del");
-        else if (line.startsWith("@@")) lineEl.classList.add("diff-line-hunk");
-        else if (/^(diff |index |---|\+\+\+)/.test(line))
-          lineEl.classList.add("diff-line-meta");
-        lineEl.textContent = line || " ";
-        bodyEl.appendChild(lineEl);
-      });
-      panel.classList.remove("hidden");
-    }
-
-    $("btn-close-diff")?.addEventListener("click", () => {
-      $("diff-panel")?.classList.add("hidden");
-    });
-    $("btn-copy-diff")?.addEventListener("click", () => {
-      if (!currentDiffText) return;
-      navigator.clipboard.writeText(currentDiffText).then(() => {
-        const btn = $("btn-copy-diff");
-        if (!btn) return;
-        const old = btn.textContent;
-        btn.textContent = "\u2713 Copied!";
-        setTimeout(() => (btn.textContent = old), 1500);
-      });
-    });
-
-    return { addToolCall, addToolResult, showDiffPreview };
+    return { addToolCall, addToolResult, toolOutputText };
   }
 
   window.KervanToolCards = { create };

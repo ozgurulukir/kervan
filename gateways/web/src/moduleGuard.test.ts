@@ -55,12 +55,14 @@ const MODULES = [
   "tabHistory.js",
   "turnState.js",
   "toolCards.js",
+  "diffPanel.js",
   "attachments.js",
   "panels.js",
   "graphVisualizer.js",
   "livePanel.js",
   "mailboxPanel.js",
   "projectsPanel.js",
+  "projectsTrust.js",
   "slashMenu.js",
 ];
 
@@ -208,6 +210,18 @@ describe("app.js cannot read a method that is not there (#741)", () => {
       }
     }
     const reads = new Map<string, string>();
+    // Direct destructure off the loadModule call itself (#1160):
+    // `const { showDiffPreview } = moduleGuard.loadModule("diffPanel.js", …)`
+    // — the bound-local arm below cannot see this shape (RHS is a call, not
+    // a local), so without this arm a renamed export goes green.
+    for (const m of text.matchAll(
+      /(?:const|let|var)\s*\{([^}]+)\}\s*=\s*moduleGuard\.loadModule\(\s*"([^"]+)"/g,
+    )) {
+      for (const raw of m[1].split(",")) {
+        const name = raw.split(":")[0].split("=")[0].trim();
+        if (name) reads.set(name, m[2]);
+      }
+    }
     for (const m of text.matchAll(/const\s*\{([^}]+)\}\s*=\s*(\w+)\s*;/g)) {
       const file = bound.get(m[2]);
       if (!file) continue;
@@ -247,6 +261,10 @@ describe("app.js cannot read a method that is not there (#741)", () => {
        panels.ghostMethod();`,
     );
     assert.equal(dotted.get("ghostMethod"), "panels.js");
+    const direct = scan(
+      `const { showDiffPreview } = moduleGuard.loadModule("diffPanel.js", w, x);`,
+    );
+    assert.equal(direct.get("showDiffPreview"), "diffPanel.js");
   });
 });
 

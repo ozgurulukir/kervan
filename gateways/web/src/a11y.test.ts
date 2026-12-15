@@ -279,6 +279,8 @@ describe("keyboard access (#717)", () => {
     const app = [
       "app.js",
       "toolCards.js",
+      // #1160: the diff close control moved with the diff panel bundle.
+      "diffPanel.js",
       // #770: the graph and mailbox close controls moved with their bundles.
       "graphVisualizer.js",
       "mailboxPanel.js",

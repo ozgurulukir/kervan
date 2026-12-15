@@ -50,6 +50,16 @@
     "toolCards.js": {
       addToolCall: () => {},
       addToolResult: () => {},
+      // A dead toolCards module must not reintroduce the escaped-JSON diff
+      // (#1160): the gate in app.js extracts text through this, so the stub
+      // keeps the plain-string case working and yields "" for objects —
+      // no diff panel (the diff panel is a separate module), but no crash.
+      toolOutputText: (_name, output) =>
+        typeof output === "string" ? output : "",
+    },
+    // The diff panel split out of toolCards.js (#1160); a dead bundle costs
+    // the panel only, never the card or the gate.
+    "diffPanel.js": {
       showDiffPreview: () => {},
     },
     "attachments.js": {

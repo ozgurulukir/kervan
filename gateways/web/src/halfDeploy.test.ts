@@ -19,11 +19,14 @@ const MODULES = [
   "tabHistory.js",
   "turnState.js",
   "toolCards.js",
+  "diffPanel.js",
   "attachments.js",
   "panels.js",
   "graphVisualizer.js",
   "livePanel.js",
   "mailboxPanel.js",
+  "projectsTrust.js",
+  "projectsPanel.js",
   "slashMenu.js",
 ];
 

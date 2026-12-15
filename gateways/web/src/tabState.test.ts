@@ -1556,6 +1556,7 @@ describe("the app wiring behind the module (#721)", () => {
       "tabStore.js",
       "turnState.js",
       "toolCards.js",
+      "diffPanel.js",
       "attachments.js",
       "panels.js",
     ]) {

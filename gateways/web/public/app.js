@@ -1076,7 +1076,12 @@ const toolCards = moduleGuard.loadModule(
     $,
   },
 );
-const { addToolCall, addToolResult, showDiffPreview } = toolCards;
+const { addToolCall, addToolResult, toolOutputText } = toolCards;
+const { showDiffPreview } = moduleGuard.loadModule(
+  "diffPanel.js",
+  window.KervanDiffPanel,
+  { $ },
+);
 
 function addStatsBar(result) {
   const stick = beginStick();
@@ -1369,7 +1374,7 @@ function openProject(p) {
   activateTab(p.cwd);
 }
 
-// Diff preview moved to toolCards.js (#726).
+// Diff preview lives in diffPanel.js (#1160; toolCards.js before that, #726).
 
 /**
  * Resolve the placeholder `__default__` / `__home__` tab key once `init` names
@@ -2285,10 +2290,8 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     case "tool_result": {
       s.lastStreamType = "tool_result";
       addToolResult(e.tool_use_id, e.output, e.is_error, tab);
-      const outStr =
-        typeof e.output === "string"
-          ? e.output
-          : JSON.stringify(e.output || "");
+      // #1160: extract text BEFORE the diff sniff (stringifying collapsed \n).
+      const outStr = toolOutputText(e.tool_name, e.output);
       if (
         outStr.includes("@@") ||
         outStr.startsWith("diff --git") ||
