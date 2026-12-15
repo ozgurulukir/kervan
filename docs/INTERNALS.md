@@ -710,7 +710,13 @@ readable reasoning is not double-counted (#1075, #1080). Internally
 `OpenAiTurn` builder (dialect flags precomputed once per request) and
 normalizes SSE chunks into provider-native events before emitting
 `ApiStreamEvent`s at the stream boundary; the wire shapes above are
-unchanged.
+unchanged. (`protocol.rs` itself is not shrunk further (#1055 slice 4,
+dropped by decision): `ApiClientConfig`, `CreateMessageRequest`, and
+`ApiStreamEvent` remain the single engine-facing surface both adapters
+serve, because ingest consumes one event shape for every backend —
+splitting the event type per provider would fork ingest for no
+wire-visible gain, and the two adapters already own their wire dialects
+internally.)
 
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per

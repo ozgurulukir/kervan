@@ -1,8 +1,17 @@
-//! Shared provider protocol types: the internal Anthropic-shaped request,
-//! stream events and error types that every provider adapter translates
-//! to and from. Provider-specific wire dialects live in the adapter
-//! modules (`anthropic_client`, `openai_client`); this module owns only
-//! the common vocabulary the engine speaks.
+//! Shared provider protocol types: the engine-facing request, the stream
+//! events both adapters emit at the `UnifiedClient` boundary, and the
+//! neutral error/config vocabulary. Provider-specific wire dialects live
+//! in the adapter modules (`anthropic_client` passthrough,
+//! `openai_client` with its per-turn builder and SSE normalizer);
+//! this module owns only the common vocabulary the engine speaks.
+//!
+//! The `ApiStreamEvent` surface stays the ingest contract for both
+//! adapters (#1055): the Anthropic adapter deserializes it directly from
+//! the wire, the OpenAI adapter emits it from its internal
+//! `NormalizedEvent`s, and `engine::stream_ingest` consumes exactly one
+//! event shape regardless of backend. Splitting it per provider was
+//! considered and dropped as slice 4 — it would fork ingest per backend
+//! for no wire-visible gain.
 
 use serde::{Deserialize, Serialize};
 
@@ -155,18 +164,6 @@ impl ApiError {
     pub fn is_auth_error(&self) -> bool {
         matches!(self, ApiError::AuthError)
     }
-}
-
-// --- Convenience functions ---
-
-/// Returns true if the given error is retryable.
-pub fn is_retryable(error: &ApiError) -> bool {
-    error.is_retryable()
-}
-
-/// Returns true if the given error is an auth error.
-pub fn is_auth_error(error: &ApiError) -> bool {
-    error.is_auth_error()
 }
 
 #[cfg(test)]
