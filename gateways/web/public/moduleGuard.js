@@ -68,7 +68,8 @@
         add: 0,
         del: 0,
         files: 1,
-        label: "+0 \u22120 \u00B7 1 file",
+        hunks: 0,
+        label: "+0 \u22120 \u00B7 1 file \u00B7 0 hunks",
       }),
     },
     "attachments.js": {

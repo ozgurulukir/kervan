@@ -1,9 +1,9 @@
 /**
  * Tool call/result cards (#726, #724). The diff preview panel lives in
  * diffPanel.js since #1160, and since #1164 it opens only on demand: a diff
- * result collapses the card's raw dump to a one-line `+N −M · K files`
- * summary plus a `View diff` button, so the same diff never sits verbatim in
- * the transcript AND auto-opened in a side panel.
+ * result collapses the card's raw dump to a one-line
+ * `+N −M · K files · K hunks` summary plus a `View diff` button, so the same
+ * diff never sits verbatim in the transcript AND auto-opened in a side panel.
  *
  * Tool cards render into the owning tab's transcript container whether or not
  * that tab is currently active, so backgrounded tabs never lose tool cards or
@@ -191,7 +191,8 @@
         add: 0,
         del: 0,
         files: 1,
-        label: "+0 \u22120 \u00B7 1 file",
+        hunks: 0,
+        label: "+0 \u22120 \u00B7 1 file \u00B7 0 hunks",
       }),
       $,
     } = deps;

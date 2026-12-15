@@ -2298,8 +2298,8 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
     case "tool_result": {
       s.lastStreamType = "tool_result";
       // #1164: no diff sniff and no auto-open here anymore. If the result is
-      // a diff, the card itself renders the `+N −M · K files` summary and
-      // its `View diff` button; the panel opens only when that is clicked.
+      // a diff, the card itself renders the `+N −M · K files · K hunks`
+      // summary and its `View diff` button; only its click opens the panel.
       addToolResult(e.tool_use_id, e.output, e.is_error, tab);
       break;
     }

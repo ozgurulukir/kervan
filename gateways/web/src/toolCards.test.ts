@@ -12,8 +12,8 @@
 // And the on-demand opening (#1164): the same diff used to sit verbatim in
 // the transcript card AND auto-open the right-hand panel, so one `git diff`
 // painted the screen twice. Now the card collapses a diff result to a
-// `+N −M · K files` summary plus a `View diff` button, and the panel opens
-// only from that click.
+// `+N −M · K files · K hunks` summary plus a `View diff` button, and the
+// panel opens only from that click.
 import { describe, test } from "node:test";
 import { JSDOM } from "jsdom";
 import assert from "node:assert/strict";
@@ -238,12 +238,12 @@ describe("diff panel text extraction (#1160)", () => {
       output: "hello\n",
     });
     assert.equal(looksLikeDiff(plain), false);
-    // #1164 round-1 review MINOR: a bare `@@` substring (e.g. `grep "@@"`
-    // output) must NOT collapse the card behind a mislabeled summary.
+    // A bare `@@` substring (e.g. `grep "@@"` output) must NOT collapse the
+    // card behind a mislabeled summary.
     assert.equal(looksLikeDiff("a@@b\n"), false);
     assert.equal(looksLikeDiff('src/x.ts:1: const s = "@@";\n'), false);
-    // Round-2 MINOR-1/NIT-2: prose pairs and mid-line markers never fire —
-    // every arm must start a line.
+    // Prose pairs and mid-line markers never fire — every arm must start a
+    // line.
     assert.equal(looksLikeDiff("@@ deploy @@ done\n"), false);
     assert.equal(looksLikeDiff("see --- a/file and +++ b/file above\n"), false);
     assert.equal(looksLikeDiff("quoted +++ b/x in prose\n"), false);
@@ -252,7 +252,7 @@ describe("diff panel text extraction (#1160)", () => {
     assert.equal(looksLikeDiff("@@ -1,2 +3,4 @@ fn()\n+x\n"), true);
     // A deleted `-- ` content line (renders `--- ...` inside a headerless
     // hunk) is not a boundary: the gate fires on the real markers, and the
-    // summary counts it as the deletion it is (round-2 MINOR-3).
+    // summary counts it as the deletion it is.
     const sqlComment = [
       "--- a/q.sql",
       "+++ b/q.sql",
@@ -263,12 +263,15 @@ describe("diff panel text extraction (#1160)", () => {
       "+new",
     ].join("\n");
     assert.equal(looksLikeDiff(sqlComment), true);
-    const sqlSummary = lift(DIFF_PANEL, "diffSummary")(sqlComment);
+    const sqlSummary = liftWithDeps(DIFF_PANEL, "diffSummary", [
+      "diffFileSections",
+    ])(sqlComment);
     assert.deepEqual(JSON.parse(JSON.stringify(sqlSummary)), {
       add: 1,
       del: 2,
       files: 1,
-      label: "+1 \u22122 \u00B7 1 file",
+      hunks: 1,
+      label: "+1 \u22122 \u00B7 1 file \u00B7 1 hunk",
     });
   });
 
@@ -313,6 +316,50 @@ describe("diff panel text extraction (#1160)", () => {
     assert.equal(sections[1].add, 1);
     assert.equal(sections[1].del, 0);
     assert.equal(sections[1].hunks, 1);
+  });
+
+  test("adjacent ---/+++ content lines inside a hunk stay content", () => {
+    const headerless = [
+      "--- old.txt",
+      "+++ new.txt",
+      "@@ -1,3 +1,3 @@",
+      " keep",
+      "--- old comment",
+      "+++ new comment",
+      " keep2",
+    ].join("\n");
+    const sections = diffFileSections(headerless);
+    assert.equal(sections.length, 1, "no phantom file section");
+    assert.equal(sections[0].path, "new.txt");
+    assert.equal(sections[0].add, 1);
+    assert.equal(sections[0].del, 1);
+    assert.equal(sections[0].hunks, 1);
+    const summary = liftWithDeps(DIFF_PANEL, "diffSummary", [
+      "diffFileSections",
+    ])(headerless);
+    assert.deepEqual(JSON.parse(JSON.stringify(summary)), {
+      add: 1,
+      del: 1,
+      files: 1,
+      hunks: 1,
+      label: "+1 \u22121 \u00B7 1 file \u00B7 1 hunk",
+    });
+
+    // A git-header diff still splits on diff --git and keeps its headers.
+    const git = [
+      "diff --git a/f b/f",
+      "--- a/f",
+      "+++ b/f",
+      "@@ -1,2 +1,2 @@",
+      " keep",
+      "--- old comment",
+      "+++ new comment",
+    ].join("\n");
+    const [sec] = diffFileSections(git);
+    assert.equal(sec.path, "f");
+    assert.equal(sec.add, 1);
+    assert.equal(sec.del, 1);
+    assert.equal(sec.hunks, 1);
   });
 
   test("app.js hands showDiffPreview into toolCards and never auto-opens (#1164)", () => {
@@ -383,7 +430,8 @@ describe("diff panel text extraction (#1160)", () => {
       add: 0,
       del: 0,
       files: 1,
-      label: "+0 \u22120 \u00B7 1 file",
+      hunks: 0,
+      label: "+0 \u22120 \u00B7 1 file \u00B7 0 hunks",
     });
   });
 
@@ -588,12 +636,60 @@ describe("diff panel text extraction (#1160)", () => {
         "first file section is the open one",
       );
     });
+
+    test("hunk-level ---/+++ content lines render as add/del, not headers", () => {
+      const dom = new JSDOM(
+        '<div id="diff-panel" class="hidden"><span id="diff-title"></span><div id="diff-content"></div></div>',
+        { runScripts: "outside-only", url: "https://example.invalid/" },
+      );
+      dom.window.eval(DIFF_PANEL);
+      const panel = (
+        dom.window as unknown as {
+          KervanDiffPanel: {
+            create: (d: Record<string, unknown>) => {
+              showDiffPreview: (t: string, d: string) => void;
+            };
+          };
+        }
+      ).KervanDiffPanel.create({
+        $: (id: string) => dom.window.document.getElementById(id),
+      });
+      panel.showDiffPreview(
+        "diff",
+        [
+          "--- old.txt",
+          "+++ new.txt",
+          "@@ -1,3 +1,3 @@",
+          " keep",
+          "--- old comment",
+          "+++ new comment",
+          " keep2",
+        ].join("\n"),
+      );
+      const doc = dom.window.document;
+      assert.equal(doc.querySelectorAll("details.diff-file").length, 1);
+      const dels = [...doc.querySelectorAll(".diff-line-del")].map(
+        (e) => e.textContent,
+      );
+      const adds = [...doc.querySelectorAll(".diff-line-add")].map(
+        (e) => e.textContent,
+      );
+      const meta = [...doc.querySelectorAll(".diff-line-meta")].map(
+        (e) => e.textContent,
+      );
+      assert.ok(dels.includes("--- old comment"), dels.join("|"));
+      assert.ok(adds.includes("+++ new comment"), adds.join("|"));
+      assert.ok(!meta.includes("--- old comment"), meta.join("|"));
+      assert.ok(!meta.includes("+++ new comment"), meta.join("|"));
+      assert.ok(meta.includes("--- old.txt"), meta.join("|"));
+      assert.ok(meta.includes("+++ new.txt"), meta.join("|"));
+    });
   });
 
   describe("diff result card: summary + View diff button (#1164)", () => {
     // The real toolCards bundle in jsdom, with a recording showDiffPreview —
     // production code, not a re-implementation.
-    function makeCards(showDiffPreview?: unknown) {
+    function makeCards(showDiffPreview?: unknown, withDiffDeps = true) {
       const dom = new JSDOM('<div class="msg-body"></div>', {
         runScripts: "outside-only",
         url: "https://example.invalid/",
@@ -609,6 +705,7 @@ describe("diff panel text extraction (#1160)", () => {
                 add: number;
                 del: number;
                 files: number;
+                hunks: number;
                 label: string;
               };
             };
@@ -639,7 +736,7 @@ describe("diff panel text extraction (#1160)", () => {
       const tab: any = {
         state: { pendingTools: new Map(), _currentTextEl: null },
       };
-      const cards = win.KervanToolCards.create({
+      const deps: Record<string, unknown> = {
         getActiveTab: () => tab,
         ensureAssistantMessageFor: () =>
           dom.window.document.querySelector(".msg-body"),
@@ -648,10 +745,13 @@ describe("diff panel text extraction (#1160)", () => {
         esc: (v: unknown) => String(v ?? ""),
         showImageModal: () => {},
         showDiffPreview,
-        looksLikeDiff: diffPanel.looksLikeDiff,
-        diffSummary: diffPanel.diffSummary,
         $: (id: string) => dom.window.document.getElementById(id),
-      });
+      };
+      if (withDiffDeps) {
+        deps.looksLikeDiff = diffPanel.looksLikeDiff;
+        deps.diffSummary = diffPanel.diffSummary;
+      }
+      const cards = win.KervanToolCards.create(deps);
       return { dom, tab, cards, diffPanel };
     }
 
@@ -669,7 +769,8 @@ describe("diff panel text extraction (#1160)", () => {
           add: 2,
           del: 1,
           files: 2,
-          label: "+2 \u22121 \u00B7 2 files",
+          hunks: 2,
+          label: "+2 \u22121 \u00B7 2 files \u00B7 2 hunks",
         },
       );
       // `+++`/`---` markers and `++`/`--` content lines inside a hunk never
@@ -690,12 +791,13 @@ describe("diff panel text extraction (#1160)", () => {
           add: 2,
           del: 2,
           files: 1,
-          label: "+2 \u22122 \u00B7 1 file",
+          hunks: 1,
+          label: "+2 \u22122 \u00B7 1 file \u00B7 1 hunk",
         },
       );
       // Headerless concatenated `diff -u` chunks: the second chunk's
       // ---/+++ markers are file headers, not changes, and each chunk is a
-      // file (round-1 review MINOR).
+      // file.
       const headerless = [
         "--- a/one",
         "+++ b/one",
@@ -710,7 +812,13 @@ describe("diff panel text extraction (#1160)", () => {
       ].join("\n");
       assert.deepEqual(
         JSON.parse(JSON.stringify(diffPanel.diffSummary(headerless))),
-        { add: 2, del: 2, files: 2, label: "+2 \u22122 \u00B7 2 files" },
+        {
+          add: 2,
+          del: 2,
+          files: 2,
+          hunks: 2,
+          label: "+2 \u22122 \u00B7 2 files \u00B7 2 hunks",
+        },
       );
       // A headerless `git log -p` preamble still counts as one file and its
       // pre-hunk +/- lines never count.
@@ -734,14 +842,16 @@ describe("diff panel text extraction (#1160)", () => {
       );
       assert.ok(!bodyEl.textContent!.includes("@@ -1,3"), bodyEl.textContent);
       assert.ok(
-        bodyEl.textContent!.includes("Diff: +2 \u22121 \u00B7 2 files"),
+        bodyEl.textContent!.includes(
+          "Diff: +2 \u22121 \u00B7 2 files \u00B7 2 hunks",
+        ),
         bodyEl.textContent,
       );
       const btn = bodyEl.querySelector("button.tool-diff-btn")!;
       assert.equal(btn.textContent, "View diff");
       assert.equal(
         btn.getAttribute("aria-label"),
-        "View diff: +2 \u22121 \u00B7 2 files",
+        "View diff: +2 \u22121 \u00B7 2 files \u00B7 2 hunks",
       );
       // Nothing opened the panel on its own.
       assert.deepEqual(seen, []);
@@ -773,7 +883,7 @@ describe("diff panel text extraction (#1160)", () => {
       assert.equal(bodyEl.querySelector("button.tool-diff-btn"), null);
     });
 
-    test("panel sections and card summary agree on headerless chunks (#1165 round-2 MINOR-2)", () => {
+    test("panel sections and card summary agree on headerless chunks", () => {
       const twoChunks = [
         "--- a/one",
         "+++ b/one",
@@ -794,7 +904,9 @@ describe("diff panel text extraction (#1160)", () => {
         ["one", "two"],
       );
       // ...and the section sums ARE the card summary (no marker miscount).
-      const sum = lift(DIFF_PANEL, "diffSummary")(twoChunks);
+      const sum = liftWithDeps(DIFF_PANEL, "diffSummary", ["diffFileSections"])(
+        twoChunks,
+      );
       assert.equal(
         secs.reduce((n: number, sec: { add: number }) => n + sec.add, 0),
         sum.add,
@@ -803,9 +915,13 @@ describe("diff panel text extraction (#1160)", () => {
         secs.reduce((n: number, sec: { del: number }) => n + sec.del, 0),
         sum.del,
       );
+      assert.equal(
+        secs.reduce((n: number, sec: { hunks: number }) => n + sec.hunks, 0),
+        sum.hunks,
+      );
       assert.equal(secs.length, sum.files);
-      // A chunk with no hunk still splits (round-2 NIT-1) — the boundary
-      // rule does not require an open hunk.
+      // A chunk with no hunk still splits — the boundary rule does not
+      // require an open hunk.
       const noHunk = [
         "--- a/one",
         "+++ b/one",
@@ -833,6 +949,90 @@ describe("diff panel text extraction (#1160)", () => {
       ) as HTMLElement;
       assert.ok(btn, "button renders without the dep");
       btn.click(); // must not throw
+    });
+
+    test("a create() without the diff deps keeps the verbatim dump", () => {
+      const { dom, tab, cards } = makeCards(undefined, false);
+      cards.addToolCall("Shell", { command: "git diff" }, "tu-no-deps", tab);
+      cards.addToolResult("tu-no-deps", shellOutput, false, tab);
+      const bodyEl = dom.window.document.querySelector(".tool-body")!;
+      assert.ok(bodyEl.textContent!.includes("diff --git"), bodyEl.textContent);
+      assert.ok(bodyEl.textContent!.startsWith("\u2713"), bodyEl.textContent);
+      assert.equal(bodyEl.querySelector("button.tool-diff-btn"), null);
+    });
+
+    test("a background tab's diff result renders its own summary card", () => {
+      const dom = new JSDOM('<div id="active"></div><div id="bg"></div>', {
+        runScripts: "outside-only",
+        url: "https://example.invalid/",
+      });
+      dom.window.eval(DIFF_PANEL);
+      dom.window.eval(TOOL_CARDS);
+      const win = dom.window as unknown as {
+        KervanDiffPanel: {
+          create: (d: Record<string, unknown>) => {
+            looksLikeDiff: (t: unknown) => boolean;
+            diffSummary: (t: string) => { label: string };
+          };
+        };
+        KervanToolCards: {
+          create: (d: Record<string, unknown>) => {
+            addToolCall: (
+              n: string,
+              i: unknown,
+              id: string,
+              t: unknown,
+            ) => void;
+            addToolResult: (
+              id: string,
+              o: unknown,
+              e?: boolean,
+              t?: unknown,
+            ) => void;
+          };
+        };
+      };
+      const diffPanel = win.KervanDiffPanel.create({ $: () => null });
+      const seen: Array<[string, string]> = [];
+      const makeTab = (elId: string) => ({
+        el: dom.window.document.getElementById(elId)!,
+        state: { pendingTools: new Map(), _currentTextEl: null },
+      });
+      const activeTab = makeTab("active");
+      const bgTab = makeTab("bg");
+      const cards = win.KervanToolCards.create({
+        getActiveTab: () => activeTab,
+        ensureAssistantMessageFor: (tab: { el: Element }) => tab.el,
+        beginStick: () => null,
+        endStick: () => {},
+        esc: (v: unknown) => String(v ?? ""),
+        showImageModal: () => {},
+        showDiffPreview: (t: string, d: string) => seen.push([t, d]),
+        looksLikeDiff: diffPanel.looksLikeDiff,
+        diffSummary: diffPanel.diffSummary,
+        $: () => null,
+      });
+      cards.addToolCall("Shell", { command: "git diff" }, "tu-bg", bgTab);
+      cards.addToolResult("tu-bg", shellOutput, false, bgTab);
+      assert.equal(
+        activeTab.el.querySelector("details.tool-call"),
+        null,
+        "the card never lands in the active tab",
+      );
+      assert.ok(bgTab.el.querySelector("details.tool-call"));
+      const bodyEl = bgTab.el.querySelector(".tool-body")!;
+      assert.ok(
+        bodyEl.textContent!.includes(
+          "Diff: +2 \u22121 \u00B7 2 files \u00B7 2 hunks",
+        ),
+        bodyEl.textContent,
+      );
+      assert.equal(bodyEl.textContent!.includes("diff --git"), false);
+      const btn = bodyEl.querySelector("button.tool-diff-btn") as HTMLElement;
+      assert.ok(btn);
+      assert.deepEqual(seen, []);
+      btn.click();
+      assert.deepEqual(seen, [["\u{1F4C4} Tool Diff: Shell", DIFF + "\n"]]);
     });
   });
 });
