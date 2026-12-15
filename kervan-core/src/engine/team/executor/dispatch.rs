@@ -63,40 +63,40 @@ pub(super) struct SpawnDispatch {
 /// the mode (chain/deps/none — frozen table), so the seam never sees
 /// previous_result or the scheduler.
 pub(super) struct DispatchRequest<'a> {
-    pub agent_id: &'a str,
-    pub prompt: String,
+    pub(super) agent_id: &'a str,
+    pub(super) prompt: String,
     /// `Some(target)` ⇒ locality pre-resolved by the caller (parallel
     /// bulk pre-flight); `None` ⇒ the seam evaluates now against
     /// `node_pool` via `evaluate_agent_locality` (enriched errors +
     /// `fallback_local` handling preserved).
-    pub remote_target: Option<Option<RemoteNodeCapability>>,
+    pub(super) remote_target: Option<Option<RemoteNodeCapability>>,
     /// Caller-built capability pool (never built inside — the DAG
     /// pool-before-preamble await ordering is pinned).
-    pub node_pool: &'a [RemoteNodeCapability],
+    pub(super) node_pool: &'a [RemoteNodeCapability],
     /// Catalog for the spawn. Sequence froze `self.kit.catalog`
     /// (unscoped kit); parallel/DAG pass `None` and get the
     /// trust-scoped kit's catalog. Carried explicitly, not normalized.
-    pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
-    pub team_task: Option<String>,
+    pub(super) catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
+    pub(super) team_task: Option<String>,
     /// `true` ⇒ capture deliverable base version at the team cwd +
     /// `agent.start()`, BEFORE locality (sequence only). DAG passes
     /// `false`: its capture+start runs at the call site after the
     /// `start_node` gate, at the agent cwd (frozen). Parallel never
     /// does either in-loop (bulk capture before the loop).
-    pub capture_and_start: bool,
+    pub(super) capture_and_start: bool,
     /// `true` ⇒ `remote_cwd` is the team cwd even though the local run
     /// is in the per-agent (worktree) cwd — sequence's frozen split.
     /// Parallel/DAG pass `false` (remote cwd == agent cwd).
-    pub remote_cwd_is_team_cwd: bool,
+    pub(super) remote_cwd_is_team_cwd: bool,
     /// DAG only: `true` ⇒ on worktree-create success also stamp the
     /// scheduler node's `worktree_path`/`worktree_branch` (dual-stamp).
-    pub stamp_dag_node: bool,
+    pub(super) stamp_dag_node: bool,
     /// DAG only: the pre-locality agent clone used for the remote
     /// snapshot + deliverables (frozen stale-clone wart). Parallel/
     /// sequence pass `None` — the seam clones the live agent at
     /// assembly (parallel's `expect("agent exists")` lives at its
     /// call site, sequence's `Some(agent.clone())` is the live clone).
-    pub agent_snapshot: Option<SubAgent>,
+    pub(super) agent_snapshot: Option<SubAgent>,
 }
 
 /// Seam failure. `msg` already carries the mode's frozen wording

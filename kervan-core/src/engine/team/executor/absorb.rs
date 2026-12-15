@@ -19,16 +19,16 @@ type AgentResult = crate::engine::team::policy::AgentResult;
 /// bookkeeping (DAG scheduler complete/fail + dependent sweep runs
 /// between apply and emit — see [`TeamExecutor::absorb_outcome`]).
 pub(super) struct AbsorbOutcome {
-    pub success: bool,
-    pub tokens: u64,
-    pub duration_ms: u64,
+    pub(super) success: bool,
+    pub(super) tokens: u64,
+    pub(super) duration_ms: u64,
     /// Text from `apply_agent_outcome` (success only; sequence clears
     /// it when the per-agent harvest fails).
-    pub text: Option<String>,
+    pub(super) text: Option<String>,
     /// DAG precompute from the raw result, before apply consumes it
     /// (`Ok(fail)` ⇒ `error`, `Err(e)` ⇒ `e.message`). `None` for
     /// parallel/sequence (they never read it).
-    pub failure_reason: Option<String>,
+    pub(super) failure_reason: Option<String>,
 }
 
 /// Absorb strategy (frozen table, plan §4b). Sequence is NOT an arm:

@@ -922,9 +922,10 @@ async fn capability_merge_failure_stalls_dependent_into_unreachable_sweep() {
 // map through the frozen table: parallel closes the team and returns
 // WITHOUT failing the agent (still Pending, no fail reason);
 // sequence fails the agent first (its `agent.fail` stamp survives
-// the close); DAG continues — node failed + dependents skipped,
-// agent failed, and the *dependent* agent ends Skipped, proving the
-// loop did not fast-return. Injection: `WorktreeConfig.base_ref`
+// the close); DAG continues — node failed + dependent NODE skipped,
+// agent failed, but the dependent AGENT stays Pending (no agent
+// sweep runs on this arm; see the DAG arm below), proving the loop
+// did not fast-return. Injection: `WorktreeConfig.base_ref`
 // naming a nonexistent ref makes `git worktree add` fail
 // deterministically AFTER the preamble (target-branch resolution
 // does not use `base_ref`). The capability pool is injected empty
@@ -1145,8 +1146,26 @@ async fn sequence_capture_precedes_locality_failure() {
 // stamps `agent_{id}_complete = true` unconditionally (success AND
 // failure); sequence stamps `agent_{id}_result = <text>` only when
 // the agent produced text. A "harmonized" absorb that picked one key
-// would silently break downstream consumers of the other. Both arms
-// run local agents against the SSE fake (one text turn each).
+// would silently break downstream consumers of the other. Success
+// arms run one text turn each; failure arms run a fatal SSE error
+// turn (agent ends Failed, no text) to pin the failure-side half:
+// parallel still stamps `_complete`, sequence stamps neither key.
+
+/// SSE turn that dies in a fatal provider `error` event instead of
+/// `message_stop` (same idiom as
+/// `promise_guard_flush_tests::sse_fatal_error_turn`): the query loop
+/// surfaces a terminal error, so the agent ends Failed through the
+/// absorb Err arm with no text.
+fn sse_fatal_error_turn() -> String {
+    let mut out = String::new();
+    out.push_str(&sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    ));
+    out.push_str(&sse_frame(
+        r#"{"type":"error","error":{"type":"api_error","message":"stream exploded"}}"#,
+    ));
+    out
+}
 
 async fn sse_executor(bodies: Vec<String>, sessions: std::path::PathBuf) -> TeamExecutor {
     let base_url = spawn_sse_server(bodies);
@@ -1239,6 +1258,113 @@ async fn shared_state_keys_diverge_per_mode() {
         assert!(
             result.team.shared_state.get("agent_a1_complete").is_none(),
             "sequence absorb must NOT write agent_a1_complete"
+        );
+    }
+    // Parallel FAILURE arm: `_complete` is stamped even on failure
+    // (unconditional absorb tail); `_result` still never written.
+    // Several error bodies are queued so a bounded internal retry
+    // still lands on an error turn, never the exhausted-queue text.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let executor = sse_executor(
+            vec![
+                sse_fatal_error_turn(),
+                sse_fatal_error_turn(),
+                sse_fatal_error_turn(),
+                sse_fatal_error_turn(),
+            ],
+            dir.path().join("sessions"),
+        )
+        .await;
+        let mut team = executor
+            .create_team(
+                "par keys fail".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Parallel,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task"))
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("parallel failing key run must finish (no hang)");
+        assert!(
+            !result.success,
+            "parallel failing key run must fail overall"
+        );
+        let agent = result.team.get_agent("a1").expect("a1 present");
+        assert_eq!(
+            agent.status,
+            SubAgentStatus::Failed,
+            "parallel failing agent must end Failed (absorb Err arm ran), got {:?}",
+            agent.status
+        );
+        assert_eq!(
+            result.team.shared_state.get("agent_a1_complete"),
+            Some(&serde_json::json!(true)),
+            "parallel absorb must stamp agent_a1_complete=true EVEN ON FAILURE"
+        );
+        assert!(
+            result.team.shared_state.get("agent_a1_result").is_none(),
+            "parallel absorb must NOT write agent_a1_result on failure either"
+        );
+    }
+    // Sequence FAILURE arm: no text ⇒ `_result` absent AND
+    // `_complete` absent (sequence never writes that key).
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let executor = sse_executor(
+            vec![
+                sse_fatal_error_turn(),
+                sse_fatal_error_turn(),
+                sse_fatal_error_turn(),
+                sse_fatal_error_turn(),
+            ],
+            dir.path().join("sessions"),
+        )
+        .await;
+        let mut team = executor
+            .create_team(
+                "seq keys fail".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Sequence,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task"))
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("sequence failing key run must finish (no hang)");
+        assert!(
+            !result.success,
+            "sequence failing key run must fail overall"
+        );
+        let agent = result.team.get_agent("a1").expect("a1 present");
+        assert_eq!(
+            agent.status,
+            SubAgentStatus::Failed,
+            "sequence failing agent must end Failed (absorb Err arm ran), got {:?}",
+            agent.status
+        );
+        assert!(
+            result.team.shared_state.get("agent_a1_result").is_none(),
+            "sequence absorb must NOT write agent_a1_result when the agent produced no text"
+        );
+        assert!(
+            result.team.shared_state.get("agent_a1_complete").is_none(),
+            "sequence absorb must NOT write agent_a1_complete on failure either"
         );
     }
 }

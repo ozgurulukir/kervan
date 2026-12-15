@@ -313,7 +313,7 @@
   },
   "kervan-core/src/engine/team/executor.rs": {
     "max": 4957,
-    "reason": "merge_git_env kit seam + sweep classification comment (#1152)"
+    "reason": "merge_git_env kit seam + sweep classification comment (#1152); dispatch/absorb seam extraction (#958) shrinks the file, cap lowered to actual"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,

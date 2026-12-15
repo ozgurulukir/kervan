@@ -1883,8 +1883,8 @@ impl TeamExecutor {
                 .await
             {
                 Ok(spawn) => spawn,
-                // Unreachable: parallel pre-resolves locality in bulk
-                // above, so the seam cannot fail locality here.
+                // Locality failure unreachable (pre-resolved in bulk above);
+                // worktree failure IS reachable (stale base_ref) and is mapped frozen here.
                 Err(DispatchFailure::Locality { msg }) | Err(DispatchFailure::Worktree { msg }) => {
                     self.close_team(&mut team, Some(&msg)).await;
                     return TeamResult {
