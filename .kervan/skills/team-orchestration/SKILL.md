@@ -197,3 +197,6 @@ For deep domain patterns, load the focused companion skills:
 - **`team-worktrees`**: Ephemeral Git worktree isolation (`isolate_worktrees: true`), in-memory `git merge-tree` conflict pre-flight checks, and merge strategies (`commit` vs `squash`).
 - **`catalog-lineage`**: Event-sourced asset catalog (`CatalogTool`), deliverable freshness gates (`if_stale`), W3C PROV root-cause staleness diagnosis (`why`), and episodic incidents.
 - **`fleet-mesh`**: Distributed multi-host task dispatch (`node_affinity`, `required_capabilities`), Operator Consent Gate, distributed abort (Stream 0x07), and federated omni-search over Stream 0x08.
+- **`fix-loop`**: The shared loop contract — loop budget (`until-all-solved` bounded by a 10-round-per-item ceiling, or a fixed count), smartui ask-before-start, verified issue/PR identity, merge outcome (`TEAM_APPROVED=true`), and stop rules. Consumed by the two entry skills below.
+- **`issue-fix-loop`**: The queue entry — next ready issue by dependency order (or create the issue first for an ad-hoc report), one issue per PR, hands off to `review-fix-loop` the moment the PR opens.
+- **`review-fix-loop`**: The PR entry — drive an existing PR through verdict-read → fix-in-PR → re-review rounds until `APPROVE` + `TEAM_APPROVED=true` or a stop rule fires.
