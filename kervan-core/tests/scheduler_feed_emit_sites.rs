@@ -4,9 +4,11 @@
 //! Sites: `task.skipped` choke + Pending-guard sweep plus the non-DAG
 //! callers — sequence-abort, parallel/sequence/DAG budget sweeps, DAG
 //! abort (`engine/team/executor.rs:1369,1887,2090,2097,2395,2433,2440,2692`;
-//! the :2635 unreachable sweep is shadowed — every fail path marks
-//! downstream nodes Skipped first and cycles/missing deps fail at
-//! build(), so no public path reaches it — pinned down by the exact
+//! the :2635 unreachable sweep is shadowed in the budget
+//! constructions below (classified keep, #1152: reachable via the
+//! capability-error merge path that fails a node without
+//! `skip_dependents` — pinned in the lib dispatch_pinning_tests);
+//! in these constructions its silence is pinned by the exact
 //! global skip count and the DAG-budget reason assertions below);
 //! the finalize sweep at `:1762` — pinned by (a7) below, which presets
 //! one agent Running so the DAG abort branch (Pending-only) leaves it
@@ -344,10 +346,12 @@ async fn scheduler_emit_sites_fire_exactly_once() {
     // the budget reason, so the sweep emits all three
     // (executor.rs:2433,2440). The next loop finds nothing ready and
     // nothing in flight with every agent already terminal, so the
-    // :2635 unreachable sweep emits nothing — it is shadowed (every
-    // fail path skips downstream first; cycles/missing deps are
-    // rejected at build(), so no public path stalls with a Pending
-    // node; asserted below via the exact global skip count).
+    // :2635 unreachable sweep emits nothing here — in this budget
+    // construction it is shadowed (the budget fail path skips
+    // downstream first); the sweep itself is classified keep
+    // (#1152, reachable via the capability-error merge path) and
+    // pinned in the lib dispatch_pinning_tests. Its silence here
+    // is asserted below via the exact global skip count).
     let dag_budget_executor = TeamExecutor::new(
         fast_fail_client(),
         no_tools.clone(),
@@ -858,9 +862,10 @@ async fn scheduler_emit_sites_fire_exactly_once() {
     // share the breach reason — `skip_dependents` is transitive, so
     // failing A marks B and C Skipped with the budget reason before
     // the sweep emits for them. The :2635 unreachable sweep is
-    // shadowed: every fail path marks downstream nodes Skipped first,
-    // and cycles/missing dependencies are rejected at build(), so no
-    // public construction leaves a Pending node for it to emit.
+    // shadowed in this construction: the budget fail path marks
+    // downstream nodes Skipped first (the sweep is classified keep,
+    // #1152 — reachable via the capability-error merge path — and
+    // pinned in the lib dispatch_pinning_tests).
     for id in [&dag_a, &dag_b, &dag_c] {
         let line = one_line(&lines, "task.skipped", "agent", id);
         assert_eq!(line["correlation_id"], dag_budget_team_id);

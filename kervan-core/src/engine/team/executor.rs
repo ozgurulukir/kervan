@@ -1681,6 +1681,12 @@ impl TeamExecutor {
             &branch,
             merge_strategy,
             git_author,
+            &self
+                .kit
+                .merge_git_env
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect::<Vec<_>>(),
         )
         .await
         {
@@ -2605,9 +2611,9 @@ impl TeamExecutor {
             if join_set.is_empty() && !scheduler.is_complete() {
                 any_failed = true;
                 // No runnable node and nothing in flight: the remaining DAG
-                // nodes can never execute. Mark their agents skipped so none
-                // renders as still running, and record the node ids for the
-                // terminal error.
+                // nodes can never execute — reachable when a capability-
+                // error merge fails a node without skipping dependents
+                // (#453/#1152, pinned in dispatch_pinning_tests).
                 stalled_nodes = scheduler
                     .node_ids()
                     .into_iter()

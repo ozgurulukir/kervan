@@ -312,8 +312,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5296,
-    "reason": "skip-sweep guard (#1104 review fix) + live-handle during-run test (#1099)"
+    "max": 5302,
+    "reason": "merge_git_env kit seam + sweep classification comment (#1152)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,
@@ -348,8 +348,8 @@
     "reason": "reset_for_rerun clears run-stamped shared_state and per-agent worktree stamps for teamExecute re-runs (#1086)"
   },
   "kervan-core/src/engine/team/worktree.rs": {
-    "max": 1331,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 1358,
+    "reason": "git_env param on merge_task_branch for hermetic fake-git injection (#1152)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
     "max": 659,
@@ -428,8 +428,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1816,
-    "reason": "merged #1097 stack growth re-baselined to master size"
+    "max": 1817,
+    "reason": "merge_git_env kit field init (#1152)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,

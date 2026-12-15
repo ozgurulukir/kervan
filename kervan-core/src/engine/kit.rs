@@ -76,6 +76,11 @@ pub struct HeadlessEngineKit {
     pub tool_health: Arc<ToolHealthTracker>,
     /// Optional sessions directory override (defaults to ~/.kervan/sessions).
     pub sessions_dir: Option<std::path::PathBuf>,
+    /// Environment override applied to every `git` invocation of a
+    /// worktree merge (empty in production). Hermetic tests inject a
+    /// fake `git` (e.g. a pre-2.38 `merge-tree` shim, #1152) through
+    /// this instead of mutating the process-global `PATH`.
+    pub merge_git_env: Vec<(String, String)>,
     /// Optional workspace project registry for multi-project resolution.
     pub project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
     /// Central catalog store for indexed artifacts, skills, prompts and plugins.
@@ -132,6 +137,7 @@ impl HeadlessEngineKit {
             tool_result_store: None,
             tool_health: Arc::new(ToolHealthTracker::new()),
             sessions_dir: None,
+            merge_git_env: vec![],
             project_registry: None,
             catalog: None,
             fleet_bus: None,

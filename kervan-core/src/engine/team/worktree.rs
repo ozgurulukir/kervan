@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::executor::TeamError;
-use crate::utils::command::run_command_async;
+use crate::utils::command::{run_command_async, run_command_async_with_env};
 
 pub use crate::config::{GitAuthorConfig, GitMergeStrategy};
 
@@ -432,20 +432,26 @@ impl WorktreeManager {
     }
 
     /// Atomically merge a task branch back into target_branch in repo_root.
+    /// `git_env` overrides env for every `git` call (empty in prod; tests
+    /// inject a fake git without mutating process-global PATH, #1152).
     pub async fn merge_task_branch(
         repo_root: &Path,
         target_branch: &str,
         source_branch: &str,
         strategy: GitMergeStrategy,
         author: Option<&GitAuthorConfig>,
+        git_env: &[(&str, &str)],
     ) -> Result<MergeOutcome, TeamError> {
         // Check if source branch has any new commits relative to target
         let rev_range = format!("{}..{}", target_branch, source_branch);
-        let log = run_command_async("git", &["log", &rev_range, "--oneline"], Some(repo_root))
-            .await
-            .map_err(|e| {
-                TeamError::new("GIT_IO_ERROR", format!("Failed to log branch diff: {}", e))
-            })?;
+        let log = run_command_async_with_env(
+            "git",
+            &["log", &rev_range, "--oneline"],
+            Some(repo_root),
+            git_env,
+        )
+        .await
+        .map_err(|e| TeamError::new("GIT_IO_ERROR", format!("Failed to log branch diff: {}", e)))?;
 
         // A failing `git log` (missing branch, corrupt ref, ...) is an error,
         // never "no changes": treating it as empty history would fall through
@@ -467,7 +473,7 @@ impl WorktreeManager {
         }
 
         // Pre-flight check via git merge-tree (does NOT touch working tree)
-        let test_merge = run_command_async(
+        let test_merge = run_command_async_with_env(
             "git",
             &[
                 "merge-tree",
@@ -477,6 +483,7 @@ impl WorktreeManager {
                 source_branch,
             ],
             Some(repo_root),
+            git_env,
         )
         .await
         .map_err(|e| {
@@ -518,10 +525,11 @@ impl WorktreeManager {
         match strategy {
             GitMergeStrategy::Squash => {
                 // Pre-flight verified clean: squash-merge into repo_root working tree without committing
-                let squash = run_command_async(
+                let squash = run_command_async_with_env(
                     "git",
                     &["merge", "--squash", source_branch],
                     Some(repo_root),
+                    git_env,
                 )
                 .await
                 .map_err(|e| {
@@ -541,17 +549,21 @@ impl WorktreeManager {
                 }
 
                 // Query staged files
-                let diff_out =
-                    run_command_async("git", &["diff", "--cached", "--name-only"], Some(repo_root))
-                        .await
-                        .map(|o| {
-                            o.stdout
-                                .lines()
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                let diff_out = run_command_async_with_env(
+                    "git",
+                    &["diff", "--cached", "--name-only"],
+                    Some(repo_root),
+                    git_env,
+                )
+                .await
+                .map(|o| {
+                    o.stdout
+                        .lines()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
 
                 Ok(MergeOutcome::Squashed {
                     staged_files: diff_out,
@@ -559,20 +571,22 @@ impl WorktreeManager {
             }
             GitMergeStrategy::Commit => {
                 // Check if target is ancestor of source (eligible for fast-forward)
-                let is_ancestor = run_command_async(
+                let is_ancestor = run_command_async_with_env(
                     "git",
                     &["merge-base", "--is-ancestor", target_branch, source_branch],
                     Some(repo_root),
+                    git_env,
                 )
                 .await
                 .map(|o| o.success())
                 .unwrap_or(false);
 
                 if is_ancestor {
-                    let ff = run_command_async(
+                    let ff = run_command_async_with_env(
                         "git",
                         &["merge", "--ff-only", source_branch],
                         Some(repo_root),
+                        git_env,
                     )
                     .await
                     .map_err(|e| {
@@ -580,15 +594,16 @@ impl WorktreeManager {
                     })?;
 
                     if ff.success() {
-                        let sha_out =
-                            run_command_async("git", &["rev-parse", "HEAD"], Some(repo_root))
-                                .await
-                                .map_err(|e| {
-                                    TeamError::new(
-                                        "GIT_IO_ERROR",
-                                        format!("Failed to get SHA: {}", e),
-                                    )
-                                })?;
+                        let sha_out = run_command_async_with_env(
+                            "git",
+                            &["rev-parse", "HEAD"],
+                            Some(repo_root),
+                            git_env,
+                        )
+                        .await
+                        .map_err(|e| {
+                            TeamError::new("GIT_IO_ERROR", format!("Failed to get SHA: {}", e))
+                        })?;
                         return Ok(MergeOutcome::FastForward {
                             commit_sha: sha_out.stdout.trim().to_string(),
                         });
@@ -610,25 +625,35 @@ impl WorktreeManager {
                     "--no-edit",
                     source_branch,
                 ];
-                let merge = run_command_async("git", &merge_args, Some(repo_root))
-                    .await
-                    .map_err(|e| {
-                        TeamError::new("GIT_IO_ERROR", format!("Failed to merge branch: {}", e))
-                    })?;
+                let merge =
+                    run_command_async_with_env("git", &merge_args, Some(repo_root), git_env)
+                        .await
+                        .map_err(|e| {
+                            TeamError::new("GIT_IO_ERROR", format!("Failed to merge branch: {}", e))
+                        })?;
 
                 if !merge.success() {
-                    let _ = run_command_async("git", &["merge", "--abort"], Some(repo_root)).await;
+                    let _ = run_command_async_with_env(
+                        "git",
+                        &["merge", "--abort"],
+                        Some(repo_root),
+                        git_env,
+                    )
+                    .await;
                     return Err(TeamError::new(
                         "MERGE_FAILED",
                         merge.stderr.trim().to_string(),
                     ));
                 }
 
-                let sha_out = run_command_async("git", &["rev-parse", "HEAD"], Some(repo_root))
-                    .await
-                    .map_err(|e| {
-                        TeamError::new("GIT_IO_ERROR", format!("Failed to get SHA: {}", e))
-                    })?;
+                let sha_out = run_command_async_with_env(
+                    "git",
+                    &["rev-parse", "HEAD"],
+                    Some(repo_root),
+                    git_env,
+                )
+                .await
+                .map_err(|e| TeamError::new("GIT_IO_ERROR", format!("Failed to get SHA: {}", e)))?;
 
                 Ok(MergeOutcome::ThreeWaySuccess {
                     commit_sha: sha_out.stdout.trim().to_string(),
@@ -1066,6 +1091,7 @@ mod tests {
             &wt.branch_name,
             GitMergeStrategy::Squash,
             None,
+            &[],
         )
         .await;
 
@@ -1095,6 +1121,7 @@ mod tests {
             "kervan/worktree/missing",
             GitMergeStrategy::Commit,
             None,
+            &[],
         )
         .await;
 

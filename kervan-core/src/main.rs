@@ -1429,6 +1429,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_result_store: tool_result_store.clone(),
         tool_health: Arc::clone(&tool_health),
         sessions_dir: None,
+        merge_git_env: vec![],
         project_registry: Some(Arc::clone(&project_registry)),
         catalog: Some(Arc::clone(&catalog_store)),
         fleet_bus: Some(Arc::clone(&fleet_event_bus)),
