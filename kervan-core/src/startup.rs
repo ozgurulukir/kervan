@@ -2523,6 +2523,9 @@ mod resolve_session_tests {
             "team-worktrees",
             "catalog-lineage",
             "fleet-mesh",
+            "fix-loop",
+            "issue-fix-loop",
+            "review-fix-loop",
         ] {
             let skill_dir = dir.path().join(".kervan").join("skills").join(name);
             std::fs::create_dir_all(&skill_dir).unwrap();
@@ -2568,6 +2571,9 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("team-worktrees"));
         assert!(prompt_str.contains("catalog-lineage"));
         assert!(prompt_str.contains("fleet-mesh"));
+        assert!(prompt_str.contains("issue-fix-loop"));
+        assert!(prompt_str.contains("review-fix-loop"));
+        assert!(prompt_str.contains("shared loop budget + identity contract"));
 
         // Lean sub-agent prompt (#141): names-only skills + profile, strictly
         // shorter, and never the team guidance sub-agents cannot act on.

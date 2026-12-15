@@ -45,10 +45,12 @@ hand-off from `issue-fix-loop` after the first PR is open.
 
 One round = one verdict read + at most one fix push + one re-review.
 
-1. **Read the verdict** (file first, then the PR). Classify: `APPROVE` with
-   no `BLOCKING` ⇒ step 4. `REQUEST_CHANGES` / any `BLOCKING` ⇒ step 2.
-   Nits only ⇒ comment-level: fix them only if they are cheap and in-scope,
-   otherwise note them and proceed to step 4 per the run's doctrine.
+1. **Read the verdict** (file first, then the PR). Classify per contract §4
+   (merge outcome): `APPROVE` with no `BLOCKING` and `TEAM_APPROVED=true` ⇒
+   step 4 (merge). `REQUEST_CHANGES` / any `BLOCKING` ⇒ step 2. Nits only
+   (`APPROVE_WITH_NITS`) ⇒ comment, do **not** merge — the run ends
+   COMMENT_ONLY with the nits noted on the PR (contract §4); there is no
+   per-run override.
 2. **Fix in-PR.** Address every BLOCKING finding inside the same PR — never
    open a fix-up PR for review findings. Keep the fix scoped to the finding;
    a finding that needs scope the PR does not have becomes a new issue
@@ -56,14 +58,15 @@ One round = one verdict read + at most one fix push + one re-review.
 3. **Re-review.** Run or join the independent review DAG (`AGENTS.md` §5);
    the author never self-approves. Declare the remaining budget in the task /
    todo text so the round count survives a session boundary (contract §5).
-4. **Merge** only on `VERDICT=APPROVE` with no `BLOCKING`. Update the queue
-   state to merged with the verdict and round number.
+4. **Merge** only per contract §4 (`VERDICT=APPROVE`, no `BLOCKING`,
+   `TEAM_APPROVED=true`). Update the queue state to merged with the verdict
+   and round number.
 
 ## 3. Budget behaviour
 
-- Rounds are counted per PR against the `fix-loop` §1 budget. `until-all-
-solved` here means "until APPROVE-or-stop-rule", still bounded by the
-  absolute ceiling (default 10 rounds per PR).
+- When this entry is entered by hand-off from `issue-fix-loop`, the budget
+  and the per-item round count carry over — rounds already burned against
+  this PR count against the ceiling; the counter does not reset at hand-off.
 - On exhaustion: leave the PR open, post the remaining BLOCKING findings and
   the next step on the PR, and record the state — the next session resumes
   the loop instead of re-deriving it.

@@ -13,10 +13,12 @@ result channel (§6) — lives in the `fix-loop` skill; load it first and apply
 it unchanged. This file adds only what is specific to starting from issues.
 
 Load order: `Skill(skill: "fix-loop")` (contract) →
-`Skill(skill: "issue-fix-loop")` (this file). When a loop moves from an
-issue to babysitting its PR through review rounds, hand off to
-`review-fix-loop` with the budget and queue state carried over — do not run
-both entries over the same PR.
+`Skill(skill: "issue-fix-loop")` (this file). The hand-off to
+`review-fix-loop` fires the moment this entry opens the PR: from that point
+the remaining work is review rounds, which the review entry owns — with the
+budget and the per-item round count carried over, not reset. This entry
+never babysits its own PR through review rounds, and the two entries never
+run over the same PR at once.
 
 ---
 
@@ -41,10 +43,11 @@ PR.
 
 ## 2. Queue order
 
-- Dependency order (§1.1) decides what is next; the loop budget
-  (`fix-loop` §1) decides how many items/rounds this run may touch. With
-  `until-all-solved`, keep picking the next ready issue until none remain,
-  the ceiling hits, or a stop rule fires.
+- Dependency order (§1 item 1) decides what is next; the loop budget
+  (`fix-loop` §1) decides how many rounds each item may burn. With
+  `until-all-solved`, keep picking the next ready issue until none remain, a
+  per-item ceiling hits (that item stops; the queue continues), or a stop
+  rule fires.
 - Fresh branch per PR, cut from the current base, named from the **resolved**
   issue number: `fix/<issue>-<slug>`. When PRs stack (a shared base change),
   state the stack and merge order in every PR body.
@@ -56,23 +59,17 @@ PR.
 2. **Open the PR** with what changed, why, verification evidence, and merge
    notes (stacking, conflicts, rollback). Grouping rationale goes in the body
    when issues share a PR.
-3. **Review**: run or join the independent review DAG (`AGENTS.md` §5). The
-   author never self-approves; the reviewer reads to refute. Verdicts are
-   machine-readable (`VERDICT` / `BLOCKING` / `NITS`) and travel as files
-   (contract §6).
-4. **Merge only on `VERDICT=APPROVE` with no `BLOCKING`**. Nits only ⇒
-   comment, do not merge on nits alone unless the run's doctrine says
-   otherwise.
-5. **On `REQUEST_CHANGES`**: fix inside the same PR, push, and re-review.
-   Never open a fix-up PR for review findings — the loop closes in the
-   original PR. If the fixes need more rounds than the remaining budget,
-   hand off to `review-fix-loop` (it owns the PR from here) or stop per
-   contract §4 with the remaining-work summary.
+3. **Hand off to review.** The moment the PR is open, ownership passes to
+   `review-fix-loop` (contract §4 merge outcome applies unchanged). This
+   entry stops here; it does not run the review DAG itself, merge, or fix
+   review findings — that is the review entry's loop, entered with the
+   budget and round count carried over.
 
 ## 4. Close-out
 
-- Merged: the issue auto-closes on the merge commit reference; update the
-  queue state (contract §5) to closed with the PR number and verdict.
+- Merged (by the review entry): the issue auto-closes on the merge commit
+  reference; queue state (contract §5) is updated — by whichever entry holds
+  the item at that point — to closed with the PR number and verdict.
 - Stopped (budget, ceiling, human-required, environment): leave the PR open,
   post the remaining-work summary on the issue, and record the state so the
   next session resumes instead of restarting.

@@ -15,7 +15,11 @@ not overlap:
 | `review-fix-loop` | "babysit PR #N", "drive this PR through review", an existing PR with review rounds ahead | review rounds, fix-in-PR, merge gate               |
 
 The other sections below are the parts both entries share. Keep them here —
-do not copy them into the entry skills; a rule stated twice drifts.
+do not re-decide them in the entry skills; where an entry restates a guard
+for protective redundancy (notably the §3 identity rule), the contract text
+wins on any conflict. A rule stated twice drifts — that is how the nits-only
+merge outcome once contradicted itself across the two entries (#1163
+round-1 review).
 
 ---
 
@@ -25,10 +29,14 @@ Every loop declares its budget **before round 1**, in the task/todo text:
 
 - `LOOP_BUDGET=until-all-solved` — keep going while there is solvable work
   (next ready issue, or next review round with BLOCKING findings), bounded
-  only by the absolute ceiling below and the stop rules in §4.
-- `LOOP_BUDGET=<N>` (fixed) — at most N rounds/items. Default `3` when the
-  user gives no number **and** the run is headless/unattended (cron, wake,
-  task follow-up): an unattended loop without a number must still stop.
+  only by the absolute ceiling below and the stop rules in §4. The ceiling
+  bounds **rounds per item**, not items per run: a queue run may solve many
+  issues, each allowed up to the ceiling.
+- `LOOP_BUDGET=<N>` (fixed) — at most N rounds **per item** (issue or PR).
+  Default `3` when the user gives no number **and** the run is headless/
+  unattended (cron, wake, task follow-up): an unattended loop without a
+  number must still stop. Interactive runs with a missing budget ask (§2)
+  instead of inventing one.
 
 `until-all-solved` is **not** "forever": it stops at the absolute ceiling
 (fixed `10` rounds per issue/PR unless the user names a higher one), at a
@@ -41,10 +49,11 @@ same loop instead of restarting it.
 
 ## 2. Ask when unspecified (smartui form)
 
-If the user named neither a budget nor an entry point, **ask before round 1**
-instead of inventing one — on the web gateway with a smartui `form`
-(`formChannel`, the `[smartui:form]` round-trip), elsewhere with one plain
-question. Ask only for what is missing:
+If the user named neither a budget nor an entry point — or named one but not
+the other — **ask before round 1** for what is missing instead of inventing
+it — on the web gateway with a smartui `form` (`formChannel`, the
+`[smartui:form]` round-trip), elsewhere with one plain question. Ask only
+for what is missing:
 
 - **Budget**: `until-all-solved` (suggested default for interactive runs) vs
   a fixed number.
@@ -56,10 +65,11 @@ question. Ask only for what is missing:
 
 When the `[smartui:form]` payload arrives, treat its `values` as the
 operator's answer and start; do not re-ask. A `budget` of `until-all-solved`
-still carries the §1 ceiling and §4 stop rules. If the user stated a budget
-or entry explicitly, skip the form — asking a question already answered is
-friction, not diligence. Headless runs (cron/wake/task follow-ups, sub-agent
-teams) never emit a form: use the stated budget or the headless default.
+still carries the §1 ceiling and §4 stop rules. If the user stated **both**
+the budget and the entry point, skip the form — asking a question already
+answered is friction, not diligence. Headless runs (cron/wake/task
+follow-ups, sub-agent teams) never emit a form: use the stated budget or the
+headless default.
 
 ## 3. Identity: never invent a number (#1162)
 
@@ -71,8 +81,9 @@ An issue or PR number is **resolved, never generated**:
   resolves (`gh issue view <N>` / `gh pr view <N>`) before writing it into a
   branch name, todo text, code comment, or PR title.
 - Branch names follow the resolved identity: `fix/<issue>-<slug>` for
-  `issue-fix-loop`, `fix/<pr>-<slug>` only when the work is review-round
-  fixes on an existing PR (normally: push to the PR's own branch).
+  `issue-fix-loop`. Review-round fixes push to the PR's **own head branch**
+  (no side branch, no invented number) unless the operator explicitly asks
+  for a stacked fix-up.
 
 A number that does not resolve stops the loop (§4) — correct it on the
 artifact (rename branch, rewrite references) before continuing. See #1162.
@@ -88,8 +99,14 @@ artifact (rename branch, rewrite references) before continuing. See #1162.
 - **Never merge on your own verdict.** A clean self-review is not `APPROVE`;
   the review must come from an agent that did not author the change
   (`AGENTS.md` §4 merge gate, §5 DAG).
+- **Merge outcome (shared — do not restate differently in an entry):** merge
+  only on `VERDICT=APPROVE` with no `BLOCKING` **and** `TEAM_APPROVED=true`
+  (`AGENTS.md` §5 executor discipline). Nits only ⇒ `APPROVE_WITH_NITS`:
+  comment, do **not** merge (COMMENT_ONLY). This is the repo doctrine; there
+  is no per-run override in either entry skill.
 - **Environment-blocked** (no systemd host, no device, no network): record
-  the evidence on the issue/PR and move on; do not fake a verification.
+  the evidence on the issue/PR and move on to the next item; do not fake a
+  verification. On a PR-entry run there is no next item — the loop stops.
 - **Invalid / already-resolved**: close or comment with the contradicting
   evidence (file:line, commit, test) instead of implementing a stale
   prescription. Validation findings that contradict the issue body win over
@@ -100,8 +117,8 @@ artifact (rename branch, rewrite references) before continuing. See #1162.
 Record per-item state where the next wake/session can read it — the TodoWrite
 list is the durable surface (chat memory does not survive a fresh session):
 
-- issue # · branch · PR # · loop budget · current round (1..ceiling) ·
-  current verdict · outcome file path
+- issue # · branch · PR # · loop budget · current round (1..min(budget,
+  ceiling)) · current verdict · outcome file path
 
 Update it at every transition (picked up → PR open → verdict → merged/
 closed). A session that finds state without a matching PR or verdict
@@ -116,3 +133,15 @@ capped at 2 000 chars (`FOLLOWUP_SNIPPET_CHARS`), so the full text lives in
 the file the prompt names. In a chained run, each step reads the previous
 step's file and writes its own; a step that cannot find its input file stops
 loudly instead of guessing.
+
+## 7. Observability pointers
+
+For unattended runs (cron/wake/task/team), the timeline lives outside the
+loop's own files:
+
+- Events feed (`live.jsonl`): `cron.run.*`, `task.started/completed/skipped`,
+  `wake.skipped`, team rollups.
+- `telemetryStats`: `turns_by_origin`/`tokens_by_origin` split
+  cron/wake/task/team spend from interactive turns.
+- Wake history: fired/skipped wakes with reasons; guard skips are auditable,
+  not silent.
