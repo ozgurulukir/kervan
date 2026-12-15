@@ -56,6 +56,7 @@ async fn signature_seed_is_capped_and_normal_seed_preserved() {
     };
     let mut cost = CostTracker::new();
 
+    let mut timing = StreamTiming::start(std::time::Instant::now());
     let result = ingest_stream_events(
         anthropic_stream(&frames),
         &mut messages,
@@ -65,6 +66,7 @@ async fn signature_seed_is_capped_and_normal_seed_preserved() {
         &mut cost,
         1,
         std::time::Instant::now(),
+        &mut timing,
     )
     .await;
 
@@ -96,6 +98,7 @@ async fn signature_seed_is_capped_and_normal_seed_preserved() {
         StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
         StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
         StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        StreamIngest::Timeout { .. } => panic!("unexpected timeout"),
     }
 }
 
@@ -136,6 +139,7 @@ async fn oversized_signature_delta_is_capped() {
     };
     let mut cost = CostTracker::new();
 
+    let mut timing = StreamTiming::start(std::time::Instant::now());
     let result = ingest_stream_events(
         anthropic_stream(&frames),
         &mut messages,
@@ -145,6 +149,7 @@ async fn oversized_signature_delta_is_capped() {
         &mut cost,
         1,
         std::time::Instant::now(),
+        &mut timing,
     )
     .await;
 
@@ -172,5 +177,6 @@ async fn oversized_signature_delta_is_capped() {
         StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
         StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
         StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        StreamIngest::Timeout { .. } => panic!("unexpected timeout"),
     }
 }

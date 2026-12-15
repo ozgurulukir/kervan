@@ -96,6 +96,28 @@ function formatTurnsByOrigin(
   return lines;
 }
 
+/** Per-turn TTFT percentiles (#1167); always rendered, `n/a` with no samples. */
+function formatTtft(
+  result: Pick<
+    TelemetryStatsResult,
+    "ttft_ms_p50" | "ttft_ms_p90" | "ttft_ms_p99" | "ttft_sample_count"
+  >,
+): string {
+  const p50 = result.ttft_ms_p50;
+  const p90 = result.ttft_ms_p90;
+  const p99 = result.ttft_ms_p99;
+  if (p50 == null && p90 == null && p99 == null) {
+    return `  ${FG_WHITE}TTFT:${RESET}           n/a`;
+  }
+  const ms = (v: number | null | undefined) =>
+    v == null ? "n/a" : `${sanitizeTerminalText(v)}ms`;
+  const samples =
+    typeof result.ttft_sample_count === "number"
+      ? ` (n=${sanitizeTerminalText(result.ttft_sample_count)})`
+      : "";
+  return `  ${FG_WHITE}TTFT:${RESET}           p50 ${ms(p50)} · p90 ${ms(p90)} · p99 ${ms(p99)}${samples}`;
+}
+
 export function formatTelemetryStats(result: TelemetryStatsResult): string {
   const lines = [
     `\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`,
@@ -110,6 +132,7 @@ export function formatTelemetryStats(result: TelemetryStatsResult): string {
     `  ${FG_WHITE}Sessions:${RESET}       ${result.sessions_count}`,
     `  ${FG_WHITE}Files Modified:${RESET} ${result.files_modified}`,
     `  ${FG_WHITE}Avg Response:${RESET}   ${result.avg_response_time_ms.toFixed(0)}ms`,
+    formatTtft(result),
   ];
   if (result.most_used_tool) {
     lines.push(`  ${FG_WHITE}Top Tool:${RESET}       ${result.most_used_tool}`);
@@ -168,7 +191,15 @@ function formatEventLine(ev: TelemetryEventRecord): string {
   // (e.g. only escape sequences) renders no tag at all.
   const origin = ev.origin ? sanitizeTerminalText(ev.origin) : "";
   const originSuffix = origin ? ` · origin=${origin}` : "";
-  return `  ${ts}  ${statusColor}${outcome}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}${originSuffix}`;
+  const ttftSuffix =
+    typeof ev.first_token_ms === "number"
+      ? ` · ttft=${sanitizeTerminalText(ev.first_token_ms)}ms`
+      : "";
+  const attemptsSuffix =
+    typeof ev.attempts === "number" && ev.attempts > 1
+      ? ` · attempts=${sanitizeTerminalText(ev.attempts)}`
+      : "";
+  return `  ${ts}  ${statusColor}${outcome}${RESET}${errSuffix}${model} · ${tokens} tok · ${ev.duration_ms ?? 0}ms${toolsSuffix}${originSuffix}${ttftSuffix}${attemptsSuffix}`;
 }
 
 export function formatTelemetryEvents(page: TelemetryEventsResult): string {

@@ -77,6 +77,18 @@ pub struct UsageStats {
     /// and NULL exclusion as `turns_by_origin`.
     #[serde(default)]
     pub tokens_by_origin: std::collections::BTreeMap<String, u64>,
+    /// Nearest-rank TTFT percentiles in milliseconds over rows in the
+    /// window with a recorded `first_token_ms` (#1167). `None` when the
+    /// window has no TTFT samples.
+    #[serde(default)]
+    pub ttft_ms_p50: Option<u64>,
+    #[serde(default)]
+    pub ttft_ms_p90: Option<u64>,
+    #[serde(default)]
+    pub ttft_ms_p99: Option<u64>,
+    /// Number of turns in the window that reported TTFT (#1167).
+    #[serde(default)]
+    pub ttft_sample_count: u64,
 }
 
 impl Default for UsageStats {
@@ -98,6 +110,30 @@ impl Default for UsageStats {
             promise_nudge_retry_tool_calls: 0,
             turns_by_origin: Default::default(),
             tokens_by_origin: Default::default(),
+            ttft_ms_p50: None,
+            ttft_ms_p90: None,
+            ttft_ms_p99: None,
+            ttft_sample_count: 0,
+        }
+    }
+}
+
+/// Per-turn timing and retry metrics stamped onto the `turns` row (#1167).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnMetrics {
+    /// Milliseconds from the logical turn's first API request until the
+    /// first assistant token arrived; `None` when no token was received.
+    pub first_token_ms: Option<u64>,
+    /// API attempts made for this logical turn (retries and fallbacks
+    /// included). The store floors this at 1, matching the legacy default.
+    pub attempts: u32,
+}
+
+impl Default for TurnMetrics {
+    fn default() -> Self {
+        Self {
+            first_token_ms: None,
+            attempts: 1,
         }
     }
 }
@@ -195,100 +231,7 @@ pub struct DailyStats {
     pub sessions: u64,
 }
 
-/// Direction of a trend.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum TrendDirection {
-    /// Metric is increasing.
-    Up,
-    /// Metric is decreasing.
-    Down,
-    /// Metric is relatively unchanged.
-    Flat,
-}
-
-impl std::fmt::Display for TrendDirection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Up => write!(f, "↑"),
-            Self::Down => write!(f, "↓"),
-            Self::Flat => write!(f, "→"),
-        }
-    }
-}
-
-/// A trend analysis result comparing two time periods.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Trend {
-    /// The metric being measured (e.g. "turns", "tokens", "cost", "tools").
-    pub metric: String,
-    /// The value for the current period.
-    pub current_value: f64,
-    /// The value for the previous period.
-    pub previous_value: f64,
-    /// Percentage change: ((current - previous) / previous) * 100.
-    /// None if previous was 0.
-    pub change_pct: Option<f64>,
-    /// Direction of the trend.
-    pub direction: TrendDirection,
-}
-
-impl Trend {
-    /// Create a new trend analysis result.
-    pub fn new(metric: impl Into<String>, current: f64, previous: f64) -> Self {
-        let change_pct = if previous == 0.0 {
-            // If current is also 0, flat; otherwise up
-            None
-        } else {
-            Some(((current - previous) / previous) * 100.0)
-        };
-
-        let direction = match change_pct {
-            None if current > 0.0 => TrendDirection::Up,
-            None => TrendDirection::Flat,
-            Some(pct) if pct > 5.0 => TrendDirection::Up,
-            Some(pct) if pct < -5.0 => TrendDirection::Down,
-            _ => TrendDirection::Flat,
-        };
-
-        Self {
-            metric: metric.into(),
-            current_value: current,
-            previous_value: previous,
-            change_pct,
-            direction,
-        }
-    }
-
-    /// The formatted direction arrow.
-    pub fn direction_symbol(&self) -> &str {
-        match self.direction {
-            TrendDirection::Up => "↑",
-            TrendDirection::Down => "↓",
-            TrendDirection::Flat => "→",
-        }
-    }
-
-    /// Human-readable summary line.
-    pub fn summary(&self) -> String {
-        match self.change_pct {
-            Some(pct) => format!(
-                "{} {:.0} {}% ({:.1} → {:.1})",
-                self.direction_symbol(),
-                pct.abs(),
-                self.metric,
-                self.previous_value,
-                self.current_value
-            ),
-            None => format!(
-                "{} {} (0 → {:.1})",
-                self.direction_symbol(),
-                self.metric,
-                self.current_value
-            ),
-        }
-    }
-}
+pub use super::trend_types::{Trend, TrendDirection};
 
 #[cfg(test)]
 #[path = "types_tests.rs"]

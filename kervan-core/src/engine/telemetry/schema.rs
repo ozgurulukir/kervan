@@ -22,7 +22,9 @@ CREATE TABLE IF NOT EXISTS turns (
     nudge_text_chars INTEGER,
     nudge_user_is_question INTEGER,
     retry_had_tool_call INTEGER,
-    origin TEXT
+    origin TEXT,
+    first_token_ms INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -108,6 +110,17 @@ const TURN_MIGRATIONS: &[(&str, &str)] = &[
     // Spawning-path attribution (#1106): nullable, no backfill — NULL
     // is an ordinary (user-driven) turn, mirroring the nudge columns.
     ("origin", "ALTER TABLE turns ADD COLUMN origin TEXT"),
+    // TTFT & retry attempts (#1167): nullable first-token latency with no
+    // backfill (legacy rows have no measurement), attempts default 1 for
+    // every historical row (a recorded turn always made at least one call).
+    (
+        "first_token_ms",
+        "ALTER TABLE turns ADD COLUMN first_token_ms INTEGER",
+    ),
+    (
+        "attempts",
+        "ALTER TABLE turns ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1",
+    ),
 ];
 
 /// Initialize tables and apply idempotent column migrations for pre-P2 DBs.

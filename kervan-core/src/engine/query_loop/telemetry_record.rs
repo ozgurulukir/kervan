@@ -8,14 +8,11 @@ use std::sync::Arc;
 
 use crate::engine::cost_tracker::CostTracker;
 use crate::engine::query_engine::{QueryLoopConfig, EMPTY_USAGE};
-use crate::engine::security::shell_usage_of;
 use crate::engine::telemetry::collector::TelemetryCollector;
-use crate::engine::telemetry::shell_usage_store::bounded_program;
-use crate::engine::telemetry::types::{ToolCallRecord, TurnOrigin, TurnOutcome};
+use crate::engine::telemetry::types::{ToolCallRecord, TurnMetrics, TurnOrigin, TurnOutcome};
 use crate::engine::tool_health::ToolHealthRecord;
-use crate::mesh::wire_scrubber::WireScrubber;
-use crate::tools::executor::ToolUseRequest;
-use crate::tools::trait_def::canonical_tool_name;
+
+pub(crate) use super::telemetry_shell::{collect_shell_usage_entries, record_shell_usage};
 
 /// Serialize a failed tool output, scrub credentials before length capping, and
 /// truncate to 200 characters so partial secrets cannot evade `WireScrubber`.
@@ -69,13 +66,14 @@ fn record_turn_blocking(
     tool_calls: Vec<ToolCallRecord>,
     nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
     origin: Option<TurnOrigin>,
+    metrics: TurnMetrics,
 ) {
     let mut usage = EMPTY_USAGE;
     usage.input_tokens = input_tokens;
     usage.output_tokens = output_tokens;
     let cost = CostTracker::new().calculate_cost(&usage, &model);
     let session = session_id.as_deref().unwrap_or_default();
-    if let Err(e) = telemetry.record_turn_detailed_with_nudge(
+    if let Err(e) = telemetry.record_turn_detailed_with_metrics(
         session,
         input_tokens,
         output_tokens,
@@ -87,8 +85,9 @@ fn record_turn_blocking(
         tool_calls,
         nudge,
         origin,
+        metrics,
     ) {
-        tracing::warn!("Telemetry record_turn_detailed_with_nudge failed: {}", e);
+        tracing::warn!("Telemetry record_turn_detailed_with_metrics failed: {}", e);
     }
     if !tool_health_records.is_empty() {
         if let Err(e) = telemetry.save_tool_health(&tool_health_records) {
@@ -101,6 +100,7 @@ fn record_turn_blocking(
 /// `telemetry.db` and persist the `ToolHealthTracker` snapshot (#799) via
 /// `spawn_blocking` so SQLite writes and retention pruning never block Tokio
 /// worker threads.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_turn(
     config: &QueryLoopConfig,
     duration_ms: u64,
@@ -109,6 +109,7 @@ pub(super) async fn record_turn(
     outcome: TurnOutcome,
     error_code: Option<&str>,
     tool_calls: Vec<ToolCallRecord>,
+    metrics: TurnMetrics,
 ) {
     record_turn_with_nudge_inner(
         config,
@@ -119,6 +120,7 @@ pub(super) async fn record_turn(
         error_code,
         tool_calls,
         None,
+        metrics,
     )
     .await;
 }
@@ -137,6 +139,7 @@ pub(super) async fn record_turn_with_nudge(
     error_code: Option<&str>,
     tool_calls: Vec<ToolCallRecord>,
     nudge: crate::engine::telemetry::types::PromiseGuardRecord,
+    metrics: TurnMetrics,
 ) {
     record_turn_with_nudge_inner(
         config,
@@ -147,6 +150,7 @@ pub(super) async fn record_turn_with_nudge(
         error_code,
         tool_calls,
         Some(nudge),
+        metrics,
     )
     .await;
 }
@@ -161,6 +165,7 @@ pub(super) async fn record_turn_with_nudge_inner(
     error_code: Option<&str>,
     tool_calls: Vec<ToolCallRecord>,
     nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    metrics: TurnMetrics,
 ) {
     let Some(telemetry) = config.telemetry.as_ref().map(Arc::clone) else {
         return;
@@ -184,65 +189,12 @@ pub(super) async fn record_turn_with_nudge_inner(
             tool_calls,
             nudge,
             origin,
+            metrics,
         );
     })
     .await
     {
         tracing::warn!("Telemetry blocking write task failed: {}", e);
-    }
-}
-
-/// Every Shell *invocation attempt* contributes its programs + shape mask.
-/// Counts attempts even if later denied/failed — deterministic, derived from
-/// `tool_uses` only (never the results). Aliases (`Bash`/`sh`/`pwsh`) normalize
-/// to `Shell` and share rows. The daemon collector's secret-aware scrubber
-/// bounds the names; without a collector (telemetry off) a bare default is
-/// used, matching what a bare store write would apply.
-pub(crate) fn collect_shell_usage_entries(
-    tool_uses: &[ToolUseRequest],
-    collector: Option<&TelemetryCollector>,
-) -> Vec<(String, u32)> {
-    let bare = WireScrubber::default();
-    let scrubber = collector.map(|c| c.scrubber()).unwrap_or(&bare);
-    let mut entries = Vec::new();
-    for tu in tool_uses {
-        if canonical_tool_name(&tu.name) != Some("Shell") {
-            continue;
-        }
-        let Some(cmd) = tu.input.get("command").and_then(|v| v.as_str()) else {
-            // Schema drift or a malformed model call: `turns.tool_calls` still
-            // counts this Shell attempt, so say why `shell_usage` will not.
-            tracing::warn!(
-                tool_use_id = %tu.id,
-                "Shell tool call has a missing or non-string 'command'; not counted in shell_usage"
-            );
-            continue;
-        };
-        let (programs, mask) = shell_usage_of(cmd);
-        for program in programs {
-            entries.push((bounded_program(&program, scrubber), mask));
-        }
-    }
-    entries
-}
-
-/// Persist a batch of shell-usage invocations via `spawn_blocking` so the
-/// collector mutex and SQLite write never block a Tokio worker.
-pub(super) async fn record_shell_usage(config: &QueryLoopConfig, entries: Vec<(String, u32)>) {
-    if entries.is_empty() {
-        return;
-    }
-    let Some(telemetry) = config.telemetry.as_ref().map(Arc::clone) else {
-        return;
-    };
-    if let Err(e) = tokio::task::spawn_blocking(move || {
-        if let Err(e) = telemetry.save_shell_usage(&entries) {
-            tracing::warn!("Telemetry save_shell_usage failed: {}", e);
-        }
-    })
-    .await
-    {
-        tracing::warn!("Telemetry shell-usage write task failed: {}", e);
     }
 }
 
@@ -254,6 +206,7 @@ pub(super) async fn record_completed_turn(
     in_start: u64,
     total_out: u64,
     out_start: u64,
+    metrics: TurnMetrics,
 ) {
     record_turn(
         config,
@@ -263,6 +216,7 @@ pub(super) async fn record_completed_turn(
         TurnOutcome::Completed,
         None,
         Vec::new(),
+        metrics,
     )
     .await;
 }
@@ -279,6 +233,7 @@ pub(super) async fn record_completed_turn_with_nudge(
     total_out: u64,
     out_start: u64,
     nudge: crate::engine::telemetry::types::PromiseGuardRecord,
+    metrics: TurnMetrics,
 ) {
     record_turn_with_nudge(
         config,
@@ -289,6 +244,7 @@ pub(super) async fn record_completed_turn_with_nudge(
         None,
         Vec::new(),
         nudge,
+        metrics,
     )
     .await;
 }

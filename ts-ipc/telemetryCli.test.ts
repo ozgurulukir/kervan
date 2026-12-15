@@ -49,6 +49,10 @@ describe("telemetry CLI formatting and helpers", () => {
         },
         promise_nudges_by_trigger: { error: 1, mid_task_pending: 3 },
         promise_nudge_retry_tool_calls: 2,
+        ttft_ms_p50: 120,
+        ttft_ms_p90: 240,
+        ttft_ms_p99: 300,
+        ttft_sample_count: 5,
       }),
     );
     assert.match(output, /12 \(2 failed, 1 aborted\)/);
@@ -61,6 +65,8 @@ describe("telemetry CLI formatting and helpers", () => {
     assert.match(output, /Promise Nudges: 4/);
     assert.match(output, /mid_task_pending 3/);
     assert.match(output, /Nudge Retry Tool: 2 \(50\.0%\)/);
+    // Per-turn TTFT percentiles (#1167).
+    assert.match(output, /TTFT:\s+p50 120ms · p90 240ms · p99 300ms \(n=5\)/);
   });
 
   it("omits the shell usage section when shell_usage is absent", () => {
@@ -81,6 +87,48 @@ describe("telemetry CLI formatting and helpers", () => {
     // No firings recorded: the section still renders, as 0 (#1058).
     assert.match(output, /Promise Nudges: 0/);
     assert.match(output, /Nudge Retry Tool: 0 \(0\.0%\)/);
+    assert.match(output, /TTFT:\s+n\/a/);
+  });
+
+  it("formats TTFT with partial percentiles and keeps event ttft/attempts suffixes", () => {
+    const output = stripVTControlCharacters(
+      formatTelemetryStats({
+        ...baseStats,
+        ttft_ms_p50: 80,
+        ttft_ms_p90: null,
+        ttft_ms_p99: 500,
+      }),
+    );
+    assert.match(output, /TTFT:\s+p50 80ms · p90 n\/a · p99 500ms/);
+
+    const events = stripVTControlCharacters(
+      formatTelemetryEvents({
+        events: [
+          {
+            id: 9,
+            kind: "turn",
+            timestamp: 1_700_000_100,
+            session_id: "s1",
+            model: "claude-sonnet",
+            outcome: "completed",
+            error_code: null,
+            duration_ms: 900,
+            tokens_in: 1,
+            tokens_out: 2,
+            cost_usd: 0,
+            tool_name: null,
+            tool_status: null,
+            detail: null,
+            first_token_ms: 95,
+            attempts: 2,
+          },
+        ],
+        next_cursor: null,
+        has_more: false,
+      }),
+    );
+    assert.match(events, /ttft=95ms/);
+    assert.match(events, /attempts=2/);
   });
 
   it("formats empty and non-empty daily trends", () => {

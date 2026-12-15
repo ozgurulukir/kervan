@@ -25,6 +25,12 @@ export interface TelemetryStatsResult {
   turns_by_origin?: Record<string, number>;
   /** Tokens (in + out) by spawning-path origin (#1106). */
   tokens_by_origin?: Record<string, number>;
+  /** Nearest-rank TTFT percentiles in ms over rows with a first_token_ms (#1167). */
+  ttft_ms_p50?: number | null;
+  ttft_ms_p90?: number | null;
+  ttft_ms_p99?: number | null;
+  /** Turns in the window that reported TTFT (#1167). */
+  ttft_sample_count?: number;
   enabled: boolean;
   shell_usage?: TelemetryShellUsage;
 }
@@ -107,6 +113,10 @@ export interface TelemetryEventRecord {
   retry_had_tool_call?: boolean;
   /** Spawning-path origin (#1106); absent on ordinary user turns. */
   origin?: string;
+  /** First-token latency in ms (#1167); absent when no token arrived. */
+  first_token_ms?: number | null;
+  /** API attempts for the turn (#1167); absent on pre-#1167 tool-health rows. */
+  attempts?: number | null;
 }
 
 export interface TelemetryEventsParams {

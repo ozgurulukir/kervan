@@ -260,7 +260,7 @@
     "reason": "stat-signature cache cell replacing Option<String> instruction cache (#1143)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2011,
+    "max": 1957,
     "reason": "question-trailer tolerance in trivial-opener check (#1074)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
@@ -296,7 +296,7 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 1867,
+    "max": 896,
     "reason": "shared cap_signature helper for seed and delta arms plus seed-cap regression test (#1055)"
   },
   "kervan-core/src/engine/task_manager.rs": {
@@ -352,7 +352,7 @@
     "reason": "git_env param on merge_task_branch for hermetic fake-git injection (#1152)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
-    "max": 659,
+    "max": 657,
     "reason": "origin column write and per-origin stats (#1106)"
   },
   "kervan-core/src/engine/telemetry/trends.rs": {

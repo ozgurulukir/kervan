@@ -13,6 +13,7 @@ pub mod cron;
 mod cron_schedule;
 pub mod failover;
 pub mod stream_ingest;
+pub mod stream_watchdog;
 
 pub mod evolution;
 pub mod fixture;

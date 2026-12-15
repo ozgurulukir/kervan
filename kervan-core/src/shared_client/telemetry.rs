@@ -65,6 +65,12 @@ pub(super) fn stats_payload(stats: &engine::telemetry::types::UsageStats, enable
         "tokens_by_origin": stats.tokens_by_origin,
         "promise_nudges_by_trigger": stats.promise_nudges_by_trigger,
         "promise_nudge_retry_tool_calls": stats.promise_nudge_retry_tool_calls,
+        // Per-turn TTFT percentiles (#1167): always present, null when the
+        // window has no non-null first_token_ms samples.
+        "ttft_ms_p50": stats.ttft_ms_p50,
+        "ttft_ms_p90": stats.ttft_ms_p90,
+        "ttft_ms_p99": stats.ttft_ms_p99,
+        "ttft_sample_count": stats.ttft_sample_count,
     })
 }
 
@@ -211,11 +217,19 @@ mod config_path_authority_tests {
             .promise_nudges_by_trigger
             .insert("error".to_string(), 2);
         stats.promise_nudge_retry_tool_calls = 1;
+        stats.ttft_ms_p50 = Some(120);
+        stats.ttft_ms_p90 = Some(240);
+        stats.ttft_ms_p99 = Some(300);
+        stats.ttft_sample_count = 5;
         let payload = stats_payload(&stats, true);
         assert_eq!(payload["turns_by_origin"]["cron"], 3);
         assert_eq!(payload["tokens_by_origin"]["cron"], 1200);
         assert_eq!(payload["promise_nudges_by_trigger"]["error"], 2);
         assert_eq!(payload["promise_nudge_retry_tool_calls"], 1);
+        assert_eq!(payload["ttft_ms_p50"], 120);
+        assert_eq!(payload["ttft_ms_p90"], 240);
+        assert_eq!(payload["ttft_ms_p99"], 300);
+        assert_eq!(payload["ttft_sample_count"], 5);
 
         // An all-interactive window has empty maps, but the keys must
         // still be present so consumers never read "missing" as "none".
@@ -224,6 +238,10 @@ mod config_path_authority_tests {
         assert_eq!(empty["tokens_by_origin"], serde_json::json!({}));
         assert_eq!(empty["promise_nudges_by_trigger"], serde_json::json!({}));
         assert_eq!(empty["promise_nudge_retry_tool_calls"], 0);
+        assert!(empty["ttft_ms_p50"].is_null());
+        assert!(empty["ttft_ms_p90"].is_null());
+        assert!(empty["ttft_ms_p99"].is_null());
+        assert_eq!(empty["ttft_sample_count"], 0);
         assert_eq!(empty["enabled"], false);
     }
 }

@@ -43,16 +43,20 @@
 pub mod collector;
 #[cfg(test)]
 mod collector_p2_p3_tests;
+mod collector_queries;
 #[cfg(test)]
 mod collector_tests;
 pub mod events;
+mod events_cursor;
 pub mod export;
+pub mod percentiles;
 pub mod retention;
 pub mod schema;
 pub mod shell_usage_store;
 #[cfg(test)]
 mod shell_usage_store_tests;
 pub mod tool_health_store;
+pub mod trend_types;
 pub mod trends;
 pub mod types;
 pub mod types_events;
