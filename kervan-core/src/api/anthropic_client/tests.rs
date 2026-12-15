@@ -207,6 +207,32 @@ fn strip_reasoning_details_preserves_signed_empty_thinking_block() {
 }
 
 #[test]
+fn strip_reasoning_details_drops_blank_or_nonstring_signed_empty_blocks() {
+    // #1138 review nit: `has_signature` requires a non-blank string
+    // signature (mirroring `text_empty`). A blank-only or non-string
+    // signature carries no continuity, so the block is still the
+    // unsigned empty block the drop targets. A presence-only check
+    // (`signature.is_some()`) would wrongly retain these.
+    for signature in [
+        serde_json::json!(""),
+        serde_json::json!("   "),
+        serde_json::json!(42),
+    ] {
+        let mut messages = vec![serde_json::json!({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "", "signature": signature, "reasoning_details": [{"type": "reasoning.encrypted", "data": "x"}]},
+            ],
+        })];
+        super::strip_reasoning_details(&mut messages);
+        assert!(
+            messages.is_empty(),
+            "blank/non-string signature must not retain the empty block"
+        );
+    }
+}
+
+#[test]
 fn test_client_custom_config() {
     let client = AnthropicClient::new(ApiClientConfig {
         api_key: "sk-ant-test".to_string(),

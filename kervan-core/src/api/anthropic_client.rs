@@ -41,7 +41,12 @@ const API_TCP_KEEPALIVE_SECS: u64 = 30;
 /// dropped, along with any message left with an empty content array.
 /// A signed block — even an otherwise-empty one — is retained (#1138):
 /// its signature is native Anthropic wire shape and carries the
-/// continuity the stripped details cannot.
+/// continuity the stripped details cannot. "Signed" here means a
+/// non-blank string signature; this is intentionally stricter than
+/// api_builder's content check, which counts any `Some(signature)` as
+/// content (`engine/api_builder.rs`, the `|| signature.is_some()`
+/// clause) — a blank signature keeps the turn alive there but does
+/// not survive this strip, which is the safe direction.
 fn strip_reasoning_details(messages: &mut Vec<serde_json::Value>) {
     for msg in messages.iter_mut() {
         if let Some(blocks) = msg.get_mut("content").and_then(|c| c.as_array_mut()) {
