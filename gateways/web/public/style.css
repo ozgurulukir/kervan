@@ -1069,6 +1069,24 @@ body {
   color: var(--red);
 }
 
+/* #1164: a diff result's in-card affordance. The button sits inside the
+   monospace .tool-body; it borrows the border-control stroke the composer
+   controls use so it reads as a control at every theme's contrast floor. */
+.tool-diff-btn {
+  font: inherit;
+  font-family: inherit;
+  color: var(--blue);
+  background: var(--bg-tool);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  padding: 2px 10px;
+  margin-top: 4px;
+  cursor: pointer;
+}
+.tool-diff-btn:hover {
+  background: var(--hover-overlay);
+}
+
 /* ── Diff view ── */
 .diff-container {
   margin: 8px 0;

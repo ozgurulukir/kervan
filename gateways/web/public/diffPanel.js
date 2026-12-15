@@ -1,6 +1,8 @@
 /**
  * Diff preview panel (#1160 — extracted from toolCards.js so the card file
  * keeps its line budget; same sibling-bundle shape as graphVisualizer.js).
+ * Since #1164 it also hosts the card's diff gate (`looksLikeDiff` /
+ * `diffSummary`) — the same hunk-aware counting the sections below use.
  *
  * A unified diff is read per file, so each `diff --git` chunk becomes a
  * collapsible `<details>` section headed by its filename and a
@@ -53,6 +55,51 @@
       if (!s.path) s.path = "(diff)";
     }
     return secs;
+  }
+
+  // The card's diff gate (#1164): the same markers the old app.js sniff
+  // used, moved here with the panel. Counting is hunk-aware like
+  // `diffFileSections` below: `+++`/`---` markers and `++`-prefixed content
+  // never count as changes, and a new `diff --git` header resets the hunk.
+  function looksLikeDiff(text) {
+    return (
+      typeof text === "string" &&
+      (text.includes("@@") ||
+        text.startsWith("diff --git") ||
+        text.includes("--- a/") ||
+        text.includes("+++ b/"))
+    );
+  }
+
+  function diffSummary(text) {
+    let add = 0;
+    let del = 0;
+    let files = 0;
+    let inHunk = false;
+    for (const raw of text.split("\n")) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (line.startsWith("diff --git ")) {
+        files++;
+        inHunk = false;
+      }
+      if (line.startsWith("@@")) inHunk = true;
+      else if (inHunk && line.startsWith("+")) add++;
+      else if (inHunk && line.startsWith("-")) del++;
+    }
+    const fileCount = Math.max(files, 1);
+    return {
+      add,
+      del,
+      files: fileCount,
+      label:
+        "+" +
+        add +
+        " \u2212" +
+        del +
+        " \u00B7 " +
+        fileCount +
+        (fileCount === 1 ? " file" : " files"),
+    };
   }
 
   function create(deps) {
@@ -127,7 +174,7 @@
       });
     });
 
-    return { showDiffPreview };
+    return { showDiffPreview, looksLikeDiff, diffSummary };
   }
 
   window.KervanDiffPanel = { create };

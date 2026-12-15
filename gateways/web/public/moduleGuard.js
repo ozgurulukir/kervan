@@ -51,9 +51,9 @@
       addToolCall: () => {},
       addToolResult: () => {},
       // A dead toolCards module must not reintroduce the escaped-JSON diff
-      // (#1160): the gate in app.js extracts text through this, so the stub
-      // keeps the plain-string case working and yields "" for objects —
-      // no diff panel (the diff panel is a separate module), but no crash.
+      // (#1160): the card gate extracts text through this, so the stub keeps
+      // the plain-string case working and yields "" for objects — no diff
+      // summary (the diff panel is a separate module), but no crash.
       toolOutputText: (_name, output) =>
         typeof output === "string" ? output : "",
     },
@@ -61,6 +61,15 @@
     // the panel only, never the card or the gate.
     "diffPanel.js": {
       showDiffPreview: () => {},
+      // #1164: the card's diff gate lives here now; a dead panel costs the
+      // summary-and-button branch, never the card's verbatim dump.
+      looksLikeDiff: () => false,
+      diffSummary: () => ({
+        add: 0,
+        del: 0,
+        files: 1,
+        label: "+0 \u22120 \u00B7 1 file",
+      }),
     },
     "attachments.js": {
       getPendingImages: () => [],

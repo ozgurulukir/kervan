@@ -1,6 +1,9 @@
 /**
  * Tool call/result cards (#726, #724). The diff preview panel lives in
- * diffPanel.js since #1160.
+ * diffPanel.js since #1160, and since #1164 it opens only on demand: a diff
+ * result collapses the card's raw dump to a one-line `+N −M · K files`
+ * summary plus a `View diff` button, so the same diff never sits verbatim in
+ * the transcript AND auto-opened in a side panel.
  *
  * Tool cards render into the owning tab's transcript container whether or not
  * that tab is currently active, so backgrounded tabs never lose tool cards or
@@ -126,7 +129,7 @@
   }
 
   // Plain text carried by a tool result, shared by the transcript card and
-  // the app.js diff gate. A Shell result is an object ({stdout, stderr,
+  // its #1164 diff gate. A Shell result is an object ({stdout, stderr,
   // exit_code, output} — bash_tool.rs); stringifying it collapsed every
   // diff newline into a literal \n (#1160). Only string fields count —
   // array content blocks (MCP images) yield "", never a value the gate's
@@ -182,6 +185,14 @@
       endStick,
       esc,
       showImageModal,
+      showDiffPreview,
+      looksLikeDiff = () => false,
+      diffSummary = () => ({
+        add: 0,
+        del: 0,
+        files: 1,
+        label: "+0 \u22120 \u00B7 1 file",
+      }),
       $,
     } = deps;
 
@@ -211,6 +222,34 @@
       if (stick) endStick(stick);
     }
 
+    // #1164: a diff result, one line deep. The raw text is held in the
+    // closure only, so it reaches the DOM solely through the panel the
+    // button opens. `showDiffPreview` is an optional dep by design — a
+    // missing or dead diff panel must never turn a click into a throw.
+    function renderDiffSummary(el, text, name) {
+      const doc = el.ownerDocument;
+      const summary = diffSummary(text);
+      el.textContent = "";
+      const line = doc.createElement("span");
+      const mark = doc.createElement("span");
+      mark.className = "tool-result-ok";
+      mark.textContent = "\u2713 ";
+      line.appendChild(mark);
+      line.appendChild(doc.createTextNode("Diff: " + summary.label));
+      el.appendChild(line);
+      el.appendChild(doc.createElement("br"));
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-diff-btn";
+      btn.textContent = "View diff";
+      btn.setAttribute("aria-label", "View diff: " + summary.label);
+      btn.addEventListener("click", () => {
+        if (typeof showDiffPreview === "function")
+          showDiffPreview("\u{1F4C4} Tool Diff: " + (name || "Git"), text);
+      });
+      el.appendChild(btn);
+    }
+
     function addToolResult(toolUseId, output, isError, tab) {
       const target = tab || getActiveTab();
       if (!target || !target.state) return;
@@ -237,6 +276,15 @@
       }
       el.className =
         "tool-body " + (isError ? "tool-result-err" : "tool-result-ok");
+      // #1164: a successful diff result renders as a one-line summary with a
+      // `View diff` button; the raw text lives only behind that click, in
+      // the side panel. Everything else keeps its verbatim dump.
+      const text = toolOutputText(name, output);
+      if (!isError && looksLikeDiff(text)) {
+        renderDiffSummary(el, text, name);
+        if (stick) endStick(stick);
+        return;
+      }
       el.textContent =
         (isError ? "\u2717 " : "\u2713 ") + formatToolOutputText(name, output);
       if (stick) endStick(stick);
