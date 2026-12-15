@@ -996,7 +996,8 @@ async fn test_team_executor_affinity_not_found_fails_loudly_no_local_execution()
     use kervan_core::engine::team::TeamExecutor;
 
     let temp_dir = tempfile::tempdir().unwrap();
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1044,7 +1045,8 @@ async fn test_team_executor_affinity_fallback_local_explicit() {
     use kervan_core::engine::team::TeamExecutor;
 
     let temp_dir = tempfile::tempdir().unwrap();
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1079,7 +1081,8 @@ async fn test_team_executor_unreachable_node_loud_failure() {
     use kervan_core::mesh::TrustTier;
 
     let temp_dir = tempfile::tempdir().unwrap();
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1149,7 +1152,8 @@ async fn test_team_executor_rejects_forged_attestation() {
     // signed by the worker identity must then fail verification.
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &foreign_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1197,7 +1201,8 @@ async fn test_team_executor_fallback_local_runs_locally_with_provenance() {
     use kervan_core::engine::team::TeamExecutor;
 
     let temp_dir = tempfile::tempdir().unwrap();
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1551,7 +1556,8 @@ async fn test_team_executor_untrusted_peer_rejected_before_execution() {
     .with_trust_tier(TrustTier::Untrusted);
 
     let temp_dir = tempfile::tempdir().unwrap();
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
