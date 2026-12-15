@@ -915,3 +915,330 @@ async fn capability_merge_failure_stalls_dependent_into_unreachable_sweep() {
     );
     assert!(!result.success);
 }
+
+// ── Gap pin (a): worktree-create failure divergence (#958 plan §3) ──
+//
+// A worktree-create failure deep in the per-agent pre-flight must
+// map through the frozen table: parallel closes the team and returns
+// WITHOUT failing the agent (still Pending, no fail reason);
+// sequence fails the agent first (its `agent.fail` stamp survives
+// the close); DAG continues — node failed + dependents skipped,
+// agent failed, and the *dependent* agent ends Skipped, proving the
+// loop did not fast-return. Injection: `WorktreeConfig.base_ref`
+// naming a nonexistent ref makes `git worktree add` fail
+// deterministically AFTER the preamble (target-branch resolution
+// does not use `base_ref`). The capability pool is injected empty
+// so locality is local and the failure is the worktree create.
+
+async fn stale_base_ref_executor(cwd: std::path::PathBuf) -> TeamExecutor {
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(cwd.join("sessions-958-pina"));
+    TeamExecutor::new(
+        make_api_client(),
+        vec![],
+        cwd,
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![])
+}
+
+fn stale_base_ref_config(mode: TeamMode) -> TeamConfig {
+    TeamConfig {
+        mode,
+        worktree: Some(crate::engine::team::worktree::WorktreeConfig {
+            enabled: true,
+            base_ref: Some("nonexistent-ref-958".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn worktree_create_failure_maps_per_mode() {
+    // Parallel: close+return, NO agent.fail (still Pending).
+    {
+        let (_dir, root) = init_chain_repo().await;
+        let executor = stale_base_ref_executor(root.clone()).await;
+        let mut team = executor
+            .create_team(
+                "stale base par".to_string(),
+                stale_base_ref_config(TeamMode::Parallel),
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task a1"))
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("parallel stale-base run must finish (no hang)");
+        let agent = result.team.get_agent("a1").expect("a1 present");
+        assert_eq!(
+            agent.status,
+            SubAgentStatus::Pending,
+            "parallel worktree-create failure must NOT fail the agent (frozen no-fail arm), got {:?}",
+            agent.status
+        );
+        assert!(
+            agent.error.is_none(),
+            "parallel worktree-create failure must leave no fail reason, got {:?}",
+            agent.error
+        );
+        assert!(!result.success, "parallel stale-base run must fail overall");
+    }
+    // Sequence: agent.fail BEFORE close_team — the Failed stamp
+    // survives (`close_team` only overwrites non-terminal agents).
+    {
+        let (_dir, root) = init_chain_repo().await;
+        let executor = stale_base_ref_executor(root.clone()).await;
+        let mut team = executor
+            .create_team(
+                "stale base seq".to_string(),
+                stale_base_ref_config(TeamMode::Sequence),
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task a1"))
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("sequence stale-base run must finish (no hang)");
+        let agent = result.team.get_agent("a1").expect("a1 present");
+        assert_eq!(
+            agent.status,
+            SubAgentStatus::Failed,
+            "sequence worktree-create failure must fail the agent, got {:?}",
+            agent.status
+        );
+        let err = agent.error.clone().unwrap_or_default();
+        assert!(
+            err.contains("Failed to create worktree for agent a1"),
+            "sequence fail reason must name the worktree create, got: {err}"
+        );
+        assert!(!result.success, "sequence stale-base run must fail overall");
+    }
+    // DAG: continue — a1 fails; `skip_dependents` marks a2's NODE
+    // Skipped (so the scheduler completes and the loop exits), but
+    // the pre-flight continue arm runs no agent sweep (unlike the
+    // budget arm above it), so a2's AGENT stays Pending in the
+    // returned team. Frozen behavior the seam must preserve — do
+    // not "fix" it into a sweep here.
+    {
+        let (_dir, root) = init_chain_repo().await;
+        let executor = stale_base_ref_executor(root.clone()).await;
+        let mut team = executor
+            .create_team(
+                "stale base dag".to_string(),
+                stale_base_ref_config(TeamMode::Dag),
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task a1"))
+            .await
+            .unwrap();
+        executor
+            .add_agent(
+                &mut team,
+                SubAgent::new("a2", "task a2").with_dependency("a1"),
+            )
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("dag stale-base run must finish (no hang)");
+        let a1 = result.team.get_agent("a1").expect("a1 present");
+        assert_eq!(
+            a1.status,
+            SubAgentStatus::Failed,
+            "dag worktree-create failure must fail the agent (continue arm), got {:?}",
+            a1.status
+        );
+        let a2 = result.team.get_agent("a2").expect("a2 present");
+        assert_eq!(
+            a2.status,
+            SubAgentStatus::Pending,
+            "dag continue arm skips the dependent NODE but runs no agent sweep: a2 stays Pending (frozen), got {:?}",
+            a2.status
+        );
+        assert!(!result.success, "dag stale-base run must fail overall");
+    }
+}
+
+// ── Gap pin (b): sequence capture-before-locality ordering (#958 plan §3) ──
+//
+// Frozen sequence ordering: per-agent deliverable capture runs at
+// the TEAM cwd BEFORE inline locality resolution (`agent.start()`
+// rides along). An agent whose affinity cannot resolve must still
+// carry the stamped `base_version` (capture ran) while ending
+// Failed with the locality error (locality ran second and failed
+// fast). Moving capture after locality — the natural unified-seam
+// shape — drops the stamp and breaks this pin. The in-memory
+// catalog has an empty event log, so the stamped version is "0".
+
+#[tokio::test]
+async fn sequence_capture_precedes_locality_failure() {
+    let (_dir, root) = init_chain_repo().await;
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(root.join("sessions-958-pinb"));
+    kit.catalog = Some(std::sync::Arc::new(
+        crate::engine::catalog::CatalogStore::new_in_memory(),
+    ));
+    let executor = TeamExecutor::new(
+        make_api_client(),
+        vec![],
+        root.clone(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![]);
+    let mut team = executor
+        .create_team(
+            "capture ordering".to_string(),
+            TeamConfig {
+                mode: TeamMode::Sequence,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut agent = SubAgent::new("a1", "task a1").with_node_affinity("no-such-node-958");
+    agent
+        .metadata
+        .insert("output_file".to_string(), "out.txt".to_string());
+    executor.add_agent(&mut team, agent).await.unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+        .await
+        .expect("capture-ordering run must finish (no hang)");
+    let agent = result.team.get_agent("a1").expect("a1 present");
+    assert_eq!(
+        agent.status,
+        SubAgentStatus::Failed,
+        "unresolvable affinity must fail the sequence agent, got {:?}",
+        agent.status
+    );
+    assert_eq!(
+        agent.metadata.get("base_version").map(String::as_str),
+        Some("0"),
+        "sequence capture must stamp base_version BEFORE locality fails; got metadata {:?}",
+        agent.metadata
+    );
+    assert!(!result.success, "capture-ordering run must fail overall");
+    // NOTE: the frozen `duration_ms: 0` on this arm (vs parallel's
+    // wave-elapsed bulk pre-flight) is NOT asserted here: `execute()`
+    // overwrites `duration_ms` with its own elapsed measurement
+    // before returning, so the divergence is unobservable at this
+    // boundary. It remains a code-level frozen row of the seam.
+}
+
+// ── Gap pin (c): shared-state key divergence (#958 plan §3) ───────
+//
+// Frozen absorb tails write DIFFERENT shared-state keys: parallel
+// stamps `agent_{id}_complete = true` unconditionally (success AND
+// failure); sequence stamps `agent_{id}_result = <text>` only when
+// the agent produced text. A "harmonized" absorb that picked one key
+// would silently break downstream consumers of the other. Both arms
+// run local agents against the SSE fake (one text turn each).
+
+async fn sse_executor(bodies: Vec<String>, sessions: std::path::PathBuf) -> TeamExecutor {
+    let base_url = spawn_sse_server(bodies);
+    let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: Some(base_url),
+        max_retries: None,
+        api_path: None,
+    }));
+    let cwd = sessions.parent().unwrap().to_path_buf();
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(sessions);
+    TeamExecutor::new(api_client, vec![], cwd, "test-model".to_string(), kit)
+        .with_node_capability_pool(vec![])
+}
+
+#[tokio::test]
+async fn shared_state_keys_diverge_per_mode() {
+    // Parallel: `_complete` = true always; `_result` never written.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let executor =
+            sse_executor(vec![sse_text_turn("par done")], dir.path().join("sessions")).await;
+        let mut team = executor
+            .create_team(
+                "par keys".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Parallel,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task"))
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("parallel key run must finish (no hang)");
+        assert!(
+            result.success,
+            "parallel key run must succeed: {:?}",
+            result.error
+        );
+        assert_eq!(
+            result.team.shared_state.get("agent_a1_complete"),
+            Some(&serde_json::json!(true)),
+            "parallel absorb must stamp agent_a1_complete=true"
+        );
+        assert!(
+            result.team.shared_state.get("agent_a1_result").is_none(),
+            "parallel absorb must NOT write agent_a1_result"
+        );
+    }
+    // Sequence: `_result` = text; `_complete` never written.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let executor =
+            sse_executor(vec![sse_text_turn("seq done")], dir.path().join("sessions")).await;
+        let mut team = executor
+            .create_team(
+                "seq keys".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Sequence,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("a1", "task"))
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(60), executor.execute(team))
+                .await
+                .expect("sequence key run must finish (no hang)");
+        assert!(
+            result.success,
+            "sequence key run must succeed: {:?}",
+            result.error
+        );
+        assert_eq!(
+            result.team.shared_state.get("agent_a1_result"),
+            Some(&serde_json::json!("seq done")),
+            "sequence absorb must stamp agent_a1_result with the agent text"
+        );
+        assert!(
+            result.team.shared_state.get("agent_a1_complete").is_none(),
+            "sequence absorb must NOT write agent_a1_complete"
+        );
+    }
+}

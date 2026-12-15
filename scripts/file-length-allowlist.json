@@ -312,7 +312,7 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5302,
+    "max": 4957,
     "reason": "merge_git_env kit seam + sweep classification comment (#1152)"
   },
   "kervan-core/src/engine/team/manager.rs": {
@@ -332,8 +332,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias in cas-return logs and errors (#997)"
   },
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
-    "max": 628,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 662,
+    "reason": "exact subagent_task wire key-set pin lands in the round-trip test (#958)"
   },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1746,
