@@ -9,9 +9,11 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
-import { formatPromiseNudges, formatTelemetryEvents } from "./telemetryFmt.js";
-import { sanitizeTerminalText } from "../../sanitize.js";
-import type { TelemetryEventsResult } from "../../protocol/telemetry.js";
+import { formatTelemetryEvents, formatTelemetryStats } from "./telemetryFmt.js";
+import type {
+  TelemetryEventsResult,
+  TelemetryStatsResult,
+} from "../../protocol/telemetry.js";
 
 /**
  * The extended subcommands (stats|trends|export) live in this private
@@ -28,59 +30,14 @@ async function telemetryExtended(args: string, ctx: CliContext): Promise<void> {
   if (subCmd === "stats") {
     ctx.startSpinner("Loading telemetry...");
     try {
-      const result = await ctx.client.request<{
-        total_turns: number;
-        total_tokens: number;
-        total_cost_usd: number;
-        total_tools_called: number;
-        sessions_count: number;
-        files_modified: number;
-        avg_response_time_ms: number;
-        most_used_tool: string | null;
-        shell_usage?: {
-          programs: { program: string; invocations: number }[];
-          shapes: { shape: string; invocations: number }[];
-        };
-        promise_nudges_by_trigger?: Record<string, number>;
-        promise_nudge_retry_tool_calls?: number;
-      }>("telemetryStats");
+      const result =
+        await ctx.client.request<TelemetryStatsResult>("telemetryStats");
       ctx.stopSpinner();
-      console.log(`\n${FG_ORANGE}${BOLD}Telemetry Stats${RESET}\n`);
-      console.log(`  ${FG_WHITE}Turns:${RESET}       ${result.total_turns}`);
-      console.log(
-        `  ${FG_WHITE}Tokens:${RESET}      ${(result.total_tokens / 1000).toFixed(1)}K`,
-      );
-      console.log(
-        `  ${FG_WHITE}Cost:${RESET}        $${result.total_cost_usd.toFixed(4)}`,
-      );
-      console.log(
-        `  ${FG_WHITE}Tools Called:${RESET} ${result.total_tools_called}`,
-      );
-      console.log(
-        `  ${FG_WHITE}Sessions:${RESET}     ${result.sessions_count}`,
-      );
-      console.log(
-        `  ${FG_WHITE}Files Modified:${RESET} ${result.files_modified}`,
-      );
-      console.log(
-        `  ${FG_WHITE}Avg Response:${RESET}  ${result.avg_response_time_ms.toFixed(0)}ms`,
-      );
-      if (result.most_used_tool)
-        console.log(
-          `  ${FG_WHITE}Top Tool:${RESET}     ${result.most_used_tool}`,
-        );
-      // Promise-guard measurement (#1058): always shown, 0 when none fired.
-      for (const line of formatPromiseNudges(result)) console.log(line);
-      if (result.shell_usage?.programs.length) {
-        console.log(`  ${DIM}Shell Usage (lifetime):${RESET}`);
-        for (const p of result.shell_usage.programs.slice(0, 8)) {
-          const name = sanitizeTerminalText(p.program);
-          console.log(
-            `    ${FG_WHITE}${name}${RESET} ${DIM}×${p.invocations}${RESET}`,
-          );
-        }
-      }
-      console.log();
+      // Shared formatter (#1134, arm 3): REPL stats render identically to
+      // `kervan telemetry stats` — recording state, failed/aborted turns,
+      // promise nudges, Turns by Origin, and shell usage all come from
+      // formatTelemetryStats; the inline renderer here was a second impl.
+      console.log(formatTelemetryStats(result));
     } catch (err) {
       ctx.stopSpinner();
       console.error(`${FG_RED}${err}${RESET}`);
