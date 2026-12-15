@@ -154,17 +154,5 @@ pub enum ApiError {
     BadRequest { message: String },
 }
 
-impl ApiError {
-    /// Returns true if this error is retryable (rate limited or server error).
-    pub fn is_retryable(&self) -> bool {
-        matches!(self, ApiError::RateLimited | ApiError::ServerError { .. })
-    }
-
-    /// Returns true if this is an authentication error.
-    pub fn is_auth_error(&self) -> bool {
-        matches!(self, ApiError::AuthError)
-    }
-}
-
 #[cfg(test)]
 mod tests;
