@@ -48,11 +48,11 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.ps1": {
-    "max": 379,
+    "max": 378,
     "reason": "self-contained destination deploy + abort-safe parity copies + module-free lockfile hash (#930/#931)"
   },
   "install.sh": {
-    "max": 316,
+    "max": 315,
     "reason": "lowered from 347 by #773, then raised by the #952 running-gateway restart notice (best-effort pgrep + unconditional print)"
   },
   "kervan-core/src/api/fallback.rs": {
@@ -260,7 +260,7 @@
     "reason": "compile-forced signature field in estimate match and test constructions (#1055)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2013,
+    "max": 2011,
     "reason": "question-trailer tolerance in trivial-opener check (#1074)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
@@ -579,10 +579,6 @@
     "max": 1023,
     "reason": "teamExecute re-runs reset via AgentTeam::reset_for_rerun; IPC spawn paths attach the shared manager (#1086)"
   },
-  "kervan-core/src/shared_client/telemetry.rs": {
-    "max": 347,
-    "reason": "wire promise-nudge aggregates into telemetryStats payload with regression test (#1127)"
-  },
   "kervan-core/src/shared_client/trust.rs": {
     "max": 314,
     "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
@@ -656,7 +652,7 @@
     "reason": "fix-loop envelope teaching (#1101) + registry shared-manager publication test (#1099)"
   },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": {
-    "max": 414,
+    "max": 413,
     "reason": "corruption/pagination teaching (#1103)"
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": {
@@ -700,7 +696,7 @@
     "reason": "function-length extractor, allowlist checker and CLI; param-aware body locator, regex-literal masking and expression-body counting (#608); shared isTestCompanion predicate covers tests/ subdirs (#996)"
   },
   "ts-ipc/cli.ts": {
-    "max": 928,
+    "max": 927,
     "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"
   },
   "ts-ipc/cli/commandTable.ts": {
