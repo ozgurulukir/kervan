@@ -1,11 +1,8 @@
 //! Slow-stream watchdog and TTFT probe for one SSE turn (#1167).
 //!
-//! The 300s `api_timeout_secs` ceiling stays as the hard whole-body safety bound
-//! (header acquisition is bounded by the same budget in `failover.rs`); a slow
-//! provider is diagnosed by phase: `NoBytes` (nothing arrived),
-//! `EventsWithoutToken` (SSE frames flow, no assistant token), and `SlowBody`
-//! (tokens flowed, then the stream slowed). Each phase warns once per stream,
-//! and the timeout path logs the phase it died in.
+//! `api_timeout_secs` stays the hard whole-body ceiling; a slow provider is
+//! diagnosed by phase: `NoBytes`, `EventsWithoutToken`, and `SlowBody`. Each
+//! phase warns once per stream, and the timeout path logs the phase it died in.
 
 use std::time::{Duration, Instant};
 
@@ -18,20 +15,26 @@ const NO_FIRST_TOKEN_WARN_CAP_SECS: u64 = 30;
 const SLOW_BODY_IDLE_WARN_CAP_SECS: u64 = 60;
 const MIN_WARN_SECS: u64 = 1;
 
-/// Per-stream timing for one API attempt: the request-start anchor (captured
-/// before the API call so TTFT includes header latency) and the observed
-/// first-token latency. Mutated by `ingest_stream_events` as events arrive.
+/// Per-stream timing: TTFT anchors to the turn's first request (so it includes
+/// header latency), while the watchdog counters anchor to this attempt.
 #[derive(Clone, Copy, Debug)]
 pub struct StreamTiming {
     api_started_at: Instant,
+    attempt_started_at: Instant,
     pub first_token_ms: Option<u64>,
     pub events_seen: u64,
 }
 
 impl StreamTiming {
     pub fn start(api_started_at: Instant) -> Self {
+        Self::start_attempt(api_started_at, api_started_at)
+    }
+
+    /// Anchor watchdog thresholds to this attempt while TTFT keeps `api_started_at`.
+    pub fn start_attempt(api_started_at: Instant, attempt_started_at: Instant) -> Self {
         Self {
             api_started_at,
+            attempt_started_at,
             first_token_ms: None,
             events_seen: 0,
         }
@@ -47,7 +50,7 @@ impl StreamTiming {
     }
 
     pub fn elapsed(&self) -> Duration {
-        self.api_started_at.elapsed()
+        self.attempt_started_at.elapsed()
     }
 }
 
@@ -188,9 +191,10 @@ impl StreamWatchdog {
         if timing.first_token_ms.is_some() {
             (!self.warned_slow_body).then(|| self.last_event_at + self.thresholds.slow_body_idle)
         } else if timing.events_seen == 0 {
-            (!self.warned_no_bytes).then(|| timing.api_started_at + self.thresholds.no_first_token)
+            (!self.warned_no_bytes)
+                .then(|| timing.attempt_started_at + self.thresholds.no_first_token)
         } else if !self.warned_no_token {
-            Some(timing.api_started_at + self.thresholds.no_first_token)
+            Some(timing.attempt_started_at + self.thresholds.no_first_token)
         } else {
             None
         }
@@ -206,7 +210,7 @@ impl StreamWatchdog {
             }
             return None;
         }
-        let elapsed = now.saturating_duration_since(timing.api_started_at);
+        let elapsed = now.saturating_duration_since(timing.attempt_started_at);
         if elapsed < self.thresholds.no_first_token {
             return None;
         }

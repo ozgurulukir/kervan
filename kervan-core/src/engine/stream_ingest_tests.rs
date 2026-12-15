@@ -1207,3 +1207,132 @@ async fn stream_timeout_after_token_preserves_first_token_ms() {
     }
     assert!(timing.events_seen >= 1);
 }
+
+fn user_turn(text: &str) -> Message {
+    Message {
+        uuid: "u1".to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: crate::models::message::ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::String(text.to_string()),
+            },
+            is_meta: false,
+            tool_use_result: None,
+        },
+    }
+}
+
+async fn reqwest_failure() -> reqwest::Error {
+    reqwest::Client::new()
+        .get("not a valid url")
+        .send()
+        .await
+        .expect_err("invalid URL must fail before any network I/O")
+}
+
+fn anthropic_stream_then_error(frames: &[String], error: reqwest::Error) -> UnifiedStream {
+    let mut items: Vec<Result<Bytes, reqwest::Error>> = frames
+        .iter()
+        .map(|f| Ok(Bytes::from(format!("{f}\n\n"))))
+        .collect();
+    items.push(Err(error));
+    UnifiedStream::Anthropic(crate::api::anthropic_client::SseStream::new(
+        futures::stream::iter(items),
+    ))
+}
+
+/// A fatal transport error after a text delta but before the block is
+/// stopped leaves `assistant_content_blocks` empty: the unanswered user
+/// prompt must be popped so the next request does not carry two user turns.
+#[tokio::test]
+async fn fatal_stream_error_before_block_finalization_pops_user_prompt() {
+    let frames = [
+        sse(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ),
+        sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+        sse(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}"#,
+        ),
+    ];
+    let stream = anthropic_stream_then_error(&frames, reqwest_failure().await);
+    let (tx, _rx) = mpsc::channel(16);
+    let mut messages = vec![user_turn("hello")];
+    let config = make_test_config();
+    let mut usage = Usage {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: None,
+        cache_read_input_tokens: None,
+    };
+    let mut cost = CostTracker::new();
+    let mut timing = StreamTiming::start(std::time::Instant::now());
+
+    let result = ingest_stream_events(
+        stream,
+        &mut messages,
+        &tx,
+        &config,
+        &mut usage,
+        &mut cost,
+        1,
+        std::time::Instant::now(),
+        &mut timing,
+    )
+    .await;
+
+    assert!(matches!(result, StreamIngest::Fatal(_)));
+    assert!(
+        messages.is_empty(),
+        "fatal error with no finalized assistant content must pop the user prompt"
+    );
+}
+
+/// A fatal transport error after a finalized content block keeps the user
+/// prompt: the assistant already has accumulated content for the history.
+#[tokio::test]
+async fn fatal_stream_error_after_finalized_block_keeps_user_prompt() {
+    let frames = [
+        sse(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ),
+        sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+        sse(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}"#,
+        ),
+        sse(r#"{"type":"content_block_stop","index":0}"#),
+    ];
+    let stream = anthropic_stream_then_error(&frames, reqwest_failure().await);
+    let (tx, _rx) = mpsc::channel(16);
+    let mut messages = vec![user_turn("hello")];
+    let config = make_test_config();
+    let mut usage = Usage {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: None,
+        cache_read_input_tokens: None,
+    };
+    let mut cost = CostTracker::new();
+    let mut timing = StreamTiming::start(std::time::Instant::now());
+
+    let result = ingest_stream_events(
+        stream,
+        &mut messages,
+        &tx,
+        &config,
+        &mut usage,
+        &mut cost,
+        1,
+        std::time::Instant::now(),
+        &mut timing,
+    )
+    .await;
+
+    assert!(matches!(result, StreamIngest::Fatal(_)));
+    assert_eq!(
+        messages.len(),
+        1,
+        "fatal error after finalized assistant content must keep the user prompt"
+    );
+}

@@ -125,3 +125,29 @@ fn short_timeouts_scale_watchdog_thresholds_down() {
     })));
     assert_eq!(timeout_phase(&with_token), WatchdogPhase::SlowBody);
 }
+
+#[test]
+fn watchdog_anchors_to_attempt_start_while_ttft_uses_turn_start() {
+    let now = Instant::now();
+    let turn_start = now - Duration::from_secs(120);
+    let mut timing = StreamTiming::start_attempt(turn_start, now);
+    let mut watchdog = StreamWatchdog::new(Duration::from_secs(300), now);
+    assert_eq!(
+        watchdog.next_deadline(&timing),
+        Some(now + Duration::from_secs(30)),
+        "no_first_token deadline is relative to this attempt, not the turn"
+    );
+    assert_eq!(
+        watchdog.check(now + Duration::from_secs(1), &timing),
+        None,
+        "a fresh retry attempt must not warn immediately"
+    );
+    timing.record_event(&delta(serde_json::json!({
+        "type": "text_delta", "text": "late"
+    })));
+    assert!(
+        timing.first_token_ms.unwrap() >= 120_000,
+        "TTFT remains anchored to the turn's first request: {:?}",
+        timing.first_token_ms
+    );
+}

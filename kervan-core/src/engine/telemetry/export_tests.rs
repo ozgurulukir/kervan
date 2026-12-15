@@ -66,6 +66,10 @@ fn test_export_summary() {
     assert!(summary.contains("## Overview"));
     assert!(summary.contains("Total Turns"));
     assert!(summary.contains("Overview"));
+    assert!(
+        summary.contains("| TTFT p50 / p90 / p99 | n/a / n/a / n/a (0 samples) |"),
+        "TTFT row renders n/a when the window has no samples: {summary}"
+    );
 }
 
 #[test]

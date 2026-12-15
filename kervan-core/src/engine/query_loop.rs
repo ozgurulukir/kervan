@@ -475,7 +475,7 @@ pub async fn run_query_loop(
         enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await;
 
         // Call LLM API (streaming) with rate-limit fallback handling and timeout
-        let api_started_at = turn_metrics.begin_attempt();
+        let (turn_started_at, attempt_started_at) = turn_metrics.begin_attempt();
         let stream = match call_api_with_fallback(
             messages,
             &tx,
@@ -548,7 +548,7 @@ pub async fn run_query_loop(
         // Process SSE stream events, accumulating content blocks. The body
         // ceiling and phase watchdog live in stream_ingest/stream_watchdog
         // (#1167): timeout rows still record stream_timeout + TTFT/attempts.
-        let mut timing = StreamTiming::start(api_started_at);
+        let mut timing = StreamTiming::start_attempt(turn_started_at, attempt_started_at);
         let ingest_result = ingest_stream_events(
             stream,
             messages,
@@ -563,7 +563,7 @@ pub async fn run_query_loop(
         .await;
         turn_metrics.absorb(timing.first_token_ms);
         let turn = match ingest_result {
-            StreamIngest::Timeout { first_token_ms } => {
+            StreamIngest::Timeout { .. } => {
                 // One-shot turn timeout: terminal, never retried.
                 state.observe(StreamOutcome::Timeout);
                 // Match the stream-error path: drop the user message if no
@@ -577,7 +577,6 @@ pub async fn run_query_loop(
                         messages.pop();
                     }
                 }
-                turn_metrics.absorb(first_token_ms);
                 let timeout_secs = crate::engine::stream_ingest::stream_timeout_secs(&config);
                 let err = EngineError {
                     code: "stream_timeout".to_string(),

@@ -866,7 +866,7 @@ pub async fn ingest_stream_events(
                 return handle_stream_error(
                     e,
                     emitted_output,
-                    assistant_content_blocks.is_empty(),
+                    !assistant_content_blocks.is_empty(),
                     messages,
                     tx,
                 )

@@ -1145,8 +1145,8 @@ fn partial_text_prefix(text: &str) -> String {
 async fn stream_timeout_before_token_records_reason_and_metrics() {
     let _home = TempHome::new();
     let cwd = tempfile::tempdir().unwrap();
-    let (base_url, _notify) =
-        spawn_stall_sse_server(String::new(), std::time::Duration::from_secs(2));
+    let (base_url, ready) =
+        spawn_stall_sse_server(String::new(), std::time::Duration::from_secs(5));
     let tele_dir = tempfile::tempdir().unwrap();
     let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
     let mut config = promise_guard_config(
@@ -1155,13 +1155,12 @@ async fn stream_timeout_before_token_records_reason_and_metrics() {
         cwd.path().to_path_buf(),
         Arc::clone(&collector),
     );
-    config.api_timeout_secs = 1;
+    config.api_timeout_secs = 2;
     let (tx, _rx) = mpsc::channel(256);
     let mut messages = vec![user_text_message("say hello")];
-    tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        run_query_loop(&mut messages, config, tx),
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(run_query_loop(&mut messages, config, tx), ready.notified())
+    })
     .await
     .expect("timeout must terminate the query");
 
@@ -1185,9 +1184,9 @@ async fn stream_timeout_before_token_records_reason_and_metrics() {
 async fn stream_timeout_after_token_records_ttft_and_reason() {
     let _home = TempHome::new();
     let cwd = tempfile::tempdir().unwrap();
-    let (base_url, _notify) = spawn_stall_sse_server(
+    let (base_url, ready) = spawn_stall_sse_server(
         partial_text_prefix("partial answer"),
-        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(5),
     );
     let tele_dir = tempfile::tempdir().unwrap();
     let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
@@ -1197,13 +1196,12 @@ async fn stream_timeout_after_token_records_ttft_and_reason() {
         cwd.path().to_path_buf(),
         Arc::clone(&collector),
     );
-    config.api_timeout_secs = 1;
+    config.api_timeout_secs = 2;
     let (tx, _rx) = mpsc::channel(256);
     let mut messages = vec![user_text_message("say hello")];
-    tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        run_query_loop(&mut messages, config, tx),
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(run_query_loop(&mut messages, config, tx), ready.notified())
+    })
     .await
     .expect("timeout must terminate the query");
 
@@ -1308,4 +1306,205 @@ async fn truncated_retry_records_attempts_and_ttft() {
         row.first_token_ms.is_some(),
         "second attempt produced a token"
     );
+}
+
+/// Server that answers the first request with HTTP 429 and later requests
+/// with the supplied SSE body.
+fn spawn_429_then_sse_server(
+    sse_body: String,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let resp = if n == 0 {
+                let body =
+                    r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
+                format!(
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_body.len(),
+                    sse_body
+                )
+            };
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    (format!("http://{addr}"), count)
+}
+
+/// First connection returns a closed truncated SSE body; later connections
+/// send SSE headers, notify, then hold the body open.
+fn spawn_truncated_then_stall_server(
+    first_body: String,
+    hold: std::time::Duration,
+) -> (
+    String,
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let worker = Arc::clone(&ready);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            if n == 0 {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    first_body.len(),
+                    first_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            } else {
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(headers.as_bytes());
+                let _ = stream.flush();
+                worker.notify_one();
+                std::thread::sleep(hold);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    });
+    (format!("http://{addr}"), ready, count)
+}
+
+/// (#1167) A rate-limit fallback retries the loop with the next model; the
+/// completed row records attempts = 2.
+#[tokio::test]
+async fn rate_limit_fallback_records_attempts() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, requests) = spawn_429_then_sse_server(sse_text_turn("recovered"));
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let mut config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    config.tools.clear();
+    config.max_retries_per_model = 1;
+    config.fallback_models = vec!["fallback-model".to_string()];
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("say hello")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("fallback query must terminate");
+
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let page = collector.query_events(Some(20), None, None).unwrap();
+    let row = page.events.iter().find(|e| e.kind == "turn").unwrap();
+    assert_eq!(row.outcome.as_deref(), Some("completed"));
+    assert_eq!(row.attempts, Some(2));
+    assert_eq!(row.model.as_deref(), Some("fallback-model"));
+}
+
+/// (#1167) A truncated-stream retry followed by a terminal provider error
+/// records both attempts on the failed row.
+#[tokio::test]
+async fn retry_then_terminal_error_records_attempts() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let truncated = sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    );
+    let provider_error =
+        sse_frame(r#"{"type":"error","error":{"type":"api_error","message":"upstream failed"}}"#);
+    let (base_url, script) = spawn_sse_server(vec![truncated, provider_error]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let mut config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    config.tools.clear();
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("say hello")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("terminal error query must terminate");
+
+    assert_eq!(script.requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let page = collector.query_events(Some(20), None, None).unwrap();
+    let row = page.events.iter().find(|e| e.kind == "turn").unwrap();
+    assert_eq!(row.outcome.as_deref(), Some("failed"));
+    assert_eq!(row.error_code.as_deref(), Some("stream_error"));
+    assert_eq!(row.attempts, Some(2));
+    assert_eq!(row.first_token_ms, None);
+}
+
+/// (#1167) A truncated-stream retry followed by a timed-out second attempt
+/// records attempts = 2 on the terminal timeout row.
+#[tokio::test]
+async fn retry_then_timeout_records_attempts() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let truncated = sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    );
+    let (base_url, ready, requests) =
+        spawn_truncated_then_stall_server(truncated, std::time::Duration::from_secs(5));
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let mut config = promise_guard_config(
+        base_url,
+        ProbeTool::ok(),
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    config.tools.clear();
+    config.api_timeout_secs = 2;
+    let (tx, _rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("say hello")];
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(run_query_loop(&mut messages, config, tx), ready.notified())
+    })
+    .await
+    .expect("retried timeout query must terminate");
+
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let page = collector.query_events(Some(20), None, None).unwrap();
+    let row = page.events.iter().find(|e| e.kind == "turn").unwrap();
+    assert_eq!(row.outcome.as_deref(), Some("failed"));
+    assert_eq!(row.error_code.as_deref(), Some("stream_timeout"));
+    assert_eq!(row.attempts, Some(2));
+    assert_eq!(row.first_token_ms, None);
+    assert!(messages.is_empty(), "unanswered user prompt is popped");
 }

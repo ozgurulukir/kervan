@@ -15,11 +15,14 @@ pub(super) struct TurnMetricsTracker {
 }
 
 impl TurnMetricsTracker {
-    /// Start one API attempt (retries and fallbacks included) and return the
-    /// turn's first-request anchor for `StreamTiming::start`.
-    pub(super) fn begin_attempt(&mut self) -> Instant {
+    /// Start one API attempt (retries and fallbacks included). Returns the
+    /// turn's first-request anchor (TTFT) and this attempt's start anchor
+    /// (watchdog thresholds).
+    pub(super) fn begin_attempt(&mut self) -> (Instant, Instant) {
+        let attempt_started_at = Instant::now();
         self.attempts = self.attempts.saturating_add(1);
-        *self.api_started_at.get_or_insert_with(Instant::now)
+        let turn_started_at = *self.api_started_at.get_or_insert(attempt_started_at);
+        (turn_started_at, attempt_started_at)
     }
 
     /// Fold an ingest probe's first-token latency in; the first ever observed
@@ -49,9 +52,13 @@ mod tests {
     #[test]
     fn attempts_accumulate_and_first_anchor_sticks_until_reset() {
         let mut tracker = TurnMetricsTracker::default();
-        let first = tracker.begin_attempt();
-        let second = tracker.begin_attempt();
-        assert_eq!(first, second, "anchor is the first attempt of the turn");
+        let (first, first_attempt) = tracker.begin_attempt();
+        let (second, second_attempt) = tracker.begin_attempt();
+        assert_eq!(
+            first, second,
+            "TTFT anchor is the first attempt of the turn"
+        );
+        assert!(second_attempt >= first_attempt);
         tracker.absorb(Some(120));
         tracker.absorb(Some(999));
         let snap = tracker.snapshot();

@@ -336,11 +336,7 @@ pub async fn call_api_with_fallback(
     )
     .await;
 
-    let timeout_secs = if config.api_timeout_secs > 0 {
-        config.api_timeout_secs
-    } else {
-        API_CALL_TIMEOUT_SECS
-    };
+    let timeout_secs = crate::engine::stream_ingest::stream_timeout_secs(config);
     let stream_result = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
         config.api_client.create_message_stream(request),
