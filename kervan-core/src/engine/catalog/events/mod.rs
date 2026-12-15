@@ -20,7 +20,7 @@ fn map_sqlite_err(e: rusqlite::Error) -> CatalogError {
     match &e {
         rusqlite::Error::SqliteFailure(ffi_err, _) => {
             // SQLITE_BUSY = 5, SQLITE_LOCKED = 6
-            if ffi_err.extended_code == 5
+            if ffi_err.extended_code.get() == 5
                 || ffi_err.code == rusqlite::ErrorCode::DatabaseBusy
                 || ffi_err.code == rusqlite::ErrorCode::DatabaseLocked
             {
