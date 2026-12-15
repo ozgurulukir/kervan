@@ -1,13 +1,12 @@
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::api::fallback::FallbackController;
 use crate::config::KervanConfig;
 use crate::engine::cost_tracker::CostTracker;
 use crate::engine::git_info::get_git_info_async;
-use crate::engine::token_counter::BudgetStatus;
 use crate::engine::transcript::{TranscriptEntry, TranscriptEntryType, TranscriptWriter};
 use crate::models::message::{
     ApiAssistantMessage, ApiUserMessage, ContentBlock, Message, MessageContent, Usage,
@@ -16,8 +15,7 @@ use crate::tools::executor::{execute_tools_measured, ToolUseRequest};
 use crate::tools::trait_def::ToolContext;
 
 use crate::engine::query_engine::{
-    estimate_tokens, EngineError, EngineEvent, NoopProgressSender, QueryLoopConfig, QueryStatus,
-    EMPTY_USAGE,
+    EngineError, EngineEvent, NoopProgressSender, QueryLoopConfig, QueryStatus, EMPTY_USAGE,
 };
 use crate::engine::stream_watchdog::StreamTiming;
 use crate::engine::telemetry::types::{ToolCallRecord, TurnMetrics, TurnOutcome};
@@ -28,12 +26,16 @@ mod telemetry_exit;
 pub(crate) mod telemetry_record;
 mod telemetry_shell;
 mod telemetry_terminal;
+mod token_budget;
 mod turn_metrics;
 mod turn_retry_state;
 mod turn_retry_state_budget;
 
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
 use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
+use token_budget::{
+    apply_micro_compact, compute_token_budget, enforce_token_budget, retry_limit_error,
+};
 use turn_metrics::TurnMetricsTracker;
 use turn_retry_state::{
     BudgetAction, BudgetKind, LoopAction, StreamOutcome, TurnRetryState, MAX_FIRST_TURN_TEXT_CHARS,
@@ -464,15 +466,34 @@ pub async fn run_query_loop(
             }
         }
 
-        // ── Micro-compact: clear old, large tool results (config knobs) ──
-        micro_compact(messages, config.micro_compact);
+        // ── Micro-compact: clear old, large payloads (config knobs) ──
+        apply_micro_compact(messages, config.micro_compact);
 
         // ── Multi-level budget check ──
         // Use pre-computed budget from submit_message_with_attachments on first turn
         // to avoid redundant lock + tiktoken estimation.
         let (budget_status, current_tokens) =
             compute_token_budget(messages, turn_count, &mut config).await;
-        enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await;
+        if let Err(err) =
+            enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await
+        {
+            finalize_error_query(
+                &config,
+                &traj_prompt,
+                &mut traj_actions,
+                pending_nudge.take(),
+                &tx,
+                start_time,
+                &cost_tracker,
+                total_usage,
+                turn_count,
+                err,
+                None,
+                turn_metrics.snapshot(),
+            )
+            .await;
+            return;
+        }
 
         // Call LLM API (streaming) with rate-limit fallback handling and timeout
         let (turn_started_at, attempt_started_at) = turn_metrics.begin_attempt();
@@ -494,14 +515,8 @@ pub async fn run_query_loop(
             }
             ApiCallOutcome::Retry => {
                 if let LoopAction::Stop { reason } = state.observe(StreamOutcome::ApiRetry) {
-                    let err = EngineError {
-                        code: reason.to_string(),
-                        message: format!(
-                            "API retry limit reached after {} retries (limit {}); stopping to avoid an unbounded retry loop",
-                            state.retry_attempts(), state.retry_budget()
-                        ),
-                        details: None,
-                    };
+                    let err =
+                        retry_limit_error(reason, state.retry_attempts(), state.retry_budget());
                     let _ = tx.send(EngineEvent::Error(err.clone())).await;
                     finalize_error_query(
                         &config,
@@ -1363,109 +1378,6 @@ fn inject_iteration_budget_warnings(messages: &mut Vec<Message>, warn_70: bool, 
     }
 }
 
-/// Compute the current token-budget status, preferring the pre-computed
-/// budget on the first turn to avoid a redundant lock + tiktoken estimate.
-async fn compute_token_budget(
-    messages: &[Message],
-    turn_count: u32,
-    config: &mut QueryLoopConfig,
-) -> (BudgetStatus, u64) {
-    if turn_count == 0 {
-        if let Some(precomputed) = config.initial_budget.take() {
-            precomputed
-        } else {
-            let counter = config.token_counter.lock().await;
-            let est = counter.current_estimate(messages);
-            (counter.budget_status_given(est), est)
-        }
-    } else {
-        let counter = config.token_counter.lock().await;
-        let est = counter.current_estimate(messages);
-        (counter.budget_status_given(est), est)
-    }
-}
-
-/// React to the token-budget status: warn on `Warning`, auto-compact
-/// (session-memory first, then API compaction) on `Blocking`/`Compact`.
-async fn enforce_token_budget(
-    messages: &mut Vec<Message>,
-    tx: &mpsc::Sender<EngineEvent>,
-    config: &mut QueryLoopConfig,
-    budget_status: BudgetStatus,
-    current_tokens: u64,
-) {
-    match budget_status {
-        BudgetStatus::Warning => {
-            warn!(
-                "Token budget warning: {} tokens (approaching limit)",
-                current_tokens
-            );
-        }
-        BudgetStatus::Blocking | BudgetStatus::Compact if messages.len() > 5 => {
-            info!(
-                "Token budget {} ({} tokens), auto-compacting mid-loop",
-                if budget_status == BudgetStatus::Blocking {
-                    "BLOCKING"
-                } else {
-                    "compact"
-                },
-                current_tokens
-            );
-            let _ = tx.send(EngineEvent::Progress {
-                tool_use_id: String::new(),
-                data: serde_json::json!({"message": format!("Context approaching limit ({} est. tokens), compacting...", current_tokens)}),
-            }).await;
-
-            // Circuit breaker: skip compact after too many consecutive failures.
-            if config.compact_fail_count >= crate::engine::failover::MAX_COMPACT_FAILURES {
-                warn!(
-                    "Compact circuit breaker: {} consecutive failures, skipping",
-                    config.compact_fail_count
-                );
-            } else {
-                // Try session_memory_compact first (no API call needed).
-                let tokens_before = estimate_tokens(messages);
-                let session_ok = config
-                    .session_memory
-                    .as_ref()
-                    .is_some_and(|sm| session_memory_compact(messages, &sm.get()));
-
-                if !session_ok {
-                    let keep = adaptive_keep_recent(&config.adaptive_compact);
-                    match compact_messages(messages, tx.clone(), &*config, keep).await {
-                        Ok(_) => {
-                            if let Some(ref sm) = config.session_memory {
-                                sm.set_message_count(messages.len());
-                            }
-                            record_compact_feedback(
-                                &mut config.adaptive_compact,
-                                messages,
-                                tokens_before,
-                            );
-                            info!("Mid-loop auto-compact succeeded");
-                            config.compact_fail_count = 0;
-                        }
-                        Err(e) => {
-                            warn!(
-                                "Mid-loop auto-compact failed: {}, continuing anyway",
-                                e.message
-                            );
-                            config.compact_fail_count += 1;
-                        }
-                    }
-                } else {
-                    if let Some(ref sm) = config.session_memory {
-                        sm.set_message_count(messages.len());
-                    }
-                    record_compact_feedback(&mut config.adaptive_compact, messages, tokens_before);
-                    config.compact_fail_count = 0;
-                }
-            }
-        }
-        _ => {} // Normal
-    }
-}
-
 pub use crate::engine::failover::{call_api_with_fallback, ApiCallOutcome};
 
 pub use crate::engine::stream_ingest::{ingest_stream_events, IngestedTurn, StreamIngest};
@@ -1837,7 +1749,6 @@ async fn execute_tool_turn(
 use crate::engine::session_memory_bg::maybe_spawn_session_memory_update;
 pub use crate::engine::session_memory_bg::update_session_memory_background;
 
-use crate::engine::compact::{adaptive_keep_recent, record_compact_feedback};
 pub use crate::engine::compact::{
     adjust_compact_split, compact_messages, context_overflow_compact, micro_compact,
     reactive_compact, session_memory_compact, tail_chars,
@@ -1950,6 +1861,8 @@ mod context_hygiene_tests;
 #[cfg(test)]
 mod trajectory_summary_tests;
 
+#[cfg(test)]
+mod compaction_policy_tests;
 #[cfg(test)]
 mod promise_guard_flush_tests;
 #[cfg(test)]

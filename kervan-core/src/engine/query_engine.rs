@@ -20,6 +20,10 @@ use crate::engine::compact::pre_query::{
     plan_pre_query_compact, CompactPlan, SessionMemoryState, API_COMPACT_MAX_MESSAGES,
     EMERGENCY_TAIL_KEEP,
 };
+use crate::engine::compact::{
+    exceeds_compact_threshold, session_memory_compact_with_budget, token_aware_compact_split,
+    DEFAULT_KEEP_RECENT,
+};
 use crate::engine::git_info::{get_git_info, GitInfo};
 use crate::engine::session_memory::SessionMemory;
 use crate::engine::token_counter::BudgetStatus;
@@ -81,16 +85,19 @@ pub struct QueryEngineConfig {
     /// file cache, tool result store, tool health, permission bridge,
     /// sessions dir) grouped into one bundle (#962).
     pub services: EngineServices,
-    /// Micro-compact thresholds for clearing old large tool results before
-    /// each API call. Defaults to the historical 24h / 8KB backstop.
+    /// Micro-compact thresholds for clearing old large tool results and
+    /// assistant payloads before each API call. Defaults to 0s / 8KB: the
+    /// recent-4-message guard is the in-session age boundary.
     pub micro_compact: MicroCompactConfig,
     /// Ceiling timeout for streaming model API calls in seconds (default 300).
     pub api_timeout_secs: u64,
 }
 
-/// Thresholds governing `micro_compact`: a tool result is replaced with a
+/// Thresholds governing `micro_compact`: a payload is replaced with a
 /// placeholder when it is BOTH older than `min_age_secs` AND serialized
-/// larger than `min_chars`, and it sits outside the most recent messages.
+/// larger than `min_chars`, and it sits outside the most recent four
+/// messages. The default age gate is `0` so clearing happens within a
+/// long-running session; the recent-window guard is the turn boundary.
 #[derive(Clone, Copy, Debug)]
 pub struct MicroCompactConfig {
     pub min_age_secs: u64,
@@ -100,7 +107,7 @@ pub struct MicroCompactConfig {
 impl Default for MicroCompactConfig {
     fn default() -> Self {
         Self {
-            min_age_secs: 86_400,
+            min_age_secs: 0,
             min_chars: 8_192,
         }
     }
@@ -726,81 +733,23 @@ impl QueryEngine {
 
     /// Execute context compaction.
     ///
-    /// Keeps the most recent `keep_recent` (4) messages and summarises the
-    /// older ones via the API, replacing them with a single
-    /// `CompactBoundary` system message that contains the summary.
+    /// Uses the shared token-aware split (retains up to `DEFAULT_KEEP_RECENT`
+    /// messages unless over budget, never splitting a tool_use/tool_result
+    /// pair) and only succeeds when the estimated token count strictly drops.
     pub async fn compact(&mut self) -> Result<CompactResult, EngineError> {
-        let keep_recent: usize = 4;
-
         let tokens_before = estimate_tokens(&self.messages);
-
-        if self.messages.len() <= keep_recent {
-            return Ok(CompactResult {
-                tokens_saved: 0,
-                summary_tokens: 0,
-                tokens_before,
-                tokens_after: tokens_before,
+        let over_budget = exceeds_compact_threshold(
+            tokens_before,
+            self.config.context_window,
+            self.config.auto_compact_threshold_ratio,
+        );
+        let split = token_aware_compact_split(&self.messages, DEFAULT_KEEP_RECENT, over_budget);
+        if split == 0 {
+            return Err(EngineError {
+                code: "compact_no_progress".to_string(),
+                message: "Compaction made no progress: no old messages to summarize".to_string(),
+                details: None,
             });
-        }
-
-        let mut split = self.messages.len() - keep_recent;
-
-        // Ensure we don't split between tool calls and their results.
-        // If old_messages ends with an assistant message containing tool_use,
-        // we need to either:
-        // 1. Include ALL following tool_result messages in old_messages, OR
-        // 2. Move the assistant message to recent_messages (if results are incomplete)
-        // This handles cases where one assistant message has multiple tool_use blocks.
-        if split > 0 && split < self.messages.len() {
-            if let MessageContent::Assistant { message, .. } = &self.messages[split - 1].content {
-                // Extract all tool_use IDs from the assistant message
-                let tool_use_ids: Vec<&str> = message
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::ToolUse { id, .. } => Some(id.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-
-                if !tool_use_ids.is_empty() {
-                    // Scan forward to find all corresponding tool_result messages
-                    let mut found_results: std::collections::HashSet<String> =
-                        std::collections::HashSet::new();
-                    let mut next_idx = split;
-
-                    while next_idx < self.messages.len() {
-                        if let MessageContent::User { message, .. } =
-                            &self.messages[next_idx].content
-                        {
-                            let result_ids = extract_tool_result_ids(message);
-                            for id in result_ids {
-                                if tool_use_ids.contains(&id.as_str()) {
-                                    found_results.insert(id);
-                                }
-                            }
-                            // Stop if we've found all tool_use results
-                            if found_results.len() == tool_use_ids.len() {
-                                break;
-                            }
-                        }
-                        next_idx += 1;
-                    }
-
-                    // If we found all tool_result messages, include them in old_messages
-                    // Otherwise, move the assistant message to recent_messages to avoid orphaning tool_results
-                    if found_results.len() == tool_use_ids.len() {
-                        split = next_idx + 1;
-                    } else {
-                        // Not all results found - move assistant message to recent_messages
-                        // This ensures tool_use blocks stay with their tool_result blocks
-                        // Safety: ensure split doesn't go below 1
-                        if split > 1 {
-                            split -= 1;
-                        }
-                    }
-                }
-            }
         }
 
         let old_messages = &self.messages[..split];
@@ -844,7 +793,6 @@ impl QueryEngine {
             }
         };
 
-        let old_token_count = estimate_tokens(old_messages);
         let summary_token_count = estimate_tokens_str(&summary);
 
         // Build the compact boundary message
@@ -857,18 +805,30 @@ impl QueryEngine {
             },
         };
 
-        // Replace messages: boundary + recent
-        self.messages = vec![boundary];
-        self.messages.extend(recent_messages);
+        // Replace messages: boundary + recent, only when tokens actually drop.
+        let mut candidate = Vec::with_capacity(recent_messages.len() + 1);
+        candidate.push(boundary);
+        candidate.extend(recent_messages);
+
+        let tokens_after = estimate_tokens(&candidate);
+        if tokens_after >= tokens_before {
+            return Err(EngineError {
+                code: "compact_no_progress".to_string(),
+                message: format!(
+                    "Compaction made no progress: estimated tokens did not drop ({} -> {})",
+                    tokens_before, tokens_after
+                ),
+                details: None,
+            });
+        }
+        self.messages = candidate;
 
         if let Some(ref sm) = self.config.session_memory {
             sm.set_message_count(self.messages.len());
         }
 
-        let tokens_after = estimate_tokens(&self.messages);
-
         Ok(CompactResult {
-            tokens_saved: old_token_count.saturating_sub(summary_token_count),
+            tokens_saved: tokens_before.saturating_sub(tokens_after),
             summary_tokens: summary_token_count,
             tokens_before,
             tokens_after,
@@ -1007,7 +967,7 @@ impl QueryEngine {
                         return false;
                     }
                     let mut msgs = self.messages.to_vec();
-                    if session_memory_compact(&mut msgs, &sm.get()) {
+                    if session_memory_compact_with_budget(&mut msgs, &sm.get(), true) {
                         self.messages = msgs;
                         sm.set_message_count(self.messages.len());
                         info!(
@@ -1026,9 +986,19 @@ impl QueryEngine {
                 if msg_count <= EMERGENCY_TAIL_KEEP {
                     return false;
                 }
-                let tail: Vec<_> = self.messages
-                    [self.messages.len().saturating_sub(EMERGENCY_TAIL_KEEP)..]
-                    .to_vec();
+                let raw_cut = msg_count.saturating_sub(EMERGENCY_TAIL_KEEP);
+                // Shared split boundary: never start the retained window on a
+                // tool_result whose tool_use was trimmed away (#750).
+                let split = adjust_compact_split(&self.messages, raw_cut);
+                if split == 0 || split >= msg_count {
+                    return false;
+                }
+                let tokens_before = estimate_tokens(&self.messages);
+                let tail: Vec<_> = self.messages[split..].to_vec();
+                let tokens_after = estimate_tokens(&tail);
+                if tokens_after >= tokens_before {
+                    return false;
+                }
                 if self.config.session_memory.is_some() {
                     warn!(
                         "Emergency tail-trim: {} → {} messages",
@@ -1043,6 +1013,9 @@ impl QueryEngine {
                     );
                 }
                 self.messages = tail;
+                if let Some(ref sm) = self.config.session_memory {
+                    sm.set_message_count(self.messages.len());
+                }
                 true
             }
         }
@@ -1439,6 +1412,9 @@ pub fn format_messages_for_summary(messages: &[Message]) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
+
+#[cfg(test)]
+mod compaction_policy_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2397,12 +2373,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_compact_too_few_messages_no_compression() {
-        // With <= 4 messages, compact should return tokens_saved=0
+        // Inside the keep-recent window with no token-budget pressure there
+        // is no old prefix to summarize: compact reports compact_no_progress.
         let mut engine = QueryEngine::new(make_config());
         engine.set_messages(vec![make_user_msg("hello"), make_assistant_msg("hi")]);
-        let result = engine.compact().await.unwrap();
-        assert_eq!(result.tokens_saved, 0);
-        assert_eq!(result.summary_tokens, 0);
+        let err = engine.compact().await.unwrap_err();
+        assert_eq!(err.code, "compact_no_progress");
         // Messages should be unchanged
         assert_eq!(engine.get_messages().len(), 2);
     }
@@ -2416,18 +2392,16 @@ mod tests {
             make_user_msg("msg3"),
             make_assistant_msg("msg4"),
         ]);
-        let result = engine.compact().await.unwrap();
-        assert_eq!(result.tokens_saved, 0);
-        assert_eq!(result.summary_tokens, 0);
+        let err = engine.compact().await.unwrap_err();
+        assert_eq!(err.code, "compact_no_progress");
         assert_eq!(engine.get_messages().len(), 4);
     }
 
     #[tokio::test]
     async fn test_compact_zero_messages_no_compression() {
         let mut engine = QueryEngine::new(make_config());
-        let result = engine.compact().await.unwrap();
-        assert_eq!(result.tokens_saved, 0);
-        assert_eq!(result.summary_tokens, 0);
+        let err = engine.compact().await.unwrap_err();
+        assert_eq!(err.code, "compact_no_progress");
         assert_eq!(engine.get_messages().len(), 0);
     }
 

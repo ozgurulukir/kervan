@@ -1,4 +1,6 @@
+mod micro;
 pub mod pre_query;
+mod split;
 pub mod strategies;
 
 use futures::StreamExt;
@@ -6,42 +8,42 @@ use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-pub use strategies::{
-    adaptive_keep_recent, adjust_compact_split, micro_compact, reactive_compact,
-    record_compact_feedback, session_memory_compact, tail_chars,
+pub use micro::{micro_compact, MicroCompactStats, MICRO_COMPACT_EXEMPT_TOOLS};
+pub use split::{
+    adjust_compact_split, exceeds_compact_threshold, token_aware_compact_split,
+    DEFAULT_COMPACT_THRESHOLD_TOKENS, DEFAULT_KEEP_RECENT,
 };
+pub use strategies::{
+    adaptive_keep_recent, reactive_compact, record_compact_feedback, session_memory_compact,
+    session_memory_compact_with_budget, tail_chars,
+};
+pub use strategies::{ADAPTIVE_KEEP_RECENT_MAX, ADAPTIVE_KEEP_RECENT_MIN};
 
 use crate::api::protocol::{ApiStreamEvent, CreateMessageRequest};
 use crate::engine::api_builder::build_api_request;
 use crate::engine::query_engine::{
-    format_messages_for_summary, EngineError, EngineEvent, QueryLoopConfig,
+    estimate_tokens, format_messages_for_summary, EngineError, EngineEvent, QueryLoopConfig,
 };
 use crate::models::message::{Message, MessageContent};
 
-/// Length of history after replacing `old_count` old messages with one boundary.
-/// A one-message compaction keeps the count equal but still summarizes content.
-fn post_compaction_len(original_len: usize, old_count: usize) -> usize {
-    original_len.saturating_sub(old_count).saturating_add(1)
-}
-
 /// Compact messages in-place: summarize old messages via API and replace with a boundary.
+///
+/// Uses the shared token-aware split boundary and only succeeds when the
+/// estimated token count strictly drops; otherwise history is left untouched
+/// and `compact_no_progress` is returned.
 pub async fn compact_messages(
     messages: &mut Vec<Message>,
     tx: mpsc::Sender<EngineEvent>,
     config: &QueryLoopConfig,
     keep_recent: usize,
 ) -> Result<(), EngineError> {
-    let original_len = messages.len();
-    if original_len <= keep_recent {
-        return Err(EngineError {
-            code: "compact_no_progress".to_string(),
-            message: "Compaction made no progress: history is within the keep-recent window"
-                .to_string(),
-            details: None,
-        });
-    }
-
-    let old_count = adjust_compact_split(messages, original_len - keep_recent);
+    let tokens_before = estimate_tokens(messages);
+    let over_budget = exceeds_compact_threshold(
+        tokens_before,
+        config.context_window,
+        config.auto_compact_threshold_ratio,
+    );
+    let old_count = token_aware_compact_split(messages, keep_recent, over_budget);
     if old_count == 0 {
         return Err(EngineError {
             code: "compact_no_progress".to_string(),
@@ -188,23 +190,26 @@ pub async fn compact_messages(
         },
     };
 
-    // Compute the post-compaction length BEFORE mutating history. A
-    // one-message compaction keeps the count equal but still summarizes a
-    // potentially large message, so only a strict increase is no-progress.
-    let compacted_len = post_compaction_len(original_len, old_count);
-    if compacted_len > original_len {
+    let mut candidate = Vec::with_capacity(recent_messages.len() + 1);
+    candidate.push(boundary);
+    candidate.extend(recent_messages);
+
+    let tokens_after = estimate_tokens(&candidate);
+    if tokens_after >= tokens_before {
         return Err(EngineError {
             code: "compact_no_progress".to_string(),
-            message: "Compaction made no progress: history did not shrink".to_string(),
+            message: format!(
+                "Compaction made no progress: estimated tokens did not drop ({} -> {})",
+                tokens_before, tokens_after
+            ),
             details: None,
         });
     }
-    *messages = vec![boundary];
-    messages.extend(recent_messages);
+    *messages = candidate;
 
     let _ = tx.send(EngineEvent::Progress {
         tool_use_id: String::new(),
-        data: serde_json::json!({"message": format!("Context compacted: {} messages summarized", old_count)}),
+        data: serde_json::json!({"message": format!("Context compacted: {} messages summarized ({} -> {} est. tokens)", old_count, tokens_before, tokens_after)}),
     }).await;
 
     Ok(())
@@ -234,9 +239,9 @@ pub async fn context_overflow_compact(
 
     let keep_recent: usize =
         adaptive_keep_recent(&config.adaptive_compact).min(messages.len().saturating_sub(2).max(1));
-    if messages.len() > keep_recent {
-        let split = adjust_compact_split(messages, messages.len() - keep_recent);
-
+    let tokens_before = estimate_tokens(messages);
+    let split = token_aware_compact_split(messages, keep_recent, true);
+    if split > 0 {
         let old_messages = &messages[..split];
         let summary_prompt = format!(
             "Summarize the following conversation history concisely, \
@@ -315,24 +320,18 @@ pub async fn context_overflow_compact(
                 )),
             };
 
-        match summary_result {
+        let candidate = match summary_result {
             Ok(summary_text) if !summary_text.is_empty() => {
-                let recent = messages[split..].to_vec();
-                messages.clear();
-                messages.push(Message {
+                let mut next = vec![Message {
                     uuid: uuid::Uuid::new_v4().to_string(),
                     timestamp: chrono::Utc::now().to_rfc3339(),
                     content: MessageContent::System {
                         subtype: crate::models::message::SystemSubtype::CompactBoundary,
                         content: summary_text,
                     },
-                });
-                messages.extend(recent);
-                crate::log_lifecycle!(
-                    info,
-                    "Auto-compact done, {} messages remaining",
-                    messages.len()
-                );
+                }];
+                next.extend(messages[split..].iter().cloned());
+                Some(next)
             }
             Ok(_) | Err(_) => {
                 // Summary generation failed. The dropped prefix must leave an
@@ -344,9 +343,7 @@ pub async fn context_overflow_compact(
                     "Auto-compact summary failed, dropping {} messages with a boundary marker",
                     dropped_count
                 );
-                let recent = messages[split..].to_vec();
-                messages.clear();
-                messages.push(Message {
+                let mut next = vec![Message {
                     uuid: uuid::Uuid::new_v4().to_string(),
                     timestamp: chrono::Utc::now().to_rfc3339(),
                     content: MessageContent::System {
@@ -356,12 +353,33 @@ pub async fn context_overflow_compact(
                             dropped_count
                         ),
                     },
-                });
-                messages.extend(recent);
-
-                if messages.len() > 10 {
-                    reactive_compact(messages, None);
+                }];
+                next.extend(messages[split..].iter().cloned());
+                if next.len() > 10 {
+                    reactive_compact(&mut next, None);
                 }
+                Some(next)
+            }
+        };
+
+        if let Some(next) = candidate {
+            let tokens_after = estimate_tokens(&next);
+            if tokens_after < tokens_before {
+                *messages = next;
+                crate::log_lifecycle!(
+                    info,
+                    "Auto-compact done, {} messages remaining ({} -> {} est. tokens)",
+                    messages.len(),
+                    tokens_before,
+                    tokens_after
+                );
+            } else {
+                crate::log_lifecycle!(
+                    warn,
+                    "Auto-compact made no progress ({} -> {} est. tokens), leaving history untouched",
+                    tokens_before,
+                    tokens_after
+                );
             }
         }
     }
@@ -375,28 +393,4 @@ pub async fn context_overflow_compact(
             tool_use_id: None,
         })
         .await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Regression (issue #560): a one-message compaction keeps the count equal
-    // but must count as success, not compact_no_progress.
-    #[test]
-    fn one_message_compaction_counts_as_progress() {
-        let original = 2; // one old + one recent
-        let compacted = post_compaction_len(original, 1);
-        assert_eq!(compacted, original);
-        assert!(
-            compacted <= original,
-            "one-message compaction must be progress"
-        );
-    }
-
-    #[test]
-    fn multi_message_compaction_shrinks_history() {
-        let original = 10;
-        assert!(post_compaction_len(original, 5) < original);
-    }
 }

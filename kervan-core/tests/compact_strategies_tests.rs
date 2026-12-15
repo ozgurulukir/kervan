@@ -145,12 +145,15 @@ fn session_memory_compact_refuses_empty_or_short_history() {
 
 #[test]
 fn session_memory_compact_keeps_last_ten_behind_boundary() {
-    let mut messages: Vec<Message> = (0..15).map(|i| user(&format!("m{i}"))).collect();
+    // Payloads must be large enough that replacing the dropped prefix with a
+    // boundary actually lowers the estimated token count (success semantics).
+    let payload = "x".repeat(40);
+    let mut messages: Vec<Message> = (0..15).map(|i| user(&format!("m{i} {payload}"))).collect();
     assert!(session_memory_compact(&mut messages, "the summary"));
     assert_eq!(messages.len(), 11);
     assert!(is_compact_boundary(&messages[0]));
-    assert_eq!(user_text(&messages[1]), "m5"); // first of the kept 10
-    assert_eq!(user_text(&messages[10]), "m14"); // last
+    assert!(user_text(&messages[1]).starts_with("m5 ")); // first of the kept 10
+    assert!(user_text(&messages[10]).starts_with("m14 ")); // last
 }
 
 #[test]

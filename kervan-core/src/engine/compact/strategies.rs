@@ -1,106 +1,10 @@
 use serde_json::Value;
 
-use crate::engine::query_engine::{
-    estimate_tokens, AdaptiveCompactTracker, CompactResult, MicroCompactConfig,
+use super::split::{
+    token_aware_compact_split, DEFAULT_COMPACT_THRESHOLD_TOKENS, DEFAULT_KEEP_RECENT,
 };
-use crate::engine::tool_loop::extract_tool_result_ids;
-use crate::models::message::{ContentBlock, Message, MessageContent};
-
-/// Adjust the compaction split point to avoid splitting between tool calls and
-/// their results. If an assistant message contains tool_use blocks, all
-/// corresponding tool_result messages must either be before or after the split.
-pub fn adjust_compact_split(messages: &[Message], split: usize) -> usize {
-    let mut split = split;
-    if split > 0 && split < messages.len() {
-        if let MessageContent::Assistant { message, .. } = &messages[split - 1].content {
-            // Extract all tool_use IDs from the assistant message
-            let tool_use_ids: Vec<&str> = message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::ToolUse { id, .. } => Some(id.as_str()),
-                    _ => None,
-                })
-                .collect();
-
-            if !tool_use_ids.is_empty() {
-                // Scan forward to find all corresponding tool_result messages
-                let mut found_results: std::collections::HashSet<String> =
-                    std::collections::HashSet::new();
-                let mut next_idx = split;
-
-                while next_idx < messages.len() {
-                    if let MessageContent::User { message, .. } = &messages[next_idx].content {
-                        let result_ids = extract_tool_result_ids(message);
-                        for id in result_ids {
-                            if tool_use_ids.contains(&id.as_str()) {
-                                found_results.insert(id);
-                            }
-                        }
-                        // Stop if we've found all tool_use results
-                        if found_results.len() == tool_use_ids.len() {
-                            break;
-                        }
-                    }
-                    next_idx += 1;
-                }
-
-                // Adjust split to include all tool_result messages in old_messages
-                // Otherwise, move the assistant message to recent_messages
-                if found_results.len() == tool_use_ids.len() {
-                    split = next_idx + 1;
-                } else if split > 1 {
-                    split -= 1;
-                }
-            }
-        }
-    }
-
-    // Ensure no User `tool_result` in `messages[split..]` references a
-    // `tool_use` ID in `messages[..split]` — even when a non-assistant message
-    // sits between the Assistant `ToolUse` and the User `tool_result` (#750).
-    while split > 0 && split < messages.len() {
-        let orphan = messages[split..]
-            .iter()
-            .enumerate()
-            .find_map(|(offset, msg)| {
-                let MessageContent::User { message, .. } = &msg.content else {
-                    return None;
-                };
-                let result_ids = extract_tool_result_ids(message);
-                if result_ids.is_empty() {
-                    return None;
-                }
-                let assistant_idx = messages[..split].iter().enumerate().find_map(|(i, m)| {
-                    if let MessageContent::Assistant { message, .. } = &m.content {
-                        let has_match = message.content.iter().any(|block| match block {
-                            ContentBlock::ToolUse { id, .. } => {
-                                result_ids.iter().any(|rid| rid == id)
-                            }
-                            _ => false,
-                        });
-                        if has_match {
-                            return Some(i);
-                        }
-                    }
-                    None
-                })?;
-                Some((split + offset, assistant_idx))
-            });
-
-        let Some((result_idx, assistant_idx)) = orphan else {
-            break;
-        };
-
-        if result_idx + 1 < messages.len() {
-            split = result_idx + 1;
-        } else {
-            split = assistant_idx;
-            break;
-        }
-    }
-    split
-}
+use crate::engine::query_engine::{estimate_tokens, AdaptiveCompactTracker, CompactResult};
+use crate::models::message::{Message, MessageContent};
 
 /// Adaptive compact policy: clamp the tracker's recommendation to a safe
 /// band. The tracker starts at 10, matching the historical hardcoded default,
@@ -137,107 +41,24 @@ pub fn record_compact_feedback(
     );
 }
 
-/// Tool names whose tool_result payloads are exempt from micro-compaction
-/// placeholdering (#324): a skill activation carries load-bearing
-/// instructions that are small in count but expensive to lose — clearing
-/// the payload silently corrupts behavior for no meaningful size win.
-/// Scope: `micro_compact` only. API-level compaction still drops old
-/// turns; the documented recovery is re-activation via the Skill tool.
-pub const MICRO_COMPACT_EXEMPT_TOOLS: [&str; 1] = ["Skill"];
-
-/// Micro-compaction — strip large tool result payloads from old messages.
-/// Replaces large tool results with a lightweight placeholder if they are
-/// older than `cfg.min_age_secs` AND serialized larger than `cfg.min_chars`.
-pub fn micro_compact(messages: &mut [Message], cfg: MicroCompactConfig) {
-    let now = std::time::SystemTime::now();
-    let threshold = std::time::Duration::from_secs(cfg.min_age_secs);
-
-    // Skip the last few messages (they are the current turn — keep intact).
-    let skip_recent = 4usize;
-    let start = messages.len().saturating_sub(skip_recent);
-
-    // tool_use_id → tool name, so the placeholder says WHAT was cleared.
-    let mut tool_names: std::collections::HashMap<String, String> = Default::default();
-    for msg in messages.iter() {
-        if let MessageContent::Assistant { message, .. } = &msg.content {
-            for block in &message.content {
-                if let ContentBlock::ToolUse { id, name, .. } = block {
-                    tool_names.insert(id.clone(), name.clone());
-                }
-            }
-        }
-    }
-
-    for msg in messages[..start].iter_mut() {
-        let age = match chrono::DateTime::parse_from_rfc3339(&msg.timestamp) {
-            Ok(ts) => {
-                let msg_time = std::time::SystemTime::from(ts.with_timezone(&chrono::Utc));
-                now.duration_since(msg_time)
-                    .unwrap_or(std::time::Duration::ZERO)
-            }
-            Err(_) => continue,
-        };
-
-        if age < threshold {
-            continue;
-        }
-
-        // Replace large tool-result payloads with a placeholder.
-        if let MessageContent::User { message, .. } = &mut msg.content {
-            if let Value::Array(blocks) = &mut message.content {
-                for block in blocks.iter_mut() {
-                    if block.get("type").and_then(|v| v.as_str()) == Some("tool_result") {
-                        // #324: exempt tools (Skill) keep their payload —
-                        // dropping a skill activation silently loses the
-                        // instructions the agent is following.
-                        let exempt = block
-                            .get("tool_use_id")
-                            .and_then(|v| v.as_str())
-                            .and_then(|id| tool_names.get(id))
-                            .map(|name| MICRO_COMPACT_EXEMPT_TOOLS.contains(&name.as_str()))
-                            .unwrap_or(false);
-                        if exempt {
-                            continue;
-                        }
-                        let tool_label = block
-                            .get("tool_use_id")
-                            .and_then(|v| v.as_str())
-                            .and_then(|id| tool_names.get(id))
-                            .map(|name| format!("{name} output, "))
-                            .unwrap_or_default();
-                        if let Some(content) = block.get_mut("content") {
-                            let output_str = content.to_string();
-                            let output_chars = output_str.chars().count();
-                            if output_chars > cfg.min_chars {
-                                *content = serde_json::json!(format!(
-                                    "[Old tool result cleared — {}originally {} chars]",
-                                    tool_label, output_chars
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Lightweight compact path using the session memory summary.
-pub fn session_memory_compact(messages: &mut Vec<Message>, summary_text: &str) -> bool {
+/// Lightweight compact path using the session memory summary, over-budget
+/// aware. Mutates `messages` only when the retained window actually lowers
+/// the estimated token count.
+pub fn session_memory_compact_with_budget(
+    messages: &mut Vec<Message>,
+    summary_text: &str,
+    over_budget: bool,
+) -> bool {
     if summary_text.is_empty() {
         return false;
     }
 
-    let keep_recent: usize = 10;
-    if messages.len() <= keep_recent {
-        return false;
-    }
-
+    let tokens_before = estimate_tokens(messages);
     // Same boundary guard as the API-driven compaction path (#638): never
     // start the retained window between an assistant tool_use message and
     // its tool_result turn — shift the split so the pair stays together.
-    let old_count = adjust_compact_split(messages, messages.len() - keep_recent);
-    if old_count == 0 || old_count >= messages.len() {
+    let old_count = token_aware_compact_split(messages, DEFAULT_KEEP_RECENT, over_budget);
+    if old_count == 0 {
         return false;
     }
 
@@ -252,20 +73,42 @@ pub fn session_memory_compact(messages: &mut Vec<Message>, summary_text: &str) -
 
     let recent = messages[old_count..].to_vec();
     let dropped = old_count;
-    *messages = vec![boundary];
-    messages.extend(recent);
+    let mut candidate = Vec::with_capacity(recent.len() + 1);
+    candidate.push(boundary);
+    candidate.extend(recent);
+
+    let tokens_after = estimate_tokens(&candidate);
+    if tokens_after >= tokens_before {
+        return false;
+    }
+    *messages = candidate;
 
     crate::log_lifecycle!(
         info,
-        "Session-memory compact: replaced {} old messages, kept {} recent",
+        "Session-memory compact: replaced {} old messages, kept {} recent ({} -> {} tokens)",
         dropped,
-        messages.len() - 1
+        messages.len() - 1,
+        tokens_before,
+        tokens_after
     );
     true
 }
 
+/// Context-free session-memory compaction entry point. Treats histories over
+/// the default compaction threshold as over budget so token-aware splitting
+/// protects short, giant-message sessions.
+pub fn session_memory_compact(messages: &mut Vec<Message>, summary_text: &str) -> bool {
+    let over_budget = estimate_tokens(messages) > DEFAULT_COMPACT_THRESHOLD_TOKENS;
+    session_memory_compact_with_budget(messages, summary_text, over_budget)
+}
+
 /// Reactive compact — drop the oldest turns when all other compaction has
 /// failed and we still can't fit the context window.
+///
+/// Turns are dropped from the oldest end by cumulative token size until the
+/// target reduction is met. `None` targets 20% of the history's estimated
+/// tokens with a minimum of one turn. At most half the turns are dropped and
+/// the newest two turns are always kept.
 pub fn reactive_compact(messages: &mut Vec<Message>, target_reduction: Option<usize>) {
     if messages.len() <= 4 {
         return;
@@ -297,27 +140,42 @@ pub fn reactive_compact(messages: &mut Vec<Message>, target_reduction: Option<us
         return;
     }
 
-    let drop_count = match target_reduction {
-        Some(target) => {
-            let total_tokens = estimate_tokens(messages) as usize;
-            let tokens_per_turn = total_tokens / turn_starts.len().max(1);
-            (target / tokens_per_turn.max(1))
-                .max(1)
-                .min(turn_starts.len() / 2)
-        }
-        None => (turn_starts.len() / 5).max(1),
+    let total_tokens = estimate_tokens(messages) as usize;
+    let target_tokens = match target_reduction {
+        Some(target) => target.max(1),
+        None => (total_tokens / 5).max(1),
     };
-
-    if drop_count >= turn_starts.len() {
+    let max_drops = (turn_starts.len() / 2)
+        .max(1)
+        .min(turn_starts.len().saturating_sub(2));
+    if max_drops == 0 {
         return;
     }
 
-    let drop_to = turn_starts[drop_count];
+    let mut dropped_turns = 0usize;
+    let mut dropped_tokens = 0usize;
+    for k in 1..=max_drops {
+        let boundary_idx = turn_starts[k];
+        let segment_start = if k == 1 { 0 } else { turn_starts[k - 1] };
+        dropped_tokens = dropped_tokens
+            .saturating_add(estimate_tokens(&messages[segment_start..boundary_idx]) as usize);
+        dropped_turns = k;
+        if dropped_tokens >= target_tokens {
+            break;
+        }
+    }
+
+    if dropped_turns == 0 || dropped_turns >= turn_starts.len() {
+        return;
+    }
+
+    let drop_to = turn_starts[dropped_turns];
     crate::log_lifecycle!(
         info,
-        "Reactive compact: dropping {} oldest turns ({} messages)",
-        drop_count,
-        drop_to
+        "Reactive compact: dropping {} oldest turns ({} messages, ~{} tokens)",
+        dropped_turns,
+        drop_to,
+        dropped_tokens
     );
     *messages = messages[drop_to..].to_vec();
 }
@@ -338,7 +196,10 @@ pub fn tail_chars(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::message::{ApiAssistantMessage, ApiUserMessage, SystemSubtype};
+    use crate::engine::compact::adjust_compact_split;
+    use crate::models::message::{
+        ApiAssistantMessage, ApiUserMessage, ContentBlock, MessageContent, SystemSubtype,
+    };
 
     #[test]
     fn adjust_compact_split_handles_intervening_system_message_before_tool_result() {

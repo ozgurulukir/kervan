@@ -148,7 +148,7 @@ A per-session rolling summary that persists across the lifetime of a session —
 
 **How it's used:**
 
-1. **Free compaction** — `session_memory_compact()` uses the existing summary to replace old messages without any API call (keeps last 10 messages, with the same tool_use/tool_result pairing guard as the API-driven path: the retained window never starts between an assistant tool_use message and its tool_result turn, #638)
+1. **Free compaction** — `session_memory_compact()` uses the existing summary to replace old messages without any API call (keeps up to last 10 messages via the shared token-aware split, requires an actual estimated-token drop, and shares the tool_use/tool_result pairing guard with the API-driven path: the retained window never starts between an assistant tool_use message and its tool_result turn, #638)
 2. **Dynamic reminder** — injected into `<system-reminder>` alongside git status, once per **user turn**; tool-result continuation turns inside a task don't re-receive it (re-appending it after every tool call made the model re-acknowledge the same summary each turn)
 3. **Session resume** — **surface-scoped**: a session only ever resumes its own transcript (`{cwd_hash}-{surface}` exact match first, then the same surface's newest), never another surface's; snapshot restores seed the summary only when the session's own `.memory.md` is empty, so stale snapshot copies can't overwrite fresher files
 
@@ -195,29 +195,41 @@ Kervan targets a 200K-token context window with a multi-layer compaction strateg
 
 #### 5-Level Compaction Hierarchy
 
-Compaction is tried from cheapest to most expensive:
+Compaction is tried from cheapest to most expensive. Every level uses the
+same split-boundary policy (`token_aware_compact_split` →
+`adjust_compact_split`): keep up to the recent-message window, and while the
+history is over budget cap the retained window at half of the estimated
+tokens so a few giant messages can still be summarized. A compact only
+succeeds when its estimated token count strictly drops; otherwise history is
+left untouched and it reports `compact_no_progress`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ Level 1: micro_compact  (FREE, every turn)                      │
-│   • Clears tool_result content > 8192 chars AND > 24 h old      │
+│   • Clears tool_result content, assistant Text, and oversized   │
+│     assistant tool_use input > 8192 chars                       │
 │     (config: micro_compact_min_chars / _min_age_secs)           │
-│   • Skips last 4 messages (current turn)                        │
-│   • Replacement names the tool: "[Old tool result cleared —     │
-│     Bash output, originally N chars]"                           │
+│   • min_age_secs defaults to 0; the last-4-message window is    │
+│     the turn guard (knob still works when set)                  │
+│   • Skips last 4 messages (current turn); Skill payloads are    │
+│     exempt (#324)                                               │
+│   • Logs cleared payload count + chars freed when it runs       │
 ├─────────────────────────────────────────────────────────────────┤
 │ Level 2: session_memory_compact  (FREE, no API call)            │
 │   • Uses existing SessionMemory rolling summary                 │
-│   • Keeps last 10 messages, prepends CompactBoundary           │
+│   • Shared token-aware split (keeps up to last 10 messages),    │
+│     prepends CompactBoundary, requires token drop               │
 │   • Triggered when budget = Compact/Blocking                    │
 ├─────────────────────────────────────────────────────────────────┤
 │ Level 3: compact_messages  (1 API call, cache-safe)             │
 │   • Keeps the last 8-30 messages (adaptive, starts at 10; the   │
-│     tracker adjusts from post-compact token ratios), summarizes │
-│     older ones via API                                          │
+│     tracker adjusts from post-compact token ratios), capped by  │
+│     the token-aware split, summarizes older ones via API        │
 │   • Cache-safe forking: reuses system prompt + old messages     │
 │     as API messages → cache prefix reuse on provider side       │
 │   • Summary input truncated to 60,000 chars (~15K tokens)       │
+│   • Success requires estimated-token drop; otherwise returns    │
+│     compact_no_progress and leaves history untouched            │
 │   • Circuit breaker: skipped after 3 consecutive failures       │
 ├─────────────────────────────────────────────────────────────────┤
 │ Boundary rendering + timeout guards (all compact levels)        │
@@ -230,15 +242,25 @@ Compaction is tried from cheapest to most expensive:
 │     stalled provider used to hang the turn with Ctrl+C ignored  │
 ├─────────────────────────────────────────────────────────────────┤
 │ Level 4: reactive_compact  (FREE, last resort)                  │
-│   • Groups messages into turns, drops oldest 20%                │
-│   • Guard: won't drop if ≤ 4 messages or ≤ 2 turns             │
+│   • Drops oldest turns by cumulative token size until the       │
+│     target reduction is met (default 20% of tokens; explicit    │
+│     target honored); a giant oldest turn can be dropped alone   │
+│   • Guard: max half the turns, keep newest 2, won't drop if     │
+│     ≤ 4 messages or ≤ 2 turns                                   │
 ├─────────────────────────────────────────────────────────────────┤
 │ Level 5: inline compact  (on context_overflow error)            │
 │   • Triggered when API returns "model_context_window_exceeded"  │
-│   • Keeps last 4 messages, summarizes old via inline API call   │
-│   • Retries the query with compacted context                    │
+│   • Uses the shared token-aware split + pairing guard, summarizes│
+│     old via inline API call, retries with compacted context      │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+When the token budget reaches `Blocking`, the loop tries session-memory
+compact, API compact, then the reactive fallback; if none lowers the token
+estimate it terminates with an operator-visible `compact_no_progress` error
+and terminal Error result instead of sending an over-budget request.
+Pre-query TailTrim uses the same `adjust_compact_split` boundary so the
+retained window never starts with an orphan `tool_result`.
 
 #### System Prompt Architecture
 
@@ -307,7 +329,7 @@ gateway surface hijack the main session's snapshot and memory). Legacy
 
 - First update at 6 messages, then every 10 messages (`tokio::spawn`, non-blocking)
 - Session close heuristic fallback if background never ran
-- Pre-query compact safety: >500 messages → `session_memory_compact` (free) or tail-trim (no API call)
+- Pre-query compact safety: >500 messages → `session_memory_compact` (free) or aligned tail-trim (no API call; uses the shared split boundary so no orphan `tool_result` starts the retained window)
 
 ---
 

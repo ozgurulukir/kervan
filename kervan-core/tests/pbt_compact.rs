@@ -14,9 +14,11 @@ use kervan_core::models::message::{
 use proptest::prelude::*;
 use serde_json::Value;
 
-/// Strategy for generating a simple user message.
+/// Strategy for generating a simple user message. Payloads are at least 30
+/// chars so dropping even one old message outweighs the compact boundary
+/// under the token-drop success check.
 fn user_msg_strategy() -> impl Strategy<Value = Message> {
-    "[a-zA-Z0-9 ]{1,60}".prop_map(|text| Message {
+    "[a-zA-Z0-9 ]{30,60}".prop_map(|text| Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
         content: MessageContent::User {
@@ -32,7 +34,7 @@ fn user_msg_strategy() -> impl Strategy<Value = Message> {
 
 /// Strategy for generating a simple assistant message.
 fn assistant_msg_strategy() -> impl Strategy<Value = Message> {
-    "[a-zA-Z0-9 ]{1,60}".prop_map(|text| Message {
+    "[a-zA-Z0-9 ]{30,60}".prop_map(|text| Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
         content: MessageContent::Assistant {
@@ -67,7 +69,9 @@ proptest! {
         let original_uuids: Vec<String> = messages.iter().map(|m| m.uuid.clone()).collect();
         let mut compacted = messages.clone();
 
-        let changed = session_memory_compact(&mut compacted, "Summary of previous conversation.");
+        let tokens_before = kervan_core::engine::query_engine::estimate_tokens(&compacted);
+        let changed = session_memory_compact(&mut compacted, "S");
+        let tokens_after = kervan_core::engine::query_engine::estimate_tokens(&compacted);
 
         if original_uuids.len() <= KEEP_RECENT {
             prop_assert!(!changed, "short history must not be compacted");
@@ -78,6 +82,10 @@ proptest! {
             );
         } else {
             prop_assert!(changed, "long history must be compacted");
+            prop_assert!(
+                tokens_after < tokens_before,
+                "successful compact must reduce estimated tokens"
+            );
             prop_assert_eq!(compacted.len(), KEEP_RECENT + 1, "boundary + kept recent");
 
             match &compacted[0].content {
