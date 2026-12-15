@@ -1,10 +1,12 @@
-//! Bounded retention for the on-disk session registry (#805).
+//! Bounded retention for the on-disk session registry (#805) and live
+//! transcripts (#1171).
 //!
 //! The archiver could always move a stale row into `archive/`, but its only
 //! entry point (`SessionRegistry::archive_stale`/`archive_stale_default`) had
 //! no callers of its own, so the index grew forever and the `sessionsList` RPC
 //! faithfully reported dead sessions. This module is that caller — one pass at
-//! startup and then on a fixed cadence.
+//! startup and then on a fixed cadence. The same pass bounds oversized live
+//! transcripts/snapshots and deletes expired archived generations.
 //!
 //! Two invariants shape it:
 //!
@@ -13,229 +15,34 @@
 //!   snapshots the sessions it holds in memory (idle, attached, or mid-turn),
 //!   and hands that set to the archive walk, so those ids are exempt regardless
 //!   of their timestamps — and no restore can slip in between the snapshot and
-//!   the walk.
+//!   the walk. Oversized live transcripts are compacted only while an idle
+//!   session's submitter slot is held for maintenance; a mid-turn session is
+//!   skipped and retried next pass.
 //! * **Maintenance is observable.** Each pass records how many rows it removed
-//!   and when, so `sessionsList`/`health` can report it instead of the operator
-//!   discovering the registry silently shrank.
+//!   and when, and logs an unconditional summary line with counts and bytes so
+//!   "nothing to prune" is distinguishable from "the pass never ran".
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::collections::HashSet;
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
+use super::session_archive_prune::{prune_archive_with_bytes, ArchivePruneOutcome};
 use super::session_dirs;
-use super::session_persistence::{self, DEFAULT_ARCHIVE_AGE_DAYS, DEFAULT_ARCHIVE_MAX_DAYS};
+use super::session_persistence;
+use super::session_prune_policy::MAINTENANCE_SUBMITTER;
+use super::session_transcript_maintenance::{
+    bound_live_transcripts, measure_session_footprint, TranscriptBoundOutcome,
+};
 use super::shared_session::SessionRegistry;
-use crate::config::KervanConfig;
 
-/// Cadence of the retention pass when `session_prune_interval_hours` is unset.
-pub const DEFAULT_PRUNE_INTERVAL_HOURS: u64 = 6;
+pub use super::session_prune_policy::{
+    PrunePolicy, DEFAULT_PRUNE_INTERVAL_HOURS, MAX_RETENTION_DAYS,
+};
 
-/// Upper bound on the retention window (10 years). Anything larger is a typo,
-/// and it would overflow the archiver's `i64` day arithmetic.
-pub const MAX_RETENTION_DAYS: u64 = 3_650;
-
-/// Upper bound on archived generations deleted in one pass. Keeps a huge
-/// archive from monopolising a blocking-pool worker (#810).
-pub const MAX_ARCHIVE_PRUNE_PER_PASS: usize = 64;
-
-/// Retention window and cadence, both from global config only.
-///
-/// `session_retention_days` and `session_prune_interval_hours` are absent from
-/// `PROJECT_OVERRIDABLE_KEYS`, so a workspace config cannot shorten the window
-/// over the daemon's own state root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrunePolicy {
-    /// Rows inactive for more than this many days leave the index.
-    pub after_days: u64,
-    /// Time between passes.
-    pub interval: Duration,
-    /// Archived generations older than this are deleted from `archive/`.
-    pub archive_max_days: u64,
-}
-
-impl Default for PrunePolicy {
-    fn default() -> Self {
-        Self {
-            after_days: DEFAULT_ARCHIVE_AGE_DAYS,
-            interval: Duration::from_secs(DEFAULT_PRUNE_INTERVAL_HOURS * 3600),
-            archive_max_days: DEFAULT_ARCHIVE_MAX_DAYS,
-        }
-    }
-}
-
-impl PrunePolicy {
-    /// Read the policy from the merged config.
-    pub fn from_config(config: &KervanConfig) -> Self {
-        Self::new(
-            config.session_retention_days,
-            config.session_prune_interval_hours,
-            config.session_archive_max_days,
-        )
-    }
-
-    /// Build a policy from raw config values. A zero in any slot is a
-    /// misconfiguration, not an instruction: `0` days would archive every row
-    /// with any age at all (or delete the whole archive), and `0` intervals
-    /// would spin. Each degrades to its documented default, and a window beyond
-    /// [`MAX_RETENTION_DAYS`] is clamped down — an absurd `u64` would otherwise
-    /// reach the archiver's date arithmetic as a negative duration and archive
-    /// everything.
-    pub fn new(after_days: u64, interval_hours: u64, archive_max_days: u64) -> Self {
-        let default = Self::default();
-        let after_days = if after_days == 0 {
-            default.after_days
-        } else {
-            after_days.min(MAX_RETENTION_DAYS)
-        };
-        let archive_max_days = if archive_max_days == 0 {
-            default.archive_max_days
-        } else {
-            archive_max_days.min(MAX_RETENTION_DAYS)
-        };
-        let interval_secs = if interval_hours == 0 {
-            default.interval.as_secs()
-        } else {
-            interval_hours.saturating_mul(3600)
-        };
-        Self {
-            after_days,
-            interval: Duration::from_secs(interval_secs),
-            archive_max_days,
-        }
-    }
-}
-
-/// Filename stem of one archived artifact, or `None` for files the archive
-/// does not manage. Generations use `<id>.<n>` stems, so all artifacts of one
-/// generation are grouped and deleted together.
-fn archive_stem(name: &std::ffi::OsStr, is_dir: bool) -> Option<&str> {
-    let name = name.to_str()?;
-    if is_dir {
-        return Some(name);
-    }
-    // Longest suffix first: `.baseline.json` and `.memory.md` must group with
-    // their generation, not fall through to the shorter `.json`/`.jsonl`.
-    for suffix in [".baseline.json", ".memory.md", ".jsonl", ".json"] {
-        if let Some(stem) = name.strip_suffix(suffix) {
-            return Some(stem);
-        }
-    }
-    None
-}
-
-/// Delete archived generations older than `max_days`, judged by the newest
-/// mtime of each generation's artifacts. Bounded to
-/// [`MAX_ARCHIVE_PRUNE_PER_PASS`] generations per pass and idempotent: a
-/// second pass finds nothing left. Never touches the live sessions directory.
-///
-/// Returns the number of files/directories deleted.
-pub fn prune_archive(sessions_dir: &Path, max_days: u64) -> io::Result<usize> {
-    // No state root: never derive a cwd-relative `./archive` (#669). Mirrors
-    // the guard in `archive_stale_sessions_keeping`.
-    if sessions_dir.as_os_str().is_empty() {
-        return Ok(0);
-    }
-    // Same footgun guard as the archiver: callers clamp, but a direct `0`
-    // would otherwise empty the whole archive.
-    let max_days = if max_days == 0 {
-        DEFAULT_ARCHIVE_MAX_DAYS
-    } else {
-        max_days.min(MAX_RETENTION_DAYS)
-    };
-    let archive = session_persistence::archive_dir(sessions_dir);
-    let root_meta = match fs::symlink_metadata(&archive) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    if !root_meta.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "session archive path is not a directory",
-        ));
-    }
-
-    let max_age = Duration::from_secs(max_days.saturating_mul(86_400));
-    let now = SystemTime::now();
-    let mut generations: HashMap<String, (SystemTime, Vec<(std::path::PathBuf, bool)>)> =
-        HashMap::new();
-    for entry in fs::read_dir(&archive)? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                warn!("[session-maintenance] WARNING: unreadable archive entry: {error}");
-                continue;
-            }
-        };
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(_) => continue,
-        };
-        // A symlink in the archive is never followed or deleted through.
-        if file_type.is_symlink() {
-            continue;
-        }
-        let file_name = entry.file_name();
-        let Some(stem) = archive_stem(&file_name, file_type.is_dir()) else {
-            continue;
-        };
-        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        let group = generations
-            .entry(stem.to_string())
-            .or_insert((modified, Vec::new()));
-        if modified > group.0 {
-            group.0 = modified;
-        }
-        group.1.push((entry.path(), file_type.is_dir()));
-    }
-
-    let mut expired: Vec<_> = generations
-        .into_iter()
-        .filter(|(_, (newest, _))| {
-            now.duration_since(*newest)
-                .map(|age| age > max_age)
-                .unwrap_or(false)
-        })
-        .collect();
-    expired.sort_by_key(|(_, (newest, _))| *newest);
-
-    let mut deleted = 0;
-    for (stem, (_, artifacts)) in expired.into_iter().take(MAX_ARCHIVE_PRUNE_PER_PASS) {
-        let mut complete = true;
-        for (path, is_dir) in artifacts {
-            let result = if is_dir {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            match result {
-                Ok(()) => deleted += 1,
-                Err(error) => {
-                    warn!(
-                        "[session-maintenance] WARNING: could not delete archived {stem} at {}: {error}",
-                        path.display()
-                    );
-                    complete = false;
-                }
-            }
-        }
-        if complete {
-            info!(session_id = %stem, "[session-maintenance] deleted expired archived generation");
-        }
-    }
-    Ok(deleted)
-}
+pub use super::session_archive_prune::{prune_archive, MAX_ARCHIVE_PRUNE_PER_PASS};
 
 /// Run one retention pass and record its outcome.
 ///
@@ -243,13 +50,17 @@ pub fn prune_archive(sessions_dir: &Path, max_days: u64) -> io::Result<usize> {
 /// transcripts moved out of the sessions directory. A failed pass records an
 /// empty batch and a warning, and still advances `last_prune_at` — it means
 /// "last attempt", so `health` can tell "ran, archived nothing" from "never
-/// ran" (`kervan sessions` only prints the counters once something was
+/// ran" (`kervan sessions` only prints the counters once something has been
 /// archived).
 pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec<String> {
     let sessions_dir = registry.persistence_dir().clone();
     // No state root: nothing to prune, and `parent()` would be `None`, so the
     // sweep could otherwise reach a cwd-relative `./archive` (#669).
     if sessions_dir.as_os_str().is_empty() {
+        crate::log_lifecycle!(
+            info,
+            "[session-maintenance] prune pass skipped: no state root"
+        );
         return Vec::new();
     }
     // Held across the walk: see `SessionRegistry::lifecycle_guard`.
@@ -259,73 +70,125 @@ pub async fn prune_once(registry: &SessionRegistry, policy: &PrunePolicy) -> Vec
         // The keep set is process-scoped: another daemon's live sessions are
         // absent from ours, so age alone would archive them (#812).
         warn!(
-            "[session-maintenance] another live daemon owns state root {}; skipping retention pass",
+            "[session-maintenance] another live daemon owns state root {}; skipping prune pass",
             state_root.display()
         );
         registry.record_prune(0, Utc::now().to_rfc3339()).await;
+        crate::log_lifecycle!(
+            info,
+            skipped_other_daemon = true,
+            "[session-maintenance] prune pass complete"
+        );
         return Vec::new();
     }
 
     let keep: HashSet<String> = registry.live_session_ids().await;
+    let sizes_dir = sessions_dir.clone();
+    let sizes_before = tokio::task::spawn_blocking(move || measure_session_footprint(&sizes_dir))
+        .await
+        .unwrap_or_default();
     let result = session_persistence::archive_stale_sessions_async(
         sessions_dir.clone(),
         policy.after_days,
         keep,
     )
     .await;
-
     let pruned = match result {
         Ok(pruned) => pruned,
         Err(error) => {
-            warn!("[session-maintenance] WARNING: retention pass failed: {error}");
+            warn!("[session-maintenance] WARNING: prune pass failed: {error}");
             Vec::new()
         }
     };
+    let pruned_bytes: u64 = pruned.iter().filter_map(|id| sizes_before.get(id)).sum();
 
+    // Reserve idle live sessions for the transcript bound while still holding
+    // the lifecycle lock; mid-turn sessions are skipped and retried next pass.
+    let live_sessions = registry.live_sessions().await;
+    let mut maintenance_locks = Vec::new();
+    let mut skip_ids = HashSet::new();
+    for (id, session) in live_sessions {
+        if session.try_acquire_submitter(MAINTENANCE_SUBMITTER).await {
+            maintenance_locks.push(session);
+        } else {
+            skip_ids.insert(id);
+        }
+    }
+    let bound_dir = sessions_dir.clone();
+    let max_bytes = policy.transcript_max_bytes;
+    let bound_result = tokio::task::spawn_blocking(move || {
+        bound_live_transcripts(&bound_dir, max_bytes, &skip_ids)
+    })
+    .await;
+    for session in maintenance_locks {
+        session.release_submitter(MAINTENANCE_SUBMITTER).await;
+    }
     drop(_lifecycle); // a large prune must not block new sessions (#861)
-                      // Archive pruning shares this pass, or `archive/` grows forever (#810).
+
+    let bound = match bound_result {
+        Ok(Ok(bound)) => bound,
+        Ok(Err(error)) => {
+            warn!("[session-maintenance] WARNING: transcript bound failed: {error}");
+            TranscriptBoundOutcome::default()
+        }
+        Err(error) => {
+            warn!("[session-maintenance] WARNING: transcript bound task aborted: {error}");
+            TranscriptBoundOutcome::default()
+        }
+    };
+
+    // Archive pruning shares this pass, or `archive/` grows forever (#810).
     let archive_dir = sessions_dir.clone();
     let archive_max_days = policy.archive_max_days;
-    match tokio::task::spawn_blocking(move || {
-        let deleted = prune_archive(&archive_dir, archive_max_days)?;
-        // Report the surviving archive size so an operator can see the tier is
-        // actually bounded without a separate RPC (#810).
-        Ok::<_, std::io::Error>((
-            deleted,
-            session_persistence::archived_session_count(&archive_dir),
-        ))
+    let archive_result = tokio::task::spawn_blocking(move || {
+        let outcome = prune_archive_with_bytes(&archive_dir, archive_max_days)?;
+        let remaining = session_persistence::archived_session_count(&archive_dir);
+        Ok::<_, io::Error>((outcome, remaining))
     })
-    .await
-    {
-        Ok(Ok((deleted, remaining))) => {
-            if deleted > 0 {
-                info!(
-                    count = deleted,
-                    after_days = archive_max_days,
-                    remaining,
-                    "[session-maintenance] deleted expired archived generations"
-                );
-            } else {
-                info!(
-                    remaining,
-                    "[session-maintenance] archive within the retention window"
-                );
-            }
+    .await;
+    let (archive_outcome, archive_remaining) = match archive_result {
+        Ok(Ok((outcome, remaining))) => (outcome, remaining),
+        Ok(Err(error)) => {
+            warn!("[session-maintenance] WARNING: archive prune failed: {error}");
+            (ArchivePruneOutcome::default(), 0)
         }
-        Ok(Err(error)) => warn!("[session-maintenance] WARNING: archive prune failed: {error}"),
-        Err(error) => warn!("[session-maintenance] WARNING: archive prune task aborted: {error}"),
-    }
+        Err(error) => {
+            warn!("[session-maintenance] WARNING: archive prune task aborted: {error}");
+            (ArchivePruneOutcome::default(), 0)
+        }
+    };
 
     registry
         .record_prune(pruned.len(), Utc::now().to_rfc3339())
         .await;
     if !pruned.is_empty() {
-        info!(
+        crate::log_lifecycle!(
+            info,
             count = pruned.len(),
+            bytes = pruned_bytes,
             after_days = policy.after_days,
             "[session-maintenance] archived stale session rows"
         );
     }
+    crate::log_lifecycle!(
+        info,
+        pruned = pruned.len(),
+        pruned_bytes,
+        compacted_sessions = bound.compacted_sessions,
+        transcript_bytes_before = bound.bytes_before,
+        transcript_bytes_after = bound.bytes_after,
+        transcript_bytes_reclaimed = bound.bytes_reclaimed(),
+        dropped_messages = bound.dropped_messages,
+        truncated_messages = bound.truncated_messages,
+        skipped_live_sessions = bound.skipped_live,
+        archive_deleted = archive_outcome.deleted,
+        archive_deleted_bytes = archive_outcome.deleted_bytes,
+        archive_remaining,
+        after_days = policy.after_days,
+        archive_max_days = policy.archive_max_days,
+        transcript_max_bytes = policy.transcript_max_bytes,
+        "[session-maintenance] prune pass complete"
+    );
     pruned
 }
 

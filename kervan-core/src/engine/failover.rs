@@ -4,9 +4,7 @@ use crate::api::fallback::{FallbackAction, FallbackController};
 use crate::api::protocol::ApiError;
 use crate::api::unified::UnifiedStream;
 use crate::engine::api_builder::build_api_request;
-use crate::engine::compact::{
-    adaptive_keep_recent, compact_messages, reactive_compact, record_compact_feedback,
-};
+use crate::engine::compact::{adaptive_keep_recent, compact_messages, record_compact_feedback};
 use crate::engine::query_engine::{
     estimate_tokens, AdaptiveCompactTracker, EngineError, EngineEvent, QueryLoopConfig,
 };
@@ -240,11 +238,8 @@ async fn handle_server_error(
     }
 }
 
-fn apply_reactive_compact(messages: &mut Vec<Message>, config: &QueryLoopConfig) {
-    reactive_compact(messages, None);
-    if let Some(ref sm) = config.session_memory {
-        sm.rebase(messages.len());
-    }
+async fn apply_reactive_compact(messages: &mut Vec<Message>, config: &QueryLoopConfig) {
+    crate::engine::transcript_persist::apply_reactive_compact_and_persist(messages, config).await;
 }
 
 fn is_context_overflow_message(message: &str) -> bool {
@@ -276,7 +271,7 @@ async fn handle_bad_request(
                 "Compact circuit breaker: {} consecutive failures, trying reactive compact",
                 config.compact_fail_count
             );
-            apply_reactive_compact(messages, config);
+            apply_reactive_compact(messages, config).await;
             emit_progress(tx, "Reactive compact applied, retrying...".to_string()).await;
             return ApiCallOutcome::Retry;
         }
@@ -294,7 +289,7 @@ async fn handle_bad_request(
             }
             Err(_) => {
                 config.compact_fail_count += 1;
-                apply_reactive_compact(messages, config);
+                apply_reactive_compact(messages, config).await;
             }
         }
     }

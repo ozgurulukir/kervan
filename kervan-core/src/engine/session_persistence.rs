@@ -122,7 +122,7 @@ fn reject_existing_symlink(path: &Path) -> io::Result<()> {
     }
 }
 
-fn persistence_lock() -> &'static Mutex<()> {
+pub(crate) fn persistence_lock() -> &'static Mutex<()> {
     PERSISTENCE_LOCK.get_or_init(|| Mutex::new(()))
 }
 

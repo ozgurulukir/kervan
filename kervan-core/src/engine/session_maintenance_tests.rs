@@ -4,6 +4,10 @@ use crate::engine::session_persistence::{
     CURRENT_SCHEMA_VERSION,
 };
 use std::path::Path;
+use std::time::Duration;
+
+use crate::config::KervanConfig;
+use crate::engine::session_persistence::{DEFAULT_ARCHIVE_AGE_DAYS, DEFAULT_ARCHIVE_MAX_DAYS};
 
 fn days_ago(days: i64) -> String {
     (Utc::now() - chrono::Duration::days(days)).to_rfc3339()
@@ -38,6 +42,10 @@ fn policy_defaults_are_documented_values() {
     assert_eq!(policy.after_days, DEFAULT_ARCHIVE_AGE_DAYS);
     assert_eq!(policy.interval.as_secs(), 6 * 3600);
     assert_eq!(policy.archive_max_days, DEFAULT_ARCHIVE_MAX_DAYS);
+    assert_eq!(
+        policy.transcript_max_bytes,
+        crate::engine::session_transcript_maintenance::DEFAULT_TRANSCRIPT_MAX_BYTES
+    );
 }
 
 #[test]
@@ -46,12 +54,14 @@ fn policy_reads_the_config_knobs() {
         session_retention_days: 30,
         session_prune_interval_hours: 2,
         session_archive_max_days: 14,
+        session_transcript_max_bytes: 8 * 1024 * 1024,
         ..KervanConfig::default()
     };
     let policy = PrunePolicy::from_config(&config);
     assert_eq!(policy.after_days, 30);
     assert_eq!(policy.interval.as_secs(), 2 * 3600);
     assert_eq!(policy.archive_max_days, 14);
+    assert_eq!(policy.transcript_max_bytes, 8 * 1024 * 1024);
 }
 
 #[test]
@@ -60,6 +70,10 @@ fn zero_config_values_degrade_instead_of_pruning_everything() {
     assert_eq!(policy.after_days, DEFAULT_ARCHIVE_AGE_DAYS);
     assert_eq!(policy.interval, PrunePolicy::default().interval);
     assert_eq!(policy.archive_max_days, DEFAULT_ARCHIVE_MAX_DAYS);
+    assert_eq!(
+        policy.transcript_max_bytes,
+        crate::engine::session_transcript_maintenance::DEFAULT_TRANSCRIPT_MAX_BYTES
+    );
 }
 
 #[test]

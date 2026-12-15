@@ -82,6 +82,11 @@ fn default_session_archive_max_days() -> u64 {
     crate::engine::session_persistence::DEFAULT_ARCHIVE_MAX_DAYS
 }
 
+/// Default live-transcript byte bound (#1171).
+fn default_session_transcript_max_bytes() -> u64 {
+    crate::engine::session_transcript_maintenance::DEFAULT_TRANSCRIPT_MAX_BYTES
+}
+
 fn default_turn_stall_threshold_secs() -> u64 {
     crate::engine::turn_progress::DEFAULT_TURN_STALL_THRESHOLD_SECS
 }
@@ -254,6 +259,9 @@ pub struct KervanConfig {
     /// pass deletes them, in days (#810; global + `config.set` only).
     #[serde(default = "default_session_archive_max_days")]
     pub session_archive_max_days: u64,
+    /// Live transcript snapshot byte bound before maintenance compacts it (#1171; global-only).
+    #[serde(default = "default_session_transcript_max_bytes")]
+    pub session_transcript_max_bytes: u64,
     /// Seconds without streamed progress before a busy turn is flagged stalled (#803; global-only).
     #[serde(default = "default_turn_stall_threshold_secs")]
     pub turn_stall_threshold_secs: u64,
@@ -1193,6 +1201,7 @@ impl Default for KervanConfig {
             session_retention_days: default_session_retention_days(),
             session_prune_interval_hours: default_session_prune_interval_hours(),
             session_archive_max_days: default_session_archive_max_days(),
+            session_transcript_max_bytes: default_session_transcript_max_bytes(),
             turn_stall_threshold_secs: default_turn_stall_threshold_secs(),
             micro_compact_min_age_secs: default_micro_compact_min_age_secs(),
             micro_compact_min_chars: default_micro_compact_min_chars(),
@@ -2988,98 +2997,8 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod session_retention_config_tests {
-    use super::*;
-    use crate::config_keys::{descriptor_for, TIER_GLOBAL, TIER_PROJECT, TIER_SET};
-
-    #[test]
-    fn defaults_come_from_the_archiver_and_the_pruner() {
-        let config = KervanConfig::default();
-        assert_eq!(
-            config.session_retention_days,
-            crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS
-        );
-        assert_eq!(
-            config.session_prune_interval_hours,
-            crate::engine::session_maintenance::DEFAULT_PRUNE_INTERVAL_HOURS
-        );
-        assert_eq!(
-            config.session_archive_max_days,
-            crate::engine::session_persistence::DEFAULT_ARCHIVE_MAX_DAYS
-        );
-    }
-
-    #[test]
-    fn retention_keys_are_global_and_set_only() {
-        for key in [
-            "session_retention_days",
-            "session_prune_interval_hours",
-            "session_archive_max_days",
-            "turn_stall_threshold_secs",
-        ] {
-            let descriptor = descriptor_for(key).expect("registered key");
-            assert_eq!(
-                descriptor.tiers & TIER_PROJECT,
-                0,
-                "{key} must not be project-writable"
-            );
-            assert_ne!(
-                descriptor.tiers & TIER_GLOBAL,
-                0,
-                "{key} must be global-writable"
-            );
-            assert_ne!(
-                descriptor.tiers & TIER_SET,
-                0,
-                "{key} must be config.set-able"
-            );
-        }
-    }
-
-    #[test]
-    fn a_workspace_config_cannot_rewrite_the_retention_window() {
-        // Trim redundant blank lines/comments to preserve config.rs cap.
-        let mut config = KervanConfig::default();
-        config.merge_project_override(&serde_json::json!({
-            "session_retention_days": 1,
-            "session_prune_interval_hours": 1,
-            "session_archive_max_days": 1,
-            "turn_stall_threshold_secs": 1,
-        }));
-        assert_eq!(
-            config.turn_stall_threshold_secs,
-            crate::engine::turn_progress::DEFAULT_TURN_STALL_THRESHOLD_SECS
-        );
-        assert_eq!(
-            config.session_retention_days,
-            crate::engine::session_persistence::DEFAULT_ARCHIVE_AGE_DAYS
-        );
-        assert_eq!(
-            config.session_prune_interval_hours,
-            crate::engine::session_maintenance::DEFAULT_PRUNE_INTERVAL_HOURS
-        );
-        assert_eq!(
-            config.session_archive_max_days,
-            crate::engine::session_persistence::DEFAULT_ARCHIVE_MAX_DAYS
-        );
-    }
-
-    #[test]
-    fn archive_lifetime_can_be_set_at_the_global_tier() {
-        let mut config = KervanConfig::default();
-        let result = apply_config_mutation(
-            &mut config,
-            "session_archive_max_days",
-            serde_json::json!(45),
-            false,
-        );
-        assert!(
-            result.is_ok(),
-            "global/set key must be writable: {result:?}"
-        );
-        assert_eq!(config.session_archive_max_days, 45);
-    }
-}
+#[path = "config_session_retention_tests.rs"]
+mod session_retention_config_tests;
 
 #[cfg(test)]
 mod unknown_config_key_tests {

@@ -6,7 +6,7 @@ use tracing::{info, warn};
 
 use crate::engine::compact::{
     adaptive_keep_recent, compact_messages, micro_compact, reactive_compact,
-    record_compact_feedback, session_memory_compact_with_budget,
+    record_compact_feedback, session_memory_compact_and_persist,
 };
 use crate::engine::query_engine::{
     estimate_tokens, EngineError, EngineEvent, MicroCompactConfig, QueryLoopConfig,
@@ -103,9 +103,8 @@ pub(super) async fn enforce_token_budget(
                     );
                 } else {
                     // Try session_memory_compact first (no API call needed).
-                    let session_ok = config.session_memory.as_ref().is_some_and(|sm| {
-                        session_memory_compact_with_budget(messages, &sm.get(), true)
-                    });
+                    let session_ok =
+                        session_memory_compact_and_persist(messages, config, true).await;
 
                     if session_ok {
                         if let Some(ref sm) = config.session_memory {
@@ -158,6 +157,12 @@ pub(super) async fn enforce_token_budget(
                             messages,
                             reactive_before,
                         );
+                        crate::engine::transcript_persist::persist_compacted_transcript(
+                            config.session_id.as_deref(),
+                            config.sessions_dir.as_deref(),
+                            messages,
+                        )
+                        .await;
                         info!(
                             "Reactive compact fallback: {} -> {} est. tokens",
                             reactive_before, reactive_after

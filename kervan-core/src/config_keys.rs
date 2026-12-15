@@ -101,6 +101,8 @@ descriptors! {
     "session_prune_interval_hours", Normal, 9, U64;
     // archived-generation lifetime (#810): daemon state-root maintenance only.
     "session_archive_max_days", Normal, 9, U64;
+    // live-transcript byte bound (#1171): daemon state-root maintenance only.
+    "session_transcript_max_bytes", Normal, 9, U64;
     "turn_stall_threshold_secs", Normal, 9, U64;
     "micro_compact_min_chars", Normal, 9, U64;
     "system_prompt", Normal, 9, String;

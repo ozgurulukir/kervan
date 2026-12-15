@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+pub use crate::engine::transcript_persist::session_memory_compact_and_persist;
 pub use micro::{micro_compact, MicroCompactStats, MICRO_COMPACT_EXEMPT_TOOLS};
 pub use split::{
     adjust_compact_split, exceeds_compact_threshold, token_aware_compact_split,
@@ -205,6 +206,12 @@ pub async fn compact_messages(
         });
     }
     *messages = candidate;
+    crate::engine::transcript_persist::persist_compacted_transcript(
+        config.session_id.as_deref(),
+        config.sessions_dir.as_deref(),
+        messages,
+    )
+    .await;
 
     let _ = tx.send(EngineEvent::Progress {
         tool_use_id: String::new(),
@@ -388,6 +395,14 @@ pub async fn context_overflow_compact(
     if let Some(msg) = user_msg {
         messages.push(msg);
     }
+    if compacted {
+        crate::engine::transcript_persist::persist_compacted_transcript(
+            config.session_id.as_deref(),
+            config.sessions_dir.as_deref(),
+            messages,
+        )
+        .await;
+    }
     let status = if compacted {
         "✅ Compaction complete — retrying...\n\n"
     } else {
@@ -400,3 +415,7 @@ pub async fn context_overflow_compact(
         })
         .await;
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

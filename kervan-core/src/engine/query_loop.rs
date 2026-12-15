@@ -1752,7 +1752,7 @@ pub use crate::engine::session_memory_bg::update_session_memory_background;
 
 pub use crate::engine::compact::{
     adjust_compact_split, compact_messages, context_overflow_compact, micro_compact,
-    reactive_compact, session_memory_compact, tail_chars,
+    reactive_compact, session_memory_compact, session_memory_compact_and_persist, tail_chars,
 };
 
 /// Turn a JSON payload into a trajectory action summary: secret-masked, then
