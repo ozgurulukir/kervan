@@ -864,10 +864,9 @@ pub(super) const DOMAIN_SKILL_HINTS: &[(&str, &str)] = &[
         "for deliverable freshness and W3C PROV staleness diagnosis",
     ),
     ("fleet-mesh", "for distributed multi-host fleet operations"),
-    (
-        "fix-loop",
-        "for running an issue queue end to end (resolve → PR → review gate → merge)",
-    ),
+    ("fix-loop", "for the shared loop budget + identity contract"),
+    ("issue-fix-loop", "for running an issue queue end to end"),
+    ("review-fix-loop", "for review rounds on an existing PR"),
 ];
 
 /// The `Domain Skills & Modular Guidelines` bullet, restricted to the

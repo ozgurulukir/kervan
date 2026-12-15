@@ -1,51 +1,118 @@
 ---
 name: fix-loop
-description: Run the issue-driven fix-loop queue — pick the next ready issue, resolve it on a branch, open a PR, pass the independent review gate, merge or fix in-PR, and stop at max-rounds.
+description: Shared contract for the two fix-loop skills — resolves a loop budget (until-all-solved or fixed N), asks via smartui when unspecified, and requires verified issue/PR identity. Pick issue-fix-loop for queue work, review-fix-loop for an existing PR.
 ---
 
-# Issue Fix-Loop (`fix-loop`)
+# Fix-Loop Contract (`fix-loop`)
 
-This skill codifies the operator doctrine for working a GitHub issue queue end to end: resolve → PR → independent adversarial review → merge, or fix inside the same PR and re-review. It connects the merge gate (`AGENTS.md` §4) and the PR-review DAG (§5) into one repeatable procedure so a queue run does not re-derive wave order, stop conditions, and state bookkeeping from scratch.
+This skill is the **shared contract**; it is not itself a loop. Two entry
+skills consume it, and each owns exactly one entry point so their scopes do
+not overlap:
+
+| Entry skill       | Trigger                                                                                  | Owns                                               |
+| ----------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `issue-fix-loop`  | "fix the queue / next issue(s)", an issue number, an ad-hoc bug report with no issue yet | queue order, issue creation, branch + PR per issue |
+| `review-fix-loop` | "babysit PR #N", "drive this PR through review", an existing PR with review rounds ahead | review rounds, fix-in-PR, merge gate               |
+
+The other sections below are the parts both entries share. Keep them here —
+do not copy them into the entry skills; a rule stated twice drifts.
 
 ---
 
-## 1. Queue order
+## 1. Loop budget (declare before the first round)
 
-- Pick the next **ready** issue by dependency order: an issue is ready when every issue it depends on is closed or already resolved in an open stacked PR. Validation findings that contradict the issue body win over the issue's own prescription — record the correction on the issue before fixing.
-- One issue (or one tightly-coupled group sharing a mechanism) per PR. Group only when the fixes touch the same code path; unrelated issues never share a PR.
-- Fresh branch per PR, cut from the current base. When PRs stack (a shared base change), state the stack and merge order in every PR body.
+Every loop declares its budget **before round 1**, in the task/todo text:
 
-## 2. Per-issue loop
+- `LOOP_BUDGET=until-all-solved` — keep going while there is solvable work
+  (next ready issue, or next review round with BLOCKING findings), bounded
+  only by the absolute ceiling below and the stop rules in §4.
+- `LOOP_BUDGET=<N>` (fixed) — at most N rounds/items. Default `3` when the
+  user gives no number **and** the run is headless/unattended (cron, wake,
+  task follow-up): an unattended loop without a number must still stop.
 
-1. **Resolve** on the branch. Ship tests with the fix — a regression test per bug, hermetic (tempdir seams), never touching real `~/.kervan`.
-2. **Open the PR** with what changed, why, verification evidence, and merge notes (stacking, conflicts, rollback). Grouping rationale goes in the body when issues share a PR.
-3. **Review**: run or join the independent review DAG (`AGENTS.md` §5). The author never self-approves; the reviewer reads to refute. Verdicts are machine-readable (`VERDICT` / `BLOCKING` / `NITS`).
-4. **Merge only on `VERDICT=APPROVE` with no `BLOCKING`** (`TEAM_APPROVED=true`). Nits only ⇒ comment, do not merge on nits alone unless the queue doctrine for this run says otherwise.
-5. **On `REQUEST_CHANGES`**: fix inside the same PR, push, and re-review. Never open a fix-up PR for review findings — the loop closes in the original PR.
+`until-all-solved` is **not** "forever": it stops at the absolute ceiling
+(fixed `10` rounds per issue/PR unless the user names a higher one), at a
+stop rule (§4), or when the todo queue / review state reports nothing left.
+A run that hits the ceiling leaves the PR/issue open with a summary of what
+remains — it does not keep burning rounds.
 
-## 3. Stop rules (explicit)
+Record the budget in the todo state (§5) so a fresh session continues the
+same loop instead of restarting it.
 
-- **Max-rounds ceiling**: declare the budget up front (default 3 rounds per issue). At the ceiling, stop fixing and leave the PR open with a summary of what remains — do not keep burning rounds.
-- **Human-required signals** — stop and flag the issue instead of improvising: a credential or secret is needed, a billing/payment decision, a product/UX decision with no in-repo answer, or force-push/history rewriting on shared branches.
-- **Never merge on your own verdict.** A clean self-review is not `APPROVE`.
-- **Environment-blocked** (no systemd host, no device, no network): record the evidence on the issue and move to the next ready issue; do not fake a verification.
-- **Invalid / already-resolved issues**: close or comment with the contradicting evidence (file:line, commit, test) instead of implementing a stale prescription.
+## 2. Ask when unspecified (smartui form)
 
-## 4. Result channel
+If the user named neither a budget nor an entry point, **ask before round 1**
+instead of inventing one — on the web gateway with a smartui `form`
+(`formChannel`, the `[smartui:form]` round-trip), elsewhere with one plain
+question. Ask only for what is missing:
 
-- Verdicts, reviews, and reports travel as **files** (`output_file` deliverables, PR bodies, issue comments), never as prompt text. A chained follow-up prompt carries only a pointer: the wake/task follow-up snippet is capped at 2 000 chars (`FOLLOWUP_SNIPPET_CHARS`), so the full text lives in the file the prompt names.
-- In a chained run, each step reads the previous step's file and writes its own. If a step cannot find its input file, it stops loudly instead of guessing.
+- **Budget**: `until-all-solved` (suggested default for interactive runs) vs
+  a fixed number.
+- **Entry**: issue queue vs a specific PR (only when both are plausible).
 
-## 5. Queue state
+```smartui
+{"children":[{"type":"card","title":"Fix-loop budget","tone":"info","children":[{"type":"form","name":"fix-loop-options","action":"start-fix-loop","title":"How should this loop run?","submit":"Start","fields":[{"name":"budget","label":"Loop budget","type":"select","options":[{"value":"until-all-solved","label":"Until all solved (ceiling 10 rounds/item)"},{"value":"3","label":"3 rounds"},{"value":"5","label":"5 rounds"},{"value":"1","label":"1 round only"}],"value":"until-all-solved"},{"name":"entry","label":"Entry point","type":"select","options":[{"value":"issue","label":"Issue queue"},{"value":"review","label":"Existing PR review loop"}],"value":"issue"}]}]}]}
+```
 
-Record per-issue state where the next wake/session can read it — the TodoWrite list is the durable surface (chat memory does not survive a fresh session):
+When the `[smartui:form]` payload arrives, treat its `values` as the
+operator's answer and start; do not re-ask. A `budget` of `until-all-solved`
+still carries the §1 ceiling and §4 stop rules. If the user stated a budget
+or entry explicitly, skip the form — asking a question already answered is
+friction, not diligence. Headless runs (cron/wake/task follow-ups, sub-agent
+teams) never emit a form: use the stated budget or the headless default.
 
-- issue # · branch · PR # · current verdict · round (1..max) · outcome file path
+## 3. Identity: never invent a number (#1162)
 
-Update it at every transition (picked up → PR open → verdict → merged/closed). A session that finds state without a matching PR or verdict re-derives it from `gh` before acting.
+An issue or PR number is **resolved, never generated**:
 
-## 6. Observability pointers
+- Ad-hoc report, no issue yet: create it first (`gh issue create`), use the
+  number GitHub returns. Never estimate the next number.
+- A `#NNNN` from the user, a queue listing, or a prior artifact: verify it
+  resolves (`gh issue view <N>` / `gh pr view <N>`) before writing it into a
+  branch name, todo text, code comment, or PR title.
+- Branch names follow the resolved identity: `fix/<issue>-<slug>` for
+  `issue-fix-loop`, `fix/<pr>-<slug>` only when the work is review-round
+  fixes on an existing PR (normally: push to the PR's own branch).
 
-- Events feed (`live.jsonl`): `cron.run.*`, `task.started/completed/skipped`, `wake.skipped`, team rollups — the timeline for unattended runs.
-- `telemetryStats`: `turns_by_origin`/`tokens_by_origin` split cron/wake/task/team spend from interactive turns.
-- Wake history: fired/skipped wakes with reasons; guard skips are auditable, not silent.
+A number that does not resolve stops the loop (§4) — correct it on the
+artifact (rename branch, rewrite references) before continuing. See #1162.
+
+## 4. Stop rules (shared)
+
+- **Budget exhausted** (§1): stop; leave PRs/issues open with a remaining-work
+  summary.
+- **Human-required signals** — stop and flag instead of improvising: a
+  credential or secret is needed, a billing/payment decision, a product/UX
+  decision with no in-repo answer, force-push/history rewriting on shared
+  branches.
+- **Never merge on your own verdict.** A clean self-review is not `APPROVE`;
+  the review must come from an agent that did not author the change
+  (`AGENTS.md` §4 merge gate, §5 DAG).
+- **Environment-blocked** (no systemd host, no device, no network): record
+  the evidence on the issue/PR and move on; do not fake a verification.
+- **Invalid / already-resolved**: close or comment with the contradicting
+  evidence (file:line, commit, test) instead of implementing a stale
+  prescription. Validation findings that contradict the issue body win over
+  the issue's own prescription — record the correction first.
+
+## 5. Queue state (shared)
+
+Record per-item state where the next wake/session can read it — the TodoWrite
+list is the durable surface (chat memory does not survive a fresh session):
+
+- issue # · branch · PR # · loop budget · current round (1..ceiling) ·
+  current verdict · outcome file path
+
+Update it at every transition (picked up → PR open → verdict → merged/
+closed). A session that finds state without a matching PR or verdict
+re-derives it from `gh` before acting.
+
+## 6. Result channel (shared)
+
+Verdicts, reviews, and reports travel as **files** (`output_file`
+deliverables, PR bodies, issue comments), never as prompt text. A chained
+follow-up prompt carries only a pointer: the wake/task follow-up snippet is
+capped at 2 000 chars (`FOLLOWUP_SNIPPET_CHARS`), so the full text lives in
+the file the prompt names. In a chained run, each step reads the previous
+step's file and writes its own; a step that cannot find its input file stops
+loudly instead of guessing.

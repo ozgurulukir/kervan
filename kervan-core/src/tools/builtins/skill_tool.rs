@@ -498,7 +498,7 @@ impl Tool for SkillTool {
     }
 
     fn prompt(&self) -> String {
-        "Load a skill's full instructions. Use whenever a skill might apply to your task — check for matching skills before starting work. Built-in domain skills include team-orchestration (multi-agent DAGs), team-worktrees (git worktree isolation), catalog-lineage (deliverable freshness & W3C PROV), fleet-mesh (distributed fleet operations), fable5-buff (deep reasoning), image-generation, and fix-loop (chained fix/verify loop). Use '__list__' to see all available skills.".to_string()
+        "Load a skill's full instructions. Use whenever a skill might apply to your task — check for matching skills before starting work. Built-in domain skills include team-orchestration (multi-agent DAGs), team-worktrees (git worktree isolation), catalog-lineage (deliverable freshness & W3C PROV), fleet-mesh (distributed fleet operations), fable5-buff (deep reasoning), image-generation, fix-loop (shared loop-budget/identity contract), issue-fix-loop (issue queue end to end), and review-fix-loop (drive an existing PR through review rounds). Use '__list__' to see all available skills.".to_string()
     }
 
     async fn validate_input(&self, input: &Value, _context: &ToolContext) -> ValidationResult {

@@ -731,9 +731,40 @@ To deeply inspect a project and its active/recent teams:
 
 ---
 
-## 7. The Issue Fix-Loop Skill
+## 7. The Fix-Loop Skills
 
-The repeatable queue procedure — pick the next ready issue by dependency order, resolve on a fresh branch, open the PR, pass the independent review gate (§5 payloads, `AGENTS.md` §4 merge gate), merge only on `VERDICT=APPROVE` with no `BLOCKING`, otherwise fix in-PR and re-review — is codified as the `fix-loop` domain skill (`.kervan/skills/fix-loop/SKILL.md`, advertised via `DOMAIN_SKILL_HINTS` in `startup.rs`). It names the stop rules explicitly (max-rounds ceiling, human-required signals, never merge on your own verdict), the file-based result channel (verdicts travel as deliverable files; the 2 000-char follow-up snippet is a pointer, not the payload), and the todo-list queue state the next wake reads.
+Three bundled domain skills split the loop by its entry point, with the
+shared rules stated once in the contract skill so the two entries cannot
+drift apart:
+
+- **`fix-loop`** (`.kervan/skills/fix-loop/SKILL.md`) — the shared contract,
+  not a loop itself: the loop budget (`LOOP_BUDGET=until-all-solved`, bounded
+  by an absolute ceiling, or a fixed round count; headless runs default to
+  3), the smartui ask when the budget/entry is unspecified (web gateway
+  `form`, plain question elsewhere, never in headless runs), verified
+  issue/PR identity (resolve a `#NNNN` against GitHub before writing it into
+  a branch, todo, comment, or PR title — #1162), the stop rules, the
+  todo-list queue state, and the file-based result channel (verdicts travel
+  as deliverable files; the 2 000-char follow-up snippet is a pointer, not
+  the payload).
+- **`issue-fix-loop`** (`.kervan/skills/issue-fix-loop/SKILL.md`) — the queue
+  entry: pick the next ready issue by dependency order (ready = its
+  dependencies are closed or resolved in an open stacked PR), or — for an
+  ad-hoc report with no issue yet — create the issue first and use the number
+  GitHub returns. One issue (or one tightly-coupled group) per PR, each on a
+  fresh branch named from the resolved number, through the independent
+  review gate (§5 payloads, `AGENTS.md` §4 merge gate): merge only on
+  `VERDICT=APPROVE` with no `BLOCKING`, otherwise fix in-PR and re-review.
+- **`review-fix-loop`** (`.kervan/skills/review-fix-loop/SKILL.md`) — the PR
+  entry, for babysitting an existing PR: verify the PR and check out its own
+  head branch, then rounds of verdict-read → fix-in-PR → re-review until
+  `VERDICT=APPROVE` with no `BLOCKING`, the budget exhausts, or a stop rule
+  fires. This is authoring-side; the user `pr-review` skill instead
+  evaluates other people's PRs and never merges.
+
+All three are advertised via `DOMAIN_SKILL_HINTS` in `startup.rs`. An
+`issue-fix-loop` run hands off to `review-fix-loop` once its PR is open and
+the remaining work is review rounds; the budget and queue state carry over.
 
 ## See also
 
