@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as os from "node:os";
 import { describe, mock, test } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { getCliLogLevel } from "./logger.js";
 import {
   abortCommand,
@@ -2067,7 +2068,7 @@ describe("CommandRegistry", () => {
     assert.equal(prompted, true);
   });
 
-  test("telemetryCommand stats queries telemetryStats", async () => {
+  test("telemetryCommand stats queries telemetryStats and renders via the shared formatter", async () => {
     let prompted = false;
     let spinnerUsed = false;
     const requests: string[] = [];
@@ -2076,14 +2077,19 @@ describe("CommandRegistry", () => {
         request: async (method: string) => {
           requests.push(method);
           return {
-            total_turns: 1,
-            total_tokens: 1000,
-            total_cost_usd: 0.01,
-            total_tools_called: 2,
-            sessions_count: 1,
-            files_modified: 0,
-            avg_response_time_ms: 250,
-            most_used_tool: "bash",
+            enabled: true,
+            total_turns: 12,
+            failed_turns: 2,
+            aborted_turns: 1,
+            total_tokens: 45000,
+            total_cost_usd: 0.1234,
+            total_tools_called: 19,
+            sessions_count: 3,
+            files_modified: 4,
+            avg_response_time_ms: 842.3,
+            most_used_tool: "Bash",
+            turns_by_origin: { cron: 5, team: 2 },
+            tokens_by_origin: { cron: 12345 },
           };
         },
         call: async () => ({}),
@@ -2094,9 +2100,66 @@ describe("CommandRegistry", () => {
       rl: { prompt: () => (prompted = true) } as any,
     });
 
-    await telemetryCommand.execute("stats", ctx);
+    const logs: string[] = [];
+    const logMock = mock.method(console, "log", (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    try {
+      await telemetryCommand.execute("stats", ctx);
+    } finally {
+      logMock.mock.restore();
+    }
+    const printed = stripVTControlCharacters(logs.join("\n"));
     assert.deepEqual(requests, ["telemetryStats"]);
     assert.equal(spinnerUsed, true);
+    assert.equal(prompted, true);
+    // Shared formatter (#1134): REPL output matches `kervan telemetry stats`.
+    assert.match(printed, /Recording:\s+on/);
+    assert.match(printed, /12 \(2 failed, 1 aborted\)/);
+    assert.match(printed, /Promise Nudges: 0/);
+    assert.match(printed, /Turns by Origin:/);
+    assert.match(printed, /cron 5 turns · 12345 tok/);
+    assert.match(printed, /team 2 turns · 0 tok/);
+  });
+
+  test("telemetryCommand stats renders the stable Turns by Origin: none line when no origins", async () => {
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          assert.equal(method, "telemetryStats");
+          return {
+            enabled: false,
+            total_turns: 0,
+            total_tokens: 0,
+            total_cost_usd: 0,
+            total_tools_called: 0,
+            sessions_count: 0,
+            files_modified: 0,
+            avg_response_time_ms: 0,
+            most_used_tool: null,
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    const logs: string[] = [];
+    const logMock = mock.method(console, "log", (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    try {
+      await telemetryCommand.execute("stats", ctx);
+    } finally {
+      logMock.mock.restore();
+    }
+    const printed = stripVTControlCharacters(logs.join("\n"));
+    assert.match(printed, /Recording:\s+off/);
+    assert.match(printed, /Turns by Origin: none/);
     assert.equal(prompted, true);
   });
 
