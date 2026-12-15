@@ -455,7 +455,7 @@ impl Tool for SkillTool {
     }
 
     fn aliases(&self) -> Vec<&str> {
-        vec!["skill", "LoadSkill"]
+        vec!["LoadSkill"]
     }
 
     fn input_schema(&self) -> JsonSchema {

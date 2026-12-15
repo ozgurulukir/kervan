@@ -481,7 +481,7 @@ impl Tool for MailboxTool {
     }
 
     fn aliases(&self) -> Vec<&str> {
-        vec!["MailboxTool", "Mailbox"]
+        vec!["MailboxTool"]
     }
 
     /// Action-aware gating (same pattern as wake/task/cron): `inbox` is a

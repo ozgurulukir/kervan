@@ -903,14 +903,12 @@ pub struct ToolMap<'a> {
 
 impl<'a> ToolMap<'a> {
     pub fn new(tools: &'a [Arc<dyn Tool>]) -> Self {
-        let mut index = std::collections::HashMap::with_capacity(tools.len() * 2);
+        let mut index = std::collections::HashMap::<String, usize>::with_capacity(tools.len() * 2);
+        let mut warned_aliases = std::collections::HashSet::new();
         for (i, tool) in tools.iter().enumerate() {
             let primary = tool.name().to_ascii_lowercase();
             if let Some(&existing) = index.get(&primary) {
-                let existing_name = tools
-                    .get(existing)
-                    .map(|t: &Arc<dyn Tool>| t.name())
-                    .unwrap_or("");
+                let existing_name = tools.get(existing).expect("owner indexed").name();
                 crate::log_lifecycle!(
                     warn,
                     "WARNING: Tool name collision: '{}' already registered by '{}', skipping duplicate from '{}'",
@@ -919,22 +917,21 @@ impl<'a> ToolMap<'a> {
                     tool.name()
                 );
             } else {
-                index.insert(primary, i);
+                index.insert(primary.clone(), i);
             }
             for alias in tool.aliases() {
                 let lower = alias.to_ascii_lowercase();
                 if let Some(&existing) = index.get(&lower) {
-                    let existing_name = tools
-                        .get(existing)
-                        .map(|t: &Arc<dyn Tool>| t.name())
-                        .unwrap_or("");
-                    crate::log_lifecycle!(
-                        warn,
-                        "WARNING: Tool alias collision: '{}' for '{}' already registered by '{}', skipping duplicate",
-                        alias,
-                        tool.name(),
-                        existing_name
-                    );
+                    if existing != i && lower != primary && warned_aliases.insert(lower) {
+                        let owner = tools.get(existing).expect("owner indexed").name();
+                        crate::log_lifecycle!(
+                            warn,
+                            "WARNING: Tool alias collision: '{}' for '{}' already registered by '{}', skipping duplicate",
+                            alias,
+                            tool.name(),
+                            owner
+                        );
+                    }
                 } else {
                     index.insert(lower, i);
                 }
