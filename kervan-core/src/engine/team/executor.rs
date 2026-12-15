@@ -2052,8 +2052,8 @@ impl TeamExecutor {
         // Worktree isolation pre-flight, same contract as the parallel and
         // DAG paths (#641): a sequence team with `isolate_worktrees` used to
         // silently run unisolated on the operator's checkout. Local agents
-        // now get a worktree each, their commits merge into the target
-        // branch at the end, and an unresolvable target fails loudly here.
+        // now get a worktree each; a completed agent's commits merge into
+        // the target immediately (sweep covers leftovers), failing loudly.
         let TeamModePreamble {
             shared_state,
             team_id,
