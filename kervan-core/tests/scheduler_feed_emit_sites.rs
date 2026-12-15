@@ -8,9 +8,11 @@
 //! downstream nodes Skipped first and cycles/missing deps fail at
 //! build(), so no public path reaches it — pinned down by the exact
 //! global skip count and the DAG-budget reason assertions below);
-//! the finalize sweep at `:1762` runs aborted=true in the abort teams
-//! below over already-skipped agents — pinned by the exact global
-//! skip count, which a finalize double-emit would break);
+//! the finalize sweep at `:1762` — pinned by (a7) below, which presets
+//! one agent Running so the DAG abort branch (Pending-only) leaves it
+//! non-terminal for finalize to skip+emit; in the (a2)/(a5) abort teams
+//! finalize runs aborted=true over already-skipped agents and emits
+//! nothing there);
 //! background `task.started` + `task.completed` runner + abort
 //! (`engine/task_manager.rs:242,354,515`); `cron.run.start`,
 //! `cron.run.skip` x3 (concurrency-cap, no-working-directory,
@@ -171,12 +173,12 @@ async fn scheduler_emit_sites_fire_exactly_once() {
         SubAgentStatus::Skipped
     );
 
-    // (a2) Sequence abort + finalize sweep: the abort sender is already
-    // true, so every iteration hits the sequence abort branch
-    // (executor.rs:2090), and finalize (aborted=true) sweeps the
-    // still-Pending first agent — both emit "Team aborted", the
-    // sequence branch first. The finalize sweep's own line (:1762)
-    // is pinned separately by (a7) below.
+    // (a2) Sequence abort (executor.rs:2090): the abort sender is
+    // already true, so every iteration hits the sequence abort branch
+    // and skips its agent before any spawn. By the time
+    // finalize_team_result(aborted=true) runs, every agent is already
+    // Skipped (terminal), so the finalize sweep (:1762) emits nothing
+    // here — its own pin is the preset-Running construction in (a7).
     let (seq_abort_tx, _seq_abort_rx) = tokio::sync::watch::channel(true);
     let seq_executor = TeamExecutor::new(
         fast_fail_client(),
@@ -393,9 +395,49 @@ async fn scheduler_emit_sites_fire_exactly_once() {
         );
     }
 
-    // (a7) covered by (a2): the pre-aborted sequence team reaches
-    // finalize_team_result(aborted=true), whose sweep (:1762) emits
-    // for any agent the per-iteration branch left non-terminal.
+    // (a7) Finalize sweep (executor.rs:1762): a DAG team with one agent
+    // preset to Running and a pre-aborted sender. The DAG abort branch
+    // (:2392) skips only Pending agents, so the Running agent reaches
+    // finalize non-terminal and finalize's sweep skips+emits it — the
+    // only emit for this agent. (In (a2)/(a5) every agent is already
+    // terminal at finalize, so :1762 emits nothing there.)
+    let (fin_abort_tx, _fin_abort_rx) = tokio::sync::watch::channel(true);
+    let fin_executor = TeamExecutor::new(
+        fast_fail_client(),
+        no_tools.clone(),
+        cwd.clone(),
+        "test-model".to_string(),
+        test_kit(&work_dir.path().join("sessions-finalize")),
+    )
+    .with_abort_sender(fin_abort_tx);
+    let mut fin_team = fin_executor
+        .create_team(
+            format!("finalize-{suffix}"),
+            TeamConfig {
+                mode: TeamMode::Dag,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create finalize team");
+    let fin_team_id = fin_team.id.clone();
+    let fin_agent = format!("finalize-{suffix}");
+    let mut fin_sub = SubAgent::new(fin_agent.clone(), "finalize sweep");
+    fin_sub.start();
+    fin_executor
+        .add_agent(&mut fin_team, fin_sub)
+        .await
+        .expect("add finalize agent");
+    let fin_result = fin_executor.execute(fin_team).await;
+    assert_eq!(
+        fin_result
+            .team
+            .get_agent(&fin_agent)
+            .expect("finalize agent")
+            .status,
+        SubAgentStatus::Skipped,
+        "preset-Running agent must be skipped by the finalize sweep"
+    );
 
     // (b) task.completed, abort path: stop lands while Running (the
     // spawned engine has not failed yet on this current-thread runtime).
@@ -703,6 +745,36 @@ async fn scheduler_emit_sites_fire_exactly_once() {
         "expected one line per pinned cron site during the drive: {cron_lines:?}"
     );
 
+    // B1 (#1151 review): settle before counting. Every task.skipped
+    // emit above is synchronous in its awaited execute() stack and
+    // EventsFeed::emit is mutex-guarded write+flush, so no lag is
+    // expected; the bounded poll turns any transient feed visibility
+    // hiccup into a wait and a truly lost line (emit swallows I/O
+    // errors by design) into a named timeout instead of an opaque
+    // count mismatch.
+    for agent in [
+        &dependent,
+        &seq_a,
+        &seq_b,
+        &par_budget_agent,
+        &seq_budget_agent,
+        &dag_abort_agent,
+        &dag_a,
+        &dag_b,
+        &dag_c,
+        &fin_agent,
+    ] {
+        wait_for_line(&feed_path, "task.skipped", "agent", agent, 5).await;
+    }
+    wait_for_line(
+        &feed_path,
+        "task.completed",
+        "correlation_id",
+        &abort_tid,
+        5,
+    )
+    .await;
+
     // Final assertions on a fresh read: a late double-emit (e.g. the
     // aborted task's runner finalizing after the abort emit) fails here.
     let lines = feed_lines(&feed_path);
@@ -720,8 +792,8 @@ async fn scheduler_emit_sites_fire_exactly_once() {
     // merely fail (engine error) never emit task.skipped.
     assert_eq!(
         suffix_skips.len(),
-        9,
-        "dependent + seq-abort x2 + budget x2 + dag-abort + dag-budget x3: {suffix_skips:?}"
+        10,
+        "dependent + seq-abort x2 + budget x2 + dag-abort + dag-budget x3 + finalize x1: {suffix_skips:?}"
     );
 
     // task.started (task_manager.rs:242): one per background task the
@@ -775,6 +847,12 @@ async fn scheduler_emit_sites_fire_exactly_once() {
     let dag_abort_line = one_line(&lines, "task.skipped", "agent", &dag_abort_agent);
     assert_eq!(dag_abort_line["correlation_id"], dag_abort_team_id);
     assert_eq!(dag_abort_line["reason"], "Team aborted");
+
+    // Finalize sweep (executor.rs:1762): the preset-Running agent's
+    // only skip line — the DAG abort branch left it non-terminal.
+    let fin_line = one_line(&lines, "task.skipped", "agent", &fin_agent);
+    assert_eq!(fin_line["correlation_id"], fin_team_id);
+    assert_eq!(fin_line["reason"], "Team aborted");
 
     // DAG budget: A (executor.rs:2433), B and C (the :2440 sweep) all
     // share the breach reason — `skip_dependents` is transitive, so
