@@ -82,9 +82,6 @@ struct ToolCallState {
     index: u32,
     id: String,
     name: String,
-    /// Write-only accumulator kept from the pre-normalization
-    /// handlers to prove zero behavior change.
-    arguments: String,
     started: bool,
 }
 

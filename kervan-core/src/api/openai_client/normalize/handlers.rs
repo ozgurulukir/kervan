@@ -133,7 +133,6 @@ impl Normalizer {
                         index: idx,
                         id: String::new(),
                         name: String::new(),
-                        arguments: String::new(),
                         started: false,
                     });
                 }
@@ -145,7 +144,6 @@ impl Normalizer {
                 if !name.is_empty() {
                     state.name = name;
                 }
-                state.arguments.push_str(args_chunk);
 
                 // Emit the tool block start on first chunk for this tool call
                 if !state.started {
