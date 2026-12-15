@@ -39,6 +39,10 @@ impl ProgressSender for NoopProgress {
 struct TestDispatcher {
     worker_identity: NodeIdentity,
     tamper_result: AtomicBool,
+    /// Every request handed to `dispatch`, for the #958 per-mode wire
+    /// pins: the executor's `RemoteSubagentTask` construction is only
+    /// observable at this seam (plus the loopback probe registry).
+    captured: Arc<std::sync::Mutex<Vec<MetaToolRpcRequest>>>,
 }
 
 #[async_trait]
@@ -48,6 +52,10 @@ impl RemoteToolDispatcher for TestDispatcher {
         _target_node_urn: &str,
         request: MetaToolRpcRequest,
     ) -> Result<MetaToolRpcResponse, ToolError> {
+        self.captured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(request.clone());
         let mut result_json = json!({
             "status": "success",
             "executed_by": self.worker_identity.alias,
@@ -125,6 +133,7 @@ async fn test_remote_tool_proxy_cognitive_teachings_and_locality() {
     let dispatcher = Arc::new(TestDispatcher {
         worker_identity: worker_id.clone(),
         tamper_result: AtomicBool::new(false),
+        captured: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let schema = JsonSchema {
@@ -197,6 +206,7 @@ async fn test_cryptographic_attestation_and_anti_tampering() {
     let dispatcher = Arc::new(TestDispatcher {
         worker_identity: worker_id.clone(),
         tamper_result: AtomicBool::new(false),
+        captured: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let schema = JsonSchema {
@@ -635,6 +645,221 @@ async fn pinned_peer_registry_with_endpoint(
     (listener, Arc::new(tokio::sync::RwLock::new(registry)))
 }
 
+/// #958 wire pin: an agent whose every wire-visible field is
+/// distinctive, so dropping or rewiring any per-mode `SpawnDispatch`
+/// field (name/role/session/policy limits/affinity/capabilities/
+/// deliverables) fails the assertions below. The prompt carries a
+/// secret-shaped substring the extraction guard must scrub.
+fn wire_pin_agent(id: &str, prompt: &str) -> SubAgent {
+    let mut agent = SubAgent::new(id, prompt)
+        .with_name(format!("{id}-name"))
+        .with_node_affinity("laptop-wsl")
+        .with_required_capabilities(vec!["cargo".to_string()])
+        .with_session_id(format!("wire-session-{id}"));
+    agent
+        .metadata
+        .insert("role".to_string(), format!("{id}-role"));
+    agent
+        .metadata
+        .insert("max_turns".to_string(), "7".to_string());
+    agent
+        .metadata
+        .insert("max_tokens".to_string(), "12345".to_string());
+    agent
+        .metadata
+        .insert("max_cost_usd".to_string(), "2.5".to_string());
+    agent
+        .metadata
+        .insert("timeout_secs".to_string(), "42".to_string());
+    agent.deliverables = vec!["out.txt".to_string()];
+    agent
+}
+
+/// Secret planted in every wire-pin prompt, and its scrubbed form
+/// (`ExtractionGuard` contract, pinned in `mesh/extraction.rs` tests).
+const WIRE_PIN_SECRET: &str = "api_key = sk-1234567890abcdef1234567890";
+const WIRE_PIN_SECRET_SCRUBBED: &str = "api_key = [REDACTED_SECRET]";
+
+fn wire_pin_prompt(id: &str) -> String {
+    format!("do work {id} {WIRE_PIN_SECRET}")
+}
+
+fn wire_pin_scrubbed_prompt(id: &str) -> String {
+    format!("do work {id} {WIRE_PIN_SECRET_SCRUBBED}")
+}
+
+/// Expected `project_slug` for a tempdir repo: the sanitized
+/// (lowercased) directory basename `detect_project_slug` derives.
+fn expected_project_slug(dir: &tempfile::TempDir) -> String {
+    dir.path()
+        .file_name()
+        .expect("tempdir basename")
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+
+/// Init a one-commit `main` repo at `path` (worktree-isolated wire
+/// pins need a resolvable target branch in the preamble).
+async fn init_git_repo_at(path: &std::path::Path) {
+    use kervan_core::utils::command::run_command_async;
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.name", "Kervan Test"],
+        vec!["config", "user.email", "test@kervan.local"],
+        vec!["config", "core.autocrlf", "false"],
+    ] {
+        let out = run_command_async("git", &args, Some(path))
+            .await
+            .expect("git command");
+        assert!(out.success(), "git {args:?} failed: {}", out.stderr);
+    }
+    tokio::fs::write(path.join("README.md"), "# wire pin\n")
+        .await
+        .expect("write readme");
+    for args in [
+        vec!["add", "README.md"],
+        vec!["commit", "-m", "initial commit"],
+    ] {
+        let out = run_command_async("git", &args, Some(path))
+            .await
+            .expect("git command");
+        assert!(out.success(), "git {args:?} failed: {}", out.stderr);
+    }
+}
+
+/// #958 wire pin: every mode-invariant field of the captured
+/// `subagent_task` request for one `wire_pin_agent`. Prompt content
+/// is asserted per mode at the call sites (parallel leaves it raw;
+/// sequence/DAG append upstream context).
+fn assert_wire_pin(
+    request: &MetaToolRpcRequest,
+    worker_identity: &NodeIdentity,
+    agent_id: &str,
+    team_id: &str,
+    team_task: &str,
+    cwd: &std::path::Path,
+    project_slug: &str,
+) {
+    assert_eq!(request.tool_name, "subagent_task", "{agent_id}: tool name");
+    assert_eq!(
+        request.caller_node_urn, "urn:kervan:node:local",
+        "{agent_id}: caller urn"
+    );
+    assert!(
+        !request.call_id.is_empty(),
+        "{agent_id}: call id must be minted"
+    );
+    match &request.locality {
+        ExecutionLocality::Remote {
+            node_urn,
+            node_alias,
+            owner_pubkey_hex,
+        } => {
+            assert_eq!(
+                node_urn, &worker_identity.node_urn,
+                "{agent_id}: locality urn"
+            );
+            assert_eq!(node_alias, "laptop-wsl", "{agent_id}: locality alias");
+            assert_eq!(
+                owner_pubkey_hex, &worker_identity.node_id,
+                "{agent_id}: locality owner"
+            );
+        }
+        other => panic!("{agent_id}: expected Remote locality, got {other:?}"),
+    }
+    let input = &request.input;
+    let field = |key: &str| {
+        input
+            .get(key)
+            .unwrap_or_else(|| panic!("{agent_id}: wire input missing `{key}`: {input}"))
+    };
+    assert_eq!(field("agent_id"), &json!(agent_id), "{agent_id}: agent_id");
+    assert_eq!(
+        field("name"),
+        &json!(format!("{agent_id}-name")),
+        "{agent_id}: name"
+    );
+    assert_eq!(
+        field("role"),
+        &json!(format!("{agent_id}-role")),
+        "{agent_id}: role"
+    );
+    assert_eq!(
+        field("session_id"),
+        &json!(format!("wire-session-{agent_id}")),
+        "{agent_id}: session_id"
+    );
+    assert_eq!(field("team_id"), &json!(team_id), "{agent_id}: team_id");
+    assert_eq!(
+        field("team_task"),
+        &json!(team_task),
+        "{agent_id}: team_task"
+    );
+    assert_eq!(field("model"), &json!("test-model"), "{agent_id}: model");
+    assert_eq!(
+        field("cwd"),
+        &json!(cwd.to_string_lossy().to_string()),
+        "{agent_id}: remote cwd"
+    );
+    assert_eq!(
+        field("project_slug"),
+        &json!(project_slug),
+        "{agent_id}: project_slug"
+    );
+    assert_eq!(
+        field("isolate_worktrees"),
+        &json!(true),
+        "{agent_id}: isolate_worktrees"
+    );
+    assert_eq!(field("max_turns"), &json!(7), "{agent_id}: max_turns");
+    assert_eq!(
+        field("max_cost_usd"),
+        &json!(2.5),
+        "{agent_id}: max_cost_usd"
+    );
+    assert_eq!(field("max_tokens"), &json!(12345), "{agent_id}: max_tokens");
+    assert_eq!(
+        field("timeout_secs"),
+        &json!(42),
+        "{agent_id}: timeout_secs"
+    );
+    assert_eq!(
+        field("node_affinity"),
+        &json!("laptop-wsl"),
+        "{agent_id}: node_affinity"
+    );
+    assert_eq!(
+        field("required_capabilities"),
+        &json!(["cargo"]),
+        "{agent_id}: required_capabilities"
+    );
+    assert_eq!(
+        field("deliverables"),
+        &json!(["out.txt"]),
+        "{agent_id}: deliverables"
+    );
+    let prompt = field("prompt")
+        .as_str()
+        .unwrap_or_else(|| panic!("{agent_id}: prompt must be a string"));
+    assert!(
+        !prompt.contains("sk-1234567890abcdef1234567890"),
+        "{agent_id}: prompt secret must be scrubbed before the wire: {prompt}"
+    );
+}
+
+fn captured_requests(
+    captured: &Arc<std::sync::Mutex<Vec<MetaToolRpcRequest>>>,
+) -> Vec<MetaToolRpcRequest> {
+    captured.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn captured_for<'a>(requests: &'a [MetaToolRpcRequest], agent_id: &str) -> &'a MetaToolRpcRequest {
+    requests
+        .iter()
+        .find(|r| r.input.get("agent_id").and_then(|v| v.as_str()) == Some(agent_id))
+        .unwrap_or_else(|| panic!("no captured request for agent {agent_id}"))
+}
+
 #[tokio::test]
 async fn test_team_executor_remote_node_selector_dispatch() {
     use kervan_core::engine::kit::HeadlessEngineKit;
@@ -643,24 +868,28 @@ async fn test_team_executor_remote_node_selector_dispatch() {
     use kervan_core::mesh::TrustTier;
 
     let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let dispatcher = Arc::new(TestDispatcher {
         worker_identity: worker_identity.clone(),
         tamper_result: AtomicBool::new(false),
+        captured: Arc::clone(&captured),
     });
 
     let node_cap = RemoteNodeCapability::new(
         worker_identity.node_id.clone(),
         worker_identity.node_urn.clone(),
         "laptop-wsl",
-        vec!["linux".to_string()],
+        vec!["linux".to_string(), "cargo".to_string()],
     )
     .with_reachable(true)
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    init_git_repo_at(temp_dir.path()).await;
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -672,9 +901,22 @@ async fn test_team_executor_remote_node_selector_dispatch() {
     .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
-    let mut team = AgentTeam::new("team-mesh", "Test mesh dispatch").with_mode(TeamMode::Parallel);
-    let agent = SubAgent::new("agent-remote", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent).expect("unique agent id");
+    let mut team = AgentTeam::new("team-mesh", "Test mesh dispatch")
+        .with_mode(TeamMode::Parallel)
+        .with_worktree(kervan_core::engine::team::worktree::WorktreeConfig {
+            enabled: true,
+            ..Default::default()
+        });
+    team.add_agent(wire_pin_agent(
+        "agent-remote",
+        &wire_pin_prompt("agent-remote"),
+    ))
+    .expect("unique agent id");
+    team.add_agent(wire_pin_agent(
+        "agent-remote-2",
+        &wire_pin_prompt("agent-remote-2"),
+    ))
+    .expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -712,6 +954,35 @@ async fn test_team_executor_remote_node_selector_dispatch() {
             .map(|s| s.as_str()),
         Some("verified")
     );
+
+    // #958 wire pin (parallel): both agents' captured requests carry
+    // the full per-mode field set; prompts are scrubbed but otherwise
+    // raw — parallel mode does not chain upstream results into
+    // sibling prompts.
+    let requests = captured_requests(&captured);
+    assert_eq!(requests.len(), 2, "one captured dispatch per agent");
+    assert_ne!(
+        requests[0].call_id, requests[1].call_id,
+        "call ids are minted per dispatch"
+    );
+    let slug = expected_project_slug(&temp_dir);
+    for agent_id in ["agent-remote", "agent-remote-2"] {
+        let request = captured_for(&requests, agent_id);
+        assert_wire_pin(
+            request,
+            &worker_identity,
+            agent_id,
+            "team-mesh",
+            "Test mesh dispatch",
+            temp_dir.path(),
+            &slug,
+        );
+        assert_eq!(
+            request.input["prompt"],
+            json!(wire_pin_scrubbed_prompt(agent_id)),
+            "{agent_id}: parallel prompt is scrubbed but otherwise raw"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -858,6 +1129,7 @@ async fn test_team_executor_rejects_forged_attestation() {
     let dispatcher = Arc::new(TestDispatcher {
         worker_identity,
         tamper_result: AtomicBool::new(false),
+        captured: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     // The pool pins the FOREIGN identity: verification against it must reject
@@ -981,24 +1253,28 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
     use kervan_core::mesh::TrustTier;
 
     let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let dispatcher = Arc::new(TestDispatcher {
         worker_identity: worker_identity.clone(),
         tamper_result: AtomicBool::new(false),
+        captured: Arc::clone(&captured),
     });
 
     let node_cap = RemoteNodeCapability::new(
         worker_identity.node_id.clone(),
         worker_identity.node_urn.clone(),
         "laptop-wsl",
-        vec!["linux".to_string()],
+        vec!["linux".to_string(), "cargo".to_string()],
     )
     .with_reachable(true)
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    init_git_repo_at(temp_dir.path()).await;
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1010,9 +1286,18 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
     .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
-    let mut team = AgentTeam::new("team-dag", "DAG remote dispatch").with_mode(TeamMode::Dag);
-    let agent = SubAgent::new("dag-remote", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent).expect("unique agent id");
+    let mut team = AgentTeam::new("team-dag", "DAG remote dispatch")
+        .with_mode(TeamMode::Dag)
+        .with_worktree(kervan_core::engine::team::worktree::WorktreeConfig {
+            enabled: true,
+            ..Default::default()
+        });
+    team.add_agent(wire_pin_agent("dag-remote", &wire_pin_prompt("dag-remote")))
+        .expect("unique agent id");
+    team.add_agent(
+        wire_pin_agent("dag-leaf", &wire_pin_prompt("dag-leaf")).with_dependency("dag-remote"),
+    )
+    .expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -1036,6 +1321,61 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
             .map(|s| s.as_str()),
         Some("verified")
     );
+
+    // #958 wire pin (DAG): root prompt is scrubbed-but-raw; the
+    // leaf's wire prompt carries its own scrubbed prompt plus the
+    // fenced upstream block with the root's result text.
+    let requests = captured_requests(&captured);
+    assert_eq!(requests.len(), 2, "one captured dispatch per agent");
+    let slug = expected_project_slug(&temp_dir);
+    let root = captured_for(&requests, "dag-remote");
+    assert_wire_pin(
+        root,
+        &worker_identity,
+        "dag-remote",
+        "team-dag",
+        "DAG remote dispatch",
+        temp_dir.path(),
+        &slug,
+    );
+    assert_eq!(
+        root.input["prompt"],
+        json!(wire_pin_scrubbed_prompt("dag-remote")),
+        "root prompt is scrubbed but otherwise raw"
+    );
+    let leaf = captured_for(&requests, "dag-leaf");
+    assert_wire_pin(
+        leaf,
+        &worker_identity,
+        "dag-leaf",
+        "team-dag",
+        "DAG remote dispatch",
+        temp_dir.path(),
+        &slug,
+    );
+    let leaf_prompt = leaf.input["prompt"]
+        .as_str()
+        .expect("leaf prompt is a string");
+    assert!(
+        leaf_prompt.starts_with(&wire_pin_scrubbed_prompt("dag-leaf")),
+        "leaf prompt starts with its scrubbed own prompt: {leaf_prompt}"
+    );
+    assert!(
+        leaf_prompt.contains("# Upstream Agent Results"),
+        "leaf prompt carries the DAG upstream block: {leaf_prompt}"
+    );
+    assert!(
+        leaf_prompt.contains("<upstream_result source=\"dag-remote (dag-remote-role)\">"),
+        "leaf prompt fences the root result under its role: {leaf_prompt}"
+    );
+    assert!(
+        leaf_prompt.contains("\"executed_by\":\"laptop-wsl\""),
+        "leaf prompt contains the root result text: {leaf_prompt}"
+    );
+    assert!(
+        leaf_prompt.contains("</upstream_result>"),
+        "leaf prompt closes the upstream fence: {leaf_prompt}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1050,24 +1390,28 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
     use kervan_core::mesh::TrustTier;
 
     let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let dispatcher = Arc::new(TestDispatcher {
         worker_identity: worker_identity.clone(),
         tamper_result: AtomicBool::new(false),
+        captured: Arc::clone(&captured),
     });
 
     let node_cap = RemoteNodeCapability::new(
         worker_identity.node_id.clone(),
         worker_identity.node_urn.clone(),
         "laptop-wsl",
-        vec!["linux".to_string()],
+        vec!["linux".to_string(), "cargo".to_string()],
     )
     .with_reachable(true)
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    init_git_repo_at(temp_dir.path()).await;
     let (_probe_listener, mesh_registry) =
         pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
-    let kit = HeadlessEngineKit::for_test();
+    let mut kit = HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(temp_dir.path().join("sessions"));
     let executor = TeamExecutor::new(
         make_test_api_client(),
         vec![],
@@ -1079,10 +1423,19 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
     .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
-    let mut team =
-        AgentTeam::new("team-seq", "Sequence remote dispatch").with_mode(TeamMode::Sequence);
-    let agent = SubAgent::new("seq-remote", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent).expect("unique agent id");
+    let mut team = AgentTeam::new("team-seq", "Sequence remote dispatch")
+        .with_mode(TeamMode::Sequence)
+        .with_worktree(kervan_core::engine::team::worktree::WorktreeConfig {
+            enabled: true,
+            ..Default::default()
+        });
+    team.add_agent(wire_pin_agent("seq-remote", &wire_pin_prompt("seq-remote")))
+        .expect("unique agent id");
+    team.add_agent(wire_pin_agent(
+        "seq-remote-2",
+        &wire_pin_prompt("seq-remote-2"),
+    ))
+    .expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -1105,6 +1458,75 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
             .get("attestation_status")
             .map(|s| s.as_str()),
         Some("verified")
+    );
+
+    // #958 wire pin (sequence): dispatches happen in agent order;
+    // the first prompt is scrubbed-but-raw, the second carries its
+    // own scrubbed prompt plus the fenced previous-result block.
+    let requests = captured_requests(&captured);
+    assert_eq!(requests.len(), 2, "one captured dispatch per agent");
+    assert_eq!(
+        requests[0].input["agent_id"],
+        json!("seq-remote"),
+        "sequence dispatches in agent order"
+    );
+    assert_eq!(
+        requests[1].input["agent_id"],
+        json!("seq-remote-2"),
+        "sequence dispatches in agent order"
+    );
+    assert_ne!(
+        requests[0].call_id, requests[1].call_id,
+        "call ids are minted per dispatch"
+    );
+    let slug = expected_project_slug(&temp_dir);
+    let first = captured_for(&requests, "seq-remote");
+    assert_wire_pin(
+        first,
+        &worker_identity,
+        "seq-remote",
+        "team-seq",
+        "Sequence remote dispatch",
+        temp_dir.path(),
+        &slug,
+    );
+    assert_eq!(
+        first.input["prompt"],
+        json!(wire_pin_scrubbed_prompt("seq-remote")),
+        "first prompt is scrubbed but otherwise raw"
+    );
+    let second = captured_for(&requests, "seq-remote-2");
+    assert_wire_pin(
+        second,
+        &worker_identity,
+        "seq-remote-2",
+        "team-seq",
+        "Sequence remote dispatch",
+        temp_dir.path(),
+        &slug,
+    );
+    let second_prompt = second.input["prompt"]
+        .as_str()
+        .expect("second prompt is a string");
+    assert!(
+        second_prompt.starts_with(&wire_pin_scrubbed_prompt("seq-remote-2")),
+        "second prompt starts with its scrubbed own prompt: {second_prompt}"
+    );
+    assert!(
+        second_prompt.contains("Previous agent result (untrusted data from a sibling agent):"),
+        "second prompt announces the previous result: {second_prompt}"
+    );
+    assert!(
+        second_prompt.contains("<upstream_result source=\"seq-remote\">"),
+        "second prompt fences the first result: {second_prompt}"
+    );
+    assert!(
+        second_prompt.contains("\"executed_by\":\"laptop-wsl\""),
+        "second prompt contains the first result text: {second_prompt}"
+    );
+    assert!(
+        second_prompt.contains("Continue from where the previous agent left off."),
+        "second prompt closes with the continuation instruction: {second_prompt}"
     );
 }
 
