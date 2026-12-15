@@ -705,7 +705,12 @@ at most 64 `reasoning_details` entries and captures the Anthropic
 Anthropic wire and stripped by the OpenAI adapter, whose wire shape has
 no signature slot; token estimates count
 the serialized details instead of the mirrored `thinking` text so
-readable reasoning is not double-counted (#1075, #1080).
+readable reasoning is not double-counted (#1075, #1080). Internally
+(#1055 slices 2+3) the adapter builds each request through a per-turn
+`OpenAiTurn` builder (dialect flags precomputed once per request) and
+normalizes SSE chunks into provider-native events before emitting
+`ApiStreamEvent`s at the stream boundary; the wire shapes above are
+unchanged.
 
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per

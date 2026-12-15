@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 #[test]
 fn test_openai_client_new() {
@@ -263,10 +264,17 @@ fn sample_request(model: &str) -> CreateMessageRequest {
     }
 }
 
+/// Build a request body through the native turn builder (slice 2),
+/// exactly as `create_message_stream` does.
+fn turn_body(client: &OpenAiClient, req: &CreateMessageRequest) -> Value {
+    super::turn_builder::OpenAiTurn::new(&req.model, client.is_openrouter, req.thinking.as_ref())
+        .build(req)
+}
+
 #[test]
 fn reasoning_model_uses_completion_tokens_and_developer_role() {
     let client = dialect_client("https://api.openai.com");
-    let body = client.convert_request(&sample_request("o3-mini"));
+    let body = turn_body(&client, &sample_request("o3-mini"));
     assert_eq!(body["max_completion_tokens"], 4096);
     assert!(body.get("max_tokens").is_none());
     assert_eq!(body["messages"][0]["role"], "developer");
@@ -275,7 +283,7 @@ fn reasoning_model_uses_completion_tokens_and_developer_role() {
 #[test]
 fn regular_model_keeps_max_tokens_and_system_role() {
     let client = dialect_client("https://api.openai.com");
-    let body = client.convert_request(&sample_request("gpt-4o"));
+    let body = turn_body(&client, &sample_request("gpt-4o"));
     assert_eq!(body["max_tokens"], 4096);
     assert!(body.get("max_completion_tokens").is_none());
     assert_eq!(body["messages"][0]["role"], "system");
@@ -286,7 +294,7 @@ fn thinking_budget_maps_to_reasoning_effort_for_openai_reasoning_models() {
     let client = dialect_client("https://api.openai.com");
     let mut req = sample_request("o3-mini");
     req.thinking = Some(json!({"type": "enabled", "budget_tokens": 10240}));
-    let body = client.convert_request(&req);
+    let body = turn_body(&client, &req);
     assert_eq!(body["reasoning_effort"], "high");
 }
 
@@ -295,7 +303,7 @@ fn thinking_budget_maps_to_reasoning_max_tokens_for_openrouter() {
     let client = dialect_client("https://openrouter.ai/api/v1");
     let mut req = sample_request("anthropic/claude-sonnet-4.5");
     req.thinking = Some(json!({"type": "enabled", "budget_tokens": 2048}));
-    let body = client.convert_request(&req);
+    let body = turn_body(&client, &req);
     assert_eq!(body["reasoning"]["max_tokens"], 2048);
 }
 
@@ -304,7 +312,8 @@ fn tool_only_assistant_turn_gets_single_space_content() {
     let content = json!([
         {"type": "tool_use", "id": "c1", "name": "Grep", "input": {"pattern": "x"}}
     ]);
-    let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", false);
+    let msgs =
+        super::turn_builder::OpenAiTurn::new("gpt-4o", false, None).assistant_message(&content);
     assert_eq!(msgs[0]["content"], " ");
     assert_eq!(msgs[0]["tool_calls"][0]["function"]["name"], "Grep");
 }
@@ -312,10 +321,11 @@ fn tool_only_assistant_turn_gets_single_space_content() {
 #[test]
 fn empty_reasoning_content_is_deepseek_only() {
     let content = json!([{"type": "text", "text": "done"}]);
-    let plain = OpenAiClient::convert_assistant_message(&content, "gpt-4o", false);
+    let plain =
+        super::turn_builder::OpenAiTurn::new("gpt-4o", false, None).assistant_message(&content);
     assert!(plain[0].get("reasoning_content").is_none());
-    let deepseek =
-        OpenAiClient::convert_assistant_message(&content, "deepseek/deepseek-chat", false);
+    let deepseek = super::turn_builder::OpenAiTurn::new("deepseek/deepseek-chat", false, None)
+        .assistant_message(&content);
     assert_eq!(deepseek[0]["reasoning_content"], "");
 }
 
@@ -325,8 +335,8 @@ fn openrouter_replays_reasoning_as_plaintext_field() {
         {"type": "thinking", "thinking": "weighing options"},
         {"type": "text", "text": "done"}
     ]);
-    let msgs =
-        OpenAiClient::convert_assistant_message(&content, "anthropic/claude-sonnet-4.5", true);
+    let msgs = super::turn_builder::OpenAiTurn::new("anthropic/claude-sonnet-4.5", true, None)
+        .assistant_message(&content);
     assert_eq!(msgs[0]["reasoning"], "weighing options");
     assert!(msgs[0].get("reasoning_content").is_none());
 }
@@ -343,8 +353,8 @@ fn openrouter_replays_reasoning_details_verbatim() {
         ]},
         {"type": "text", "text": "done"}
     ]);
-    let msgs =
-        OpenAiClient::convert_assistant_message(&content, "anthropic/claude-sonnet-4.5", true);
+    let msgs = super::turn_builder::OpenAiTurn::new("anthropic/claude-sonnet-4.5", true, None)
+        .assistant_message(&content);
     let details = msgs[0]["reasoning_details"].as_array().unwrap();
     assert_eq!(details.len(), 2);
     assert_eq!(details[0]["signature"], "sig-1");
@@ -362,7 +372,8 @@ fn non_openrouter_drops_reasoning_details_keeps_plaintext() {
         ]},
         {"type": "text", "text": "done"}
     ]);
-    let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", false);
+    let msgs =
+        super::turn_builder::OpenAiTurn::new("gpt-4o", false, None).assistant_message(&content);
     assert_eq!(msgs[0]["reasoning_content"], "weighing options");
     assert!(msgs[0].get("reasoning_details").is_none());
 }
@@ -379,7 +390,8 @@ fn thinking_signature_is_never_emitted_on_openai_wire() {
         {"type": "text", "text": "done"}
     ]);
     for is_openrouter in [true, false] {
-        let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", is_openrouter);
+        let msgs = super::turn_builder::OpenAiTurn::new("gpt-4o", is_openrouter, None)
+            .assistant_message(&content);
         assert!(
             msgs[0].get("signature").is_none(),
             "signature must not be emitted (openrouter={is_openrouter}): {:?}",
@@ -391,7 +403,8 @@ fn thinking_signature_is_never_emitted_on_openai_wire() {
         );
     }
     // Plaintext replay still carries the readable thinking.
-    let msgs = OpenAiClient::convert_assistant_message(&content, "gpt-4o", true);
+    let msgs =
+        super::turn_builder::OpenAiTurn::new("gpt-4o", true, None).assistant_message(&content);
     assert_eq!(msgs[0]["reasoning"], "weighing options");
 }
 
@@ -400,7 +413,7 @@ fn tool_result_error_is_marked_in_band_for_openai_role() {
     let content = json!([
         {"type": "tool_result", "tool_use_id": "c1", "content": "Validation error: bad input", "is_error": true}
     ]);
-    let msgs = OpenAiClient::convert_user_message(&content);
+    let msgs = super::turn_builder::OpenAiTurn::user_message(&content);
     assert_eq!(msgs[0]["role"], "tool");
     assert!(msgs[0]["content"]
         .as_str()
@@ -488,8 +501,8 @@ fn deepseek_model_via_openrouter_replays_under_reasoning_field() {
         {"type": "thinking", "thinking": "weighing options"},
         {"type": "text", "text": "done"}
     ]);
-    let msgs =
-        OpenAiClient::convert_assistant_message(&content, "deepseek/deepseek-reasoner", true);
+    let msgs = super::turn_builder::OpenAiTurn::new("deepseek/deepseek-reasoner", true, None)
+        .assistant_message(&content);
     assert_eq!(msgs[0]["reasoning"], "weighing options");
     assert!(msgs[0].get("reasoning_content").is_none());
 }
@@ -502,4 +515,107 @@ fn mid_stream_provider_error_surfaces_as_error_event() {
     assert!(events
         .iter()
         .any(|e| matches!(e, Err(ApiError::HttpError { status: 502, .. }))));
+}
+
+/// Slice 2 characterization: the effort band between the pinned
+/// points — 4000 <= budget < 10000 is `medium`, below 4000 is `low`.
+#[test]
+fn thinking_effort_medium_and_low_bands_for_openai_reasoning_models() {
+    let client = dialect_client("https://api.openai.com");
+    for (budget, expected) in [
+        (4000u64, "medium"),
+        (9999, "medium"),
+        (3999, "low"),
+        (0, "low"),
+    ] {
+        let mut req = sample_request("o3-mini");
+        req.thinking = Some(json!({"type": "enabled", "budget_tokens": budget}));
+        let body = turn_body(&client, &req);
+        assert_eq!(body["reasoning_effort"], expected, "budget={budget}");
+        assert!(body.get("reasoning").is_none(), "budget={budget}");
+    }
+}
+
+/// Slice 2 characterization: a reasoning model with a present-but-
+/// budgetless `thinking` field still gets the `low` effort default.
+#[test]
+fn reasoning_model_without_budget_gets_low_effort() {
+    let client = dialect_client("https://api.openai.com");
+    let mut req = sample_request("gpt-5-mini");
+    req.thinking = Some(json!({"type": "enabled"}));
+    let body = turn_body(&client, &req);
+    assert_eq!(body["reasoning_effort"], "low");
+}
+
+/// Slice 2 characterization: OpenRouter with thinking present but
+/// no budget emits neither `reasoning` nor `reasoning_effort`
+/// (the closed body key set allows at most one of them, and there
+/// is no budget to put in either).
+#[test]
+fn openrouter_thinking_without_budget_emits_no_reasoning_fields() {
+    let client = dialect_client("https://openrouter.ai/api/v1");
+    let mut req = sample_request("anthropic/claude-sonnet-4.5");
+    req.thinking = Some(json!({"type": "enabled"}));
+    let body = turn_body(&client, &req);
+    assert!(body.get("reasoning").is_none());
+    assert!(body.get("reasoning_effort").is_none());
+}
+
+/// Slice 2 characterization: a non-reasoning, non-OpenRouter model
+/// drops the thinking field entirely — no reasoning keys at all.
+#[test]
+fn non_openrouter_non_reasoning_model_drops_thinking_entirely() {
+    let client = dialect_client("https://api.openai.com");
+    let mut req = sample_request("gpt-4o");
+    req.thinking = Some(json!({"type": "enabled", "budget_tokens": 8192}));
+    let body = turn_body(&client, &req);
+    assert!(body.get("reasoning").is_none());
+    assert!(body.get("reasoning_effort").is_none());
+    assert_eq!(body["max_tokens"], 4096);
+}
+
+/// Slice 2 characterization: tool defaults (`unknown` name, empty
+/// description, `{type:object}` parameters) and omission of the
+/// `tools` key for an empty tool list. No `tool_choice` is ever
+/// emitted (closed key set).
+#[test]
+fn tools_defaults_unknown_name_and_empty_tools_omitted() {
+    let client = dialect_client("https://api.openai.com");
+    let mut req = sample_request("gpt-4o");
+    req.tools = Some(vec![json!({})]);
+    let body = turn_body(&client, &req);
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["function"]["name"], "unknown");
+    assert_eq!(body["tools"][0]["function"]["description"], "");
+    assert_eq!(
+        body["tools"][0]["function"]["parameters"],
+        json!({"type": "object"})
+    );
+    assert!(body.get("tool_choice").is_none());
+
+    let mut req = sample_request("gpt-4o");
+    req.tools = Some(vec![]);
+    let body = turn_body(&client, &req);
+    assert!(body.get("tools").is_none());
+}
+
+/// Slice 2 characterization: multi-block system text joins with
+/// `\n\n`; a system whose blocks yield no text is omitted entirely.
+#[test]
+fn system_multi_block_join_and_empty_join_omission() {
+    let client = dialect_client("https://api.openai.com");
+    let mut req = sample_request("gpt-4o");
+    req.system = Some(vec![
+        json!({"type": "text", "text": "first"}),
+        json!({"type": "text", "text": "second"}),
+    ]);
+    let body = turn_body(&client, &req);
+    assert_eq!(body["messages"][0]["content"], "first\n\nsecond");
+
+    let mut req = sample_request("gpt-4o");
+    req.system = Some(vec![json!({"type": "text"})]);
+    let body = turn_body(&client, &req);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "empty system join must be omitted");
+    assert_eq!(messages[0]["role"], "user");
 }
