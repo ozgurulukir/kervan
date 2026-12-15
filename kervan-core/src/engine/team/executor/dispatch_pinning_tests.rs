@@ -738,3 +738,180 @@ async fn budget_skip_error_event_observed_before_terminal_persist_in_every_mode(
         );
     }
 }
+
+/// #1152 reachable construction for the DAG unreachable sweep
+/// (`executor.rs:2605`): an isolated-worktree DAG whose root merge
+/// fails with the `GIT_MERGE_TREE_UNAVAILABLE` capability error
+/// (git < 2.38). `merge_one_agent_worktree` fails the root node but
+/// deliberately skips `skip_dependents` for a capability error
+/// ("leave its dependents schedulable (issue #453)") — and since the
+/// root never entered the completed set, the dependent is
+/// Pending-but-not-ready: exactly the stall the sweep exists for.
+/// The fake `git` (injected via the kit's `merge_git_env`, NOT the
+/// process-global PATH — parallel tests share PATH) delegates to the
+/// real git for every subcommand except `merge-tree`, which it
+/// refuses with exit 129 and unknown-option stderr — the precise
+/// pre-2.38 shape that `classify_merge_preflight` buckets as a
+/// capability error. The agent itself succeeds hermetically (SSE
+/// fake, no tools); its worktree carries the root's seed commit so
+/// the merge pre-flight is reached.
+#[cfg(unix)]
+#[tokio::test]
+async fn capability_merge_failure_stalls_dependent_into_unreachable_sweep() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let init =
+        crate::utils::command::run_command_async("git", &["init", "-b", "main"], Some(&root))
+            .await
+            .unwrap();
+    assert!(init.success(), "git init failed: {}", init.stderr);
+    std::fs::write(root.join("f.txt"), "base\n").unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=Kervan Test",
+            "-c",
+            "user.email=test@kervan.local",
+            "commit",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let out = crate::utils::command::run_command_async("git", args, Some(&root))
+            .await
+            .unwrap();
+        assert!(out.success(), "seed git {:?} failed: {}", args, out.stderr);
+    }
+
+    // Fake git: pass through to the real binary except `merge-tree`.
+    let real_git = crate::utils::command::run_command_async("which", &["git"], None)
+        .await
+        .unwrap();
+    let real_git = real_git.stdout.trim().to_string();
+    let bin_dir = root.join("fake-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let fake_git = bin_dir.join("git");
+    std::fs::write(
+        &fake_git,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"merge-tree\" ]; then\n  echo \"error: unknown option \\`write-tree'\" >&2\n  exit 129\nfi\nexec \"{real_git}\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The fake git reaches ONLY the merge pre-flight, via the kit's
+    // `merge_git_env` — the process-global PATH is never touched, so
+    // parallel tests (e.g. sequence_merge_chaining) never see it.
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let fake_path = format!("{}:{}", bin_dir.display(), old_path);
+
+    // Preflight: the fake must produce the capability error shape.
+    let probe = crate::utils::command::run_command_async_with_env(
+        "git",
+        &["merge-tree", "--write-tree", "--name-only", "main", "main"],
+        Some(&root),
+        &[("PATH", &fake_path)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        probe.status.code(),
+        Some(129),
+        "fake git must refuse merge-tree"
+    );
+    assert!(
+        probe.stderr.contains("unknown option"),
+        "fake git must mimic pre-2.38 stderr, got: {}",
+        probe.stderr
+    );
+
+    // Hermetic agent: scripted SSE tool turn writes a file into the
+    // worktree (so `commit_task` advances the branch HEAD and the
+    // merge pre-flight is actually reached — a text-only turn would
+    // merge as NoChanges), then ends Completed; its worktree merge
+    // hits the fake git's capability error.
+    let base_url = spawn_sse_server(vec![
+        sse_tool_turn("ChainWrite", "toolu_1"),
+        sse_text_turn("root done"),
+    ]);
+    let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+        api_key: "test-key".to_string(),
+        base_url: Some(base_url),
+        max_retries: Some(0),
+        api_path: None,
+    }));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(ChainWriteTool {
+        seen: Arc::new(Mutex::new(Vec::new())),
+    })];
+    let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+    kit.sessions_dir = Some(root.join("sessions"));
+    kit.merge_git_env = vec![("PATH".to_string(), fake_path.clone())];
+    let executor = TeamExecutor::new(
+        api_client,
+        tools,
+        root.clone(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![]);
+    let mut team = executor
+        .create_team(
+            "capability stall".to_string(),
+            TeamConfig {
+                mode: TeamMode::Dag,
+                worktree: Some(crate::engine::team::worktree::WorktreeConfig {
+                    enabled: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    executor
+        .add_agent(&mut team, SubAgent::new("root", "root task"))
+        .await
+        .unwrap();
+    executor
+        .add_agent(
+            &mut team,
+            SubAgent::new("child", "child task").with_dependency("root"),
+        )
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(120), executor.execute(team))
+        .await
+        .expect("capability-stall run must finish (no hang past the sweep)");
+    let root_agent = result.team.get_agent("root").expect("root agent");
+    assert_eq!(
+        root_agent.status,
+        SubAgentStatus::Failed,
+        "root must end Failed at the capability-error merge"
+    );
+    let root_error = root_agent.error.clone().unwrap_or_default();
+    assert!(
+        root_error.contains("GIT_MERGE_TREE_UNAVAILABLE"),
+        "root error must name the capability code, got: {root_error}"
+    );
+    let child = result.team.get_agent("child").expect("child agent");
+    assert_eq!(
+        child.status,
+        SubAgentStatus::Skipped,
+        "child must be skipped by the unreachable sweep"
+    );
+    assert_eq!(
+        child.metadata.get("skip_reason").map(String::as_str),
+        Some("Unreachable: no runnable DAG node and no task in flight"),
+        "child skip reason must be the sweep's, got: {:?}",
+        child.metadata.get("skip_reason")
+    );
+    let err = result.error.clone().unwrap_or_default();
+    assert!(
+        err.contains("unreachable nodes: child"),
+        "terminal error must name the stalled node, got: {err}"
+    );
+    assert!(!result.success);
+}

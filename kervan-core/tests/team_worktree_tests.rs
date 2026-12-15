@@ -92,6 +92,7 @@ async fn test_worktree_manager_create_commit_merge_ff_cleanup() {
         &wt.branch_name,
         GitMergeStrategy::Commit,
         None,
+        &[],
     )
     .await
     .expect("merge task branch");
@@ -165,6 +166,7 @@ async fn test_worktree_parallel_three_way_merge() {
         &wt1.branch_name,
         GitMergeStrategy::Commit,
         None,
+        &[],
     )
     .await
     .expect("merge wt1");
@@ -177,6 +179,7 @@ async fn test_worktree_parallel_three_way_merge() {
         &wt2.branch_name,
         GitMergeStrategy::Commit,
         None,
+        &[],
     )
     .await
     .expect("merge wt2");
@@ -250,6 +253,7 @@ async fn test_worktree_conflict_leaves_main_intact() {
         &wt1.branch_name,
         GitMergeStrategy::Commit,
         None,
+        &[],
     )
     .await
     .expect("merge wt1");
@@ -262,6 +266,7 @@ async fn test_worktree_conflict_leaves_main_intact() {
         &wt2.branch_name,
         GitMergeStrategy::Commit,
         None,
+        &[],
     )
     .await
     .expect("merge wt2");
@@ -415,6 +420,7 @@ async fn test_worktree_squash_merge_preserves_staging_ownership() {
         &wt.branch_name,
         GitMergeStrategy::Squash,
         None,
+        &[],
     )
     .await
     .expect("merge squash");
