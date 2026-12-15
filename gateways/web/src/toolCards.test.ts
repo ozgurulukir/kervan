@@ -242,8 +242,34 @@ describe("diff panel text extraction (#1160)", () => {
     // output) must NOT collapse the card behind a mislabeled summary.
     assert.equal(looksLikeDiff("a@@b\n"), false);
     assert.equal(looksLikeDiff('src/x.ts:1: const s = "@@";\n'), false);
+    // Round-2 MINOR-1/NIT-2: prose pairs and mid-line markers never fire —
+    // every arm must start a line.
+    assert.equal(looksLikeDiff("@@ deploy @@ done\n"), false);
+    assert.equal(looksLikeDiff("see --- a/file and +++ b/file above\n"), false);
+    assert.equal(looksLikeDiff("quoted +++ b/x in prose\n"), false);
     // A real hunk header still fires even without any file marker.
     assert.equal(looksLikeDiff("@@ -1 +1 @@\n+x\n"), true);
+    assert.equal(looksLikeDiff("@@ -1,2 +3,4 @@ fn()\n+x\n"), true);
+    // A deleted `-- ` content line (renders `--- ...` inside a headerless
+    // hunk) is not a boundary: the gate fires on the real markers, and the
+    // summary counts it as the deletion it is (round-2 MINOR-3).
+    const sqlComment = [
+      "--- a/q.sql",
+      "+++ b/q.sql",
+      "@@ -1,3 +1,2 @@",
+      " -- keep",
+      "--- drop this comment",
+      "-old",
+      "+new",
+    ].join("\n");
+    assert.equal(looksLikeDiff(sqlComment), true);
+    const sqlSummary = lift(DIFF_PANEL, "diffSummary")(sqlComment);
+    assert.deepEqual(JSON.parse(JSON.stringify(sqlSummary)), {
+      add: 1,
+      del: 2,
+      files: 1,
+      label: "+1 \u22122 \u00B7 1 file",
+    });
   });
 
   test("a plain-string result passes through unchanged", () => {
@@ -633,6 +659,7 @@ describe("diff panel text extraction (#1160)", () => {
       const { diffPanel } = makeCards(undefined);
       assert.equal(diffPanel.looksLikeDiff(DIFF), true);
       assert.equal(diffPanel.looksLikeDiff("hello\n"), false);
+      assert.equal(diffPanel.looksLikeDiff("@@ deploy @@ done\n"), false);
       assert.equal(diffPanel.looksLikeDiff(""), false);
       assert.equal(diffPanel.looksLikeDiff(null), false);
       assert.equal(diffPanel.looksLikeDiff(42), false);
@@ -744,6 +771,55 @@ describe("diff panel text extraction (#1160)", () => {
       assert.ok(bodyEl.textContent!.includes("diff --git"), bodyEl.textContent);
       assert.ok(bodyEl.textContent!.startsWith("\u2717"), bodyEl.textContent);
       assert.equal(bodyEl.querySelector("button.tool-diff-btn"), null);
+    });
+
+    test("panel sections and card summary agree on headerless chunks (#1165 round-2 MINOR-2)", () => {
+      const twoChunks = [
+        "--- a/one",
+        "+++ b/one",
+        "@@ -1,1 +1,1 @@",
+        "-old1",
+        "+new1",
+        "--- a/two",
+        "+++ b/two",
+        "@@ -1,1 +1,1 @@",
+        "-old2",
+        "+new2",
+      ].join("\n");
+      const secs = lift(DIFF_PANEL, "diffFileSections")(twoChunks);
+      // Two per-file sections, each named from its own +++ line...
+      assert.equal(secs.length, 2);
+      assert.deepEqual(
+        secs.map((sec: { path: string }) => sec.path),
+        ["one", "two"],
+      );
+      // ...and the section sums ARE the card summary (no marker miscount).
+      const sum = lift(DIFF_PANEL, "diffSummary")(twoChunks);
+      assert.equal(
+        secs.reduce((n: number, sec: { add: number }) => n + sec.add, 0),
+        sum.add,
+      );
+      assert.equal(
+        secs.reduce((n: number, sec: { del: number }) => n + sec.del, 0),
+        sum.del,
+      );
+      assert.equal(secs.length, sum.files);
+      // A chunk with no hunk still splits (round-2 NIT-1) — the boundary
+      // rule does not require an open hunk.
+      const noHunk = [
+        "--- a/one",
+        "+++ b/one",
+        "--- a/two",
+        "+++ b/two",
+        "@@ -1,1 +1,1 @@",
+        "+new2",
+      ].join("\n");
+      const secs2 = lift(DIFF_PANEL, "diffFileSections")(noHunk);
+      assert.equal(secs2.length, 2);
+      assert.deepEqual(
+        secs2.map((sec: { path: string }) => sec.path),
+        ["one", "two"],
+      );
     });
 
     test("a missing showDiffPreview dep degrades to a harmless button", () => {

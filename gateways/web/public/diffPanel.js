@@ -28,18 +28,41 @@
       hunks: 0,
       inHunk: false,
     });
-    for (const raw of diffText.split("\n")) {
+    const all = diffText.split("\n");
+    let sawGitHeader = false;
+    for (let idx = 0; idx < all.length; idx++) {
+      const raw = all[idx];
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-      if (line.startsWith("diff --git ")) {
+      // A headerless `diff -u` boundary (#1165 round-2): a `--- ` line
+      // followed by `+++ ` starts a new file section — but only with the
+      // lookahead, so a deleted content line starting `-- ` inside a hunk
+      // (which renders as `--- ...`) is not mistaken for a boundary.
+      // Sections here and the card summary share this rule so the two
+      // surfaces can never disagree on the same text.
+      const nextRaw = all[idx + 1] || "";
+      const next = nextRaw.endsWith("\r") ? nextRaw.slice(0, -1) : nextRaw;
+      const headerlessBoundary =
+        line.startsWith("--- ") &&
+        next.startsWith("+++ ") &&
+        !sawGitHeader &&
+        cur !== null &&
+        cur.lines.some((l) => l.startsWith("+++ "));
+      if (line.startsWith("diff --git ") || headerlessBoundary) {
         if (cur) secs.push(cur);
         cur = blank();
-        cur.header = line;
+        if (line.startsWith("diff --git ")) {
+          cur.header = line;
+          sawGitHeader = true;
+        }
       }
       if (!cur) cur = blank();
       cur.lines.push(line);
       if (line.startsWith("+++ b/") && !cur.path)
         // slice, not split: paths may contain spaces (renames too)
         cur.path = line.slice("+++ b/".length);
+      else if (line.startsWith("+++ ") && !cur.path)
+        // Headerless `diff -u` (no b/ prefix): the +++ line names the file.
+        cur.path = line.slice("+++ ".length);
       else if (line.startsWith("@@")) {
         cur.hunks++;
         cur.inHunk = true;
@@ -68,32 +91,44 @@
   // never count as changes, and a `diff --git` header — or a headerless
   // `--- `/`+++ ` chunk boundary — resets the hunk.
   function looksLikeDiff(text) {
-    return (
-      typeof text === "string" &&
-      (text.startsWith("diff --git") ||
-        text.includes("--- a/") ||
-        text.includes("+++ b/") ||
-        /@@ .* @@/.test(text))
-    );
+    if (typeof text !== "string") return false;
+    // One anchored line scan (#1165 round-2): every arm must start a line —
+    // a `diff --git` header, a `--- a/`/`+++ b/` file marker, or a real
+    // hunk header `@@ -a,b +c,d @@`. Mid-line prose (`@@ deploy @@ done`,
+    // a doc quoting `--- a/`) must never collapse a card behind a
+    // mislabeled summary.
+    for (const raw of text.split("\n")) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (
+        line.startsWith("diff --git ") ||
+        line.startsWith("--- a/") ||
+        line.startsWith("+++ b/") ||
+        /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line)
+      )
+        return true;
+    }
+    return false;
   }
-
   function diffSummary(text) {
     let add = 0;
     let del = 0;
     let files = 0;
     let headerless = 0;
     let inHunk = false;
-    for (const raw of text.split("\n")) {
+    const all = text.split("\n");
+    for (let idx = 0; idx < all.length; idx++) {
+      const raw = all[idx];
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
       if (line.startsWith("diff --git ")) {
         files++;
         inHunk = false;
         continue;
       }
-      // A headerless `diff -u` chunk boundary: `--- ` while a hunk is open
-      // (and no git header has been seen) starts the next file there, so
-      // its marker lines are headers again, not changes.
-      if (line.startsWith("--- ") && inHunk && files === 0) {
+      // Headerless `diff -u` boundary — the same lookahead rule
+      // `diffFileSections` uses above, so summary and panel agree.
+      const nextRaw = all[idx + 1] || "";
+      const next = nextRaw.endsWith("\r") ? nextRaw.slice(0, -1) : nextRaw;
+      if (line.startsWith("--- ") && next.startsWith("+++ ") && files === 0) {
         headerless++;
         inHunk = false;
         continue;
@@ -103,7 +138,7 @@
       else if (inHunk && line.startsWith("-")) del++;
     }
     // No git headers: one file, plus one per headerless boundary above.
-    const fileCount = files > 0 ? files : headerless + 1;
+    const fileCount = files > 0 ? files : Math.max(headerless, 1);
     return {
       add,
       del,
