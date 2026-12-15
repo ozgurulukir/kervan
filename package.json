@@ -31,12 +31,12 @@
   },
   "devDependencies": {
     "husky": "^9.1.0",
-    "lint-staged": "^17.6.3",
+    "lint-staged": "^17.7.0",
     "prettier": "^3.10.2",
-    "eslint": "^10.16.0",
-    "@typescript-eslint/parser": "^8.74.0",
-    "@typescript-eslint/eslint-plugin": "^8.74.0",
-    "eslint-config-prettier": "^10.1.9",
+    "eslint": "^10.17.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "eslint-config-prettier": "^10.2.0",
     "typescript": "^5.6.0",
     "tsx": "^4.19.0",
     "esbuild": "^0.28.2"
