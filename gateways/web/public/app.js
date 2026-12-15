@@ -1063,6 +1063,16 @@ function renderAssistantStreaming() {
   }
 }
 
+// #1164: the diff panel is loaded first and handed into toolCards as the
+// `showDiffPreview` callback, so a card's own `View diff` button opens it.
+// Nothing auto-opens it anymore — the tool_result handler below no longer
+// sniffs for diffs (that gate moved into the card, which renders the
+// summary-and-button when the result is a diff).
+const { showDiffPreview, looksLikeDiff, diffSummary } = moduleGuard.loadModule(
+  "diffPanel.js",
+  window.KervanDiffPanel,
+  { $ },
+);
 const toolCards = moduleGuard.loadModule(
   "toolCards.js",
   window.KervanToolCards,
@@ -1073,15 +1083,13 @@ const toolCards = moduleGuard.loadModule(
     endStick,
     esc,
     showImageModal,
+    showDiffPreview,
+    looksLikeDiff,
+    diffSummary,
     $,
   },
 );
-const { addToolCall, addToolResult, toolOutputText } = toolCards;
-const { showDiffPreview } = moduleGuard.loadModule(
-  "diffPanel.js",
-  window.KervanDiffPanel,
-  { $ },
-);
+const { addToolCall, addToolResult } = toolCards;
 
 function addStatsBar(result) {
   const stick = beginStick();
@@ -2289,18 +2297,10 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       break;
     case "tool_result": {
       s.lastStreamType = "tool_result";
+      // #1164: no diff sniff and no auto-open here anymore. If the result is
+      // a diff, the card itself renders the `+N −M · K files · K hunks`
+      // summary and its `View diff` button; only its click opens the panel.
       addToolResult(e.tool_use_id, e.output, e.is_error, tab);
-      // #1160: extract text BEFORE the diff sniff (stringifying collapsed \n).
-      const outStr = toolOutputText(e.tool_name, e.output);
-      if (
-        outStr.includes("@@") ||
-        outStr.startsWith("diff --git") ||
-        outStr.includes("--- a/") ||
-        outStr.includes("+++ b/")
-      ) {
-        if (isActive())
-          showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
-      }
       break;
     }
     case "permission_request":

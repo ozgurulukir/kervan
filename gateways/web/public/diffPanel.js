@@ -1,6 +1,8 @@
 /**
  * Diff preview panel (#1160 — extracted from toolCards.js so the card file
  * keeps its line budget; same sibling-bundle shape as graphVisualizer.js).
+ * Since #1164 it also hosts the card's diff gate (`looksLikeDiff` /
+ * `diffSummary`) — the same hunk-aware counting the sections below use.
  *
  * A unified diff is read per file, so each `diff --git` chunk becomes a
  * collapsible `<details>` section headed by its filename and a
@@ -10,10 +12,13 @@
 (function () {
   "use strict";
 
-  // Per-file sections of a unified diff: +/− counted only inside hunks, so
-  // `+++` file markers and `++`-prefixed content lines are not miscounted.
-  // Lines before the first header (a `git log -p` preamble) form a
-  // headerless section.
+  // Per-file sections of a unified diff: +/− counted only inside hunks, and
+  // each hunk's remaining old/new line counts come from its
+  // `@@ -a,b +c,d @@` header. That keeps `+++` markers and `++`-prefixed
+  // content from being miscounted, and makes a deleted `--- ` line followed
+  // by an added `+++ ` line inside an active hunk stay content instead of
+  // opening a phantom file. Lines before the first header (a `git log -p`
+  // preamble) form a headerless section.
   function diffFileSections(diffText) {
     const secs = [];
     let cur = null;
@@ -21,28 +26,77 @@
       header: "",
       path: "",
       lines: [],
+      kinds: [],
       add: 0,
       del: 0,
       hunks: 0,
-      inHunk: false,
+      oldLeft: 0,
+      newLeft: 0,
+      isFile: false,
     });
-    for (const raw of diffText.split("\n")) {
+    const all = diffText.split("\n");
+    let sawGitHeader = false;
+    for (let idx = 0; idx < all.length; idx++) {
+      const raw = all[idx];
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-      if (line.startsWith("diff --git ")) {
+      const nextRaw = all[idx + 1] || "";
+      const next = nextRaw.endsWith("\r") ? nextRaw.slice(0, -1) : nextRaw;
+      const active = cur !== null && (cur.oldLeft > 0 || cur.newLeft > 0);
+      // A headerless `diff -u` boundary: a `--- ` line followed by `+++ `
+      // starts a new file section, except inside an active hunk where the
+      // pair is deleted/added content. Once a `diff --git` header is seen,
+      // git diffs split on those headers only.
+      const boundary =
+        !sawGitHeader &&
+        line.startsWith("--- ") &&
+        next.startsWith("+++ ") &&
+        !active &&
+        cur !== null &&
+        cur.lines.length > 0;
+      if (line.startsWith("diff --git ") || boundary) {
         if (cur) secs.push(cur);
         cur = blank();
-        cur.header = line;
+        if (line.startsWith("diff --git ")) {
+          cur.header = line;
+          cur.isFile = true;
+          sawGitHeader = true;
+        }
       }
       if (!cur) cur = blank();
-      cur.lines.push(line);
-      if (line.startsWith("+++ b/") && !cur.path)
-        // slice, not split: paths may contain spaces (renames too)
-        cur.path = line.slice("+++ b/".length);
-      else if (line.startsWith("@@")) {
+      const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      let kind = "meta";
+      if (hunk) {
         cur.hunks++;
-        cur.inHunk = true;
-      } else if (cur.inHunk && line.startsWith("+")) cur.add++;
-      else if (cur.inHunk && line.startsWith("-")) cur.del++;
+        cur.isFile = true;
+        cur.oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+        cur.newLeft = hunk[4] === undefined ? 1 : Number(hunk[4]);
+        kind = "hunk";
+      } else if (active && line.startsWith("+")) {
+        cur.add++;
+        if (cur.newLeft > 0) cur.newLeft--;
+        kind = "add";
+      } else if (active && line.startsWith("-")) {
+        cur.del++;
+        if (cur.oldLeft > 0) cur.oldLeft--;
+        kind = "del";
+      } else if (active && line.startsWith(" ")) {
+        if (cur.oldLeft > 0) cur.oldLeft--;
+        if (cur.newLeft > 0) cur.newLeft--;
+        kind = "context";
+      } else if (!active && line.startsWith("+++ ")) {
+        // Headerless `diff -u` (no b/ prefix) also names the file; slice, not
+        // split, so paths with spaces (renames too) survive.
+        if (!cur.path) {
+          cur.path = line.startsWith("+++ b/")
+            ? line.slice("+++ b/".length)
+            : line.slice("+++ ".length);
+        }
+        cur.isFile = true;
+      } else if (!/^(diff |index |--- |\+\+\+ |@@)/.test(line)) {
+        kind = "context";
+      }
+      cur.lines.push(line);
+      cur.kinds.push(kind);
     }
     if (cur) secs.push(cur);
     for (const s of secs) {
@@ -55,6 +109,59 @@
     return secs;
   }
 
+  // The card's diff gate (#1164): moved here with the panel. Markers must
+  // start a line — a `diff --git` header, a `--- a/`/`+++ b/` file marker,
+  // or a hunk header `@@ -a,b +c,d @@` — so mid-line prose (`@@ deploy @@
+  // done`, a doc quoting `--- a/`) and a bare `@@` substring in tool output
+  // never collapse a card behind a mislabeled summary.
+  function looksLikeDiff(text) {
+    if (typeof text !== "string") return false;
+    for (const raw of text.split("\n")) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (
+        line.startsWith("diff --git ") ||
+        line.startsWith("--- a/") ||
+        line.startsWith("+++ b/") ||
+        /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  // One line of card summary, aggregated from the same sections the panel
+  // renders so counts and hunks can never disagree with what opens.
+  function diffSummary(text) {
+    let add = 0;
+    let del = 0;
+    let hunks = 0;
+    let files = 0;
+    for (const sec of diffFileSections(text)) {
+      if (!sec.isFile) continue;
+      add += sec.add;
+      del += sec.del;
+      hunks += sec.hunks;
+      files++;
+    }
+    if (files === 0) files = 1;
+    return {
+      add,
+      del,
+      files,
+      hunks,
+      label:
+        "+" +
+        add +
+        " \u2212" +
+        del +
+        " \u00B7 " +
+        files +
+        (files === 1 ? " file" : " files") +
+        " \u00B7 " +
+        hunks +
+        (hunks === 1 ? " hunk" : " hunks"),
+    };
+  }
   function create(deps) {
     const { $ } = deps;
     let currentDiffText = "";
@@ -94,20 +201,17 @@
         sum.appendChild(name);
         sum.appendChild(meta);
         det.appendChild(sum);
-        for (const line of sec.lines) {
+        sec.lines.forEach((line, i) => {
           const lineEl = doc.createElement("div");
           lineEl.className = "diff-line";
-          if (line.startsWith("+") && !line.startsWith("+++"))
-            lineEl.classList.add("diff-line-add");
-          else if (line.startsWith("-") && !line.startsWith("---"))
-            lineEl.classList.add("diff-line-del");
-          else if (line.startsWith("@@"))
-            lineEl.classList.add("diff-line-hunk");
-          else if (/^(diff |index |---|\+\+\+)/.test(line))
-            lineEl.classList.add("diff-line-meta");
+          const kind = sec.kinds[i];
+          if (kind === "add") lineEl.classList.add("diff-line-add");
+          else if (kind === "del") lineEl.classList.add("diff-line-del");
+          else if (kind === "hunk") lineEl.classList.add("diff-line-hunk");
+          else if (kind === "meta") lineEl.classList.add("diff-line-meta");
           lineEl.textContent = line || " ";
           det.appendChild(lineEl);
-        }
+        });
         bodyEl.appendChild(det);
       });
       panel.classList.remove("hidden");
@@ -127,7 +231,7 @@
       });
     });
 
-    return { showDiffPreview };
+    return { showDiffPreview, looksLikeDiff, diffSummary };
   }
 
   window.KervanDiffPanel = { create };
