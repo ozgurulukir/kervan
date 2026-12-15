@@ -104,14 +104,12 @@ fn test_deserialize_error_event() {
 fn test_is_retryable_rate_limited() {
     let err = ApiError::RateLimited;
     assert!(err.is_retryable());
-    assert!(is_retryable(&err));
 }
 
 #[test]
 fn test_is_retryable_server_error() {
     let err = ApiError::ServerError { status: 500 };
     assert!(err.is_retryable());
-    assert!(is_retryable(&err));
 
     let err = ApiError::ServerError { status: 503 };
     assert!(err.is_retryable());
@@ -121,7 +119,6 @@ fn test_is_retryable_server_error() {
 fn test_not_retryable_auth_error() {
     let err = ApiError::AuthError;
     assert!(!err.is_retryable());
-    assert!(!is_retryable(&err));
 }
 
 #[test]
@@ -130,21 +127,18 @@ fn test_not_retryable_bad_request() {
         message: "invalid model".to_string(),
     };
     assert!(!err.is_retryable());
-    assert!(!is_retryable(&err));
 }
 
 #[test]
 fn test_not_retryable_parse_error() {
     let err = ApiError::ParseError("bad json".to_string());
     assert!(!err.is_retryable());
-    assert!(!is_retryable(&err));
 }
 
 #[test]
 fn test_not_retryable_network_error() {
     let err = ApiError::NetworkError("connection refused".to_string());
     assert!(!err.is_retryable());
-    assert!(!is_retryable(&err));
 }
 
 #[test]
@@ -154,14 +148,12 @@ fn test_not_retryable_http_error() {
         message: "Forbidden".to_string(),
     };
     assert!(!err.is_retryable());
-    assert!(!is_retryable(&err));
 }
 
 #[test]
 fn test_is_auth_error() {
     let auth_err = ApiError::AuthError;
     assert!(auth_err.is_auth_error());
-    assert!(is_auth_error(&auth_err));
 }
 
 #[test]
@@ -184,11 +176,6 @@ fn test_is_not_auth_error() {
         assert!(
             !err.is_auth_error(),
             "Expected is_auth_error to be false for {:?}",
-            err
-        );
-        assert!(
-            !is_auth_error(&err),
-            "Expected is_auth_error standalone helper to be false for {:?}",
             err
         );
     }
