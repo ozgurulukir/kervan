@@ -3,7 +3,12 @@ import type { Duplex } from "stream";
 import type { WebSocketServer } from "ws";
 import { createLogger } from "kervan-ipc/logger";
 import { isHostHeaderAllowed, isOriginAllowed } from "./origin.js";
-import { isValidToken, parseRequestUrl } from "./server.js";
+import { parseRequestUrl } from "./server.js";
+import {
+  createAuthGate,
+  type AuthGate,
+  type CredentialKind,
+} from "./authSession.js";
 import { readSessionCookie } from "./sessionCookie.js";
 
 const logger = createLogger("web");
@@ -12,33 +17,45 @@ export interface UpgradeGateOptions {
   host: string;
   expectedToken: string;
   maxClients?: number;
+  authGate?: AuthGate;
 }
 
-function rejectUpgrade(socket: Duplex, status: string, body: string): void {
+function rejectUpgrade(
+  socket: Duplex,
+  status: string,
+  body: string,
+  retryAfterSeconds?: number,
+): void {
   socket.write(
-    `HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${body}\n`,
+    `HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nConnection: close\r\n` +
+      (retryAfterSeconds === undefined
+        ? ""
+        : `Retry-After: ${retryAfterSeconds}\r\n`) +
+      `\r\n${body}\n`,
   );
   socket.destroy();
 }
 
+/** Query/Bearer/protocol carry the master token; only the cookie is a session. */
 function extractUpgradeToken(
   reqUrl: URL,
   headers: http.IncomingHttpHeaders,
-): string | null {
-  let token = reqUrl.searchParams.get("token");
-  if (!token && headers.authorization?.startsWith("Bearer ")) {
-    token = headers.authorization.slice(7).trim();
+): { value: string | null; kind: CredentialKind } {
+  const query = reqUrl.searchParams.get("token");
+  if (query) return { value: query, kind: "master" };
+  if (headers.authorization?.startsWith("Bearer ")) {
+    return { value: headers.authorization.slice(7).trim(), kind: "master" };
   }
-  if (!token && headers["x-kervan-token"]) {
-    token = headers["x-kervan-token"] as string;
+  if (headers["x-kervan-token"]) {
+    return { value: headers["x-kervan-token"] as string, kind: "master" };
   }
-  if (!token && headers["sec-websocket-protocol"]) {
-    token = headers["sec-websocket-protocol"] as string;
+  if (headers["sec-websocket-protocol"]) {
+    return {
+      value: headers["sec-websocket-protocol"] as string,
+      kind: "master",
+    };
   }
-  if (!token) {
-    token = readSessionCookie(headers.cookie);
-  }
-  return token;
+  return { value: readSessionCookie(headers.cookie), kind: "session" };
 }
 
 export function createUpgradeHandler(
@@ -46,6 +63,7 @@ export function createUpgradeHandler(
   opts: UpgradeGateOptions,
 ): (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void {
   const maxClients = opts.maxClients ?? 32;
+  const gate = opts.authGate ?? createAuthGate(opts.expectedToken);
   return (req, socket, head) => {
     socket.on("error", (err: Error) => {
       logger.warn(`[web] upgrade socket error: ${err.message}`);
@@ -87,15 +105,23 @@ export function createUpgradeHandler(
         "Bad Request: Malformed request URL or Host header.",
       );
     }
-    const token = extractUpgradeToken(reqUrl, req.headers);
-    if (!isValidToken(token, opts.expectedToken)) {
+    const { value, kind } = extractUpgradeToken(reqUrl, req.headers);
+    const decision = gate.authorize(value, kind, req.socket.remoteAddress);
+    if (!decision.ok) {
+      const throttled = decision.status === 429;
       logger.warn(
-        `[web-auth] 401 Unauthorized WebSocket upgrade attempt from ${req.socket.remoteAddress}`,
+        `[web-auth] ${decision.status} WebSocket upgrade refusal from ${req.socket.remoteAddress}${throttled ? " (throttled)" : ""}`,
       );
+      const retryAfterSeconds = throttled
+        ? Math.ceil((decision.retryAfterMs ?? 0) / 1000)
+        : undefined;
       return rejectUpgrade(
         socket,
-        "401 Unauthorized",
-        "Unauthorized: Missing or invalid authentication token.",
+        throttled ? "429 Too Many Requests" : "401 Unauthorized",
+        throttled
+          ? "Too Many Requests: token attempts throttled. Retry later."
+          : "Unauthorized: Missing or invalid authentication token.",
+        retryAfterSeconds,
       );
     }
     if (wss.clients.size >= maxClients) {

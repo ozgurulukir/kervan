@@ -5,7 +5,6 @@
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
-import * as crypto from "crypto";
 import { pathToFileURL } from "url";
 import { WebSocketServer, WebSocket } from "ws";
 import { createLogger } from "kervan-ipc/logger";
@@ -70,6 +69,17 @@ import {
   requestIsSecure,
   serializeSessionCookie,
 } from "./sessionCookie.js";
+import {
+  createAuthGate,
+  createSessionCredential,
+  loadExpectedToken,
+  type AuthDecision,
+  type AuthGate,
+} from "./authSession.js";
+import { createAuthThrottle } from "./authThrottle.js";
+export { isValidToken } from "./authSession.js";
+import { startupLogLines } from "./startupBanner.js";
+export { startupLogLines } from "./startupBanner.js";
 import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
 import { createRejectionLog, type RejectionLog } from "./rejectionLog.js";
@@ -109,46 +119,6 @@ const DEFAULT_WEB_PORT = 8080;
  */
 const DETACHED_TURN_CAP_MS = 10 * 60_000;
 
-function loadExpectedToken(): string {
-  if (process.env.KERVAN_WEB_TOKEN) {
-    return process.env.KERVAN_WEB_TOKEN;
-  }
-  try {
-    const cfg = loadConfig();
-    const token = cfg.web?.token;
-    if (typeof token === "string" && token.length > 0) {
-      return token;
-    }
-  } catch {}
-  return crypto.randomBytes(16).toString("hex");
-}
-
-/**
- * Build the startup banner. `token` is a parameter so tests can prove that no
- * source (env, config, generated) reaches a log line; it is never interpolated
- * into the output. The operator supplies the token from their own config.
- */
-export function startupLogLines(
-  host: string,
-  port: number,
-  token: string,
-  cwd: string,
-  daemonPid: number,
-  publicDir: string,
-): string[] {
-  const displayHost = host === "0.0.0.0" ? "localhost" : host;
-  void token;
-  return [
-    `\nKervan Web running at http://${displayHost}:${port}/?token=[REDACTED]`,
-    `   Address: ${displayHost}:${port}`,
-    "   Auth: set KERVAN_WEB_TOKEN or web.token in config, then append the token to the URL above",
-    `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
-    `   CWD: ${cwd}`,
-    `   Daemon: pid=${daemonPid}`,
-    `   Public: ${publicDir}\n`,
-  ];
-}
-
 /**
  * Parse the request URL against the Host header. Node's HTTP parser accepts
  * spaces (and other oddities) in header values that `new URL` rejects — a
@@ -165,17 +135,6 @@ export function parseRequestUrl(
   } catch {
     return null;
   }
-}
-
-export function isValidToken(
-  providedToken: string | null | undefined,
-  expectedToken: string,
-): boolean {
-  if (!providedToken) return false;
-  const providedBuf = Buffer.from(providedToken, "utf-8");
-  const expectedBuf = Buffer.from(expectedToken, "utf-8");
-  if (providedBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -205,12 +164,40 @@ const resolvesToEntryDocument = (pathname: string): boolean =>
 export interface HttpGateOptions {
   expectedToken?: string;
   boundHost?: string;
+  authGate?: AuthGate;
+}
+
+/** One refusal path for all token-guessed surfaces, including the 429. */
+function refuseAuth(
+  res: http.ServerResponse,
+  decision: AuthDecision,
+  surface: string,
+  remote: string | undefined,
+): void {
+  const throttled = decision.status === 429;
+  logger.warn(
+    `[web-auth] ${decision.status} refusal on ${surface} from ${remote}${throttled ? " (throttled)" : ""}`,
+  );
+  res.writeHead(decision.status ?? 401, {
+    ...securityResponseHeaders(),
+    ...(throttled
+      ? {
+          "Retry-After": String(Math.ceil((decision.retryAfterMs ?? 0) / 1000)),
+        }
+      : {}),
+  });
+  res.end(
+    throttled
+      ? "Too Many Requests: token attempts throttled. Retry later.\n"
+      : "Unauthorized: Missing or invalid authentication token.\n",
+  );
 }
 
 export function createHttpHandler(
   serve: StaticServe = serveStatic,
   opts: HttpGateOptions = {},
 ): http.RequestListener {
+  const gate = opts.authGate ?? createAuthGate(opts.expectedToken ?? "");
   return (req, res) => {
     if (req.method !== "GET") {
       res.writeHead(405, securityResponseHeaders());
@@ -252,20 +239,19 @@ export function createHttpHandler(
       const query = new URL(req.url || "/", "http://localhost").searchParams;
       const hdr = req.headers.authorization;
       const fromHdr = hdr?.startsWith("Bearer ") ? hdr.slice(7).trim() : null;
-      // `||`, not `??`: an empty `?token=` must fall back to the header and
-      // then the session cookie instead of shadowing a valid credential.
       const q = query.get("token");
-      const fromCookie = readSessionCookie(req.headers.cookie);
+      // `||`, not `??`: an empty `?token=` falls back to the header and then
+      // the session cookie; a raw token is only ever a query/header value.
       // Auth disabled: there is nothing to fail, so answer like a valid token.
-      if (
-        opts.expectedToken &&
-        !isValidToken(q || fromHdr || fromCookie, opts.expectedToken)
-      ) {
-        logger.warn(
-          `[web-auth] 401 Unauthorized auth probe from ${req.socket.remoteAddress}`,
-        );
-        res.writeHead(401, securityResponseHeaders());
-        res.end("Unauthorized: Missing or invalid authentication token.\n");
+      const decision: AuthDecision = opts.expectedToken
+        ? gate.authorize(
+            q || fromHdr || readSessionCookie(req.headers.cookie),
+            q || fromHdr ? "master" : "session",
+            req.socket.remoteAddress,
+          )
+        : { ok: true };
+      if (!decision.ok) {
+        refuseAuth(res, decision, "auth probe", req.socket.remoteAddress);
         return;
       }
       res.writeHead(204, securityResponseHeaders());
@@ -284,31 +270,32 @@ export function createHttpHandler(
         req.url || "/",
         "http://localhost",
       ).searchParams.get("token");
-      const token = queryToken ?? "";
-      const tokenValid = isValidToken(token, opts.expectedToken);
-      // #731/#733: the address-bar scrub leaves a reload with no query token,
-      // so the session cookie authenticates reloads (as well as /api/auth and
-      // the WebSocket upgrade). An explicit query token still wins over the
-      // cookie so a stale URL token fails closed rather than silently reusing
-      // an older session.
-      const authenticated =
-        queryToken !== null
-          ? tokenValid
-          : isValidToken(
-              readSessionCookie(req.headers.cookie),
-              opts.expectedToken,
-            );
-      if (!authenticated) {
-        logger.warn(
-          `[web-auth] 401 Unauthorized static request for ${pathname} from ${req.socket.remoteAddress}`,
+      // #731/#733/#1199: the address-bar scrub leaves a reload with no query
+      // token, so a derived session credential authenticates reloads (as well
+      // as /api/auth and the WebSocket upgrade). An explicit query token still
+      // wins over the cookie so a stale URL token fails closed.
+      const decision = gate.authorize(
+        queryToken ?? readSessionCookie(req.headers.cookie),
+        queryToken !== null ? "master" : "session",
+        req.socket.remoteAddress,
+      );
+      if (!decision.ok) {
+        refuseAuth(
+          res,
+          decision,
+          `static request for ${pathname}`,
+          req.socket.remoteAddress,
         );
-        res.writeHead(401, securityResponseHeaders());
-        res.end("Unauthorized: Missing or invalid authentication token.\n");
         return;
       }
-      if (tokenValid) {
+      // Only a successful master-token entry load mints a new credential —
+      // never persist the master token itself in a cookie.
+      if (queryToken !== null) {
         entryHeaders = {
-          "Set-Cookie": serializeSessionCookie(token, requestIsSecure(req)),
+          "Set-Cookie": serializeSessionCookie(
+            createSessionCredential(opts.expectedToken),
+            requestIsSecure(req),
+          ),
         };
       }
     }
@@ -1220,6 +1207,10 @@ async function main() {
       : (cfg.web?.port ?? DEFAULT_WEB_PORT);
   const cwd = process.cwd();
   const expectedToken = loadExpectedToken();
+  // One counter for all three token-guess surfaces (#1199).
+  const authGate = createAuthGate(expectedToken, {
+    throttle: createAuthThrottle(),
+  });
   const allowedRoots = resolveGatewayRoots(
     args,
     cfg.web?.allowed_roots,
@@ -1262,7 +1253,7 @@ async function main() {
 
   // HTTP server — loopback Host check + token-gated entry document (#468).
   const server = http.createServer(
-    createHttpHandler(undefined, { expectedToken, boundHost: host }),
+    createHttpHandler(undefined, { expectedToken, boundHost: host, authGate }),
   );
 
   // Surface listen failures (e.g. port already in use) instead of letting the
@@ -1306,6 +1297,7 @@ async function main() {
     createUpgradeHandler(wss, {
       host,
       expectedToken,
+      authGate,
       maxClients: MAX_WS_CLIENTS,
     }),
   );

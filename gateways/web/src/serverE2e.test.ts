@@ -4,8 +4,24 @@ import http from "node:http";
 import zlib from "node:zlib";
 import { WebSocketServer, WebSocket } from "ws";
 import { createHttpHandler, createUpgradeHandler } from "./server.js";
+import { createAuthGate, verifySessionCredential } from "./authSession.js";
+import { createAuthThrottle } from "./authThrottle.js";
+import {
+  readSessionCookie,
+  SESSION_COOKIE_MAX_AGE_SECONDS,
+} from "./sessionCookie.js";
 
 const TOKEN = "e2e-test-token-0123456789abcdef";
+// One gate for all three surfaces, with an injected clock so throttle tests
+// never sleep. Every request in this suite shares the same client key.
+let clock = 1_000_000;
+const authGate = createAuthGate(TOKEN, {
+  throttle: createAuthThrottle(),
+  nowMs: () => clock,
+});
+const advance = (ms: number) => {
+  clock += ms;
+};
 
 function httpGet(
   port: number,
@@ -45,12 +61,17 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
       createHttpHandler(undefined, {
         expectedToken: TOKEN,
         boundHost: "127.0.0.1",
+        authGate,
       }),
     );
     wss = new WebSocketServer({ noServer: true });
     server.on(
       "upgrade",
-      createUpgradeHandler(wss, { host: "127.0.0.1", expectedToken: TOKEN }),
+      createUpgradeHandler(wss, {
+        host: "127.0.0.1",
+        expectedToken: TOKEN,
+        authGate,
+      }),
     );
     await new Promise<void>((resolve) => {
       server.listen(0, "127.0.0.1", () => {
@@ -73,9 +94,11 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
   test("rejects unauthenticated requests to / and /api/auth", async () => {
     const rootRes = await httpGet(port, "/");
     assert.equal(rootRes.status, 401);
+    advance(60_000);
 
     const authRes = await httpGet(port, "/api/auth");
     assert.equal(authRes.status, 401);
+    advance(60_000);
 
     const validAuthRes = await httpGet(port, `/api/auth?token=${TOKEN}`);
     assert.equal(validAuthRes.status, 204);
@@ -114,12 +137,21 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
     assert.match(header, /HttpOnly/);
     assert.match(header, /SameSite=Strict/);
     assert.match(header, /Path=\//);
-    assert.doesNotMatch(
+    assert.match(
       header,
-      /Secure|Max-Age|Expires/,
-      "plain HTTP session cookie",
+      new RegExp(`Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`),
     );
+    assert.doesNotMatch(header, /Secure|Expires/, "plain HTTP session cookie");
     const cookie = header.split(";")[0];
+    assert.equal(
+      cookie.includes(TOKEN),
+      false,
+      "never persist the master token",
+    );
+    assert.equal(
+      verifySessionCredential(readSessionCookie(cookie), TOKEN),
+      true,
+    );
 
     // F5, pull-to-refresh and tab restore are plain navigations: no query
     // token, no JS, only whatever the browser sends automatically.
@@ -131,8 +163,13 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
       Cookie: "kervan_web_token=wrong-token",
     });
     assert.equal(wrong.status, 401);
+    advance(60_000);
     const absent = await httpGet(port, "/");
     assert.equal(absent.status, 401);
+    // Leave the shared gate reset for the next test: success clears backoff.
+    advance(60_000);
+    const reset = await httpGet(port, `/?token=${TOKEN}`);
+    assert.equal(reset.status, 200);
   });
 
   test("all three token-gated surfaces (/, /api/auth, WS upgrade) accept the session cookie (#733)", async () => {
@@ -180,6 +217,7 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
   });
 
   test("rejects WebSocket upgrade without a valid token", async () => {
+    advance(60_000);
     const status = await new Promise<number>((resolve, reject) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
       ws.on("unexpected-response", (_req, res) => {
@@ -198,6 +236,7 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
   });
 
   test("accepts WebSocket upgrade with a valid token and closes cleanly", async () => {
+    advance(60_000);
     const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${TOKEN}`);
     try {
       await new Promise<void>((resolve, reject) => {
@@ -216,5 +255,41 @@ describe("web gateway HTTP + WebSocket end-to-end", () => {
         });
       }
     }
+  });
+
+  test("throttles token guesses across entry, probe and WebSocket upgrade (#1199)", async () => {
+    advance(60_000);
+    const first = await httpGet(port, "/?token=wrong");
+    assert.equal(first.status, 401);
+
+    const second = await httpGet(port, "/api/auth?token=wrong");
+    assert.equal(second.status, 429);
+    assert.ok(Number(second.headers["retry-after"]) >= 1);
+
+    const rejected = await new Promise<{ status: number; retry?: string }>(
+      (resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+        ws.on("unexpected-response", (_req, res) => {
+          res.resume();
+          resolve({
+            status: res.statusCode ?? 0,
+            retry: res.headers["retry-after"] as string | undefined,
+          });
+        });
+        ws.on("open", () => {
+          ws.close();
+          reject(new Error("WebSocket should not have opened while throttled"));
+        });
+        ws.on("error", () => {
+          // Expected after unexpected-response.
+        });
+      },
+    );
+    assert.equal(rejected.status, 429);
+    assert.ok(Number(rejected.retry) >= 1);
+
+    advance(60_000);
+    const recovered = await httpGet(port, `/?token=${TOKEN}`);
+    assert.equal(recovered.status, 200);
   });
 });

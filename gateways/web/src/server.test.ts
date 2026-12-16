@@ -3,6 +3,24 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createHttpHandler } from "./server.js";
+import { createUpgradeHandler } from "./wsUpgrade.js";
+import {
+  createAuthGate,
+  createSessionCredential,
+  verifySessionCredential,
+} from "./authSession.js";
+import { createAuthThrottle } from "./authThrottle.js";
+import {
+  readSessionCookie,
+  SESSION_COOKIE_MAX_AGE_SECONDS,
+} from "./sessionCookie.js";
+
+// Negative probes in these legacy tests are independent: the throttle's
+// cross-surface schedule is asserted separately below.
+const noBackoffGate = (token: string) =>
+  createAuthGate(token, {
+    throttle: createAuthThrottle({ baseDelayMs: 0, maxDelayMs: 0 }),
+  });
 
 describe("server startup logging security", () => {
   test("server.ts does not log plain text Auth Token", () => {
@@ -297,7 +315,11 @@ describe("web server helpers", () => {
 });
 
 describe("entry-page token gate (#468 finding 2)", () => {
-  const opts = { expectedToken: "sekrit", boundHost: "127.0.0.1" };
+  const opts = {
+    expectedToken: "sekrit",
+    boundHost: "127.0.0.1",
+    authGate: noBackoffGate("sekrit"),
+  };
 
   function makeHandler(served: string[]) {
     return createHttpHandler(async (_res, urlPath) => {
@@ -427,7 +449,12 @@ describe("entry-page token gate (#468 finding 2)", () => {
 
 describe("reload-safe entry credential (#731)", () => {
   const EXPECTED = "reload-token-0123456789";
-  const OPTS = { expectedToken: EXPECTED, boundHost: "127.0.0.1" };
+  const SESSION = createSessionCredential(EXPECTED);
+  const OPTS = {
+    expectedToken: EXPECTED,
+    boundHost: "127.0.0.1",
+    authGate: noBackoffGate(EXPECTED),
+  };
 
   const makeRes = () => {
     const state = { status: 0, headers: {} as Record<string, unknown> };
@@ -470,11 +497,21 @@ describe("reload-safe entry credential (#731)", () => {
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0].path, "/");
     const cookie = calls[0].headers?.["Set-Cookie"];
-    assert.equal(
-      cookie,
-      `kervan_web_token=${EXPECTED}; HttpOnly; SameSite=Strict; Path=/`,
+    assert.match(
+      String(cookie),
+      /^kervan_web_token=[^;]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=43200$/,
     );
-    assert.doesNotMatch(String(cookie), /Max-Age|Expires|Secure/);
+    assert.equal(
+      String(cookie).includes(EXPECTED),
+      false,
+      "master token must not be in the cookie",
+    );
+    assert.equal(
+      verifySessionCredential(readSessionCookie(String(cookie)), EXPECTED),
+      true,
+    );
+    assert.equal(SESSION_COOKIE_MAX_AGE_SECONDS, 43200);
+    assert.doesNotMatch(String(cookie), /Expires|Secure/);
   });
 
   test("Secure is set when the entry request arrives over TLS", () => {
@@ -488,14 +525,14 @@ describe("reload-safe entry credential (#731)", () => {
     // `/` + Cookie and no query token. That must be enough.
     const { handler, calls } = makeHandler();
     const good = makeRes();
-    handler(req("/", `kervan_web_token=${EXPECTED}`), good.res);
+    handler(req("/", `kervan_web_token=${SESSION}`), good.res);
     assert.equal(calls.length, 1);
     assert.equal(good.state.status, 0);
 
     for (const cookie of [
       undefined,
       "theme=dark",
-      `kervan_web_token=${EXPECTED}x`,
+      `kervan_web_token=${SESSION}x`,
       "kervan_web_token=",
       `KERVAN_WEB_TOKEN=${EXPECTED}`,
     ]) {
@@ -516,7 +553,7 @@ describe("reload-safe entry credential (#731)", () => {
     ]) {
       const { handler, calls } = makeHandler();
       const res = makeRes();
-      handler(req(p, `theme=dark; kervan_web_token=${EXPECTED}`), res.res);
+      handler(req(p, `theme=dark; kervan_web_token=${SESSION}`), res.res);
       assert.equal(res.state.status, 0, p);
       const normalized = decodeURIComponent(
         new URL(p, "http://localhost").pathname,
@@ -535,7 +572,7 @@ describe("reload-safe entry credential (#731)", () => {
     const { handler, calls } = makeHandler();
     const res = makeRes();
     handler(
-      req(`/?token=${EXPECTED}x`, `kervan_web_token=${EXPECTED}`),
+      req(`/?token=${EXPECTED}x`, `kervan_web_token=${SESSION}`),
       res.res,
     );
     assert.equal(res.state.status, 401);
@@ -545,7 +582,7 @@ describe("reload-safe entry credential (#731)", () => {
   test("/api/auth accepts the session cookie without re-setting it, and subresources never set it", () => {
     const { handler, calls } = makeHandler();
     const probe = makeRes();
-    handler(req("/api/auth", `kervan_web_token=${EXPECTED}`), probe.res);
+    handler(req("/api/auth", `kervan_web_token=${SESSION}`), probe.res);
     assert.equal(
       probe.state.status,
       204,
@@ -555,7 +592,7 @@ describe("reload-safe entry credential (#731)", () => {
     assert.equal(calls.length, 0);
 
     const asset = makeRes();
-    handler(req("/app.js", `kervan_web_token=${EXPECTED}`), asset.res);
+    handler(req("/app.js", `kervan_web_token=${SESSION}`), asset.res);
     assert.equal(asset.state.status, 0);
     assert.equal(calls[0].headers, undefined, "no cookie on subresources");
   });
@@ -632,6 +669,14 @@ describe("loopback Host-header gate (#468 finding 1)", () => {
     // The upgrade handler must consult isHostHeaderAllowed BEFORE the
     // origin check — origin equality cannot catch a rebound page.
     assert.match(code, /server\.on\(\s*"upgrade",\s*createUpgradeHandler\(/);
+    // The production upgrade handler shares the HTTP gate's throttle; a
+    // fallback to a fresh gate would let an attacker reset the backoff by
+    // switching surfaces (#1199).
+    assert.match(
+      code,
+      /createUpgradeHandler\(wss, \{[\s\S]{0,200}?authGate,/,
+      "WS upgrade must receive the shared authGate",
+    );
     const originIdx = upgradeCode.indexOf("isOriginAllowed(");
     const hostIdx = upgradeCode.indexOf("isHostHeaderAllowed(");
     assert.ok(originIdx > 0 && hostIdx > 0);
@@ -639,7 +684,7 @@ describe("loopback Host-header gate (#468 finding 1)", () => {
     // The HTTP handler applies the same gate to static serving.
     assert.match(
       code,
-      /createHttpHandler\(\s*undefined,\s*\{\s*expectedToken,\s*boundHost: host\s*\}\s*\)/,
+      /createHttpHandler\(\s*undefined,\s*\{\s*expectedToken,\s*boundHost: host,\s*authGate,?\s*\}\s*\)/,
     );
   });
 
@@ -749,7 +794,12 @@ describe("auth probe route (#675 item 2)", () => {
   // is only load-bearing if that route exists AND checks the token; both are
   // pinned here.
   const EXPECTED = "probe-auth-0123456789";
-  const GATE = { expectedToken: EXPECTED, boundHost: "127.0.0.1" };
+  const SESSION = createSessionCredential(EXPECTED);
+  const GATE = {
+    expectedToken: EXPECTED,
+    boundHost: "127.0.0.1",
+    authGate: noBackoffGate(EXPECTED),
+  };
 
   const makeRes = () => {
     const state = {
@@ -875,14 +925,14 @@ describe("auth probe route (#675 item 2)", () => {
 
     const good = makeRes();
     handler(
-      req("/api/auth", { cookie: `kervan_web_token=${EXPECTED}` }),
+      req("/api/auth", { cookie: `kervan_web_token=${SESSION}` }),
       good.res,
     );
     assert.equal(good.state.status, 204);
 
     const bad = makeRes();
     handler(
-      req("/api/auth", { cookie: `kervan_web_token=${EXPECTED}x` }),
+      req("/api/auth", { cookie: `kervan_web_token=${SESSION}x` }),
       bad.res,
     );
     assert.equal(bad.state.status, 401);
@@ -890,7 +940,7 @@ describe("auth probe route (#675 item 2)", () => {
     // Empty ?token= falls through to cookie when no Bearer header is present.
     const emptyQuery = makeRes();
     handler(
-      req("/api/auth?token=", { cookie: `kervan_web_token=${EXPECTED}` }),
+      req("/api/auth?token=", { cookie: `kervan_web_token=${SESSION}` }),
       emptyQuery.res,
     );
     assert.equal(emptyQuery.state.status, 204);
@@ -899,7 +949,7 @@ describe("auth probe route (#675 item 2)", () => {
     const wrongQuery = makeRes();
     handler(
       req(`/api/auth?token=${EXPECTED}x`, {
-        cookie: `kervan_web_token=${EXPECTED}`,
+        cookie: `kervan_web_token=${SESSION}`,
       }),
       wrongQuery.res,
     );
@@ -1200,6 +1250,90 @@ describe("transport and payload wiring (#715)", () => {
       html.indexOf('src="entryAuth.js"') > 0 &&
         html.indexOf('src="entryAuth.js"') < html.indexOf('src="app.js"'),
       "index.html must load entryAuth.js before app.js",
+    );
+  });
+});
+
+describe("entry-document auth throttle shared across surfaces (#1199)", () => {
+  test("repeated guesses answer 429 with Retry-After on every token-guess surface", () => {
+    const TOKEN = "throttle-token-0123456789abcdef";
+    let now = 1_000_000;
+    const gate = createAuthGate(TOKEN, {
+      throttle: createAuthThrottle({ baseDelayMs: 1000 }),
+      nowMs: () => now,
+    });
+    const served: string[] = [];
+    const handler = createHttpHandler(
+      async (_res, urlPath) => {
+        served.push(urlPath);
+      },
+      { expectedToken: TOKEN, boundHost: "127.0.0.1", authGate: gate },
+    );
+    const makeRes = () => {
+      const state = { status: 0, headers: {} as Record<string, unknown> };
+      return {
+        res: {
+          writeHead(status: number, headers: Record<string, unknown>) {
+            state.status = status;
+            state.headers = headers;
+          },
+          end() {},
+        } as unknown as import("http").ServerResponse,
+        state,
+      };
+    };
+    const req = (url: string) =>
+      ({
+        method: "GET",
+        url,
+        headers: { host: "localhost:8080" },
+        socket: { remoteAddress: "127.0.0.1" },
+      }) as any;
+
+    const entry = makeRes();
+    handler(req("/?token=wrong"), entry.res);
+    assert.equal(entry.state.status, 401);
+
+    const probe = makeRes();
+    handler(req("/api/auth?token=wrong"), probe.res);
+    assert.equal(probe.state.status, 429);
+    assert.equal(probe.state.headers["Retry-After"], "1");
+    assert.deepEqual(served, []);
+
+    let written = "";
+    const socket = {
+      on() {},
+      write(chunk: string | Buffer) {
+        written += typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        return true;
+      },
+      destroy() {
+        return socket;
+      },
+    } as any;
+    createUpgradeHandler(
+      { clients: new Set(), handleUpgrade() {}, emit() {} } as any,
+      { host: "127.0.0.1", expectedToken: TOKEN, authGate: gate },
+    )(
+      {
+        url: "/",
+        method: "GET",
+        headers: { host: "localhost:8080", origin: "http://localhost:8080" },
+        socket: { remoteAddress: "127.0.0.1" },
+      } as any,
+      socket,
+      Buffer.alloc(0),
+    );
+    assert.match(written, /^HTTP\/1\.1 429 Too Many Requests/);
+    assert.match(written, /Retry-After: 1\r\n/);
+
+    now += 1001;
+    const valid = makeRes();
+    handler(req(`/?token=${TOKEN}`), valid.res);
+    assert.deepEqual(
+      served,
+      ["/"],
+      "a valid master token recovers after backoff",
     );
   });
 });
