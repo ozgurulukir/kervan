@@ -1485,6 +1485,34 @@ async fn open_blocks_over_cap_is_fatal() {
     }
 }
 
+/// (#1183) `MAX_OPEN_BLOCKS` only caps concurrent blocks: sequential
+/// signature-only thinking blocks are each finalized on stop, so their
+/// retained signature bytes must still hit the 16 MiB per-turn bound.
+#[tokio::test]
+async fn sequential_signature_only_blocks_exceed_turn_byte_cap() {
+    let signature = "x".repeat(MAX_SIGNATURE_CHARS);
+    let mut frames = vec![sse(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+    )];
+    // 1024 blocks land exactly on the cap; the next one crosses it.
+    for i in 0..=MAX_TOTAL_STREAM_BYTES / MAX_SIGNATURE_CHARS {
+        frames.push(sse(&format!(
+            r#"{{"type":"content_block_start","index":{i},"content_block":{{"type":"thinking","signature":"{signature}"}}}}"#
+        )));
+        frames.push(sse(&format!(
+            r#"{{"type":"content_block_stop","index":{i}}}"#
+        )));
+    }
+    frames.push(sse(r#"{"type":"message_stop"}"#));
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => assert_eq!(err.code, "stream_too_large"),
+        other => panic!("expected Fatal overflow, got {}", fmt_ingest(&other)),
+    }
+}
+
 /// (#1183) A chunk send blocked on a stalled consumer (channel never
 /// polled) must still observe abort and return promptly.
 #[tokio::test]
