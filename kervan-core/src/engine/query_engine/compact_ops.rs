@@ -69,22 +69,11 @@ impl QueryEngine {
             truncated_summary
         );
 
-        // Call the API (non-streaming) to produce a summary.
-        // If the API call fails (e.g. 500, context too large), fall back to simple truncation.
-        let summary = match self.call_api_for_summary(&summary_prompt).await {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(
-                    "Compact: summary API failed ({}), falling back to truncation",
-                    e.message
-                );
-                // Fallback: just use a brief note instead of a real summary
-                format!(
-                    "[Previous conversation ({} messages) was truncated due to context limits]",
-                    old_messages.len()
-                )
-            }
-        };
+        // Call the API to produce a summary. Any failure (abort, stream
+        // error, timeout, empty summary) propagates: committing a
+        // truncation placeholder would replace history with a note that
+        // claims the old messages were summarized (#1184).
+        let summary = self.call_api_for_summary(&summary_prompt).await?;
 
         let summary_token_count = estimate_tokens_str(&summary);
 

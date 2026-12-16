@@ -34,7 +34,8 @@ mod turn_retry_state_budget;
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
 use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
 use token_budget::{
-    apply_micro_compact, compute_token_budget, enforce_token_budget, retry_limit_error,
+    apply_micro_compact, compute_token_budget, enforce_token_budget, finish_budget_error,
+    retry_limit_error,
 };
 use turn_metrics::TurnMetricsTracker;
 use turn_retry_state::{
@@ -128,6 +129,51 @@ async fn await_index_task<T>(
         warn!("[cross-session] WARNING: index task join failed: {}", error);
         Err(format!("index task join failed: {}", error))
     })
+}
+
+/// Shared abort exit for the loop-top check, the closed-channel check, and
+/// the overflow-compact abort (#1184): patch orphan tool uses so history
+/// stays API-legal, record the aborted trajectory, and send the terminal
+/// Aborted result. On a closed channel the send is a no-op.
+#[allow(clippy::too_many_arguments)]
+async fn abort_turn(
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    config: &QueryLoopConfig,
+    traj_prompt: &str,
+    traj_actions: &mut Vec<crate::engine::evolution::TrajectoryAction>,
+    pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    start_time: std::time::Instant,
+    cost_tracker: &CostTracker,
+    total_usage: Usage,
+    turn_count: u32,
+    metrics: TurnMetrics,
+) {
+    let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
+    if fixed > 0 {
+        debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
+    }
+    record_aborted_trajectory(
+        config,
+        traj_prompt,
+        traj_actions,
+        pending_nudge,
+        start_time,
+        metrics,
+    )
+    .await;
+    send_terminal_result(
+        tx,
+        start_time,
+        cost_tracker,
+        total_usage,
+        turn_count,
+        QueryStatus::Aborted,
+        None,
+        None,
+        None,
+    )
+    .await;
 }
 
 pub async fn run_query_loop(
@@ -293,34 +339,28 @@ pub async fn run_query_loop(
     // The budget itself is owned by `state` (see `TurnRetryState::new`).
 
     loop {
-        // Monotonic attempt counter: advances on tool turns and on retries,
-        // so the iteration/budget guards also fire during a retry storm.
+        // Monotonic attempt counter: advances on tool turns and on retries.
+        // Warnings key on it; grace/hard-stop key on turn_count (#1198).
         let attempt_count = state.attempt_count(turn_count);
-        // ── Event-channel liveness ──
-        // The consumer may have dropped the receiver (client crash, closed
-        // terminal, gateway restart). Every send below is best-effort
-        // (`let _ = ...`), so without this check the loop would keep making
-        // billed model calls and running file-mutating tools that nobody
-        // will ever see, until a budget trips (issue #414 defect 3).
+        // ── Event-channel liveness ── consumer may have dropped the receiver
+        // (#414 defect 3): stop before making billed calls nobody sees.
         if tx.is_closed() {
             warn!(
                 "[query_loop] event channel closed by consumer — stopping before turn {}",
                 turn_id_counter + 1
             );
             // Keep the history API-legal for the next query (mirrors abort).
-            let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
-            if fixed > 0 {
-                debug!(
-                    "Cleaned up {} orphan tool_use block(s) after channel close",
-                    fixed
-                );
-            }
-            record_aborted_trajectory(
+            abort_turn(
+                messages,
+                &tx,
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
                 start_time,
+                &cost_tracker,
+                total_usage,
+                turn_count,
                 turn_metrics.snapshot(),
             )
             .await;
@@ -343,31 +383,19 @@ pub async fn run_query_loop(
 
         // Check abort (after TurnStart so CLI can handle unmatched TurnStart)
         if config.is_aborted() {
-            // Clean up any orphan tool_use blocks before returning, so the
-            // message history stays API-legal for the next query.
-            let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
-            if fixed > 0 {
-                debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
-            }
-            record_aborted_trajectory(
+            // abort_turn cleans orphan tool_use blocks (history stays API-legal).
+            abort_turn(
+                messages,
+                &tx,
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
                 start_time,
-                turn_metrics.snapshot(),
-            )
-            .await;
-            send_terminal_result(
-                &tx,
-                start_time,
                 &cost_tracker,
                 total_usage,
                 turn_count,
-                QueryStatus::Aborted,
-                None,
-                None,
-                None,
+                turn_metrics.snapshot(),
             )
             .await;
             return;
@@ -380,7 +408,7 @@ pub async fn run_query_loop(
             &config,
             &cost_tracker,
             &total_usage,
-            attempt_count,
+            turn_count,
             &mut state,
         )
         .await
@@ -419,15 +447,13 @@ pub async fn run_query_loop(
             inject_iteration_budget_warnings(messages, warn_70, warn_90);
         }
 
-        // 100%: Grace call — allow exactly one more API call for final summary
+        // 100%: Grace call — allow exactly one more API call for final summary.
+        // Keyed on turn_count, not attempt_count: a 429 retry on the grace
+        // call must not consume it (#1198).
         if let Some(max) = config.max_turns {
-            if attempt_count >= max {
-                // Don't return immediately — let the loop continue for ONE final API call
-                // The loop will exit after this because the model won't produce tool_use blocks
-                // when told to produce a final answer.
-                // If the model still tries tool_use, the next iteration will hit >= max again
-                // and we return MaxTurns.
-                if attempt_count > max {
+            if turn_count >= max {
+                // Tool calls in the grace response are not executed (#1198).
+                if turn_count > max {
                     // Safety: second time hitting the limit, hard stop
                     record_query_trajectory(
                         &config,
@@ -454,14 +480,11 @@ pub async fn run_query_loop(
                     return;
                 }
                 // First time hitting limit: inject final-answer instruction and
-                // let one more API call happen. The injection is flag-guarded
-                // like the 70%/90% warnings: turn_count only advances after a
-                // *tool* turn, so a 429/5xx retry (`ApiCallOutcome::Retry =>
-                // continue`) re-enters this block at the same turn_count and
-                // would otherwise append a duplicate user message on every
-                // retry (issue #414 defect 2).
-                if state.should_inject_exhaustion(attempt_count, max) {
-                    inject_iteration_budget_exhaustion(messages, attempt_count, max);
+                // let one more API call happen. Flag-guarded like the warnings:
+                // a 429/5xx retry re-enters at the same turn_count and must not
+                // append a duplicate user message every retry (#414 defect 2).
+                if state.should_inject_exhaustion(turn_count, max) {
+                    inject_iteration_budget_exhaustion(messages, turn_count, max);
                 }
             }
         }
@@ -477,19 +500,18 @@ pub async fn run_query_loop(
         if let Err(err) =
             enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await
         {
-            let _ = tx.send(EngineEvent::Error(err.clone())).await;
-            finalize_error_query(
+            finish_budget_error(
+                messages,
+                &tx,
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
-                &tx,
                 start_time,
                 &cost_tracker,
                 total_usage,
                 turn_count,
                 err,
-                None,
                 turn_metrics.snapshot(),
             )
             .await;
@@ -572,8 +594,6 @@ pub async fn run_query_loop(
             &config,
             &mut total_usage,
             &mut cost_tracker,
-            turn_count,
-            start_time,
             &mut timing,
         )
         .await;
@@ -658,23 +678,26 @@ pub async fn run_query_loop(
                     "Truncated stream (attempt {}/{}): {}, retrying...",
                     count, MAX_TRUNCATED_STREAM_RETRIES, err.message
                 );
-                let _ = tx
-                    .send(EngineEvent::Progress {
-                        tool_use_id: String::new(),
-                        data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", count, MAX_TRUNCATED_STREAM_RETRIES)}),
-                    })
-                    .await;
+                let _ = tx.send(EngineEvent::Progress {
+                    tool_use_id: String::new(),
+                    data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", count, MAX_TRUNCATED_STREAM_RETRIES)}),
+                }).await;
                 apply_retry_delay(action).await;
                 continue;
             }
             StreamIngest::Aborted => {
-                // Parity with the loop-top abort: record before returning.
-                record_aborted_trajectory(
+                // Parity with loop-top abort: awaited terminal Result.
+                abort_turn(
+                    messages,
+                    &tx,
                     &config,
                     &traj_prompt,
                     &mut traj_actions,
                     pending_nudge.take(),
                     start_time,
+                    &cost_tracker,
+                    total_usage,
+                    turn_count,
                     turn_metrics.snapshot(),
                 )
                 .await;
@@ -720,8 +743,12 @@ pub async fn run_query_loop(
             &cost_tracker,
         );
 
-        // Check for tool_use blocks
-        let tool_uses = extract_tool_uses(&assistant_content_blocks);
+        // Check for tool_use blocks. On a grace response they are dropped,
+        // not executed: grace is enforced, not advisory (#1198).
+        let mut tool_uses = extract_tool_uses(&assistant_content_blocks);
+        if state.grace_active() {
+            tool_uses.clear();
+        }
 
         if tool_uses.is_empty() {
             // Check for context window exceeded — auto-compact and retry
@@ -754,7 +781,24 @@ pub async fn run_query_loop(
                     return;
                 }
                 apply_retry_delay(action).await;
-                context_overflow_compact(messages, &tx, &config).await;
+                let overflow_outcome = context_overflow_compact(messages, &tx, &config).await;
+                if overflow_outcome == OverflowCompactOutcome::Aborted {
+                    abort_turn(
+                        messages,
+                        &tx,
+                        &config,
+                        &traj_prompt,
+                        &mut traj_actions,
+                        pending_nudge.take(),
+                        start_time,
+                        &cost_tracker,
+                        total_usage,
+                        turn_count,
+                        turn_metrics.snapshot(),
+                    )
+                    .await;
+                    return;
+                }
                 if let Some(ref sm) = config.session_memory {
                     sm.set_message_count(messages.len());
                 }
@@ -1195,7 +1239,7 @@ async fn check_query_resource_budget(
 
 /// Push the 100% grace message. The once-per-query guard lives in
 /// `TurnRetryState::should_inject_exhaustion`: API retries can re-enter this
-/// branch at the same `attempt_count` (issue #414 defect 2).
+/// branch at the same `turn_count` (issue #414 defect 2, #1198).
 fn inject_iteration_budget_exhaustion(
     messages: &mut Vec<Message>,
     turn_count: u32,
@@ -1752,7 +1796,7 @@ pub use crate::engine::session_memory_bg::update_session_memory_background;
 
 pub use crate::engine::compact::{
     adjust_compact_split, compact_messages, context_overflow_compact, micro_compact,
-    reactive_compact, session_memory_compact, tail_chars,
+    reactive_compact, session_memory_compact, tail_chars, OverflowCompactOutcome,
 };
 
 /// Turn a JSON payload into a trajectory action summary: secret-masked, then

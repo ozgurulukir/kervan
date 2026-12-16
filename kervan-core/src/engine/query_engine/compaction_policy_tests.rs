@@ -470,3 +470,203 @@ async fn compact_messages_accepts_forced_over_budget_flag() {
     assert_eq!(messages.len(), 2, "boundary + retained tail");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
+
+fn partial_text_prefix(text: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&sse_frame(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+    ));
+    out.push_str(&sse_frame(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
+    ));
+    let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    out.push_str(&sse_frame(&format!(
+        r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{escaped}}}}}"#
+    )));
+    out
+}
+
+fn sse_error_after_partial() -> String {
+    let mut out = partial_text_prefix("partial summary");
+    out.push_str(&sse_frame(
+        r#"{"type":"error","error":{"type":"api_error","message":"stream exploded"}}"#,
+    ));
+    out
+}
+
+/// Server that sends a 200 SSE header + `prefix` then holds the connection
+/// open for `hold`, signalling once the prefix is flushed.
+fn spawn_stall_sse_server(
+    prefix: String,
+    hold: std::time::Duration,
+) -> (String, Arc<tokio::sync::Notify>) {
+    use std::io::{Read, Write};
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let worker = Arc::clone(&notify);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(headers.as_bytes());
+            let _ = stream.write_all(prefix.as_bytes());
+            let _ = stream.flush();
+            worker.notify_one();
+            std::thread::sleep(hold);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    (format!("http://{addr}"), notify)
+}
+
+fn fifteen_user_messages() -> Vec<Message> {
+    (0..15).map(|i| user_text(&format!("m{i}"))).collect()
+}
+
+fn message_uuids(messages: &[Message]) -> Vec<String> {
+    messages.iter().map(|m| m.uuid.clone()).collect()
+}
+
+/// Regression #1184: aborting mid-summary must fail the compact without
+/// committing the partial text or the truncation placeholder.
+#[tokio::test]
+async fn compact_abort_mid_summary_leaves_history_untouched() {
+    let (base_url, ready) = spawn_stall_sse_server(
+        partial_text_prefix("partial summary"),
+        std::time::Duration::from_secs(5),
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = fifteen_user_messages();
+    let before = message_uuids(&messages);
+    let mut engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+    let abort_tx = engine.abort_tx.clone();
+
+    let handle = tokio::spawn(async move {
+        let result = engine.compact().await;
+        (engine, result)
+    });
+    ready.notified().await;
+    abort_tx.send(true).unwrap();
+    let (engine, result) = tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+        .await
+        .expect("aborted compact must terminate")
+        .expect("task panicked");
+
+    let err = result.expect_err("abort mid-summary must fail, not commit partial text");
+    assert_eq!(err.code, "compact_aborted");
+    assert_eq!(
+        message_uuids(engine.get_messages()),
+        before,
+        "history must be left untouched"
+    );
+}
+
+/// Regression #1184: a stream `Error` event mid-summary must fail the
+/// compact without committing the partial text.
+#[tokio::test]
+async fn compact_stream_error_event_leaves_history_untouched() {
+    let (base_url, _requests) = spawn_scripted_sse_server(vec![sse_error_after_partial()]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = fifteen_user_messages();
+    let before = message_uuids(&messages);
+    let mut engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+
+    let err = engine
+        .compact()
+        .await
+        .expect_err("stream Error event must fail, not commit partial text");
+
+    assert!(
+        matches!(err.code.as_str(), "api_error" | "compact_failed"),
+        "unexpected error code: {}",
+        err.code
+    );
+    assert_eq!(
+        message_uuids(engine.get_messages()),
+        before,
+        "history must be left untouched"
+    );
+}
+
+/// Regression #1184: a summary stream that ends before `MessageStop`
+/// (truncated answer) must fail instead of committing the partial text.
+#[tokio::test]
+async fn compact_eof_before_message_stop_leaves_history_untouched() {
+    let (base_url, _requests) =
+        spawn_scripted_sse_server(vec![partial_text_prefix("partial summary")]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = fifteen_user_messages();
+    let before = message_uuids(&messages);
+    let mut engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+
+    let err = engine
+        .compact()
+        .await
+        .expect_err("EOF before MessageStop must fail, not commit partial text");
+
+    assert_eq!(err.code, "compact_failed");
+    assert_eq!(
+        message_uuids(engine.get_messages()),
+        before,
+        "history must be left untouched"
+    );
+}
+
+/// Regression #1184: the summary call has a wall-clock timeout
+/// (`api_timeout_secs`); a stalled provider fails the compact instead of
+/// wedging the turn, leaving history untouched.
+#[tokio::test]
+async fn compact_summary_timeout_leaves_history_untouched() {
+    let (base_url, _ready) = spawn_stall_sse_server(
+        partial_text_prefix("partial summary"),
+        std::time::Duration::from_secs(5),
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = fifteen_user_messages();
+    let before = message_uuids(&messages);
+    let mut engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+    engine.config.api_timeout_secs = 1;
+
+    let started = std::time::Instant::now();
+    let err = engine
+        .compact()
+        .await
+        .expect_err("stalled summary call must time out, not hang or commit partial text");
+
+    assert_eq!(err.code, "compact_failed");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "timeout must fire well before the stall ends, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        message_uuids(engine.get_messages()),
+        before,
+        "history must be left untouched"
+    );
+}
+
+/// Regression #1184: an empty summary must fail instead of replacing
+/// history with a truncation placeholder.
+#[tokio::test]
+async fn compact_empty_summary_leaves_history_untouched() {
+    let (base_url, _requests) = spawn_scripted_sse_server(vec![sse_text_turn("")]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = fifteen_user_messages();
+    let before = message_uuids(&messages);
+    let mut engine = engine_with(Some(base_url), dir.path().to_path_buf(), messages);
+
+    let err = engine
+        .compact()
+        .await
+        .expect_err("empty summary must fail instead of committing a placeholder");
+
+    assert_eq!(err.code, "empty_summary");
+    assert_eq!(
+        message_uuids(engine.get_messages()),
+        before,
+        "history must be left untouched"
+    );
+}

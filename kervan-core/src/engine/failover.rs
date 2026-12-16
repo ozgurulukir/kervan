@@ -29,6 +29,13 @@ pub enum ApiCallOutcome {
     Fatal(EngineError),
 }
 
+/// Last-10 snapshot for rules path-matching: the consumer
+/// (`extract_recent_file_paths(.., 10)`) only reads the tail, so slice
+/// instead of cloning the whole history per attempt (#1198).
+pub(crate) fn recent_messages_snapshot(messages: &[Message]) -> Vec<Message> {
+    messages[messages.len().saturating_sub(10)..].to_vec()
+}
+
 fn build_model_config(
     config: &QueryLoopConfig,
     model: String,
@@ -42,7 +49,7 @@ fn build_model_config(
         agent_label: None,
         team_id: None,
         task_id: None,
-        recent_messages_for_rules: messages.to_vec(),
+        recent_messages_for_rules: recent_messages_snapshot(messages),
         initial_budget: None,
         adaptive_compact: AdaptiveCompactTracker::new(),
         telemetry: None,
@@ -289,7 +296,9 @@ async fn handle_bad_request(
             }
             Err(_) => {
                 config.compact_fail_count += 1;
-                apply_reactive_compact(messages, config).await;
+                if !config.is_aborted() {
+                    apply_reactive_compact(messages, config).await;
+                }
             }
         }
     }

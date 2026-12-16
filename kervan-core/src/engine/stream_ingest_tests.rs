@@ -149,8 +149,6 @@ async fn bare_eof_without_done_is_retryable_truncation() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -213,8 +211,6 @@ async fn mid_stream_provider_error_before_output_is_retryable() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -271,8 +267,6 @@ async fn mid_stream_provider_error_after_output_is_fatal() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -313,8 +307,6 @@ async fn real_done_yields_complete_turn() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -354,8 +346,6 @@ async fn reasoning_details_survive_ingest_onto_thinking_block() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -431,8 +421,6 @@ async fn signature_delta_lands_on_thinking_block() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -508,8 +496,6 @@ async fn interleaved_reasoning_detail_does_not_drop_tool_call() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -592,8 +578,6 @@ async fn parallel_tool_calls_accumulate_by_index() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -657,8 +641,6 @@ async fn combined_delta_keeps_text_thinking_and_tool() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -738,8 +720,6 @@ async fn unstopped_tool_block_survives_message_stop() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -789,8 +769,6 @@ async fn encrypted_only_delta_does_not_count_as_emitted_output() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -845,8 +823,6 @@ async fn empty_text_delta_does_not_count_as_emitted_output() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -907,25 +883,23 @@ async fn startless_input_json_delta_phantom_tool_block_is_dropped() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
 
+    // (#1183) The dropped phantom surfaces as a fatal ingest error, never a
+    // silent Continue/Complete with no tool call.
     match result {
-        StreamIngest::Continue(turn) => {
-            assert!(
-                turn.content_blocks
-                    .iter()
-                    .all(|b| !matches!(b, ContentBlock::ToolUse { .. })),
-                "phantom tool block must be dropped, got {:?}",
-                turn.content_blocks
-            );
+        StreamIngest::Fatal(err) => {
+            assert_eq!(err.code, "dropped_tool_call");
+            assert!(err.message.contains("phantom"), "{}", err.message);
         }
-        StreamIngest::RetryableError(_) => panic!("expected Continue, got RetryableError"),
-        StreamIngest::Aborted => panic!("expected Continue, got Aborted"),
-        StreamIngest::Fatal(_) => panic!("expected Continue, got Fatal"),
+        StreamIngest::Continue(turn) => panic!(
+            "phantom tool block must surface as error, got Continue {:?}",
+            turn.content_blocks
+        ),
+        StreamIngest::RetryableError(_) => panic!("expected Fatal, got RetryableError"),
+        StreamIngest::Aborted => panic!("expected Fatal, got Aborted"),
         StreamIngest::Timeout { .. } => panic!("unexpected timeout"),
     }
 }
@@ -962,8 +936,6 @@ async fn reasoning_details_accumulation_is_capped() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1047,8 +1019,6 @@ async fn message_start_seed_is_not_double_counted_with_delta_usage() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1102,8 +1072,6 @@ async fn repeated_cumulative_deltas_replace_rather_than_stack() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1144,8 +1112,6 @@ async fn stream_timeout_before_first_token_returns_timeout_without_ttft() {
             &config,
             &mut usage,
             &mut cost,
-            1,
-            std::time::Instant::now(),
             &mut timing,
         ),
     )
@@ -1191,8 +1157,6 @@ async fn stream_timeout_after_token_preserves_first_token_ms() {
             &config,
             &mut usage,
             &mut cost,
-            1,
-            std::time::Instant::now(),
             &mut timing,
         ),
     )
@@ -1276,8 +1240,6 @@ async fn fatal_stream_error_before_block_finalization_pops_user_prompt() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1323,8 +1285,6 @@ async fn fatal_stream_error_after_finalized_block_keeps_user_prompt() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1335,4 +1295,270 @@ async fn fatal_stream_error_after_finalized_block_keeps_user_prompt() {
         1,
         "fatal error after finalized assistant content must keep the user prompt"
     );
+}
+
+async fn ingest_with(
+    stream: UnifiedStream,
+    config: &QueryLoopConfig,
+    tx: &mpsc::Sender<EngineEvent>,
+) -> StreamIngest {
+    let mut messages: Vec<Message> = Vec::new();
+    let mut usage = Usage {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: None,
+        cache_read_input_tokens: None,
+    };
+    let mut cost = CostTracker::new();
+    let mut timing = StreamTiming::start(std::time::Instant::now());
+    ingest_stream_events(
+        stream,
+        &mut messages,
+        tx,
+        config,
+        &mut usage,
+        &mut cost,
+        &mut timing,
+    )
+    .await
+}
+
+fn tool_turn_frames(delta_payloads: &[&str]) -> Vec<String> {
+    let mut frames = vec![sse(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+    )];
+    frames.push(sse(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"Shell","input":{}}}"#,
+    ));
+    for payload in delta_payloads {
+        frames.push(sse(&format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{payload}}}}}"#
+        )));
+    }
+    frames.push(sse(r#"{"type":"content_block_stop","index":0}"#));
+    frames.push(sse(
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+    ));
+    frames.push(sse(r#"{"type":"message_stop"}"#));
+    frames
+}
+
+/// (#1183) A malformed-only tool stream must surface as a fatal ingest
+/// error (with a visible Error event), never Continue -> Complete.
+#[tokio::test]
+async fn malformed_only_tool_call_is_fatal_not_complete() {
+    let frames = tool_turn_frames(&[r#""{\"command\":""#]);
+    let (tx, mut rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => {
+            assert_eq!(err.code, "dropped_tool_call");
+            assert!(err.message.contains("Shell"), "{}", err.message);
+            assert!(err.message.contains("malformed"), "{}", err.message);
+        }
+        other => panic!(
+            "malformed-only stream must be Fatal, got {}",
+            fmt_ingest(&other)
+        ),
+    }
+    match rx.try_recv() {
+        Ok(EngineEvent::Error(err)) => assert_eq!(err.code, "dropped_tool_call"),
+        other => panic!("expected visible Error event, got {other:?}"),
+    }
+}
+
+/// (#1183) A tool call whose start carried no `input` at all and whose
+/// buffer stayed empty is dropped as an error, never pushed and executed
+/// with fabricated `{}` arguments.
+#[tokio::test]
+async fn empty_input_tool_call_is_fatal_not_executed_as_empty_object() {
+    let mut frames = tool_turn_frames(&[]);
+    frames[1] = sse(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"Shell"}}"#,
+    );
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => {
+            assert_eq!(err.code, "dropped_tool_call");
+            assert!(err.message.contains("empty input_json"), "{}", err.message);
+        }
+        StreamIngest::Continue(turn) => panic!(
+            "empty-input call must not continue (fabricated {{}}), got {:?}",
+            turn.content_blocks
+        ),
+        other => panic!("expected Fatal, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183 review) A start block declaring `input: {}` with no delta is a
+/// legitimate provider no-arg call (the OpenAI adapter's `arguments: ""`
+/// shape): it executes with the provider-supplied `{}`, not a fatal drop.
+#[tokio::test]
+async fn start_declared_empty_input_no_delta_still_executes() {
+    let frames = tool_turn_frames(&[]);
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Continue(turn) => {
+            assert_eq!(turn.content_blocks.len(), 1);
+            match &turn.content_blocks[0] {
+                ContentBlock::ToolUse { name, input, .. } => {
+                    assert_eq!(name, "Shell");
+                    assert_eq!(*input, Value::Object(serde_json::Map::new()));
+                }
+                other => panic!("expected tool_use, got {other:?}"),
+            }
+        }
+        other => panic!("expected Continue, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183) An explicit `{}` buffer is a legitimate no-arg call: it parses
+/// and executes. Only the empty buffer is dropped.
+#[tokio::test]
+async fn explicit_empty_object_tool_input_still_executes() {
+    let frames = tool_turn_frames(&[r#""{}""#]);
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Continue(turn) => {
+            assert_eq!(turn.content_blocks.len(), 1);
+            match &turn.content_blocks[0] {
+                ContentBlock::ToolUse { name, input, .. } => {
+                    assert_eq!(name, "Shell");
+                    assert_eq!(*input, Value::Object(serde_json::Map::new()));
+                }
+                other => panic!("expected tool_use, got {other:?}"),
+            }
+        }
+        other => panic!("expected Continue, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183) A text block past the per-block cap errors out fatally instead
+/// of accumulating without bound.
+#[tokio::test]
+async fn text_block_over_cap_is_fatal() {
+    let big = "x".repeat(MAX_TEXT_BLOCK_BYTES + 1);
+    let frames = vec![
+        sse(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+        ),
+        sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+        sse(&format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{big}"}}}}"#
+        )),
+        sse(r#"{"type":"message_stop"}"#),
+    ];
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => assert_eq!(err.code, "stream_too_large"),
+        other => panic!("expected Fatal overflow, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183) More open blocks than the cap errors out fatally.
+#[tokio::test]
+async fn open_blocks_over_cap_is_fatal() {
+    let mut frames = vec![sse(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+    )];
+    for i in 0..=MAX_OPEN_BLOCKS {
+        frames.push(sse(&format!(
+            r#"{{"type":"content_block_start","index":{i},"content_block":{{"type":"text"}}}}"#
+        )));
+    }
+    frames.push(sse(r#"{"type":"message_stop"}"#));
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => assert_eq!(err.code, "stream_too_large"),
+        other => panic!("expected Fatal overflow, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183) `MAX_OPEN_BLOCKS` only caps concurrent blocks: sequential
+/// signature-only thinking blocks are each finalized on stop, so their
+/// retained signature bytes must still hit the 16 MiB per-turn bound.
+#[tokio::test]
+async fn sequential_signature_only_blocks_exceed_turn_byte_cap() {
+    let signature = "x".repeat(MAX_SIGNATURE_CHARS);
+    let mut frames = vec![sse(
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+    )];
+    // 1024 blocks land exactly on the cap; the next one crosses it.
+    for i in 0..=MAX_TOTAL_STREAM_BYTES / MAX_SIGNATURE_CHARS {
+        frames.push(sse(&format!(
+            r#"{{"type":"content_block_start","index":{i},"content_block":{{"type":"thinking","signature":"{signature}"}}}}"#
+        )));
+        frames.push(sse(&format!(
+            r#"{{"type":"content_block_stop","index":{i}}}"#
+        )));
+    }
+    frames.push(sse(r#"{"type":"message_stop"}"#));
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Fatal(err) => assert_eq!(err.code, "stream_too_large"),
+        other => panic!("expected Fatal overflow, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183) A chunk send blocked on a stalled consumer (channel never
+/// polled) must still observe abort and return promptly.
+#[tokio::test]
+async fn stalled_consumer_abort_during_blocked_chunk_send_returns_aborted() {
+    let frames = [
+        sse(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+        ),
+        sse(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#),
+        sse(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"first"}}"#,
+        ),
+        sse(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"second"}}"#,
+        ),
+        sse(r#"{"type":"content_block_stop","index":0}"#),
+        sse(r#"{"type":"message_stop"}"#),
+    ];
+    // Capacity 1: "first" fills it; the consumer never polls.
+    let (tx, _rx) = mpsc::channel(1);
+    let (abort_tx, abort_rx) = watch::channel(false);
+    let mut config = make_test_config();
+    config.abort_rx = abort_rx;
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = abort_tx.send(true);
+    });
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ingest_with(anthropic_stream(&frames), &config, &tx),
+    )
+    .await
+    .expect("abort must unblock a chunk send stalled on a full channel");
+    assert!(
+        matches!(result, StreamIngest::Aborted),
+        "expected Aborted, got {}",
+        fmt_ingest(&result)
+    );
+}
+
+fn fmt_ingest(result: &StreamIngest) -> String {
+    match result {
+        StreamIngest::Continue(_) => "Continue".to_string(),
+        StreamIngest::Aborted => "Aborted".to_string(),
+        StreamIngest::Fatal(err) => format!("Fatal({})", err.code),
+        StreamIngest::RetryableError(err) => format!("RetryableError({})", err.code),
+        StreamIngest::Timeout { .. } => "Timeout".to_string(),
+    }
 }
