@@ -19,13 +19,13 @@
 //! remains the shell-level gate. Unknown tools (MCP, remote proxies) carry no
 //! declared path field, so they are not covered either.
 //!
-//! Evaluation is purely lexical: the raw input path is split into components
-//! and `.`/`..` are resolved textually, with no filesystem access. That keeps
-//! the check side-effect free and testable without a tempdir. The cost is that
-//! a SYMLINK pointing into a protected location is invisible here; the write
-//! tools' own `resolve_and_validate_path` resolution remains responsible for
-//! symlink escapes, so this predicate is an additional floor, not the whole
-//! boundary.
+//! Evaluation is lexical first (components split, `.`/`..` resolved
+//! textually), then canonical: the existing prefix is resolved through
+//! symlinks (`canonicalize_existing_prefix`, ancestors for a
+//! not-yet-created tail) and the canonical target is re-checked, so a
+//! symlink inside a granted prefix cannot smuggle a write into a
+//! protected location. The write tools' `resolve_and_validate_path`
+//! remains the second guard; this predicate is an additional floor.
 
 /// Write tools and the JSON input field holding their target path. Aliases are
 /// included so a caller that resolves a tool by its alias name is still
@@ -39,6 +39,11 @@ const WRITE_TARGETS: &[(&[&str], &str)] = &[
 /// `.env` variants that carry no secrets (committed placeholders). Everything
 /// else beginning with `.env.` is treated as a credential file.
 const ENV_TEMPLATE_SUFFIXES: &[&str] = &["example", "sample", "template", "dist"];
+
+/// Backup suffixes on a credential file still name the credential
+/// (`prod.env.bak`, `.env~`): stripping them before matching keeps a
+/// backup from slipping the deny while templates stay writable.
+const BACKUP_SUFFIXES: &[&str] = &[".bak", ".backup", ".old", ".orig", ".save", "~"];
 
 /// The `input` field that carries `tool_name`'s write target, if any.
 fn target_field(tool_name: &str) -> Option<&'static str> {
@@ -65,23 +70,72 @@ fn lexical_components(path: &str) -> Vec<&str> {
     out
 }
 
+/// Whether a lower-cased final component names a credential file:
+/// `.envrc`, `*.env`, `.env.<variant>` (templates excluded), each also
+/// under a backup suffix and under Windows-style trailing `.`/` `.
+fn is_credential_file(lower: &str) -> bool {
+    let mut file = lower.trim_end_matches(['.', ' ']);
+    while let Some(suffix) = BACKUP_SUFFIXES.iter().find(|s| file.ends_with(**s)) {
+        file = file[..file.len() - suffix.len()].trim_end_matches(['.', ' ']);
+    }
+    if file.is_empty() {
+        return false;
+    }
+    if file.ends_with(".envrc") || file.ends_with(".env") {
+        return true;
+    }
+    match file.find(".env.") {
+        Some(pos) => {
+            let first = file[pos + 5..].split('.').next().unwrap_or("");
+            !ENV_TEMPLATE_SUFFIXES.contains(&first)
+        }
+        None => false,
+    }
+}
+
 /// Why `components` names a protected location, or `None` when it does not.
+/// Trailing `.`/` ` is stripped per component (Windows ignores it), so
+/// `.env.`, `.git ` and `.ssh.` cannot smuggle past the lexical check.
 fn protected_reason(components: &[&str]) -> Option<&'static str> {
-    if components.iter().any(|c| c.eq_ignore_ascii_case(".git")) {
+    if components
+        .iter()
+        .any(|c| c.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git"))
+    {
         return Some("it is inside .git, which holds repository metadata and hooks");
     }
-    if components.iter().any(|c| c.eq_ignore_ascii_case(".ssh")) {
+    if components
+        .iter()
+        .any(|c| c.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".ssh"))
+    {
         return Some("it is inside .ssh, which holds SSH private keys and authorized_keys");
     }
     let file = components.last()?.to_ascii_lowercase();
-    // `.env`, `prod.env`, and secret-bearing variants like `.env.local` or
-    // `.env.production`; placeholder templates stay writable.
-    let env_like = file.ends_with(".env")
-        || matches!(file.strip_prefix(".env."), Some(rest) if !ENV_TEMPLATE_SUFFIXES.contains(&rest));
-    if env_like {
+    if is_credential_file(&file) {
         return Some("it is an .env file, which holds service credentials");
     }
     None
+}
+
+/// Protected reason for the canonical (symlink-resolved) form of `raw`:
+/// existing ancestors resolve, a non-existent tail is rejoined verbatim,
+/// so a symlinked prefix landing in a denied location is denied even
+/// when the lexical spelling looks ordinary (#1181). The canonical
+/// spelling still passes through `lexical_components` so a `..` the
+/// resolver could not apply textually (missing intermediate) cancels
+/// exactly as in the lexical arm.
+fn canonical_protected_reason(raw: &str) -> Option<&'static str> {
+    let canon = crate::mesh::extraction::canonicalize_existing_prefix(std::path::Path::new(raw));
+    let canon_str = canon.to_string_lossy();
+    let components = lexical_components(&canon_str);
+    protected_reason(&components)
+}
+
+/// Whether `path` (already resolved by a write tool) names a protected
+/// location, for the canonical-grant recheck in `path_utils` (#1181).
+pub(crate) fn is_protected_write_path(path: &std::path::Path) -> bool {
+    let path_str = path.to_string_lossy();
+    let components = lexical_components(&path_str);
+    protected_reason(&components).is_some()
 }
 
 /// Deny message for a write that targets a protected path, or `None` when the
@@ -96,7 +150,7 @@ pub fn denied_write_target(tool_name: &str, input_description: Option<&str>) -> 
     let input: serde_json::Value = serde_json::from_str(input_description?).ok()?;
     let raw = input.get(field)?.as_str()?;
     let components = lexical_components(raw);
-    let reason = protected_reason(&components)?;
+    let reason = protected_reason(&components).or_else(|| canonical_protected_reason(raw))?;
     Some(format!(
         "path '{raw}' is protected: {reason}. This built-in rule is checked before \
          every permission rule and mode, so no allow rule, grant, or BypassPermissions \
@@ -119,6 +173,20 @@ pub fn denied_write_target(tool_name: &str, input_description: Option<&str>) -> 
 /// still names the protected file; a target that cancels out of the
 /// root (`~/.kervan/../AGENTS.md`) does not.
 pub fn is_protected_state_root_file(target: &str, state_root: &std::path::Path) -> bool {
+    if state_root_file_lexical(target, state_root) {
+        return true;
+    }
+    // Canonical arm (#1181): a symlink inside a granted prefix pointing
+    // at `<root>/AGENTS.md|config.json` resolves there through its
+    // existing prefix (non-existent tails rejoin verbatim), so the
+    // lexical spelling need not sit under the root at all.
+    let canon_target =
+        crate::mesh::extraction::canonicalize_existing_prefix(std::path::Path::new(target));
+    let canon_root = crate::mesh::extraction::canonicalize_existing_prefix(state_root);
+    state_root_file_lexical(&canon_target.to_string_lossy(), &canon_root)
+}
+
+fn state_root_file_lexical(target: &str, state_root: &std::path::Path) -> bool {
     let Some(root) = state_root.to_str() else {
         return false;
     };
@@ -140,9 +208,9 @@ pub fn is_protected_state_root_file(target: &str, state_root: &std::path::Path) 
         return false;
     }
     let rest = &target_components[root_components.len()..];
+    let base = rest.first().map(|b| b.trim_end_matches(['.', ' ']));
     rest.len() == 1
-        && (rest[0].eq_ignore_ascii_case("AGENTS.md")
-            || rest[0].eq_ignore_ascii_case("config.json"))
+        && matches!(base, Some(b) if b.eq_ignore_ascii_case("AGENTS.md") || b.eq_ignore_ascii_case("config.json"))
 }
 
 /// Deny message when a write targets one of the protected state-root
@@ -167,134 +235,5 @@ pub fn denied_state_root_target(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn denied(tool: &str, input: serde_json::Value) -> Option<String> {
-        denied_write_target(tool, Some(&input.to_string()))
-    }
-
-    #[test]
-    fn denies_env_git_and_ssh_writes() {
-        for path in [
-            ".env",
-            "config.env",
-            ".env.local",
-            "./.env",
-            "app/../.env",
-            ".git/config",
-            ".git/hooks/pre-commit",
-            "/repo/.git",
-            "~/.ssh/authorized_keys",
-            "/home/someone/.ssh/id_ed25519",
-            ".ssh/config",
-        ] {
-            assert!(
-                denied(
-                    "FileWrite",
-                    serde_json::json!({ "file_path": path, "content": "x" })
-                )
-                .is_some(),
-                "FileWrite to {path} must be denied"
-            );
-        }
-    }
-
-    #[test]
-    fn covers_edit_and_notebook_paths() {
-        assert!(denied("FileEdit", serde_json::json!({ "file_path": ".env" })).is_some());
-        assert!(denied(
-            "NotebookEditTool",
-            serde_json::json!({ "notebook_path": ".git/config" })
-        )
-        .is_some());
-        assert!(denied("Write", serde_json::json!({ "file_path": ".env" })).is_some());
-    }
-
-    #[test]
-    fn leaves_ordinary_and_read_only_targets_alone() {
-        for path in [
-            "src/main.rs",
-            ".gitignore",
-            "docs/.github/workflows/ci.yml",
-            ".env.example",
-            ".env.sample",
-            "env.rs",
-        ] {
-            assert!(
-                denied("FileWrite", serde_json::json!({ "file_path": path })).is_none(),
-                "FileWrite to {path} must not be denied"
-            );
-        }
-        // A read tool of the same name shape is never affected: FileRead has
-        // no write target field at all.
-        assert!(denied("FileRead", serde_json::json!({ "file_path": ".env" })).is_none());
-        assert!(denied("Bash", serde_json::json!({ "command": "echo x > .env" })).is_none());
-    }
-
-    #[test]
-    fn missing_input_or_path_is_inert() {
-        assert!(denied_write_target("FileWrite", None).is_none());
-        assert!(denied("FileWrite", serde_json::json!({ "content": "x" })).is_none());
-        assert!(denied("FileWrite", serde_json::json!({ "file_path": 7 })).is_none());
-        assert!(denied_write_target("FileWrite", Some("not json")).is_none());
-    }
-
-    #[test]
-    fn state_root_files_are_protected_only_at_the_root() {
-        let root = std::path::Path::new("/home/op/.kervan");
-        for path in [
-            "/home/op/.kervan/AGENTS.md",
-            "/home/op/.kervan/config.json",
-            "/home/op/.kervan/sub/../AGENTS.md",
-            "./home/op/.kervan/AGENTS.md",
-        ] {
-            assert!(
-                is_protected_state_root_file(path, root),
-                "{path} must be protected"
-            );
-        }
-        for path in [
-            "/home/op/project/AGENTS.md",
-            "/home/op/project/config.json",
-            "/home/op/.kervan/sessions/note.md",
-            "/home/op/.kervan/nested/AGENTS.md",
-            "/home/op/.kervan/../AGENTS.md",
-            "/home/op/.kervan/AGENTS.md.bak",
-            "AGENTS.md",
-        ] {
-            assert!(
-                !is_protected_state_root_file(path, root),
-                "{path} must not be protected"
-            );
-        }
-        // Relative root spelling denies the matching relative target.
-        let rel_root = std::path::Path::new(".kervan");
-        assert!(is_protected_state_root_file(
-            ".kervan/config.json",
-            rel_root
-        ));
-    }
-
-    #[test]
-    fn dot_segments_cannot_hide_or_invent_a_protected_path() {
-        // `.env` cancelled by `..` is a different path, and must not deny.
-        assert!(denied(
-            "FileWrite",
-            serde_json::json!({ "file_path": ".env/../notes.md" })
-        )
-        .is_none());
-        // `.git` cancelled by `..` likewise.
-        assert!(denied(
-            "FileWrite",
-            serde_json::json!({ "file_path": ".git/../README.md" })
-        )
-        .is_none());
-        // ... but `..` in front of the protected component still denies.
-        assert!(denied(
-            "FileWrite",
-            serde_json::json!({ "file_path": "a/b/../../.env" })
-        )
-        .is_some());
-    }
-}
+#[path = "path_deny_tests.rs"]
+mod tests;

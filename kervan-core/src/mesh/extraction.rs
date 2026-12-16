@@ -41,8 +41,7 @@ impl Default for ExtractionGuard {
 /// Canonicalize as much of `path` as exists, resolving symlinks on the
 /// existing prefix and appending the remaining (not-yet-created) components
 /// verbatim. A target export file usually does not exist yet, so a plain
-/// `canonicalize()` would fail; this still resolves symlinked intermediate
-/// directories, which the lexical normalization cannot see (#545).
+/// `canonicalize()` would fail; this still resolves symlinked intermediates (#545).
 pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     let mut current = path.to_path_buf();
     let mut suffix: Vec<std::ffi::OsString> = Vec::new();
@@ -114,8 +113,7 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
 pub(crate) const CREDENTIAL_PATTERNS: &[&str] = &[
     // Bearer tokens
     r"(?i)\b(bearer\s+)[A-Za-z0-9_\-\.]{20,}\b",
-    // OpenAI / Anthropic style API keys (word-bounded, so URN/slug
-    // substrings cannot match mid-word)
+    // OpenAI / Anthropic style API keys (word-bounded, so URN/slug substrings cannot match mid-word)
     r"\bsk-[A-Za-z0-9_\-]{20,}\b",
     // GitHub personal access tokens
     r"\bghp_[A-Za-z0-9]{36,}\b",
@@ -127,6 +125,8 @@ pub(crate) const CREDENTIAL_PATTERNS: &[&str] = &[
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
     // Config-style assignments (password = '…', api_key: "…")
     r#"(?i)(password|secret|api_key)\s*[:=]\s*['"][^'"]{6,}['"]"#,
+    // URL userinfo credentials (scheme://user:password@host, #1181)
+    r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/@:]+:[^\s/@]{4,}@",
 ];
 
 pub(crate) fn compile_credential_patterns() -> Vec<Regex> {

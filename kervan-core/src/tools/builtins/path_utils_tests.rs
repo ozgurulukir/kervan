@@ -385,6 +385,62 @@ fn normalize_path_preserves_root_dir_on_excess_parent_dirs() {
     assert_eq!(normalize_path(Path::new("/..")), PathBuf::from("/"));
 }
 
+/// #1181: a grant covering the canonical target must not admit a
+/// symlinked spelling whose true target is protected (`.ssh`, `.env`,
+/// `.git`) — the canonical-grant rewrite rechecks the deny.
+#[test]
+fn granted_symlink_to_protected_target_is_refused_for_write() {
+    let (tmp, root) = fixture();
+    let ssh_dir = tmp.path().join("outside/.ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(ssh_dir.join("id_rsa"), "key").unwrap();
+    symlink(tmp.path().join("outside"), root.join("linked")).unwrap();
+    let canon_outside = tmp.path().canonicalize().unwrap().join("outside");
+    for target in [
+        "linked/.ssh/id_rsa",
+        "linked/.ssh/new_key",
+        "linked/secret.md",
+    ] {
+        let result = resolve_and_validate_path(
+            target,
+            &root,
+            std::slice::from_ref(&canon_outside),
+            BoundaryAccess::Write,
+        );
+        if target.contains(".ssh") {
+            let err = result.unwrap_err();
+            assert!(
+                err.contains("protected"),
+                "{target}: unexpected error: {err}"
+            );
+        } else {
+            // An ordinary granted target through the same link still admits.
+            assert_eq!(result.unwrap(), canon_outside.join("secret.md"));
+        }
+    }
+    // A protected final component reached through a granted dir link:
+    // `linked` -> outside, target file is the outside `.env`.
+    std::fs::write(tmp.path().join("outside/.env"), "SECRET=1").unwrap();
+    let err = resolve_and_validate_path(
+        "linked/.env",
+        &root,
+        std::slice::from_ref(&canon_outside),
+        BoundaryAccess::Write,
+    )
+    .unwrap_err();
+    assert!(err.contains("protected"), "unexpected error: {err}");
+    // Reads are not the deny's scope: the same spelling under a covering
+    // read grant still resolves (the write deny is unconditional, reads
+    // stay operator-granted).
+    assert!(resolve_and_validate_path(
+        "linked/.ssh/id_rsa",
+        &root,
+        std::slice::from_ref(&canon_outside),
+        BoundaryAccess::Read,
+    )
+    .is_ok());
+}
+
 #[test]
 fn boundary_root_selects_deepest_matching_root() {
     let cwd = Path::new("/workspace");

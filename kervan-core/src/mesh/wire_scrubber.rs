@@ -167,6 +167,24 @@ mod tests {
         );
     }
 
+    /// #1181: URL userinfo credentials are masked by the shared pattern
+    /// set, while plain URLs and host:port URLs stay untouched.
+    #[test]
+    fn test_scrubs_url_userinfo_credentials() {
+        let wire = WireScrubber::new(&[]);
+        let scrubbed = wire.scrub_text("proxy https://user:s3cret-pass@proxy.example:8080/x");
+        assert!(!scrubbed.contains("s3cret-pass"), "{scrubbed}");
+        assert!(!scrubbed.contains("user:"), "{scrubbed}");
+        assert!(scrubbed.contains(REDACTION_MARKER), "{scrubbed}");
+        for plain in [
+            "https://example.com/path",
+            "https://example.com:8080/path",
+            "https://user@example.com/path",
+        ] {
+            assert_eq!(wire.scrub_text(plain), plain, "plain URL must pass through");
+        }
+    }
+
     /// The sk- pattern is word-bounded: URN/slug text like
     /// `task-2024-alpha-bravo-charlie` (≥20 chars after "sk-") must NOT be
     /// redacted — the pre-alignment wire pattern matched mid-word and
