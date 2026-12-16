@@ -205,8 +205,8 @@ when the estimated token count strictly drops; otherwise history is left
 untouched and they return `compact_no_progress`. `session_memory_compact`
 applies the same token-drop gate but reports a boolean no-op, and the inline
 context-overflow path (`context_overflow_compact`) leaves history untouched
-and logs that it made no progress while the loop retries. All three API
-summary paths share one collector (`compact::collect_summary_text`): abort,
+and logs that it made no progress while the loop retries. All four summary
+paths share one collector (`compact::collect_summary_text`): abort,
 stream error, an `Error` event, EOF before `MessageStop`, an
 empty/whitespace summary, and the wall-clock timeout (`api_timeout_secs`,
 default 300s) all fail without yielding partial text, so history and

@@ -34,7 +34,8 @@ mod turn_retry_state_budget;
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
 use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
 use token_budget::{
-    apply_micro_compact, compute_token_budget, enforce_token_budget, retry_limit_error,
+    apply_micro_compact, compute_token_budget, enforce_token_budget, finish_budget_error,
+    retry_limit_error,
 };
 use turn_metrics::TurnMetricsTracker;
 use turn_retry_state::{
@@ -499,19 +500,18 @@ pub async fn run_query_loop(
         if let Err(err) =
             enforce_token_budget(messages, &tx, &mut config, budget_status, current_tokens).await
         {
-            let _ = tx.send(EngineEvent::Error(err.clone())).await;
-            finalize_error_query(
+            finish_budget_error(
+                messages,
+                &tx,
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
-                &tx,
                 start_time,
                 &cost_tracker,
                 total_usage,
                 turn_count,
                 err,
-                None,
                 turn_metrics.snapshot(),
             )
             .await;
