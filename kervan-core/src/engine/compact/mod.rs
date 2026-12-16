@@ -26,14 +26,9 @@ use crate::engine::query_engine::{
 };
 use crate::models::message::{Message, MessageContent};
 
-/// Compact messages in-place: summarize old messages via API and replace with a boundary.
-///
-/// Uses the shared token-aware split boundary and only succeeds when the
-/// estimated token count strictly drops; otherwise history is left untouched
-/// and `compact_no_progress` is returned. `over_budget` must come from the
-/// caller's budget signal (TokenCounter status or a provider context-overflow
-/// error) rather than a fresh chars/4 estimate, which undercounts CJK history
-/// and calibrated baselines.
+/// Compact messages in-place via API and a boundary; uses the shared
+/// token-aware split and commits only when estimated tokens drop. `over_budget`
+/// must come from the caller's budget signal, not a fresh chars/4 estimate.
 pub async fn compact_messages(
     messages: &mut Vec<Message>,
     tx: mpsc::Sender<EngineEvent>,
@@ -205,6 +200,7 @@ pub async fn compact_messages(
         });
     }
     *messages = candidate;
+    crate::engine::transcript_persist::persist_for_config(config, messages).await;
 
     let _ = tx.send(EngineEvent::Progress {
         tool_use_id: String::new(),
@@ -387,6 +383,9 @@ pub async fn context_overflow_compact(
 
     if let Some(msg) = user_msg {
         messages.push(msg);
+    }
+    if compacted {
+        crate::engine::transcript_persist::persist_for_config(config, messages).await;
     }
     let status = if compacted {
         "✅ Compaction complete — retrying...\n\n"

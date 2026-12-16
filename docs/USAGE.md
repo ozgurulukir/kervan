@@ -695,6 +695,8 @@ fail with `connect EPERM`.
 └── sessions/                     # Session persistence
     ├── registry.json             # session index
     ├── <session-id>.json         # individual session state
+    ├── <session-id>.jsonl        # transcript; compaction rewrites it, and the
+    │                            #   maintenance pass bounds it to session_transcript_max_bytes
     └── archive/                  # sessions inactive > session_retention_days (default 7)
                                   #   moved here whole; not resumable; pruned after
                                   #   session_archive_max_days (default 30)

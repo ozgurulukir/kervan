@@ -1815,10 +1815,12 @@ transcripts: an open session whose index row is already gone must not lose its
 transcript either. The set is process-scoped, so a daemon takes an exclusive
 `daemon.lock` in the state root at startup: a second daemon against the same
 root fails closed instead of archiving sessions it cannot see. The retention
-pass also skips entirely while another daemon holds that lock. The lifecycle
-lock is released before archive deletion begins, so a large prune cannot block
-live session creation (#861).
-pass also skips entirely while another daemon holds that lock. The authority is
+pass also skips entirely while another daemon holds that lock. The lifecycle lock is also held while oversized live transcript candidates are
+snapshotted and their idle sessions are reserved for the byte bound; it is
+released before the blocking transcript rewrite and archive deletion begin, so
+a large prune cannot block live session creation (#861) or hold the registry
+lock across filesystem rewrites.
+The authority is
 a kernel lock held for the guard's lifetime — `flock` on Unix and `LockFileEx`
 on Windows — so a crashed daemon's stale pid hint cannot block a restart or
 open a reclaim race; the pid inside is only a human-readable hint.
@@ -1836,12 +1838,14 @@ is **only** dropped when its whole footprint is gone: `memory.md`,
 dropping the row while leaving those behind would hand the next session with the
 same id the memory of the one just declared dead.
 
-`session_retention_days` (default 7), `session_archive_max_days` (default 30)
-and `session_prune_interval_hours` (default 6) are registered at the `global`
-and `config.set` tiers only, so a workspace config cannot rewrite either window
-over the daemon's state root. `0` in any slot is accepted and substituted with
-the documented default, and each window is clamped so an absurd `u64` cannot
-reach the archiver's `i64` day arithmetic as a negative duration.
+`session_retention_days` (default 7), `session_archive_max_days` (default 30),
+`session_prune_interval_hours` (default 6) and `session_transcript_max_bytes`
+(default 16 MiB) are registered at the `global` and `config.set` tiers only, so
+a workspace config cannot rewrite either window or the transcript bound over
+the daemon's state root. `0` in any slot is accepted and substituted with the
+documented default, and each window is clamped so an absurd `u64` cannot reach
+the archiver's `i64` day arithmetic as a negative duration; the transcript
+limit is clamped to `1 MiB..=1 GiB`.
 
 `SessionRegistry::prune_stats()` records `pruned_total`, `last_batch` and
 `last_prune_at`. The count is "session ids archived": registry rows removed
@@ -1853,6 +1857,92 @@ archived nothing" from "never ran". Both `health` and `sessionsList` report the
 counters, and `kervan sessions` prints them once something has been archived.
 
 `telemetry.db` (`engine/telemetry/`) records P2/P3 turn and tool observability (#799, #800, #814): idempotent `ALTER TABLE` migrations extend `turns` with `outcome`, `error_code`, `model`, and serialized `tool_calls` (populated across normal completions and terminal abort/budget/timeout/error paths via `query_loop`), alongside `tool_health_state` (persisted `ToolHealthTracker` records loaded on daemon boot) and `tool_health_events`. Each `tool_calls[]` entry carries a `kind` (`normal`/`aborted`/`blocked`): aborted tools and health-blocked refusals are excluded from per-tool usage counts, while an aborted turn is recorded as `TurnOutcome::Aborted` and counts in `aborted_turns`, not `failed_turns`. `TelemetryRetentionPolicy` (`telemetry_max_rows` default `50000` clamped `100..=1000000`, `telemetry_retention_days` default `90` clamped `1..=3650`, `0` degrading to default, global `config.set`-only) prunes at daemon open and every 100 recorded turns. The `telemetryEvents` RPC merges turn and tool-health events via a SQL keyset cursor through `WireScrubber` DLP, and `RecoveryRpc` exposes `telemetryStats` (with optional `since`), `telemetryTrends`, `telemetryExport`, `telemetryEvents`, and `telemetry.setEnabled` for the sessionless `kervan telemetry` CLI. The promise guard's measurement (#1058) rides the same store: nullable `turns.nudge_trigger`/`nudge_text_chars`/`nudge_user_is_question`/`retry_had_tool_call` columns (idempotent `ALTER TABLE` migrations, no backfill — a row without a trigger is an ordinary turn) are stamped on the retry turn's row, and `telemetryStats` aggregates them into always-present `promise_nudges_by_trigger` counts and `promise_nudge_retry_tool_calls` (0 when nothing fired); the same four fields ride `telemetryEvents` turn rows, absent on ordinary turns. Spawning-path attribution (#1106) rides the same pattern: a nullable `turns.origin` column (`cron`/`wake`/`task`/`team`/`fixture`, idempotent migration, no backfill — NULL is an ordinary user-driven turn) derived at record time from stamps the spawning paths already write (`team_id`, `task_id`, the cron/wake headless `agent_label` + `{label}-{uuid}` session id), so no manager threading was needed. `telemetryStats` aggregates `turns_by_origin`/`tokens_by_origin` (NULL-origin turns excluded — the unattributed remainder is `total - sum(by_origin)`), `telemetryEvents` turn rows carry `origin` when attributed, and `session_kind` recognizes the same `cron-`/`wake-` session-id prefixes. Turn latency and retry telemetry (#1167) rides the same idempotent migrations: nullable `turns.first_token_ms` (ms from the logical turn's first API request start — header latency and retry backoff included — to the first assistant token; NULL when no token arrived) and `turns.attempts` (`INTEGER NOT NULL DEFAULT 1`, counting retries/fallbacks, values below 1 stored as 1, legacy rows defaulting to 1). `query_loop` tracks attempts per logical turn across retries and stamps both on completed tool/text turns and terminal abort/timeout/error rows (body timeout records `error_code = 'stream_timeout'`, operator abort records `aborted`); `telemetryEvents` turn rows carry `first_token_ms` and `attempts`. `telemetryStats` aggregates nearest-rank TTFT percentiles `ttft_ms_p50`/`ttft_ms_p90`/`ttft_ms_p99` over non-null `first_token_ms` rows in the `since` window (always present, `null` with no samples) plus `ttft_sample_count`, and `kervan telemetry stats` renders `TTFT: p50 …ms · p90 …ms · p99 …ms (n=…)` (`n/a` when empty).
+
+**Compaction persistence (#1171).** Memory compaction mutates the engine's
+message vector; before this change the append-only transcript and snapshot were
+never rewritten, so a restart or transcript fallback resurrected every message
+the compaction removed. Every path that successfully shrinks history now calls
+`engine::transcript_persist::persist_compacted_transcript`: pre-query
+`Compact`/`SessionMemory`/`TailTrim` plans, manual `/compact`
+(`QueryEngine::compact`), mid-loop `compact_messages`,
+`context_overflow_compact`, failover `apply_reactive_compact`, and the
+mid-loop session-memory compact wrapper. The transcript is serialized from the
+compacted messages (system messages such as the `CompactBoundary` summary are
+written as `SystemEvent` entries carrying the full message, and restored by
+`rebuild_messages_from_transcript`), rewritten atomically under the persistence
+lock via temp-file + rename, and an existing `<id>.json` snapshot is updated in
+the same step. Pre-query persistence omits the just-pushed trailing user prompt
+because the query loop appends it when it opens the writer; `TranscriptWriter`
+reopens the path per append so a rewrite is visible to subsequent turns.
+Micro-compact clears payloads in the in-memory message vector (ordinary
+turn-end snapshot persistence can still serialize those placeholders). Before a
+compaction rewrite serializes messages, `transcript_persist` restores cleared
+assistant messages (by uuid) and tool results (by tool-use id) from the
+pre-rewrite transcript, provided that transcript has the entry. Tool results are
+recovered from both `ToolResult` entries and the `tool_result` blocks of
+rewritten `UserMessage` entries (the shape `entries_from_messages` writes for
+user tool-result messages after the first rewrite). A payload cleared only in
+memory with no prior transcript entry remains a placeholder; the byte-bound
+path may still truncate or replace oversized content with an explicit marker.
+The transcript and an existing snapshot are each rewritten with atomic
+temp-file + rename, but they are separate persistence-lock critical sections
+(transcript first, then snapshot), so a crash or concurrent persist between the
+two writes can leave one artifact ahead of the other until the next turn-end
+persistence or compaction.
+
+**Live-transcript byte bound (#1171).** The same retention pass scans live
+`<id>.jsonl`/`<id>.json` candidates above `session_transcript_max_bytes`
+(default 16 MiB, clamped `1 MiB..=1 GiB`, `0` degrades to default,
+global/`config.set` only) before taking the registry lifecycle lock. Under the
+lock it snapshots live sessions, gives each idle live candidate a maintenance
+submitter sentinel, and records a registry-level reservation for every candidate
+it will rewrite (on-disk candidates without a live session included);
+non-candidate live sessions keep accepting turns, and mid-turn candidates are
+skipped and retried next pass. The lifecycle lock is dropped before the blocking
+`session_transcript_maintenance` rewrite. While the rewrite runs,
+`get_or_create_with_restore`, `switch_client`, and last-client cleanup wait for
+a reserved id's reservation to clear instead of restoring or persisting over
+the rewrite; the sentinels and reservations live in an RAII guard moved into
+the blocking rewrite closure, so cancellation or panic releases them once the
+rewrite returns (`skipped_live_sessions` counts busy candidates). Each
+oversized session is compacted to a target of half
+the limit: messages are shrunk first (individual messages capped at
+`min(limit/4, 512 KiB)`; oversized text/attachment/thinking content is truncated
+or replaced with an explicit marker, while a tool-bearing message whose payload
+still exceeds the cap is kept intact rather than replaced), then the newest
+messages fitting the tail budget are kept as whole tool units — a user
+`tool_result` keeps its matching assistant `tool_use` turn in the same unit — and
+pre-existing orphan `tool_result` blocks are stripped; a `CompactBoundary`
+system message records the number of omitted/truncated messages. A valid
+snapshot stays the source when it is at least as new as the transcript; a newer
+transcript is preferred so a lagging snapshot cannot drop its tail, and a
+corrupt snapshot is rebuilt from the transcript plus its registry metadata (or
+removed when no registry row exists) so it cannot be recompacted every pass. A
+newer compacted snapshot repairs a stale oversized transcript even when its
+messages already fit the target (for example after a crash between the snapshot
+write and the transcript rewrite), while a rewrite whose target entries equal
+the current transcript is skipped instead of churning every pass; a snapshot is
+only rewritten when its compacted messages differ from what it holds, and a
+message counts as truncated only when its serialized content actually changed.
+The existing snapshot is rewritten with the same compacted messages and the
+transcript is atomically rewritten; per-session lifecycle logs record bytes
+before/after and omitted/truncated counts. The bound rewrites files only: an
+idle session still
+loaded in the daemon keeps its older in-memory messages, so its next turn's
+snapshot persistence can re-grow the snapshot until the next pass or
+compaction.
+
+Every pass with a state root — including the no-op and other-daemon-skipped
+cases — ends with an unconditional `log_lifecycle!` line
+`[session-maintenance] prune pass complete` carrying `pruned`, `pruned_bytes`,
+`compacted_sessions`, transcript bytes before/after/reclaimed,
+`dropped_messages`, `truncated_messages`, `skipped_live_sessions`, and archive
+counts/bytes. A rootless pass logs `[session-maintenance] prune pass skipped: no
+state root` and returns before that summary. Earlier success logs said "archive
+within the retention window" or "archived stale session rows" without the word
+`prune` or any byte totals, so an operator grepping the journal for "prune" saw
+zero lines even while passes were running; the summary now makes "ran, nothing
+to do" distinguishable from "never ran".
 
 `telemetryStats` also carries an optional `shell_usage` aggregate (#886) sourced from the `shell_usage` table, which — unlike `turns` — is **not** `since`-filtered and is not pruned by `TelemetryRetentionPolicy`. It stores **counters only** (`program`, `shape_mask`, `invocations`, `last_used`) with no command text or arguments: programs are the basenames of every simple command in a Shell chain, derived at the tool-call boundary from the model's `tool_uses` (so `Shell` **invocation attempts** count, including calls later denied or failed — deterministic and result-independent). Program extraction strips heredoc bodies (through the terminating delimiter, or to end-of-input when unterminated — a body line's first token is never counted, because bodies routinely carry secrets), `$((...))` arithmetic and redirection clauses first, then splits segments; an unquoted `$(...)` body is still counted as its own command. Heuristic false negatives are acceptable and documented: an interpreter payload (`sudo sh -c '…'`) is recorded as `sh` without re-parsing its `-c` string, and a Windows `pwsh` command records `pwsh` with shape heuristics only. Each name is bounded to `^[a-z0-9._+-]{1,32}$` after `WireScrubber` DLP — re-applied at the store write path with the daemon's secret-aware scrubber (`KervanConfig::wire_secret_values()`, the same exact-secret list the wire scrubber uses), so a configured secret can never land in `telemetry.db` (anything else that misses the charset, including a secret-shaped argv0, collapses to `other`), and `programs[]` is capped at 50. Shape bits are non-exclusive (pipe, redirect, substitution, subshell, control_flow, background, chain); a shape's `invocations` total counts **program-occurrences**, not Shell calls (one `git status | head` call contributes 2 to `pipe`). `programs[]`/`shapes[]` totals are over the loaded rows (top-1000 by usage), not a literal lifetime sum once the store exceeds 1000 `(program, mask)` rows.
 

@@ -1,27 +1,23 @@
 pub use crate::engine::api_builder::*;
 pub use crate::engine::query_loop::*;
 pub use crate::engine::tool_loop::*;
+mod compact_ops;
+mod compact_summary;
 pub mod loop_config;
 pub mod turn_sync;
 
 pub use loop_config::EngineServices;
 
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-use tracing::{debug, info, warn};
+use tracing::debug;
 
-use crate::api::protocol::CreateMessageRequest;
 use crate::api::unified::UnifiedClient;
 use crate::engine::compact::pre_query::{
-    plan_pre_query_compact, CompactPlan, SessionMemoryState, API_COMPACT_MAX_MESSAGES,
-    EMERGENCY_TAIL_KEEP,
-};
-use crate::engine::compact::{
-    session_memory_compact_with_budget, token_aware_compact_split, DEFAULT_KEEP_RECENT,
+    plan_pre_query_compact, SessionMemoryState, API_COMPACT_MAX_MESSAGES,
 };
 use crate::engine::git_info::{get_git_info, GitInfo};
 use crate::engine::session_memory::SessionMemory;
@@ -730,296 +726,10 @@ impl QueryEngine {
         }
     }
 
-    /// Execute context compaction.
-    ///
-    /// Uses the shared token-aware split (retains up to `DEFAULT_KEEP_RECENT`
-    /// messages unless over budget, never splitting a tool_use/tool_result
-    /// pair) and only succeeds when the estimated token count strictly drops.
-    pub async fn compact(&mut self) -> Result<CompactResult, EngineError> {
-        let tokens_before = estimate_tokens(&self.messages);
-        // Use the same calibrated TokenCounter estimate that drives
-        // budget_status/should_compact instead of a fresh chars/4 count.
-        let over_budget = {
-            let counter = self.token_counter.lock().await;
-            let est = counter.current_estimate(&self.messages);
-            counter.should_compact_given(est)
-        };
-        let split = token_aware_compact_split(&self.messages, DEFAULT_KEEP_RECENT, over_budget);
-        if split == 0 || split >= self.messages.len() {
-            return Err(EngineError {
-                code: "compact_no_progress".to_string(),
-                message: "Compaction made no progress: no old messages to summarize".to_string(),
-                details: None,
-            });
-        }
-
-        let old_messages = &self.messages[..split];
-        let recent_messages = self.messages[split..].to_vec();
-
-        // Build a summarisation prompt from the old messages (truncate to avoid exceeding API limits)
-        let raw_summary = format_messages_for_summary(old_messages);
-        let max_summary_chars: usize = 60_000; // ~15k tokens, safe for most APIs
-        let truncated_summary = if raw_summary.len() > max_summary_chars {
-            format!(
-                "{}...\n\n[Conversation truncated, {} total chars]",
-                raw_summary
-                    .chars()
-                    .take(max_summary_chars)
-                    .collect::<String>(),
-                raw_summary.len()
-            )
-        } else {
-            raw_summary
-        };
-        let summary_prompt = format!(
-            "Summarize the following conversation history concisely, \
-             preserving key context, decisions, and file changes:\n\n{}",
-            truncated_summary
-        );
-
-        // Call the API (non-streaming) to produce a summary.
-        // If the API call fails (e.g. 500, context too large), fall back to simple truncation.
-        let summary = match self.call_api_for_summary(&summary_prompt).await {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(
-                    "Compact: summary API failed ({}), falling back to truncation",
-                    e.message
-                );
-                // Fallback: just use a brief note instead of a real summary
-                format!(
-                    "[Previous conversation ({} messages) was truncated due to context limits]",
-                    old_messages.len()
-                )
-            }
-        };
-
-        let summary_token_count = estimate_tokens_str(&summary);
-
-        // Build the compact boundary message
-        let boundary = Message {
-            uuid: uuid::Uuid::new_v4().to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            content: MessageContent::System {
-                subtype: crate::models::message::SystemSubtype::CompactBoundary,
-                content: summary,
-            },
-        };
-
-        // Replace messages: boundary + recent, only when tokens actually drop.
-        let mut candidate = Vec::with_capacity(recent_messages.len() + 1);
-        candidate.push(boundary);
-        candidate.extend(recent_messages);
-
-        let tokens_after = estimate_tokens(&candidate);
-        if tokens_after >= tokens_before {
-            return Err(EngineError {
-                code: "compact_no_progress".to_string(),
-                message: format!(
-                    "Compaction made no progress: estimated tokens did not drop ({} -> {})",
-                    tokens_before, tokens_after
-                ),
-                details: None,
-            });
-        }
-        self.messages = candidate;
-
-        if let Some(ref sm) = self.config.session_memory {
-            sm.set_message_count(self.messages.len());
-        }
-
-        Ok(CompactResult {
-            tokens_saved: tokens_before.saturating_sub(tokens_after),
-            summary_tokens: summary_token_count,
-            tokens_before,
-            tokens_after,
-        })
-    }
-
-    /// Call the API to generate a summary of old messages.
-    async fn call_api_for_summary(&self, prompt: &str) -> Result<String, EngineError> {
-        let request = CreateMessageRequest {
-            model: self.config.model.clone(),
-            messages: vec![serde_json::json!({
-                "role": "user",
-                "content": prompt,
-            })],
-            system: Some(vec![serde_json::json!({
-                "type": "text",
-                "text": "You are a conversation summariser. Produce a concise summary.",
-            })]),
-            tools: None,
-            max_tokens: 4096,
-            stream: true,
-            thinking: None,
-            metadata: None,
-            session_id: self.config.session_id.clone(),
-        };
-
-        let stream_result = self.config.api_client.create_message_stream(request).await;
-        let mut stream = match stream_result {
-            Ok(s) => s,
-            Err(e) => {
-                return Err(EngineError {
-                    code: "api_error".to_string(),
-                    message: format!("Failed to call API for summary: {}", e),
-                    details: None,
-                });
-            }
-        };
-
-        let mut summary_text = String::new();
-        loop {
-            let event_result = tokio::select! {
-                r = stream.next() => r,
-                _ = crate::engine::wait_for_abort(self.abort_rx.clone()) => {
-                    debug!("Aborted during summary streaming");
-                    break;
-                }
-            };
-            let Some(event_result) = event_result else {
-                break;
-            };
-            match event_result {
-                Ok(event) => match event {
-                    crate::api::protocol::ApiStreamEvent::ContentBlockDelta { delta, .. } => {
-                        if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                            summary_text.push_str(text);
-                        }
-                    }
-                    crate::api::protocol::ApiStreamEvent::MessageStop => break,
-                    crate::api::protocol::ApiStreamEvent::Error { error } => {
-                        return Err(EngineError {
-                            code: error.error_type,
-                            message: error.message,
-                            details: None,
-                        });
-                    }
-                    _ => {}
-                },
-                Err(e) => {
-                    return Err(EngineError {
-                        code: "stream_error".to_string(),
-                        message: format!("{}", e),
-                        details: None,
-                    });
-                }
-            }
-        }
-
-        if summary_text.is_empty() {
-            warn!(
-                "Compact: API returned empty summary (model: {})",
-                self.config.model
-            );
-            return Err(EngineError {
-                code: "empty_summary".to_string(),
-                message:
-                    "API returned an empty summary. Try /compact again or reduce conversation size."
-                        .to_string(),
-                details: None,
-            });
-        }
-
-        Ok(summary_text)
-    }
-
     /// Submit a user message and process the response loop.
     /// Returns a receiver that yields EngineEvent items.
     pub async fn submit_message(&mut self, prompt: String) -> mpsc::Receiver<EngineEvent> {
         self.submit_message_with_attachments(prompt, None).await
-    }
-
-    /// Execute a pre-query compaction plan (#964); returns whether the
-    /// history changed. A failed API compact increments
-    /// `compact_fail_count`; a no-op session-memory result deliberately
-    /// does not fall through to the tail-trim.
-    async fn execute_pre_query_compact(&mut self, plan: CompactPlan, token_estimate: u64) -> bool {
-        let msg_count = self.messages.len();
-        match plan {
-            CompactPlan::Skip => false,
-            CompactPlan::Compact => {
-                debug!(
-                    "Pre-query auto-compact ({} messages, {} tokens)",
-                    msg_count, token_estimate
-                );
-                match self.compact().await {
-                    Ok(result) => {
-                        info!(
-                            "Auto-compact: {} -> {} tokens (saved {})",
-                            result.tokens_before, result.tokens_after, result.tokens_saved
-                        );
-                        self.compact_fail_count = 0;
-                        true
-                    }
-                    Err(e) => {
-                        warn!("Auto-compact failed: {}, continuing anyway", e.message);
-                        self.compact_fail_count += 1;
-                        false
-                    }
-                }
-            }
-            CompactPlan::SessionMemory => {
-                // Too many messages for an API compact (e.g. Tier-3 resume
-                // loaded thousands) — session_memory needs no API call.
-                debug!("Pre-query: {} messages is too many for API compact, trying session_memory_compact", msg_count);
-                if let Some(ref sm) = self.config.session_memory {
-                    if !sm.is_available() {
-                        return false;
-                    }
-                    let mut msgs = self.messages.to_vec();
-                    if session_memory_compact_with_budget(&mut msgs, &sm.get(), true) {
-                        self.messages = msgs;
-                        sm.set_message_count(self.messages.len());
-                        info!(
-                            "Session-memory compact applied ({} messages remaining)",
-                            self.messages.len()
-                        );
-                        return true;
-                    }
-                }
-                false
-            }
-            CompactPlan::TailTrim => {
-                // Last resort: keep only the most recent messages. The
-                // planner only routes here above the API cap, but a
-                // hand-built plan on a short history must stay a no-op.
-                if msg_count <= EMERGENCY_TAIL_KEEP {
-                    return false;
-                }
-                let raw_cut = msg_count.saturating_sub(EMERGENCY_TAIL_KEEP);
-                // Shared split boundary: never start the retained window on a
-                // tool_result whose tool_use was trimmed away (#750).
-                let split = adjust_compact_split(&self.messages, raw_cut);
-                if split == 0 || split >= msg_count {
-                    return false;
-                }
-                let tokens_before = estimate_tokens(&self.messages);
-                let tail: Vec<_> = self.messages[split..].to_vec();
-                let tokens_after = estimate_tokens(&tail);
-                if tokens_after >= tokens_before {
-                    return false;
-                }
-                if self.config.session_memory.is_some() {
-                    warn!(
-                        "Emergency tail-trim: {} → {} messages",
-                        msg_count,
-                        tail.len()
-                    );
-                } else {
-                    warn!(
-                        "Emergency tail-trim (no session_memory): {} → {} messages",
-                        msg_count,
-                        tail.len()
-                    );
-                }
-                self.messages = tail;
-                if let Some(ref sm) = self.config.session_memory {
-                    sm.set_message_count(self.messages.len());
-                }
-                true
-            }
-        }
     }
 
     pub async fn submit_message_with_attachments(
@@ -2862,6 +2572,7 @@ mod tests {
 #[cfg(test)]
 mod cleanup_pass0_tests {
     use super::*;
+    use crate::engine::compact::pre_query::{CompactPlan, EMERGENCY_TAIL_KEEP};
     use crate::models::message::{ApiAssistantMessage, ApiUserMessage, ContentBlock};
 
     fn user_with_results(ids: &[(&str, &str)]) -> Message {

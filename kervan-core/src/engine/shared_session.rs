@@ -8,6 +8,7 @@ use chrono::Utc;
 
 use super::query_engine::{EngineEvent, QueryEngine};
 use super::session_persistence::{self, PersistedSession, SessionLoadError};
+use super::session_transcript_reservation::TranscriptReservations;
 
 /// Unique identifier for a client connection within a shared session.
 pub type ClientId = u64;
@@ -20,7 +21,7 @@ pub struct SharedSession {
     /// The shared QueryEngine, protected by RwLock for multi-read / single-write.
     engine: Arc<RwLock<QueryEngine>>,
     /// The currently active message submitter (at most one at a time).
-    active_submitter: Mutex<Option<ClientId>>,
+    pub(crate) active_submitter: std::sync::Mutex<Option<ClientId>>,
     /// The client whose turn drain will hand-deliver the next terminal
     /// event. Armed right before the drain broadcasts the event and
     /// consumed by the receiving broadcast task, so the terminal event is
@@ -65,7 +66,7 @@ impl SharedSession {
         let (event_tx, _) = broadcast::channel(broadcast_capacity);
         Self {
             engine: Arc::new(RwLock::new(engine)),
-            active_submitter: Mutex::new(None),
+            active_submitter: std::sync::Mutex::new(None),
             terminal_handoff: Mutex::new(None),
             event_tx,
             connected_clients: Mutex::new(HashSet::new()),
@@ -121,10 +122,7 @@ impl SharedSession {
         }
 
         // Auto-release ActiveSubmitter if held by this client
-        let mut submitter = self.active_submitter.lock().await;
-        if *submitter == Some(client_id) {
-            *submitter = None;
-        }
+        self.release_submitter_sync(client_id);
 
         // Drop any terminal hand-off armed for this client
         let mut handoff = self.terminal_handoff.lock().await;
@@ -139,7 +137,7 @@ impl SharedSession {
     ///
     /// Returns `true` if the lock was acquired, `false` if another client already holds it.
     pub async fn try_acquire_submitter(&self, client_id: ClientId) -> bool {
-        let mut submitter = self.active_submitter.lock().await;
+        let mut submitter = self.lock_submitter();
         if submitter.is_none() {
             *submitter = Some(client_id);
             true
@@ -150,10 +148,7 @@ impl SharedSession {
 
     /// Release the ActiveSubmitter lock if held by the given client.
     pub async fn release_submitter(&self, client_id: ClientId) {
-        let mut submitter = self.active_submitter.lock().await;
-        if *submitter == Some(client_id) {
-            *submitter = None;
-        }
+        self.release_submitter_sync(client_id);
     }
 
     /// Arm the terminal hand-off for `client_id`.
@@ -213,12 +208,12 @@ impl SharedSession {
 
     /// Check whether the given client is the current ActiveSubmitter.
     pub async fn is_active_submitter(&self, client_id: ClientId) -> bool {
-        *self.active_submitter.lock().await == Some(client_id)
+        *self.lock_submitter() == Some(client_id)
     }
 
     /// Check whether there is any active submitter.
     pub async fn has_active_submitter(&self) -> bool {
-        self.active_submitter.lock().await.is_some()
+        self.lock_submitter().is_some()
     }
 }
 
@@ -339,7 +334,8 @@ impl std::fmt::Display for ClearConversationError {
 /// Global registry of shared sessions, keyed by session ID.
 pub struct SessionRegistry {
     sessions: Mutex<HashMap<String, Arc<SharedSession>>>,
-    lifecycle: Arc<Mutex<()>>,
+    pub(crate) lifecycle: Arc<Mutex<()>>,
+    pub(crate) transcript_reservations: Arc<TranscriptReservations>,
     /// Directory for session persistence files (~/.kervan/sessions/).
     persistence_dir: PathBuf,
     /// Running totals from the retention pass, reported by `sessionsList` and
@@ -384,6 +380,7 @@ impl SessionRegistry {
         Self {
             sessions: Mutex::new(HashMap::new()),
             lifecycle: Arc::new(Mutex::new(())),
+            transcript_reservations: Arc::new(TranscriptReservations::default()),
             persistence_dir,
             prune_stats: Mutex::new(PruneStats::default()),
             stall_threshold_secs: std::sync::atomic::AtomicU64::new(
@@ -427,7 +424,7 @@ impl SessionRegistry {
         config_factory: impl FnOnce() -> QueryEngine,
         explicit_model_override: Option<&str>,
     ) -> (Arc<SharedSession>, bool, bool, bool) {
-        let _lifecycle_guard = self.lifecycle.lock().await;
+        let _lifecycle_guard = self.lock_lifecycle_unreserved(session_id).await;
         let mut sessions = self.sessions.lock().await;
         self.get_or_create_unlocked(
             &mut sessions,
@@ -522,7 +519,7 @@ impl SessionRegistry {
             return Err("target session is already active".to_string());
         }
 
-        let _lifecycle_guard = self.lifecycle.lock().await;
+        let _lifecycle_guard = self.lock_lifecycle_unreserved(target_id).await;
         if current_session.has_active_submitter().await {
             return Err(
                 "session busy: cannot switch cwd while a message is being processed".to_string(),
@@ -595,7 +592,7 @@ impl SessionRegistry {
         session_id: &str,
         session: &Arc<SharedSession>,
     ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let guard = Arc::clone(&self.lifecycle).lock_owned().await;
+        let guard = self.lock_lifecycle_owned_unreserved(session_id).await;
         if session.client_count().await != 0 {
             return None;
         }
