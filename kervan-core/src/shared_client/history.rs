@@ -325,7 +325,7 @@ pub(super) async fn scm_session_tokens(
         "model": model,
     });
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_session_cost(
@@ -358,5 +358,5 @@ pub(super) async fn scm_session_cost(
         "pricing_configured": cost_tracker.per_million_prices(&model).is_some(),
     });
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }

@@ -127,7 +127,7 @@ pub(super) async fn scm_memory_stats(
 ) {
     let stats = shared.memory_stores.store_for(cwd).stats().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, serde_json::json!(stats)).await;
+    super::log_send(conn_guard.send_response(id, serde_json::json!(stats)).await);
 }
 
 /// JSON-RPC verdict for a `memoryArchive` attempt: the response payload, or the
@@ -166,7 +166,7 @@ pub(super) async fn scm_memory_archive(
     let mut conn_guard = writer.lock().await;
     match reply {
         Ok(payload) => {
-            let _ = conn_guard.send_response(id, payload).await;
+            super::log_send(conn_guard.send_response(id, payload).await);
         }
         Err(message) => {
             kervan_core::log_lifecycle!(

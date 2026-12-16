@@ -25,7 +25,7 @@ pub(super) async fn scm_cron_add(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
 }

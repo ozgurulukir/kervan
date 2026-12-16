@@ -202,7 +202,7 @@ pub(super) async fn scm_trust_add(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
     ScmFlow::Continue
@@ -248,7 +248,7 @@ pub(super) async fn scm_trust_revoke(
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
     ScmFlow::Continue

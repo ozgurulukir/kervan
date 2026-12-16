@@ -115,7 +115,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!(status)).await;
+    super::log_send(guard.send_response(id, json!(status)).await);
 }
 
 pub(super) async fn scm_mesh_peers(
@@ -160,7 +160,7 @@ pub(super) async fn scm_mesh_peers(
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!({ "peers": peers })).await;
+    super::log_send(guard.send_response(id, json!({ "peers": peers })).await);
 }
 
 pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -171,7 +171,7 @@ pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!({ "pending": pending })).await;
+    super::log_send(guard.send_response(id, json!({ "pending": pending })).await);
 }
 
 pub(super) async fn scm_mesh_scan(
@@ -331,7 +331,7 @@ pub(super) async fn scm_mesh_reject_consent(
                 }
                 Err(msg) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await;
+                    super::log_send(guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await);
                     return;
                 }
                 Ok(None) => {}
@@ -603,7 +603,7 @@ pub(super) async fn scm_mesh_set_tier(
         Ok(t) => t,
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
             return;
         }
     };
@@ -883,7 +883,7 @@ pub(super) async fn scm_mailbox_detail(
     }
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!({ "message": message })).await;
+    super::log_send(guard.send_response(id, json!({ "message": message })).await);
 }
 
 pub(super) async fn scm_mailbox_thread(

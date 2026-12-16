@@ -11,7 +11,7 @@ pub(super) async fn scm_git_status(work_cwd: &PathBuf, writer: WriterRef<'_>, id
     let mut conn_guard = writer.lock().await;
     match ipc::handlers::git::handle_git_status(std::path::Path::new(work_cwd)) {
         Ok(res) => {
-            let _ = conn_guard.send_response(id, res).await;
+            super::log_send(conn_guard.send_response(id, res).await);
         }
         Err(err) => {
             let _ = conn_guard
@@ -169,7 +169,7 @@ pub(super) async fn scm_git_pr_list(
         Err(e) => serde_json::json!({"error": format!("{}", e)}),
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_git_pr_create(
@@ -218,7 +218,7 @@ pub(super) async fn scm_git_pr_create(
         }
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_git_branch_list(
@@ -247,7 +247,7 @@ pub(super) async fn scm_git_branch_list(
             Err(e) => serde_json::json!({"error": format!("{}", e)}),
         };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_git_conflict_check(
@@ -275,5 +275,5 @@ pub(super) async fn scm_git_conflict_check(
         Err(e) => serde_json::json!({"error": format!("{}", e)}),
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }

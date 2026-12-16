@@ -146,10 +146,10 @@ async fn send_rpc_out(writer: WriterRef<'_>, id: RequestId, out: RpcOut) -> ScmF
     let mut conn_guard = writer.lock().await;
     match out {
         Ok(val) => {
-            let _ = conn_guard.send_response(id, val).await;
+            super::log_send(conn_guard.send_response(id, val).await);
         }
         Err((code, msg)) => {
-            let _ = conn_guard.send_error(Some(id), code, msg).await;
+            super::log_send(conn_guard.send_error(Some(id), code, msg).await);
         }
     }
     ScmFlow::Continue

@@ -51,7 +51,7 @@ pub(super) async fn scm_session_info(
         progress.tool_overdue,
     );
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 /// Switch a session's active model (#925). Targets `target_session_id` when

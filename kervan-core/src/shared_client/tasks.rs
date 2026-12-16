@@ -51,7 +51,7 @@ pub(super) async fn scm_task_status(
     match shared.task_manager.get_task_status(&task_id).await {
         Some(task) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_response(id, serde_json::json!(task)).await;
+            super::log_send(conn_guard.send_response(id, serde_json::json!(task)).await);
         }
         None => {
             let mut conn_guard = writer.lock().await;

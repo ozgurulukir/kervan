@@ -12,19 +12,19 @@ pub(super) static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mu
 pub(super) async fn scm_model_list(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_list();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_model_route(writer: WriterRef<'_>, id: RequestId, task: String) {
     let result = ipc::handlers::model::handle_model_route(&task);
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_model_budget(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_budget();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_config_model(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -138,7 +138,7 @@ pub(super) async fn scm_config_model(shared: &SharedState, writer: WriterRef<'_>
         "max_retries_per_model": cfg.max_retries_per_model,
     });
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -265,7 +265,7 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
     match reload_config(shared).await {
         Ok(resp) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_response(id, resp).await;
+            super::log_send(conn_guard.send_response(id, resp).await);
             let _ = conn_guard
                 .send_notification(
                     "config/reloaded",
@@ -400,7 +400,7 @@ pub(super) async fn scm_config_set(
                 resp_json["warning"] = serde_json::Value::String(warn);
             }
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_response(id, resp_json).await;
+            super::log_send(conn_guard.send_response(id, resp_json).await);
             let _ = conn_guard
                 .send_notification(
                     "config/reloaded",
@@ -421,7 +421,7 @@ pub(super) async fn scm_config_set(
                 | Cme::InvalidValue { .. } => JSONRPC_INVALID_PARAMS,
                 Cme::IoError(_) => JSONRPC_APP_ERROR,
             };
-            let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
+            super::log_send(conn_guard.send_error(Some(id), code, e.to_string()).await);
         }
     }
 }
@@ -440,7 +440,7 @@ pub(super) async fn scm_evolution_stats(
         object.insert("success".to_string(), serde_json::json!(true));
     }
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, payload).await;
+    super::log_send(conn_guard.send_response(id, payload).await);
 }
 
 pub(super) async fn scm_evolution_export(
@@ -475,7 +475,7 @@ pub(super) async fn scm_evolution_export(
                 .await;
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
 }

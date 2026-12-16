@@ -20,6 +20,7 @@ pub(crate) mod mesh_scoping;
 pub(crate) mod permissions;
 pub(crate) mod permissions_mode;
 pub(crate) mod projects;
+pub(crate) mod rpc_errors;
 pub(crate) mod session;
 pub(crate) mod session_info;
 pub(crate) mod sessions;
@@ -55,6 +56,7 @@ use self::memory::*;
 use self::permissions::*;
 use self::permissions_mode::scm_permissions_set_mode;
 use self::projects::*;
+use self::rpc_errors::*;
 use self::session::*;
 use self::spec::*;
 use self::system::*;
@@ -987,10 +989,7 @@ pub(super) async fn handle_shared_client(
                     }
                 }
                 Err(e) => {
-                    let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(Some(id), JSONRPC_METHOD_NOT_FOUND, format!("{}", e))
-                        .await;
+                    send_parse_failure(&writer, id, &e).await;
                 }
             }
         }

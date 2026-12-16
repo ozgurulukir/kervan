@@ -9,13 +9,11 @@ use kervan_core::ipc::protocol::RequestId;
 use super::{ScmFlow, WriterRef};
 use crate::SharedState;
 
-/// Per-spawn workspace trust gate (Phase 2). Shadow mode (`enabled=false`,
-/// the default) is a no-op. The daemon-internal `home` workspace is exempt —
-/// the cwd it maps to is substituted by the daemon itself, so no client path
-/// reaches the gate unevaluated through it. Enforced+untrusted refuses the
-/// spawn with the structured `workspace_untrusted` error; enforced+trusted
-/// returns the scope seed stamped onto the team executor's sub-agent
-/// bridges.
+/// Per-spawn workspace trust gate (Phase 2). Shadow mode is a no-op; the
+/// daemon-internal `home` workspace is exempt because its cwd is substituted
+/// by the daemon, so no client path reaches it unevaluated. Enforced+untrusted
+/// refuses the spawn with `workspace_untrusted`; enforced+trusted stamps the
+/// scope seed onto the team executor's sub-agent bridges.
 ///
 /// SCOPE BOUNDARY (honest limits): this gate covers the LOCAL IPC spawn and
 /// run surfaces (teamSpawn / teamSpawnAndRun / teamExecute). Mesh REMOTE
@@ -781,7 +779,9 @@ pub(super) async fn scm_team_spawn_and_run(
     let stream_task = tokio::spawn(async move {
         while let Ok(event) = event_rx.recv().await {
             let mut conn_guard = task_writer.lock().await;
-            let _ = kervan_core::ipc::events::send_team_event(&mut conn_guard, &event).await;
+            super::log_send(
+                kervan_core::ipc::events::send_team_event(&mut conn_guard, &event).await,
+            );
         }
     });
 

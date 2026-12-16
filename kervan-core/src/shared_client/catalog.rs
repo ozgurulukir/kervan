@@ -522,7 +522,7 @@ pub(super) async fn scm_catalog_why(
                 _ => JSONRPC_INVALID_PARAMS,
             };
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
+            super::log_send(conn_guard.send_error(Some(id), code, e.to_string()).await);
         }
     }
 }
@@ -713,7 +713,7 @@ pub(super) async fn scm_unified_search(
     let mut conn_guard = writer.lock().await;
     match res {
         Ok(tool_res) => {
-            let _ = conn_guard.send_response(id, tool_res.data).await;
+            super::log_send(conn_guard.send_response(id, tool_res.data).await);
         }
         Err(e) => {
             let _ = conn_guard

@@ -148,7 +148,7 @@ pub(super) async fn scm_permissions_info(
         "always_ask_rules": {}
     }));
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, perms).await;
+    super::log_send(conn_guard.send_response(id, perms).await);
 }
 
 pub(super) async fn scm_permissions_add_rule(

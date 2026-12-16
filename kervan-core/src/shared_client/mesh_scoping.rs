@@ -73,7 +73,7 @@ pub(super) async fn scm_mesh_approve_consent(
             Ok(t) => t,
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+                super::log_send(guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
                 return;
             }
         },
@@ -94,7 +94,7 @@ pub(super) async fn scm_mesh_approve_consent(
                 }
                 Err(msg) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await;
+                    super::log_send(guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await);
                     return;
                 }
                 Ok(None) => {}
