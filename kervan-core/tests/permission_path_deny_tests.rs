@@ -174,6 +174,68 @@ async fn built_in_deny_survives_bypass_permissions() {
     assert!(std::fs::read_dir(cwd).unwrap().next().is_none());
 }
 
+/// #1181: credential variants (`.envrc`, backups, trailing dot/space)
+/// are denied on the live path under bypass mode too.
+#[tokio::test]
+async fn live_path_denies_credential_variants() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    for target in [".envrc", "prod.env.bak", ".env.local.bak", ".env.", ".env "] {
+        let manager = PermissionManager::new(context(PermissionMode::BypassPermissions, true));
+        let result = file_write(cwd, manager, target).await;
+        assert_denied(&result, target);
+    }
+    assert!(std::fs::read_dir(cwd).unwrap().next().is_none());
+}
+
+/// #1181: a symlink inside the workspace pointing into a protected
+/// location is denied on its canonical target (absolute spelling), and
+/// the protected file is untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn live_path_denies_symlinked_write_into_protected_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    let protected = temp.path().join("protected");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(protected.join(".ssh")).unwrap();
+    std::fs::write(protected.join(".ssh/id_rsa"), "keep-me").unwrap();
+    std::os::unix::fs::symlink(protected.join(".ssh"), cwd.join("keys")).unwrap();
+
+    let target = cwd.join("keys/id_rsa").to_string_lossy().to_string();
+    let manager = PermissionManager::new(context(PermissionMode::BypassPermissions, true));
+    let result = file_write(&cwd, manager, &target).await;
+    assert_denied(&result, &target);
+    assert_eq!(
+        std::fs::read_to_string(protected.join(".ssh/id_rsa")).unwrap(),
+        "keep-me"
+    );
+}
+
+/// #1181: a symlink into the armed state root makes its `config.json`
+/// the protected state-root file on the canonical target.
+#[cfg(unix)]
+#[tokio::test]
+async fn live_path_denies_symlinked_write_into_state_root_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    let state_root = temp.path().join("state");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::write(state_root.join("config.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(&state_root, cwd.join("home")).unwrap();
+
+    let target = cwd.join("home/config.json").to_string_lossy().to_string();
+    let mut manager = PermissionManager::new(context(PermissionMode::BypassPermissions, true));
+    manager.enable_state_root_write_protection(state_root.clone());
+    let result = file_write(&cwd, manager, &target).await;
+    assert_denied(&result, &target);
+    assert_eq!(
+        std::fs::read_to_string(state_root.join("config.json")).unwrap(),
+        "{}"
+    );
+}
+
 #[tokio::test]
 async fn ordinary_file_write_is_unaffected() {
     let temp = tempfile::tempdir().unwrap();

@@ -5,6 +5,7 @@
 //! live in `engine::sandbox` as a split inherent impl.
 
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// Sandbox backend type.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +39,21 @@ pub struct SandboxConfig {
     pub workdir: Option<String>,
 }
 
+/// Narrow the mounts a sandboxed shell receives (#1181): the working
+/// directory is already RW (the caller pushes it), and the backends give
+/// the shell its own writable `/tmp` (bwrap tmpfs, container layer), so
+/// the daemon state root must never be mounted RW — a shell redirect is
+/// exempt from the write-path deny, and a RW state root would hand it
+/// `config.json`, the mesh identity, and sessions. The one state
+/// subpath a shell legitimately reads is `skills` (skill scripts invoked
+/// by absolute path), mounted read-only when it exists.
+pub fn mount_minimal_state(cfg: &mut SandboxConfig, state_root: Option<&Path>, cwd: &str) {
+    if let Some(skills) = state_root.map(|r| r.join("skills")).filter(|d| d.exists()) {
+        cfg.ro_mounts.push(skills.display().to_string());
+    }
+    cfg.workdir = Some(cwd.to_string());
+}
+
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
@@ -58,5 +74,40 @@ impl Default for SandboxConfig {
             cpu_time_limit_secs: 300, // 5 minute default
             workdir: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1181: narrowing mounts skills RO and never the state root (or a
+    /// host temp dir) RW, whatever else the state root holds.
+    #[test]
+    fn minimal_state_mounts_skills_read_only_never_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("state");
+        std::fs::create_dir_all(root.join("skills")).unwrap();
+        std::fs::write(root.join("config.json"), "{}").unwrap();
+        let mut cfg = SandboxConfig::default();
+        mount_minimal_state(&mut cfg, Some(&root), "/work/project");
+        assert_eq!(
+            cfg.ro_mounts,
+            vec![root.join("skills").display().to_string()]
+        );
+        assert!(
+            cfg.rw_mounts.is_empty(),
+            "no RW mount may be added for the state root: {:?}",
+            cfg.rw_mounts
+        );
+        assert_eq!(cfg.workdir.as_deref(), Some("/work/project"));
+    }
+
+    #[test]
+    fn minimal_state_mounts_nothing_without_a_skills_dir() {
+        let mut cfg = SandboxConfig::default();
+        mount_minimal_state(&mut cfg, None, "/work/project");
+        assert!(cfg.ro_mounts.is_empty() && cfg.rw_mounts.is_empty());
+        assert_eq!(cfg.workdir.as_deref(), Some("/work/project"));
     }
 }

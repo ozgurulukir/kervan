@@ -383,14 +383,19 @@ small set of hardcoded guards, each on the live path:
 `FileWrite`, `FileEdit` and `NotebookEditTool` carry a target path in their
 input (`file_path` / `notebook_path`). `denied_write_target()` inspects that
 path **lexically** — split into components on `/` and `\`, `.` dropped and
-`..` applied, no filesystem access — and denies writes to:
+`..` applied — and then **canonically**: the existing prefix is resolved
+through symlinks (ancestors for a not-yet-created tail) and the canonical
+target is re-checked, so a symlink inside a granted prefix cannot smuggle
+a write into a protected location. It denies writes to:
 
-| Protected target                               | Rule                                                                        |
-| ---------------------------------------------- | --------------------------------------------------------------------------- |
-| `.env` credential files                        | file name ends in `.env` (`prod.env`), or is `.env`/`.env.<variant>`        |
-| `.env` placeholder templates                   | **allowed** for `.env.example`, `.env.sample`, `.env.template`, `.env.dist` |
-| the `.git` directory (metadata, hooks)         | any path component is exactly `.git`                                        |
-| the `.ssh` directory (keys, `authorized_keys`) | any path component is exactly `.ssh`                                        |
+| Protected target                               | Rule                                                                                                                                                 |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.env` credential files                        | file name ends in `.env` (`prod.env`), or is `.env`/`.env.<variant>`                                                                                 |
+| `.envrc` and credential backups                | `.envrc` (any prefix), and credential files under a backup suffix (`.bak`, `.backup`, `.old`, `.orig`, `.save`, `~` — `prod.env.bak`, `.env.local~`) |
+| Trailing dot/space spellings                   | trailing `.`/` ` stripped per component (Windows ignores them): `.env.`, `.git `, `.ssh.` deny like their clean spellings                            |
+| `.env` placeholder templates                   | **allowed** for `.env.example`, `.env.sample`, `.env.template`, `.env.dist` (backups of templates stay allowed too)                                  |
+| the `.git` directory (metadata, hooks)         | any path component is exactly `.git`                                                                                                                 |
+| the `.ssh` directory (keys, `authorized_keys`) | any path component is exactly `.ssh`                                                                                                                 |
 
 The verdict is **Deny**, not Ask, and it is evaluated as step 0 of
 `check_permission_with_read_only` — before the configured deny rules, the
@@ -404,13 +409,23 @@ Deliberate consequences:
 
 - `.git/hooks/*` writes are refused as well. Installing a hook is an operator
   action (or `git config core.hooksPath`), not an agent deliverable.
-- The deny is lexical, so a **symlink** pointing into a protected directory is
-  not caught here; the tools' own `resolve_and_validate_path` resolution
-  remains the guard for symlink escapes. The deny is an additional floor, not
-  the whole boundary.
+- A **symlink** pointing into a protected directory is caught on the
+  canonical target (existing ancestors resolved, a non-existent tail
+  rejoined verbatim), and the tools' own `resolve_and_validate_path`
+  re-checks the same deny when a covering grant would otherwise admit a
+  symlinked spelling by rewriting it to its canonical target. The deny
+  is an additional floor, not the whole boundary: a relative spelling is
+  canonicalized against the daemon process directory, so the tool-level
+  resolution (which knows the session cwd) remains the guard there.
 - Shell writes are out of scope: `Shell` (aliases `Bash`/`sh`/`pwsh`) takes a command, not a path, so
   `echo x > .env` is not path-inspected. `check_dangerous_command()` (section
   7.1) is the shell-level gate, and it does not enumerate these files.
+  The sandbox narrows this gap for the state root: a sandboxed shell no
+  longer receives the whole state root read-write (only the working
+  directory RW and the state `skills` dir RO, with the backend's own
+  tmp), so `config.json` and the mesh identity are not shell-writable
+  through the sandbox. Credential files inside the working directory
+  remain shell-writable — that residual is documented, not solved.
 - Unknown tools (MCP bridges, remote proxies) declare no path field, so the
   predicate cannot inspect them. Remote execution of a write on a peer node
   also bypasses the local manager entirely (that is the consent-gate gap
@@ -430,16 +445,19 @@ resolved state root, evaluated at step 0 beside the built-in path deny.**
 by daemon startup (`brand_home::home_opt()`); headless children derived via
 `headless_toolbelt_child` inherit it. The predicate
 (`path_deny::is_protected_state_root_file`) compares lexical components
-(`.`/`..` resolved textually, case-insensitive) against
-`<root>/AGENTS.md` and `<root>/config.json` only.
+(`.`/`..` resolved textually, case-insensitive, trailing dot/space
+stripped) against `<root>/AGENTS.md` and `<root>/config.json` only, and
+then re-checks the canonical target against the canonical root, so a
+symlink inside a granted prefix pointing at either file is denied too.
 
 Alternatives considered and rejected:
 
 - **Extending the purely lexical deny by basename** (deny every
   `AGENTS.md`/`config.json`): a project `AGENTS.md` is a legitimate,
   everyday deliverable; banning it everywhere would break normal work to
-  protect one directory. The deny's filesystem-free lexical design is
-  kept — the anchor (the resolved root) is the one input it needs.
+  protect one directory. The anchor (the resolved root) is the one
+  rooted input the predicate needs; the canonical arm resolves symlinks
+  against the live filesystem for the target spelling.
 - **Carving the files (or the whole root) out of the seeded write
   boundary**: the boundary is directory-granular (`GrantedWriteDirs`
   holds directories), the state root legitimately receives agent writes
@@ -455,9 +473,10 @@ directly (or ask the agent to write the content to a project file and
 copy it over). The denial message says exactly that and points at the
 project's own `AGENTS.md` for project-scoped instructions. Shell writes
 remain out of scope for the same reason as §6.1 (`check_dangerous_command`
-is the shell gate), and a symlink inside the boundary pointing at the
-protected files is still the write tools' `resolve_and_validate_path`
-responsibility — unchanged from the lexical deny's documented limits.
+is the shell gate); the sandbox no longer mounts the state root RW (see
+§6.1), and a symlink inside the boundary pointing at the protected files
+is denied on its canonical target at step 0 as well as re-checked by the
+write tools' `resolve_and_validate_path` grant rewrite.
 
 ### 6.2 Dangerous commands, SSRF, and the prompt flow
 
