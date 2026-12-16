@@ -19,6 +19,8 @@ use tokio::io::AsyncBufReadExt;
 /// file/doc gates live in the 10–32 MiB range, so 64 MiB gives generous
 /// headroom for single-line JSON (base64 expands payloads ~4/3x) while staying
 /// three orders of magnitude below heap-exhaustion territory.
+/// Shared with the TypeScript client `MAX_FRAME_BYTES`; pinned together by
+/// `kervan-core/tests/ipc_frame_cap_parity.rs` (#1190).
 pub const MAX_NDJSON_LINE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Read one newline-terminated line with a hard byte cap.

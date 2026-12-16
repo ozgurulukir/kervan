@@ -123,17 +123,10 @@ impl IpcServer {
         })
     }
 
-    /// Accept a new connection, wrapping it in BufReader/BufWriter.
-    ///
-    /// A peer whose identity cannot be established is refused and logged, and
-    /// the accept loop keeps serving (#457 finding 1, second review). The socket
-    /// directory is already `0700` and the socket `0600`, so the kernel is the
-    /// real boundary; this check makes it explicit and auditable instead of
-    /// implicit.
-    ///
-    /// Logging is bounded: the first few refusals and then every thousandth are
-    /// reported, so a refusal flood costs a counter increment rather than a
-    /// blocking write on the accept task per attempt.
+    /// Accept a connection, refusing peers whose identity cannot be
+    /// established and logging boundedly (#457): the socket directory is
+    /// already `0700`/`0600`, so the kernel is the real boundary; refusal
+    /// logging costs a counter increment after the first few.
     pub async fn accept(&self) -> std::io::Result<IpcConnection> {
         loop {
             let stream = ipc::accept(&self.listener).await?;
@@ -261,11 +254,8 @@ impl IpcServer {
 
 impl Drop for IpcServer {
     fn drop(&mut self) {
-        // Looks redundant with `interprocess`'s own drop-time name
-        // reclamation, but this runs first (self.listener drops after this
-        // body). On Windows it is a swallowed-NotFound no-op (the pipe
-        // namespace leaves no file) — the line exists for the unix drop
-        // order and any future file-backed transport.
+        // Runs before the listener's own drop reclaims the name; a Windows
+        // pipe is a swallowed-NotFound no-op.
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }
@@ -344,9 +334,8 @@ impl IpcConnection {
 
     /// Read one NDJSON line and parse it as a JsonRpcMessage.
     ///
-    /// The line is read through the bounded reader ([`MAX_NDJSON_LINE_BYTES`]
-    /// cap); a peer streaming an unterminated frame past the cap fails with
-    /// [`IpcError::FrameTooLarge`] instead of growing the heap.
+    /// The line is read through the bounded reader: an oversized terminated
+    /// frame or unterminated stream fails with [`IpcError::FrameTooLarge`].
     pub async fn recv_message(&mut self) -> Result<JsonRpcMessage, IpcError> {
         let line = read_bounded_line(&mut self.reader, MAX_NDJSON_LINE_BYTES).await?;
         let message = decode_ndjson_line(&line)?;
@@ -419,13 +408,26 @@ impl IpcWriter {
     }
 }
 
+/// Encode one outbound frame, refusing a frame past the shared cap (#1190).
+fn encode_bounded_frame<T: serde::Serialize>(value: &T) -> std::io::Result<Vec<u8>> {
+    let bytes = encode_ndjson(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // `encode_ndjson` appends '\n'; the delimiter is excluded like on reads.
+    if bytes.len() - 1 > MAX_NDJSON_LINE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("outbound frame exceeded the {MAX_NDJSON_LINE_BYTES}-byte limit"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Encode a JSON-RPC frame and write it as one NDJSON line.
 async fn send_json<T: serde::Serialize>(
     writer: &mut BufWriterTransport,
     value: &T,
 ) -> std::io::Result<()> {
-    let bytes = encode_ndjson(value)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let bytes = encode_bounded_frame(value)?;
     writer.write_all(&bytes).await?;
     writer.flush().await
 }
@@ -471,10 +473,7 @@ fn remove_own_socket(path: &Path) {
 }
 
 /// Why a peer is refused, phrased for the log; `None` means "serve it".
-///
-/// Extracted from [`IpcServer::accept`] so the policy is testable without a live
-/// socket: everything left in `accept` is I/O, this is the only place that
-/// decides.
+/// Extracted from [`IpcServer::accept`] so the policy is testable without I/O.
 fn refusal_reason(identity: &ipc::PeerIdentity) -> Option<String> {
     match identity {
         ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => None,

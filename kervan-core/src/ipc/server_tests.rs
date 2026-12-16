@@ -173,3 +173,31 @@ async fn test_ipc_server_does_not_delete_live_socket() {
 
     drop(server);
 }
+
+#[tokio::test]
+async fn test_ipc_send_notification_refuses_oversized_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket_path = dir.path().join("oversized.sock");
+    let server = IpcServer::bind(&socket_path).await.unwrap();
+    let client_stream = ipc::connect(&socket_path).await.unwrap();
+    let mut conn = server.accept().await.unwrap();
+    let (mut client_reader, _client_write) = ipc::split_stream(client_stream);
+
+    let oversized = serde_json::json!({ "data": "x".repeat(MAX_NDJSON_LINE_BYTES) });
+    let error = conn
+        .send_notification("stream/event", oversized)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+
+    // The refusal must not corrupt the write half: a normal frame follows.
+
+    // A normal frame on the same connection still works after the refusal.
+    conn.send_notification("stream/event", serde_json::json!({ "ok": true }))
+        .await
+        .unwrap();
+    let mut line = String::new();
+    client_reader.read_line(&mut line).await.unwrap();
+    let msg: JsonRpcMessage = serde_json::from_str(line.trim()).unwrap();
+    assert!(matches!(msg, JsonRpcMessage::Notification(_)));
+}

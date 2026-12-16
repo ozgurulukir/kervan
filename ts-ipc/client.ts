@@ -17,23 +17,22 @@ const logger = createLogger("ipc-client");
 
 export type { IpcClientOptions };
 
-/**
- * Hard ceiling on one NDJSON frame (and on the reassembly buffer that holds
- * a partial frame) (#463). A peer that never emits a newline used to grow
- * the buffer without bound and OOM the *client*. 16 MiB dwarfs any
- * legitimate daemon frame (stream chunks, search results, deliverable
- * payloads) while bounding hostile or buggy peers.
- */
-export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+/** Shared UTF-8-byte NDJSON cap for inbound and outbound frames (#1190). */
+export const MAX_FRAME_BYTES = 64 * 1024 * 1024;
+
+/** Encode an outbound frame, refusing an oversized write before any emit (#1190). */
+function encodeFrameBytes(value: object): Buffer {
+  const bytes = Buffer.from(JSON.stringify(value) + "\n", "utf8");
+  // The newline is a delimiter, not frame content; Rust excludes it too.
+  if (bytes.length - 1 > MAX_FRAME_BYTES) {
+    throw new Error(`Frame exceeds the ${MAX_FRAME_BYTES}-byte IPC cap`);
+  }
+  return bytes;
+}
 
 /**
- * RPC error response from the daemon. `code` is always present: this class
- * is only built from a JSON-RPC error response. `data` stays optional
- * because most error responses carry none. Timeout and disconnect
- * rejections are plain `Error`s, never this class, so callers that need
- * the code must narrow (`instanceof IpcRpcError` or duck-typing).
- *
- * Application codes arrive as the `JSONRPC_*` constants from `protocol.ts`.
+ * RPC error response from the daemon. Timeout, disconnect and frame-cap
+ * rejections are plain `Error`s; application codes come from `protocol.ts`.
  */
 export class IpcRpcError extends Error implements JsonRpcError {
   readonly code: number;
@@ -51,15 +50,13 @@ export class IpcClient {
   private socket: net.Socket | null = null;
   private disconnectHandled = true;
   private buffer = "";
+  private pendingBytes = Buffer.alloc(0);
   private decoder = new StringDecoder("utf-8");
   private nextId = 1;
   private readonly defaultTimeoutMs: number;
   /**
-   * Connection generation (#463): bumped on every `connect()`, captured by
-   * the per-socket closures. A late `close` from a replaced socket must not
-   * null the healthy replacement or reject its pending requests, and the
-   * reassembly buffer must not carry a dead peer's partial line into the
-   * next connection.
+   * Connection generation (#463): bumped on every `connect()`; a late close
+   * must not kill the healthy socket or leak a dead peer's partial line.
    */
   private generation = 0;
   private pendingRequests = new Map<
@@ -97,6 +94,7 @@ export class IpcClient {
     this.notificationQueues.clear();
     prevSocket?.destroy();
     this.buffer = "";
+    this.pendingBytes = Buffer.alloc(0);
     this.decoder = new StringDecoder("utf-8");
     return new Promise<void>((resolve, reject) => {
       const socket = net.createConnection(connectPath, () => {
@@ -130,12 +128,8 @@ export class IpcClient {
 
   /**
    * Send a JSON-RPC 2.0 request and wait for the matching response.
-   * @param method - The RPC method name
-   * @param params - Optional parameters
-   * @param timeoutMs - Request timeout in milliseconds; `0` disables.
-   *   Defaults to the client's `requestTimeoutMs` option (30s unless configured).
-   * @returns The result field from the JSON-RPC response
-   * @throws Error if the response contains an error, the request times out, or the connection is lost
+   * @param timeoutMs - `0` disables; defaults to `requestTimeoutMs` (30s).
+   * @throws Error on an RPC error, timeout, oversized frame, or disconnect.
    */
   request<M extends keyof IpcMethodMap>(
     method: M,
@@ -164,7 +158,9 @@ export class IpcClient {
       id,
     };
 
-    const line = JSON.stringify(request) + "\n";
+    // Encode before registering the request: an oversized frame must reject
+    // without emitting a byte or leaving a pending request behind (#1190).
+    const line = encodeFrameBytes(request);
 
     return new Promise<T>((resolve, reject) => {
       const timer =
@@ -217,9 +213,7 @@ export class IpcClient {
     );
   }
 
-  /**
-   * Send a JSON-RPC 2.0 notification (fire-and-forget, no response expected).
-   */
+  /** Send a JSON-RPC 2.0 notification (fire-and-forget, no response expected). */
   notify(method: string, params?: unknown): void {
     if (!this.socket) {
       throw new Error("Not connected");
@@ -231,8 +225,7 @@ export class IpcClient {
       ...(params !== undefined && { params }),
     };
 
-    const line = JSON.stringify(notification) + "\n";
-    this.socket.write(line);
+    this.socket.write(encodeFrameBytes(notification));
   }
 
   /**
@@ -302,45 +295,51 @@ export class IpcClient {
     });
   }
 
-  /**
-   * Handle incoming data from the socket.
-   * Implements NDJSON framing: buffer data, split by newlines,
-   * process complete lines, keep partial lines in buffer.
-   *
-   * A peer that streams more than MAX_FRAME_BYTES without a newline is a
-   * protocol violation: destroy the connection and reject every pending
-   * request instead of growing the buffer without bound (#463).
-   */
+  /** NDJSON framing over raw socket bytes; the cap counts UTF-8 bytes. */
   private handleData(data: Buffer): void {
-    this.buffer += this.decoder.write(data);
-
-    let newlineIdx: number;
-    while ((newlineIdx = this.buffer.indexOf("\n")) !== -1) {
-      const line = this.buffer.slice(0, newlineIdx).trim();
-      this.buffer = this.buffer.slice(newlineIdx + 1);
-
-      if (line.length > 0) {
-        this.handleMessage(line);
+    // Keep partial bytes across data events: StringDecoder alone cannot feed
+    // a codepoint split between events into the next frame scan (#1190).
+    this.pendingBytes = Buffer.concat([this.pendingBytes, data]);
+    let start = 0;
+    let newline: number;
+    while ((newline = this.pendingBytes.indexOf(0x0a, start)) !== -1) {
+      const length = newline - start;
+      if (length > MAX_FRAME_BYTES) {
+        this.rejectOversizedFrame(length, true);
+        return;
       }
-    }
-
-    if (this.buffer.length > MAX_FRAME_BYTES) {
-      const len = this.buffer.length;
-      const socket = this.socket;
-      this.socket = null;
+      this.buffer += this.decoder.write(
+        this.pendingBytes.subarray(start, newline),
+      );
+      const line = this.buffer.trim();
       this.buffer = "";
       this.decoder = new StringDecoder("utf-8");
-      socket?.destroy(
-        new Error(
-          `Protocol error: peer sent ${len} bytes without a newline (frame cap ${MAX_FRAME_BYTES})`,
-        ),
-      );
-      this.handleDisconnect(
-        new Error(
-          `Protocol error: unbounded frame from peer exceeded ${MAX_FRAME_BYTES} bytes`,
-        ),
-      );
+      if (line.length > 0) this.handleMessage(line);
+      start = newline + 1;
     }
+    this.pendingBytes = this.pendingBytes.subarray(start);
+    if (this.pendingBytes.length > MAX_FRAME_BYTES) {
+      this.rejectOversizedFrame(this.pendingBytes.length, false);
+    }
+  }
+
+  /** Destroy the peer and reject pending requests on an oversized frame. */
+  private rejectOversizedFrame(bytes: number, terminated: boolean): void {
+    const socket = this.socket;
+    this.socket = null;
+    this.buffer = "";
+    this.pendingBytes = Buffer.alloc(0);
+    this.decoder = new StringDecoder("utf-8");
+    socket?.destroy(
+      new Error(
+        `Protocol error: peer sent ${bytes} bytes ${terminated ? "in a frame" : "without a newline"} (frame cap ${MAX_FRAME_BYTES})`,
+      ),
+    );
+    this.handleDisconnect(
+      new Error(
+        `Protocol error: peer frame exceeded ${MAX_FRAME_BYTES} bytes (got ${bytes})`,
+      ),
+    );
   }
 
   /**
@@ -378,7 +377,7 @@ export class IpcClient {
           message: `Method not found: ${parsed.method}`,
         },
       };
-      this.socket?.write(JSON.stringify(reply) + "\n");
+      this.socket?.write(encodeFrameBytes(reply));
       return;
     }
 
