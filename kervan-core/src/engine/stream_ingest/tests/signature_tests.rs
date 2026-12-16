@@ -64,8 +64,6 @@ async fn signature_seed_is_capped_and_normal_seed_preserved() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -147,8 +145,6 @@ async fn oversized_signature_delta_is_capped() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;

@@ -57,15 +57,12 @@ pub fn stream_timeout_secs(config: &QueryLoopConfig) -> u64 {
     }
 }
 
-/// Mid-stream abort: clean orphans, send `Result{Aborted}`, return `Aborted`.
-async fn abort_stream_ingest(
-    messages: &mut Vec<Message>,
-    tx: &mpsc::Sender<EngineEvent>,
-    start_time: std::time::Instant,
-    cost_tracker: &CostTracker,
-    total_usage: &Usage,
-    turn_count: u32,
-) -> StreamIngest {
+/// Mid-stream abort: clean orphans and return `Aborted`. The caller owns
+/// the terminal `Result{Aborted}` event (`send_terminal_result`, awaited
+/// like the loop-top abort): a best-effort `try_send` here could silently
+/// drop it on a full channel, leaving the consumer awaiting `Result`
+/// forever (#1183 review).
+fn abort_stream_ingest(messages: &mut Vec<Message>) -> StreamIngest {
     crate::log_lifecycle!(info, "Query aborted during stream processing");
     let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
     if fixed > 0 {
@@ -75,17 +72,6 @@ async fn abort_stream_ingest(
             fixed
         );
     }
-    // try_send: a stalled consumer must not wedge the abort path (#1183).
-    let _ = tx.try_send(EngineEvent::Result(QueryResult {
-        status: QueryStatus::Aborted,
-        error: None,
-        text: None,
-        stop_reason: None,
-        total_cost_usd: cost_tracker.total_cost(),
-        usage: total_usage.clone(),
-        num_turns: turn_count,
-        duration_ms: start_time.elapsed().as_millis() as u64,
-    }));
     StreamIngest::Aborted
 }
 
@@ -288,6 +274,9 @@ enum OpenBlockKind {
         id: String,
         name: String,
         input_json: String,
+        /// The start block carried an explicit (empty-object) `input`:
+        /// provider-supplied no-arg call, not a fabricated `{}` (#1183).
+        start_input_empty: bool,
     },
     Unknown,
 }
@@ -336,6 +325,7 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>, dropped: &
             id,
             name,
             input_json,
+            ..
         } if id.is_empty() || name.is_empty() => {
             // Start-less/malformed start: no name/id to execute (#1080).
             crate::log_lifecycle!(
@@ -349,9 +339,22 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>, dropped: &
             id,
             name,
             input_json,
+            start_input_empty,
         } => match parse_tool_input_json(&input_json) {
+            ToolInputJson::Empty if start_input_empty => {
+                // Provider declared `input: {}` at start and sent no delta
+                // (the OpenAI adapter's `arguments: ""` shape): a legit
+                // no-arg call executing provider-supplied input, not a
+                // fabricated `{}` (#1183 review).
+                out.push(ContentBlock::ToolUse {
+                    id,
+                    name,
+                    input: serde_json::json!({}),
+                });
+            }
             ToolInputJson::Empty => {
-                // No arguments arrived: never fabricate `{}` and run it.
+                // No arguments arrived and none were declared: never
+                // fabricate `{}` and run it.
                 crate::log_lifecycle!(
                     warn,
                     "[WARN] tool_use '{}' (id={}) has empty input_json; dropping (#1183)",
@@ -448,8 +451,9 @@ async fn handle_stream_error(
     StreamIngest::Fatal(err)
 }
 
-/// Ingest one turn's SSE stream. On `Aborted`/`Fatal` the terminal event
-/// was already sent to `tx`; the payload lets the caller record a trajectory.
+/// Ingest one turn's SSE stream. On `Fatal` the terminal `Error` event
+/// was already sent to `tx`; on `Aborted` the caller sends the terminal
+/// `Result` (awaited) after recording the trajectory.
 #[allow(clippy::too_many_arguments)]
 pub async fn ingest_stream_events(
     mut stream: UnifiedStream,
@@ -458,8 +462,6 @@ pub async fn ingest_stream_events(
     config: &QueryLoopConfig,
     total_usage: &mut Usage,
     cost_tracker: &mut CostTracker,
-    turn_count: u32,
-    start_time: std::time::Instant,
     timing: &mut StreamTiming,
 ) -> StreamIngest {
     let mut assistant_content_blocks: Vec<ContentBlock> = Vec::new();
@@ -491,17 +493,7 @@ pub async fn ingest_stream_events(
             } => StreamStep::Watchdog,
         };
         let event_result = match step {
-            StreamStep::Abort => {
-                return abort_stream_ingest(
-                    messages,
-                    tx,
-                    start_time,
-                    cost_tracker,
-                    total_usage,
-                    turn_count,
-                )
-                .await;
-            }
+            StreamStep::Abort => return abort_stream_ingest(messages),
             StreamStep::Timeout => {
                 let now = std::time::Instant::now();
                 log_stream_timeout(timeout_dur, timing, Some(watchdog.idle_for(now)));
@@ -535,6 +527,10 @@ pub async fn ingest_stream_events(
                         let kind = match block_type {
                             "text" => OpenBlockKind::Text(String::new()),
                             "tool_use" => {
+                                let start_input_empty = content_block
+                                    .get("input")
+                                    .and_then(|v| v.as_object())
+                                    .is_some_and(|o| o.is_empty());
                                 let input_json = match content_block.get("input") {
                                     Some(v)
                                         if v.is_object()
@@ -560,6 +556,7 @@ pub async fn ingest_stream_events(
                                         .unwrap_or("")
                                         .to_string(),
                                     input_json,
+                                    start_input_empty,
                                 }
                             }
                             "thinking" => OpenBlockKind::Thinking {
@@ -621,6 +618,7 @@ pub async fn ingest_stream_events(
                                                     id: String::new(),
                                                     name: String::new(),
                                                     input_json: String::new(),
+                                                    start_input_empty: false,
                                                 },
                                             });
                                             open_blocks.len() - 1
@@ -803,17 +801,7 @@ pub async fn ingest_stream_events(
 
     // A chunk send blocked by abort/timeout (#1183) ends ingest here.
     match blocked_send {
-        Some(ChunkSend::Aborted) => {
-            return abort_stream_ingest(
-                messages,
-                tx,
-                start_time,
-                cost_tracker,
-                total_usage,
-                turn_count,
-            )
-            .await;
-        }
+        Some(ChunkSend::Aborted) => return abort_stream_ingest(messages),
         Some(ChunkSend::Timeout) => {
             return StreamIngest::Timeout {
                 first_token_ms: timing.first_token_ms,

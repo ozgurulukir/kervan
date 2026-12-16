@@ -149,8 +149,6 @@ async fn bare_eof_without_done_is_retryable_truncation() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -213,8 +211,6 @@ async fn mid_stream_provider_error_before_output_is_retryable() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -271,8 +267,6 @@ async fn mid_stream_provider_error_after_output_is_fatal() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -313,8 +307,6 @@ async fn real_done_yields_complete_turn() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -354,8 +346,6 @@ async fn reasoning_details_survive_ingest_onto_thinking_block() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -431,8 +421,6 @@ async fn signature_delta_lands_on_thinking_block() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -508,8 +496,6 @@ async fn interleaved_reasoning_detail_does_not_drop_tool_call() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -592,8 +578,6 @@ async fn parallel_tool_calls_accumulate_by_index() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -657,8 +641,6 @@ async fn combined_delta_keeps_text_thinking_and_tool() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -738,8 +720,6 @@ async fn unstopped_tool_block_survives_message_stop() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -789,8 +769,6 @@ async fn encrypted_only_delta_does_not_count_as_emitted_output() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -845,8 +823,6 @@ async fn empty_text_delta_does_not_count_as_emitted_output() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -907,8 +883,6 @@ async fn startless_input_json_delta_phantom_tool_block_is_dropped() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -962,8 +936,6 @@ async fn reasoning_details_accumulation_is_capped() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1047,8 +1019,6 @@ async fn message_start_seed_is_not_double_counted_with_delta_usage() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1102,8 +1072,6 @@ async fn repeated_cumulative_deltas_replace_rather_than_stack() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1144,8 +1112,6 @@ async fn stream_timeout_before_first_token_returns_timeout_without_ttft() {
             &config,
             &mut usage,
             &mut cost,
-            1,
-            std::time::Instant::now(),
             &mut timing,
         ),
     )
@@ -1191,8 +1157,6 @@ async fn stream_timeout_after_token_preserves_first_token_ms() {
             &config,
             &mut usage,
             &mut cost,
-            1,
-            std::time::Instant::now(),
             &mut timing,
         ),
     )
@@ -1276,8 +1240,6 @@ async fn fatal_stream_error_before_block_finalization_pops_user_prompt() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1323,8 +1285,6 @@ async fn fatal_stream_error_after_finalized_block_keeps_user_prompt() {
         &config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await;
@@ -1358,8 +1318,6 @@ async fn ingest_with(
         config,
         &mut usage,
         &mut cost,
-        1,
-        std::time::Instant::now(),
         &mut timing,
     )
     .await
@@ -1410,11 +1368,15 @@ async fn malformed_only_tool_call_is_fatal_not_complete() {
     }
 }
 
-/// (#1183) An empty-input tool call is dropped as an error, never pushed
-/// and executed with fabricated `{}` arguments.
+/// (#1183) A tool call whose start carried no `input` at all and whose
+/// buffer stayed empty is dropped as an error, never pushed and executed
+/// with fabricated `{}` arguments.
 #[tokio::test]
 async fn empty_input_tool_call_is_fatal_not_executed_as_empty_object() {
-    let frames = tool_turn_frames(&[]);
+    let mut frames = tool_turn_frames(&[]);
+    frames[1] = sse(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"Shell"}}"#,
+    );
     let (tx, _rx) = mpsc::channel(16);
     let config = make_test_config();
     let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
@@ -1428,6 +1390,30 @@ async fn empty_input_tool_call_is_fatal_not_executed_as_empty_object() {
             turn.content_blocks
         ),
         other => panic!("expected Fatal, got {}", fmt_ingest(&other)),
+    }
+}
+
+/// (#1183 review) A start block declaring `input: {}` with no delta is a
+/// legitimate provider no-arg call (the OpenAI adapter's `arguments: ""`
+/// shape): it executes with the provider-supplied `{}`, not a fatal drop.
+#[tokio::test]
+async fn start_declared_empty_input_no_delta_still_executes() {
+    let frames = tool_turn_frames(&[]);
+    let (tx, _rx) = mpsc::channel(16);
+    let config = make_test_config();
+    let result = ingest_with(anthropic_stream(&frames), &config, &tx).await;
+    match result {
+        StreamIngest::Continue(turn) => {
+            assert_eq!(turn.content_blocks.len(), 1);
+            match &turn.content_blocks[0] {
+                ContentBlock::ToolUse { name, input, .. } => {
+                    assert_eq!(name, "Shell");
+                    assert_eq!(*input, Value::Object(serde_json::Map::new()));
+                }
+                other => panic!("expected tool_use, got {other:?}"),
+            }
+        }
+        other => panic!("expected Continue, got {}", fmt_ingest(&other)),
     }
 }
 

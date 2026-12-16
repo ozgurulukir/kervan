@@ -32,7 +32,7 @@ mod turn_retry_state;
 mod turn_retry_state_budget;
 
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
-use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
+use telemetry_exit::{finalize_error_query, finish_aborted_query, record_aborted_trajectory};
 use token_budget::{
     apply_micro_compact, compute_token_budget, enforce_token_budget, retry_limit_error,
 };
@@ -349,25 +349,17 @@ pub async fn run_query_loop(
             if fixed > 0 {
                 debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
             }
-            record_aborted_trajectory(
+            finish_aborted_query(
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
-                start_time,
-                turn_metrics.snapshot(),
-            )
-            .await;
-            send_terminal_result(
                 &tx,
                 start_time,
                 &cost_tracker,
                 total_usage,
                 turn_count,
-                QueryStatus::Aborted,
-                None,
-                None,
-                None,
+                turn_metrics.snapshot(),
             )
             .await;
             return;
@@ -572,8 +564,6 @@ pub async fn run_query_loop(
             &config,
             &mut total_usage,
             &mut cost_tracker,
-            turn_count,
-            start_time,
             &mut timing,
         )
         .await;
@@ -668,13 +658,19 @@ pub async fn run_query_loop(
                 continue;
             }
             StreamIngest::Aborted => {
-                // Parity with the loop-top abort: record before returning.
-                record_aborted_trajectory(
+                // Parity with the loop-top abort: record + awaited terminal
+                // Result (ingest no longer best-efforts it via try_send,
+                // which a full channel could drop).
+                finish_aborted_query(
                     &config,
                     &traj_prompt,
                     &mut traj_actions,
                     pending_nudge.take(),
+                    &tx,
                     start_time,
+                    &cost_tracker,
+                    total_usage,
+                    turn_count,
                     turn_metrics.snapshot(),
                 )
                 .await;
