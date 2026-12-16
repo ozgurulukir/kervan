@@ -7,7 +7,9 @@ use std::path::Path;
 use super::{regular_file_len, MAX_SINGLE_MESSAGE_BYTES};
 use crate::engine::session_persistence;
 use crate::engine::session_transcript_shrink::compact_messages_for_budget;
-use crate::engine::transcript::{rebuild_messages_from_transcript, TranscriptWriter};
+use crate::engine::transcript::{
+    rebuild_messages_from_transcript, TranscriptEntry, TranscriptWriter,
+};
 use crate::engine::transcript_persist;
 use crate::models::message::Message;
 
@@ -42,11 +44,20 @@ pub(super) fn bound_one(
         transcript_exists && snapshot.is_some() && is_newer(&transcript_path, &snapshot_path);
     let use_transcript = transcript_exists && (snapshot.is_none() || transcript_newer);
     let current_entries = if transcript_exists {
-        Some(TranscriptWriter::load_from_dir(id, sessions_dir)?)
+        match TranscriptWriter::load_from_dir(id, sessions_dir) {
+            Ok(entries) => Some(entries),
+            Err(error) if snapshot.is_some() => {
+                // A torn/unreadable transcript is repairable from the snapshot;
+                // without one, leave it for a later pass instead of emptying it.
+                let _ = error;
+                None
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         None
     };
-    let source_messages = if use_transcript {
+    let source_messages = if use_transcript && current_entries.is_some() {
         rebuild_messages_from_transcript(current_entries.as_deref().unwrap_or(&[]))
     } else if let Some(ref state) = snapshot {
         state.messages.clone()
@@ -63,7 +74,8 @@ pub(super) fn bound_one(
     let target_entries =
         transcript_exists.then(|| transcript_persist::entries_from_messages(&compacted));
     let transcript_changed = match (&current_entries, &target_entries) {
-        (Some(existing), Some(target)) => existing != target,
+        (Some(existing), Some(target)) => !entries_equal(existing, target),
+        (None, Some(_)) if transcript_exists => true,
         _ => false,
     };
     let snapshot_rewritten = if corrupt_snapshot {
@@ -97,8 +109,63 @@ pub(super) fn bound_one(
     }))
 }
 
+/// A regenerated compaction boundary only differs in its identity fields;
+/// comparing those would rewrite unchanged sessions on every retention pass.
+fn is_compact_boundary(value: &serde_json::Value) -> bool {
+    value.get("type").and_then(|v| v.as_str()) == Some("system")
+        && value.get("subtype").and_then(|v| v.as_str()) == Some("CompactBoundary")
+}
+
+fn strip_boundary_identity(value: &mut serde_json::Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.remove("uuid");
+        object.remove("timestamp");
+    }
+}
+
 fn messages_equal(left: &[Message], right: &[Message]) -> bool {
-    left.len() == right.len() && serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
+    if left.len() != right.len() {
+        return false;
+    }
+    let (Ok(mut left), Ok(mut right)) = (serde_json::to_value(left), serde_json::to_value(right))
+    else {
+        return false;
+    };
+    if let (Some(left), Some(right)) = (left.as_array_mut(), right.as_array_mut()) {
+        for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+            if is_compact_boundary(left) && is_compact_boundary(right) {
+                strip_boundary_identity(left);
+                strip_boundary_identity(right);
+            }
+        }
+    }
+    left == right
+}
+
+fn entries_equal(left: &[TranscriptEntry], right: &[TranscriptEntry]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            if left.entry_type != right.entry_type {
+                return false;
+            }
+            let (Some(left_message), Some(right_message)) =
+                (left.data.get("message"), right.data.get("message"))
+            else {
+                return left == right;
+            };
+            if !is_compact_boundary(left_message) || !is_compact_boundary(right_message) {
+                return left == right;
+            }
+            let mut left_data = left.data.clone();
+            let mut right_data = right.data.clone();
+            if let (Some(left), Some(right)) =
+                (left_data.get_mut("message"), right_data.get_mut("message"))
+            {
+                strip_boundary_identity(left);
+                strip_boundary_identity(right);
+            }
+            left_data == right_data
+        })
 }
 
 fn is_newer(candidate: &Path, baseline: &Path) -> bool {

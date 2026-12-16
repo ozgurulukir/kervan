@@ -691,3 +691,86 @@ async fn micro_compacted_placeholders_are_restored_from_the_previous_transcript(
     assert!(snapshot_json.contains("FULL ASSISTANT TEXT"));
     assert!(snapshot_json.contains("FULL TOOL OUTPUT"));
 }
+
+#[test]
+fn bound_repairs_unreadable_oversized_transcript_from_newer_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "torn-transcript";
+    let messages = huge_history();
+    let (compacted, dropped, truncated) =
+        compact_messages_for_budget(&messages, 512 * 1024, 256 * 1024);
+    assert!(dropped > 0 || truncated > 0);
+    write_transcript(&dir, id, &messages);
+    let transcript = dir.join(format!("{id}.jsonl"));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap();
+    file.write_all(&[0xff, 0xfe]).unwrap();
+    persist_snapshot(&dir, id, &compacted);
+    let snapshot = dir.join(format!("{id}.json"));
+    let now = std::time::SystemTime::now();
+    set_modified(&snapshot, now);
+    set_modified(&transcript, now - std::time::Duration::from_secs(60));
+
+    let outcome = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(outcome.compacted_sessions, 1);
+    let entries = TranscriptWriter::load_from_dir(id, &dir).unwrap();
+    assert!(!entries.is_empty(), "torn transcript must be rewritten");
+    let second = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(second.compacted_sessions, 0);
+}
+
+#[test]
+fn bound_unshrinkable_tool_unit_does_not_churn_on_boundary_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sessions");
+    let id = "unshrinkable-tool";
+    let mut input = serde_json::Map::new();
+    for i in 0..6000 {
+        input.insert(
+            format!("key{i:05}"),
+            Value::String(format!("v{}", "a".repeat(200))),
+        );
+    }
+    let tool = Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::Assistant {
+            message: ApiAssistantMessage {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::ToolUse {
+                    id: "tu-big".to_string(),
+                    name: "Write".to_string(),
+                    input: Value::Object(input),
+                }],
+                stop_reason: Some("tool_use".to_string()),
+                usage: None,
+            },
+            cost_usd: 0.0,
+            duration_ms: 0,
+        },
+    };
+    let messages = vec![user_message("old request"), tool];
+    write_transcript(&dir, id, &messages);
+    persist_snapshot(&dir, id, &messages);
+
+    let first = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(first.compacted_sessions, 1);
+    let transcript_after = std::fs::read(dir.join(format!("{id}.jsonl"))).unwrap();
+    let snapshot_after = std::fs::read(dir.join(format!("{id}.json"))).unwrap();
+    let second = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
+    assert_eq!(
+        second.compacted_sessions, 0,
+        "regenerated boundary identity must not rewrite unchanged artifacts"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(format!("{id}.jsonl"))).unwrap(),
+        transcript_after
+    );
+    assert_eq!(
+        std::fs::read(dir.join(format!("{id}.json"))).unwrap(),
+        snapshot_after
+    );
+}
