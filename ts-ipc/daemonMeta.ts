@@ -123,10 +123,13 @@ export function processAlive(
 /**
  * Whether a meta file is a regular user-owned file (never a symlink) (#463).
  */
-export function metaFileTrustworthy(metaPath: string): boolean {
+export function metaFileTrustworthy(
+  metaPath: string,
+  lstat: (p: string) => fs.Stats = (p) => fs.lstatSync(p),
+): boolean {
   let stats: fs.Stats;
   try {
-    stats = fs.lstatSync(metaPath);
+    stats = lstat(metaPath);
   } catch {
     return false;
   }

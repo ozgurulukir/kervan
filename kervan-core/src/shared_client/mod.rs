@@ -1,6 +1,5 @@
 //! Shared-mode client RPC handling and request loop.
 #![allow(clippy::too_many_arguments, clippy::ptr_arg)]
-
 pub(crate) mod broadcast;
 pub(crate) use broadcast::spawn_shared_broadcast;
 // Wire-contract application error codes (ipc/protocol.rs); children import
@@ -11,6 +10,7 @@ pub(crate) use crate::ipc::protocol::{
 pub(crate) mod catalog;
 pub(crate) mod cron;
 pub(crate) mod evolution;
+pub(crate) mod export_path;
 pub(crate) mod git;
 pub(crate) mod history;
 pub(crate) mod mcp;
@@ -34,19 +34,16 @@ pub(crate) mod tools;
 pub(crate) mod trust;
 pub(crate) mod wake;
 pub(crate) mod web_roots;
-
-use kervan_core::ipc::protocol::{JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND};
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-
-use tokio::sync::Mutex as TokioMutex;
-
 use kervan_core::engine::query_engine::EngineEvent;
 use kervan_core::engine::shared_session::{ClientId, SharedSession};
 use kervan_core::ipc::protocol::JsonRpcMessage;
+use kervan_core::ipc::protocol::{JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND};
 use kervan_core::ipc::router::{parse_client_method, ClientMethod};
 use kervan_core::ipc::server::{IpcConnection, IpcError, IpcWriter};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tokio::sync::Mutex as TokioMutex;
 
 use self::catalog::*;
 use self::cron::*;
@@ -809,7 +806,7 @@ pub(super) async fn handle_shared_client(
                             scm_evolution_stats(&shared, &writer, id).await;
                         }
                         ClientMethod::EvolutionExport { path } => {
-                            scm_evolution_export(&shared, &writer, id, path).await;
+                            scm_evolution_export(&shared, &work_cwd, &writer, id, path).await;
                         }
 
                         // ── Session Info / Token / Cost handlers (P2-2) ──
@@ -1035,3 +1032,6 @@ mod config_path_wiring_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod export_path_tests;

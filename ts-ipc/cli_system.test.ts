@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { shutdownCommand } from "./cli/commands/system.js";
 import { getSocketDir } from "./platform.js";
 import { withSocketRoots } from "./socketTestSupport.js";
@@ -76,5 +77,16 @@ describe("shutdownCommand unit test", () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("escalation wiring (#1192)", () => {
+  test("validated daemon pid before any SIGKILL fallback", () => {
+    const src = fs.readFileSync(
+      fileURLToPath(new URL("./cli/commands/system.ts", import.meta.url)),
+      "utf-8",
+    );
+    assert.match(src, /const daemonPid = stopPidForSocket\(ctx\.socketPath\);/);
+    assert.match(src, /if \(daemonPid\) \{/);
   });
 });

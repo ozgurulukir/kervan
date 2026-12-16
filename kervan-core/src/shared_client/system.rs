@@ -1,17 +1,14 @@
+use super::WriterRef;
 use super::JSONRPC_APP_ERROR;
+use crate::SharedState;
 use kervan_core::ipc;
 use kervan_core::ipc::protocol::RequestId;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
-
-use super::WriterRef;
-use crate::SharedState;
-
 /// Serializes the whole read-modify-save-write cycle of `config.set`.
 /// The RwLock read guard is dropped after cloning, so two concurrent sets
 /// could otherwise each clone the same pre-mutation config and persist a
 /// stale snapshot, leaving disk and live state diverged (TOCTOU lost update).
 pub(super) static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub(super) async fn scm_model_list(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_list();
     let mut conn_guard = writer.lock().await;
@@ -446,19 +443,22 @@ pub(super) async fn scm_evolution_stats(
     let _ = conn_guard.send_response(id, payload).await;
 }
 
-/// `evolution.export { path }` (#382): write the training JSONL and report the
-/// counts. Row building and redaction live in `export_training_data` — this
-/// handler only forwards the request.
 pub(super) async fn scm_evolution_export(
     shared: &SharedState,
+    session_cwd: &std::path::Path,
     writer: WriterRef<'_>,
     id: RequestId,
     path: String,
 ) {
-    let export = shared
-        .evolution_engine
-        .export_training_data_to(std::path::Path::new(&path))
-        .await;
+    let export = match super::export_path::contain_export_path(&path, session_cwd).await {
+        Ok(contained) => {
+            shared
+                .evolution_engine
+                .export_training_data_to(&contained)
+                .await
+        }
+        Err(reason) => Err(reason),
+    };
     let mut conn_guard = writer.lock().await;
     match export {
         Ok(result) => {
