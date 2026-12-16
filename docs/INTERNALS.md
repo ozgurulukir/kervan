@@ -733,7 +733,16 @@ instead of being dropped, so a gateway that omits a block stop cannot
 lose a tool call the same way. An empty text delta neither marks the turn
 as having emitted output nor sends an empty assistant chunk, and an
 `input_json_delta` with no started tool block is dropped as a phantom
-instead of materializing a tool call (#1080). Each thinking block keeps
+instead of materializing a tool call (#1080). Ingest also bounds
+accumulation per turn (#1183): 1 MiB per text/thinking/tool-input block,
+64 open blocks, and 16 MiB total; overflow is a fatal `stream_too_large`
+ingest error, never silent truncation. Phantom, malformed, and
+empty-buffer tool calls surface as a fatal `dropped_tool_call` error
+(with a visible Error event) instead of running with fabricated `{}`
+arguments or completing silently — an explicit `{}` buffer still
+executes. Chunk sends race abort/timeout like stream reads, so a stalled
+consumer cannot wedge ingest past the abort signal or body ceiling;
+terminal events from ingest are best-effort `try_send`. Each thinking block keeps
 at most 64 `reasoning_details` entries and captures the Anthropic
 `signature_delta` onto the thinking block
 (`ContentBlock::Thinking.signature`, #1055) — replayed verbatim on the

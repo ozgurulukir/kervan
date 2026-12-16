@@ -268,6 +268,10 @@ fn sse_tool_turn(tool: &str, tool_id: &str) -> String {
     out.push_str(&sse_frame(&format!(
         r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","name":"{tool}","id":"{tool_id}"}}}}"#
     )));
+    // Explicit `{}`: an empty buffer is a dropped call at ingest (#1183).
+    out.push_str(&sse_frame(
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+    ));
     out.push_str(&sse_frame(r#"{"type":"content_block_stop","index":0}"#));
     out.push_str(&sse_frame(
         r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
