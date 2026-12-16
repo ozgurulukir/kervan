@@ -314,7 +314,12 @@ fn find_open_block(blocks: &[OpenBlock], index: u32, kind: &str) -> Option<usize
 /// Finalize one stopped block. Phantom/malformed/empty tool calls are
 /// recorded in `dropped` (never run with fabricated `{}`) so ingest can
 /// surface them as a fatal error instead of a silent Complete (#1183).
-fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>, dropped: &mut Vec<String>) {
+fn finalize_open_block(
+    block: OpenBlock,
+    out: &mut Vec<ContentBlock>,
+    dropped: &mut Vec<String>,
+    total: &mut usize,
+) {
     match block.kind {
         OpenBlockKind::Text(text) => {
             if !text.is_empty() {
@@ -327,6 +332,7 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>, dropped: &
             input_json,
             ..
         } if id.is_empty() || name.is_empty() => {
+            *total += id.len() + name.len();
             // Start-less/malformed start: no name/id to execute (#1080).
             crate::log_lifecycle!(
                 error,
@@ -340,53 +346,61 @@ fn finalize_open_block(block: OpenBlock, out: &mut Vec<ContentBlock>, dropped: &
             name,
             input_json,
             start_input_empty,
-        } => match parse_tool_input_json(&input_json) {
-            ToolInputJson::Empty if start_input_empty => {
-                // Provider declared `input: {}` at start and sent no delta
-                // (the OpenAI adapter's `arguments: ""` shape): a legit
-                // no-arg call executing provider-supplied input, not a
-                // fabricated `{}` (#1183 review).
-                out.push(ContentBlock::ToolUse {
-                    id,
-                    name,
-                    input: serde_json::json!({}),
-                });
+        } => {
+            *total += id.len() + name.len();
+            match parse_tool_input_json(&input_json) {
+                ToolInputJson::Empty if start_input_empty => {
+                    // Provider declared `input: {}` at start and sent no delta
+                    // (the OpenAI adapter's `arguments: ""` shape): a legit
+                    // no-arg call executing provider-supplied input, not a
+                    // fabricated `{}` (#1183 review).
+                    out.push(ContentBlock::ToolUse {
+                        id,
+                        name,
+                        input: serde_json::json!({}),
+                    });
+                }
+                ToolInputJson::Empty => {
+                    // No arguments arrived and none were declared: never
+                    // fabricate `{}` and run it.
+                    crate::log_lifecycle!(
+                        warn,
+                        "[WARN] tool_use '{}' (id={}) has empty input_json; dropping (#1183)",
+                        name,
+                        id
+                    );
+                    dropped.push(format!("tool_use '{name}' (id={id}) has empty input_json"));
+                }
+                ToolInputJson::Parsed(input) => {
+                    out.push(ContentBlock::ToolUse { id, name, input });
+                }
+                ToolInputJson::Malformed(err) => {
+                    // Unparseable must NOT degrade to `{}` (no-op/destructive
+                    // defaults while the model believes it succeeded).
+                    crate::log_lifecycle!(
+                        error,
+                        "[ERROR] tool_use '{}' (id={}) has malformed input_json ({}); dropping the tool call so it cannot run with empty arguments. Buffer: {}",
+                        name,
+                        id,
+                        err,
+                        tool_input_snippet(&input_json)
+                    );
+                    dropped.push(format!(
+                        "tool_use '{name}' (id={id}) malformed input_json: {err}"
+                    ));
+                }
             }
-            ToolInputJson::Empty => {
-                // No arguments arrived and none were declared: never
-                // fabricate `{}` and run it.
-                crate::log_lifecycle!(
-                    warn,
-                    "[WARN] tool_use '{}' (id={}) has empty input_json; dropping (#1183)",
-                    name,
-                    id
-                );
-                dropped.push(format!("tool_use '{name}' (id={id}) has empty input_json"));
-            }
-            ToolInputJson::Parsed(input) => {
-                out.push(ContentBlock::ToolUse { id, name, input });
-            }
-            ToolInputJson::Malformed(err) => {
-                // Unparseable must NOT degrade to `{}` (no-op/destructive
-                // defaults while the model believes it succeeded).
-                crate::log_lifecycle!(
-                    error,
-                    "[ERROR] tool_use '{}' (id={}) has malformed input_json ({}); dropping the tool call so it cannot run with empty arguments. Buffer: {}",
-                    name,
-                    id,
-                    err,
-                    tool_input_snippet(&input_json)
-                );
-                dropped.push(format!(
-                    "tool_use '{name}' (id={id}) malformed input_json: {err}"
-                ));
-            }
-        },
+        }
         OpenBlockKind::Thinking {
             text,
             reasoning_details,
             signature,
         } => {
+            // Signature is a SET (last delta wins), so count it only here —
+            // counting at both capture sites would double-count retained bytes.
+            if let Some(ref sig) = signature {
+                *total += sig.len();
+            }
             if !text.is_empty() || !reasoning_details.is_empty() || signature.is_some() {
                 // Encrypted/signature-only blocks survive for replay (#1055).
                 out.push(ContentBlock::Thinking {
@@ -410,6 +424,7 @@ fn finalize_leftover_blocks(
     open_blocks: &mut Vec<OpenBlock>,
     out: &mut Vec<ContentBlock>,
     dropped: &mut Vec<String>,
+    total: &mut usize,
 ) {
     if open_blocks.is_empty() {
         return;
@@ -420,7 +435,7 @@ fn finalize_leftover_blocks(
         open_blocks.len()
     );
     for block in open_blocks.drain(..) {
-        finalize_open_block(block, out, dropped);
+        finalize_open_block(block, out, dropped, total);
     }
 }
 
@@ -729,6 +744,7 @@ pub async fn ingest_stream_events(
                                 block,
                                 &mut assistant_content_blocks,
                                 &mut dropped_tool_calls,
+                                &mut total_bytes,
                             );
                         }
                     }
@@ -767,7 +783,13 @@ pub async fn ingest_stream_events(
                             &mut open_blocks,
                             &mut assistant_content_blocks,
                             &mut dropped_tool_calls,
+                            &mut total_bytes,
                         );
+                        // Leftover finalization adds signature/id/name bytes;
+                        // the loop-tail check is skipped by this break.
+                        if total_bytes > MAX_TOTAL_STREAM_BYTES {
+                            return overflow_fatal(tx, "stream");
+                        }
                         terminal_seen = true;
                         break;
                     }
