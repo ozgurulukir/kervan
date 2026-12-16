@@ -341,10 +341,8 @@ pub async fn run_query_loop(
         // Monotonic attempt counter: advances on tool turns and on retries.
         // Warnings key on it; grace/hard-stop key on turn_count (#1198).
         let attempt_count = state.attempt_count(turn_count);
-        // ── Event-channel liveness ──
-        // The consumer may have dropped the receiver (client crash, closed
-        // terminal, gateway restart): without this check the loop would keep
-        // making billed calls nobody sees until a budget trips (#414 defect 3).
+        // ── Event-channel liveness ── consumer may have dropped the receiver
+        // (#414 defect 3): stop before making billed calls nobody sees.
         if tx.is_closed() {
             warn!(
                 "[query_loop] event channel closed by consumer — stopping before turn {}",
@@ -384,8 +382,7 @@ pub async fn run_query_loop(
 
         // Check abort (after TurnStart so CLI can handle unmatched TurnStart)
         if config.is_aborted() {
-            // Clean up any orphan tool_use blocks before returning, so the
-            // message history stays API-legal for the next query.
+            // abort_turn cleans orphan tool_use blocks (history stays API-legal).
             abort_turn(
                 messages,
                 &tx,
@@ -689,9 +686,7 @@ pub async fn run_query_loop(
                 continue;
             }
             StreamIngest::Aborted => {
-                // Parity with the loop-top abort: record + awaited terminal
-                // Result (ingest no longer best-efforts it via try_send,
-                // which a full channel could drop).
+                // Parity with loop-top abort: awaited terminal Result.
                 abort_turn(
                     messages,
                     &tx,

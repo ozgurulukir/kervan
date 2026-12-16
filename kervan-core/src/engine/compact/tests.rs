@@ -349,3 +349,42 @@ async fn context_overflow_compact_abort_restores_history_and_returns_aborted() {
         "abort must not claim compaction completed: {chunks:?}"
     );
 }
+
+/// (#1184 review) With a trailing assistant message after the prompt, the
+/// abort restore must preserve the original user-then-assistant order.
+#[tokio::test]
+async fn context_overflow_compact_abort_restores_trailing_assistant_order() {
+    let (base_url, ready) = spawn_stall_sse_server(
+        partial_text_prefix("partial summary"),
+        std::time::Duration::from_secs(5),
+    );
+    let original = vec![
+        user_text("one"),
+        user_text("two"),
+        assistant_text("three"),
+        user_text("prompt"),
+        assistant_text("trailing"),
+    ];
+    let before = uuids(&original);
+    let (config, abort_tx) = loop_config_with(base_url).await;
+    let (tx, _rx) = mpsc::channel(8);
+
+    let handle = tokio::spawn(async move {
+        let mut msgs = original;
+        let outcome = context_overflow_compact(&mut msgs, &tx, &config).await;
+        (msgs, outcome)
+    });
+    ready.notified().await;
+    abort_tx.send(true).unwrap();
+    let (msgs, outcome) = tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+        .await
+        .expect("aborted overflow compact must terminate")
+        .expect("task panicked");
+
+    assert_eq!(outcome, OverflowCompactOutcome::Aborted);
+    assert_eq!(
+        uuids(&msgs),
+        before,
+        "abort must restore prompt and trailing assistant in original order"
+    );
+}

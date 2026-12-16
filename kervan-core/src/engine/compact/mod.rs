@@ -324,10 +324,12 @@ pub async fn context_overflow_compact(
     }
 
     if aborted {
-        if let Some(msg) = trailing_assistant {
+        // Restore in original order: user prompt was popped after the
+        // trailing assistant, so it goes back first (#1184 review).
+        if let Some(msg) = user_msg {
             messages.push(msg);
         }
-        if let Some(msg) = user_msg {
+        if let Some(msg) = trailing_assistant {
             messages.push(msg);
         }
     } else if let Some(msg) = user_msg {
