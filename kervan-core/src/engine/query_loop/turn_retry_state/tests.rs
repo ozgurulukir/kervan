@@ -328,6 +328,47 @@ fn promise_nudge_mid_task_requires_pending_work_and_short_reply() {
 }
 
 #[test]
+fn api_retry_on_grace_call_does_not_consume_grace() {
+    // #1198: grace decisions key on turn_count, so a 429 ApiRetry on the
+    // grace call itself must not hard-stop before the grace response is
+    // delivered — the same turn re-checks as None (no re-inject, no stop).
+    let mut s = state();
+    assert_eq!(
+        s.observe_resource_budget(true, false, 3),
+        BudgetAction::InjectGrace
+    );
+    assert!(s.grace_active());
+    assert_eq!(
+        s.observe(StreamOutcome::ApiRetry),
+        LoopAction::Retry { delay_ms: 0 }
+    );
+    assert_eq!(
+        s.observe_resource_budget(true, false, 3),
+        BudgetAction::None
+    );
+    assert!(s.grace_active());
+    // A genuinely later turn past the grace point still hard-stops.
+    assert_eq!(
+        s.observe_resource_budget(true, false, 4),
+        BudgetAction::Stop {
+            reason: "budget_exceeded"
+        }
+    );
+}
+
+#[test]
+fn grace_active_after_iteration_exhaustion_and_suppresses_nudge() {
+    let mut s = state();
+    assert!(!s.grace_active());
+    assert!(s.should_inject_exhaustion(10, 10));
+    assert!(s.grace_active());
+    // The promise guard must not spend a post-grace turn (#1198).
+    assert!(s
+        .decide_promise_nudge(true, true, false, false, 40, PendingWork::NotApplicable)
+        .is_none());
+}
+
+#[test]
 fn warnings_and_exhaustion_fire_once() {
     let mut s = state();
     assert_eq!(s.iteration_warnings(7, 10), (true, false));

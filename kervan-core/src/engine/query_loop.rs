@@ -293,8 +293,8 @@ pub async fn run_query_loop(
     // The budget itself is owned by `state` (see `TurnRetryState::new`).
 
     loop {
-        // Monotonic attempt counter: advances on tool turns and on retries,
-        // so the iteration/budget guards also fire during a retry storm.
+        // Monotonic attempt counter: advances on tool turns and on retries.
+        // Warnings key on it; grace/hard-stop key on turn_count (#1198).
         let attempt_count = state.attempt_count(turn_count);
         // ── Event-channel liveness ──
         // The consumer may have dropped the receiver (client crash, closed
@@ -372,7 +372,7 @@ pub async fn run_query_loop(
             &config,
             &cost_tracker,
             &total_usage,
-            attempt_count,
+            turn_count,
             &mut state,
         )
         .await
@@ -411,15 +411,13 @@ pub async fn run_query_loop(
             inject_iteration_budget_warnings(messages, warn_70, warn_90);
         }
 
-        // 100%: Grace call — allow exactly one more API call for final summary
+        // 100%: Grace call — allow exactly one more API call for final summary.
+        // Keyed on turn_count, not attempt_count: a 429 retry on the grace
+        // call must not consume it (#1198).
         if let Some(max) = config.max_turns {
-            if attempt_count >= max {
-                // Don't return immediately — let the loop continue for ONE final API call
-                // The loop will exit after this because the model won't produce tool_use blocks
-                // when told to produce a final answer.
-                // If the model still tries tool_use, the next iteration will hit >= max again
-                // and we return MaxTurns.
-                if attempt_count > max {
+            if turn_count >= max {
+                // Tool calls in the grace response are not executed (#1198).
+                if turn_count > max {
                     // Safety: second time hitting the limit, hard stop
                     record_query_trajectory(
                         &config,
@@ -446,14 +444,11 @@ pub async fn run_query_loop(
                     return;
                 }
                 // First time hitting limit: inject final-answer instruction and
-                // let one more API call happen. The injection is flag-guarded
-                // like the 70%/90% warnings: turn_count only advances after a
-                // *tool* turn, so a 429/5xx retry (`ApiCallOutcome::Retry =>
-                // continue`) re-enters this block at the same turn_count and
-                // would otherwise append a duplicate user message on every
-                // retry (issue #414 defect 2).
-                if state.should_inject_exhaustion(attempt_count, max) {
-                    inject_iteration_budget_exhaustion(messages, attempt_count, max);
+                // let one more API call happen. Flag-guarded like the warnings:
+                // a 429/5xx retry re-enters at the same turn_count and must not
+                // append a duplicate user message every retry (#414 defect 2).
+                if state.should_inject_exhaustion(turn_count, max) {
+                    inject_iteration_budget_exhaustion(messages, turn_count, max);
                 }
             }
         }
@@ -716,8 +711,12 @@ pub async fn run_query_loop(
             &cost_tracker,
         );
 
-        // Check for tool_use blocks
-        let tool_uses = extract_tool_uses(&assistant_content_blocks);
+        // Check for tool_use blocks. On a grace response they are dropped,
+        // not executed: grace is enforced, not advisory (#1198).
+        let mut tool_uses = extract_tool_uses(&assistant_content_blocks);
+        if state.grace_active() {
+            tool_uses.clear();
+        }
 
         if tool_uses.is_empty() {
             // Check for context window exceeded — auto-compact and retry
@@ -1191,7 +1190,7 @@ async fn check_query_resource_budget(
 
 /// Push the 100% grace message. The once-per-query guard lives in
 /// `TurnRetryState::should_inject_exhaustion`: API retries can re-enter this
-/// branch at the same `attempt_count` (issue #414 defect 2).
+/// branch at the same `turn_count` (issue #414 defect 2, #1198).
 fn inject_iteration_budget_exhaustion(
     messages: &mut Vec<Message>,
     turn_count: u32,

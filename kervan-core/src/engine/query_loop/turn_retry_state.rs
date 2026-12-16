@@ -224,7 +224,7 @@ impl TurnRetryState {
         text_chars: usize,
         pending_work: PendingWork,
     ) -> Option<PromiseNudgeTrigger> {
-        if self.promise_nudge_used || !has_tools {
+        if self.promise_nudge_used || !has_tools || self.grace_active() {
             return None;
         }
         let trigger = if self.prev_turn_had_error {
