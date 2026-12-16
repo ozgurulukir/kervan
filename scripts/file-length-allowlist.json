@@ -235,10 +235,6 @@
     "max": 1535,
     "reason": "re-measure after commit-time formatting wrapped the converted guard lines; mechanical into_inner sweep (#955)"
   },
-  "kervan-core/src/engine/model_router/budget.rs": {
-    "max": 394,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
   "kervan-core/src/engine/model_router/router.rs": {
     "max": 567,
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"

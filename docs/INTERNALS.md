@@ -205,7 +205,16 @@ when the estimated token count strictly drops; otherwise history is left
 untouched and they return `compact_no_progress`. `session_memory_compact`
 applies the same token-drop gate but reports a boolean no-op, and the inline
 context-overflow path (`context_overflow_compact`) leaves history untouched
-and logs that it made no progress while the loop retries.
+and logs that it made no progress while the loop retries. All four summary
+paths share one collector (`compact::collect_summary_text`): abort,
+stream error, an `Error` event, EOF before `MessageStop`, an
+empty/whitespace summary, and the wall-clock timeout (`api_timeout_secs`,
+default 300s) all fail without yielding partial text, so history and
+transcript stay untouched — there is no truncation-placeholder fallback. On
+abort the overflow path additionally restores the popped trailing messages
+and returns `OverflowCompactOutcome::Aborted`, which the query loop turns
+into an aborted trajectory instead of a retry; other summary failures there
+keep the drop-with-marker fallback (#560).
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -234,6 +243,8 @@ and logs that it made no progress while the loop retries.
 │   • Summary input truncated to 60,000 chars (~15K tokens)       │
 │   • Success requires estimated-token drop; otherwise returns    │
 │     compact_no_progress and leaves history untouched            │
+│   • Abort/stream-error/EOF/empty/timeout summary fails without  │
+│     committing (no placeholder); history + transcript untouched │
 │   • Circuit breaker: skipped after 3 consecutive failures       │
 ├─────────────────────────────────────────────────────────────────┤
 │ Boundary rendering + timeout guards (all compact levels)        │
@@ -244,6 +255,8 @@ and logs that it made no progress while the loop retries.
 │   • Compact + session-summary API calls are bounded by the      │
 │     main call timeout (api_timeout_secs, default 5 min): a      │
 │     stalled provider used to hang the turn with Ctrl+C ignored  │
+│   • All summary collectors share abort/error/EOF-before-stop/   │
+│     empty semantics: none of them yields partial text (#1184)   │
 ├─────────────────────────────────────────────────────────────────┤
 │ Level 4: reactive_compact  (FREE, last resort)                  │
 │   • Drops oldest turns by cumulative token size until the       │
@@ -256,6 +269,8 @@ and logs that it made no progress while the loop retries.
 │   • Triggered when API returns "model_context_window_exceeded"  │
 │   • Uses the shared token-aware split + pairing guard, summarizes│
 │     old via inline API call, retries with compacted context      │
+│   • Abort restores the popped messages and stops the loop       │
+│     (Aborted outcome) instead of retrying with partial text     │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -681,6 +696,16 @@ cron/background-task engines that must fail closed. `QueryEngineConfig` and
 `QueryLoopConfig` remain separate structs — the loop config carries per-query
 snapshots (recent messages, budget, expanded tools) the engine config must not.
 
+**Grace enforcement + rules snapshot (#1198):** the 100% iteration grace and
+the cost/token budget grace are enforced, not advisory — tool calls in a grace
+response are dropped and the query completes with the grace text. Grace and
+hard-stop decisions key on `turn_count` alone (the 70%/90% warnings still key
+on the monotonic attempt count), so a 429/5xx retry on the grace call retries
+the grace call instead of consuming it. `recent_messages_for_rules` holds only
+the last 10 messages (the consumer's window): the main loop refreshes it per
+API attempt, reactive compaction refreshes it at compact time, and snapshots
+slice the tail instead of cloning the whole history.
+
 **Gateway routing:** when the resolved base URL host is `opencode.ai` (or a
 subdomain), `UnifiedClient` stamps `x-opencode-session` with the query's
 session id so the gateway can pin the conversation to one upstream and keep
@@ -733,7 +758,16 @@ instead of being dropped, so a gateway that omits a block stop cannot
 lose a tool call the same way. An empty text delta neither marks the turn
 as having emitted output nor sends an empty assistant chunk, and an
 `input_json_delta` with no started tool block is dropped as a phantom
-instead of materializing a tool call (#1080). Each thinking block keeps
+instead of materializing a tool call (#1080). Ingest also bounds
+accumulation per turn (#1183): 1 MiB per text/thinking/tool-input block,
+64 open blocks, and 16 MiB total; overflow is a fatal `stream_too_large`
+ingest error, never silent truncation. Phantom, malformed, and
+empty-buffer tool calls surface as a fatal `dropped_tool_call` error
+(with a visible Error event) instead of running with fabricated `{}`
+arguments or completing silently — an explicit `{}` buffer still
+executes. Chunk sends race abort/timeout like stream reads, so a stalled
+consumer cannot wedge ingest past the abort signal or body ceiling;
+terminal events from ingest are best-effort `try_send`. Each thinking block keeps
 at most 64 `reasoning_details` entries and captures the Anthropic
 `signature_delta` onto the thinking block
 (`ContentBlock::Thinking.signature`, #1055) — replayed verbatim on the
@@ -1908,8 +1942,13 @@ rewrite returns (`skipped_live_sessions` counts busy candidates). Each
 oversized session is compacted to a target of half
 the limit: messages are shrunk first (individual messages capped at
 `min(limit/4, 512 KiB)`; oversized text/attachment/thinking content is truncated
-or replaced with an explicit marker, while a tool-bearing message whose payload
-still exceeds the cap is kept intact rather than replaced), then the newest
+or replaced with an explicit marker, and a tool-bearing message whose payload
+still exceeds the cap has the payload replaced with a short marker in place —
+the `tool_use`/`tool_result` blocks and ids are kept so the pair stays valid —
+and when the newest retained tool unit alone exceeds the tail budget its
+largest payloads are marker-truncated the same way, so the rewritten file
+satisfies the bound instead of being reloaded and re-shrunk on every pass
+(#1184)), then the newest
 messages fitting the tail budget are kept as whole tool units — a user
 `tool_result` keeps its matching assistant `tool_use` turn in the same unit — and
 pre-existing orphan `tool_result` blocks are stripped; a `CompactBoundary`

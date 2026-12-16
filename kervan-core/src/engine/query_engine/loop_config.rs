@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::engine::failover::recent_messages_snapshot;
 use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::query_engine::{QueryEngine, QueryLoopConfig};
 use crate::engine::token_counter::BudgetStatus;
@@ -266,7 +267,7 @@ impl QueryLoopConfig {
             task_id: config.task_id.clone(),
             session_memory: config.session_memory.as_ref().map(Arc::clone),
             compact_fail_count: engine.compact_fail_count,
-            recent_messages_for_rules: engine.messages.clone(),
+            recent_messages_for_rules: recent_messages_snapshot(&engine.messages),
             file_cache: config.services.file_cache.as_ref().map(Arc::clone),
             tool_result_store: config.services.tool_result_store.as_ref().map(Arc::clone),
             // A pre-query compaction invalidated the estimate taken before
