@@ -94,14 +94,14 @@ mod tests {
         let secrets = cfg.wire_secret_values();
         assert!(
             secrets.contains(&"https://user:s3cret-proxy-pass@proxy.example:8080".to_string()),
-            "full network proxy URL must be scrubbed: {secrets:?}"
+            "full network proxy URL must be scrubbed"
         );
         assert!(secrets.contains(&"s3cret-proxy-pass".to_string()));
         assert!(secrets.contains(&"socks5://tg-user:tg-pass-9999@127.0.0.1:1080".to_string()));
         assert!(secrets.contains(&"tg-pass-9999".to_string()));
         assert!(
             !secrets.iter().any(|s| s.contains("localhost:3128")),
-            "a credential-free proxy URL is not a secret: {secrets:?}"
+            "a credential-free proxy URL is not a secret"
         );
     }
 }
