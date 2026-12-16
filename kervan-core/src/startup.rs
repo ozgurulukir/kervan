@@ -91,15 +91,13 @@ use tools::builtins::{
 
 use crate::{resolve_daemon_socket, SharedState};
 
-/// Give the sandbox the state root the daemon actually uses (`$KERVAN_HOME`
-/// when set, else `<user home>/.kervan`) — never a hardcoded `/root` and never
-/// a `/tmp/.kervan` seed (#669) — plus its working directory.
+/// Give the sandbox only the state subpath it needs, read-only (#1181):
+/// the resolved state root (`$KERVAN_HOME`, else `<user home>/.kervan`,
+/// never a hardcoded or temp seed, #669) contributes its `skills` dir RO;
+/// cwd RW is pushed by the caller and each backend provides its own tmp.
 fn mount_state_root(cfg: &mut engine::sandbox::SandboxConfig, cwd: &str) {
-    if let Some(kervan_dir) = crate::brand::home_opt().filter(|d| d.exists()) {
-        cfg.rw_mounts.push(kervan_dir.display().to_string());
-    }
-    cfg.rw_mounts.push("/tmp".to_string());
-    cfg.workdir = Some(cwd.to_string());
+    let root = crate::brand::home_opt();
+    kervan_core::infra::sandbox_config::mount_minimal_state(cfg, root.as_deref(), cwd);
 }
 
 /// Parsed daemon launch options (CLI flags + resolved sandbox config).

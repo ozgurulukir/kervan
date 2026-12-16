@@ -63,6 +63,17 @@ pub fn resolve_and_validate_path(
             && !has_symlink_component(&canon)
             && granted_covers(&canon, additional_dirs)
         {
+            // #1181: a covering grant must not admit a canonical target
+            // the built-in deny protects (credential files, `.git`/`.ssh`,
+            // or the state-root instruction/config files): the grant was
+            // recorded for the lexical spelling, the deny is unconditional.
+            if access == BoundaryAccess::Write && is_protected_canonical(&canon) {
+                return Err(format!(
+                    "Path '{}' resolves through a symlink to a protected path. {}",
+                    path,
+                    access.remedy()
+                ));
+            }
             return Ok(canon);
         }
         return Err(format!(
@@ -73,6 +84,18 @@ pub fn resolve_and_validate_path(
     }
 
     Ok(normalized)
+}
+
+/// Whether a canonical write target is protected: a credential/`git`/`ssh`
+/// location per `path_deny`, or a state-root instruction/config file under
+/// the resolved state root (#1181).
+fn is_protected_canonical(canon: &Path) -> bool {
+    if crate::permissions::path_deny::is_protected_write_path(canon) {
+        return true;
+    }
+    crate::brand::home_opt().is_some_and(|root| {
+        crate::permissions::path_deny::is_protected_state_root_file(&canon.to_string_lossy(), &root)
+    })
 }
 
 /// Whether an explicit grant in `additional_dirs` covers `canon` — the
