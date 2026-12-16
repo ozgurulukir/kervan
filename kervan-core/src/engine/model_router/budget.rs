@@ -168,25 +168,22 @@ impl BudgetManager {
     fn ensure_reset(&mut self) {
         use chrono::{Datelike, Local};
         let now = Local::now();
-        let current_day = now.day();
-        let current_month = now.month();
-        let current_year = now.year();
+        self.ensure_reset_at(now.day(), now.month(), now.year());
+    }
 
-        // Reset monthly if month or year changed
-        if current_month != self.last_monthly_reset_month || current_year != self.last_reset_year {
+    fn ensure_reset_at(&mut self, current_day: u32, current_month: u32, current_year: i32) {
+        // Capture before overwriting: the daily check must still see the
+        // month/year change (Jan 15 -> Feb 15 keeps the same day number).
+        let month_changed =
+            current_month != self.last_monthly_reset_month || current_year != self.last_reset_year;
+        if month_changed {
             self.current_monthly = 0.0;
             self.last_monthly_reset_month = current_month;
         }
-
-        // Reset daily if day changed
-        if current_day != self.last_daily_reset_day
-            || current_month != self.last_monthly_reset_month
-            || current_year != self.last_reset_year
-        {
+        if month_changed || current_day != self.last_daily_reset_day {
             self.current_daily = 0.0;
             self.last_daily_reset_day = current_day;
         }
-
         self.last_reset_year = current_year;
     }
 
@@ -195,7 +192,11 @@ impl BudgetManager {
     /// If the file doesn't exist or can't be parsed, returns a default
     /// instance with typical limits ($10/day, $200/month).
     pub fn load() -> Self {
-        let path = budget_file_path();
+        Self::load_from(budget_file_path())
+    }
+
+    /// Load from an explicit persistence path (hermetic test seam, #1198).
+    pub fn load_from(path: PathBuf) -> Self {
         match std::fs::read_to_string(&path) {
             Ok(contents) => match serde_json::from_str::<BudgetManager>(&contents) {
                 Ok(mut manager) => {
@@ -259,136 +260,5 @@ fn budget_file_path() -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn make_model(cost_1k_in: f64, cost_1k_out: f64) -> ModelInfo {
-        ModelInfo::new("test-model", "test", 100_000, cost_1k_in, cost_1k_out)
-    }
-
-    #[test]
-    fn test_new_budget_manager() {
-        let bm = BudgetManager::new(10.0, 200.0);
-        assert_eq!(bm.daily_limit, 10.0);
-        assert_eq!(bm.monthly_limit, 200.0);
-        assert_eq!(bm.current_daily, 0.0);
-        assert_eq!(bm.current_monthly, 0.0);
-        assert_eq!(bm.remaining_daily(), 10.0);
-        assert_eq!(bm.remaining_monthly(), 200.0);
-    }
-
-    #[test]
-    fn test_can_afford_allowed() {
-        let mut bm = BudgetManager::new(10.0, 200.0);
-        let model = make_model(0.003, 0.015); // Sonnet-like pricing
-                                              // 1000 tokens → input=700, output=300 → cost ~0.0066
-        let result = bm.can_afford(&model, 1000);
-        assert_eq!(result, BudgetResult::Allowed);
-    }
-
-    #[test]
-    fn test_can_afford_blocked_daily() {
-        let mut bm = BudgetManager::new(0.001, 200.0); // very small daily limit
-        let model = make_model(0.003, 0.015);
-
-        // First spend should be blocked because even 100 tokens exceeds $0.001
-        let result = bm.can_afford(&model, 1000);
-        assert!(matches!(result, BudgetResult::Blocked { .. }));
-    }
-
-    #[test]
-    fn test_can_afford_blocked_monthly() {
-        let mut bm = BudgetManager::new(100.0, 0.0001); // tiny monthly limit
-        let model = make_model(0.003, 0.015);
-        let result = bm.can_afford(&model, 1000);
-        assert!(matches!(result, BudgetResult::Blocked { .. }));
-    }
-
-    #[test]
-    fn test_can_afford_warning_near_limit() {
-        let mut bm = BudgetManager::new(0.01, 200.0);
-
-        // Spend enough to get close to the limit
-        bm.current_daily = 0.0095; // 95% of $0.01
-
-        // 1000 tokens → ~$0.0066, would push over but...
-        // Actually let's test with a tiny cost
-        let cheap_model = make_model(0.0001, 0.0001);
-        let result = bm.can_afford(&cheap_model, 100);
-        // After 95% usage, even a small cost triggers warning if it puts us over 90%
-        assert!(matches!(result, BudgetResult::Warning { .. }));
-    }
-
-    #[test]
-    fn test_record_cost() {
-        let mut bm = BudgetManager::new(10.0, 200.0);
-        bm.record_cost(0.05);
-        assert!((bm.current_daily - 0.05).abs() < 0.0001);
-        assert!((bm.current_monthly - 0.05).abs() < 0.0001);
-        assert!((bm.remaining_daily() - 9.95).abs() < 0.0001);
-    }
-
-    #[test]
-    fn test_record_cost_accumulates() {
-        let mut bm = BudgetManager::new(10.0, 200.0);
-        bm.record_cost(1.0);
-        bm.record_cost(2.0);
-        bm.record_cost(0.5);
-        assert!((bm.current_daily - 3.5).abs() < 0.0001);
-        assert!((bm.current_monthly - 3.5).abs() < 0.0001);
-    }
-
-    #[test]
-    fn test_remaining_daily() {
-        let mut bm = BudgetManager::new(10.0, 200.0);
-        bm.current_daily = 7.5;
-        assert!((bm.remaining_daily() - 2.5).abs() < 0.0001);
-    }
-
-    #[test]
-    fn test_remaining_monthly() {
-        let mut bm = BudgetManager::new(10.0, 200.0);
-        bm.current_monthly = 150.0;
-        assert!((bm.remaining_monthly() - 50.0).abs() < 0.0001);
-    }
-
-    #[test]
-    fn test_save_and_load() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("budget.json");
-
-        let mut bm = BudgetManager::new(5.0, 100.0).with_persist_path(path.clone());
-        bm.record_cost(2.5);
-
-        // Load from file
-        let _loaded = BudgetManager::load();
-        // Can't easily test file-based load in unit test since it uses global path,
-        // but we can test save directly
-        let json = serde_json::to_string(&bm).unwrap();
-        let parsed: BudgetManager = serde_json::from_str(&json).unwrap();
-        assert!((parsed.current_daily - 2.5).abs() < 0.0001);
-        assert_eq!(parsed.daily_limit, 5.0);
-        assert_eq!(parsed.monthly_limit, 100.0);
-    }
-
-    #[test]
-    fn test_default_budget_manager() {
-        let bm = BudgetManager::default();
-        assert_eq!(bm.daily_limit, 10.0);
-        assert_eq!(bm.monthly_limit, 200.0);
-    }
-
-    #[test]
-    fn test_budget_result_debug() {
-        let allowed = BudgetResult::Allowed;
-        let warning = BudgetResult::Warning {
-            message: "test warning".into(),
-        };
-        let blocked = BudgetResult::Blocked {
-            reason: "test reason".into(),
-        };
-        assert_ne!(format!("{:?}", allowed), "");
-        assert!(format!("{:?}", warning).contains("test warning"));
-        assert!(format!("{:?}", blocked).contains("test reason"));
-    }
-}
+#[path = "budget_tests.rs"]
+mod tests;

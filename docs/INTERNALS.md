@@ -681,6 +681,16 @@ cron/background-task engines that must fail closed. `QueryEngineConfig` and
 `QueryLoopConfig` remain separate structs — the loop config carries per-query
 snapshots (recent messages, budget, expanded tools) the engine config must not.
 
+**Grace enforcement + rules snapshot (#1198):** the 100% iteration grace and
+the cost/token budget grace are enforced, not advisory — tool calls in a grace
+response are dropped and the query completes with the grace text. Grace and
+hard-stop decisions key on `turn_count` alone (the 70%/90% warnings still key
+on the monotonic attempt count), so a 429/5xx retry on the grace call retries
+the grace call instead of consuming it. `recent_messages_for_rules` holds only
+the last 10 messages (the consumer's window): the main loop refreshes it per
+API attempt, reactive compaction refreshes it at compact time, and snapshots
+slice the tail instead of cloning the whole history.
+
 **Gateway routing:** when the resolved base URL host is `opencode.ai` (or a
 subdomain), `UnifiedClient` stamps `x-opencode-session` with the query's
 session id so the gateway can pin the conversation to one upstream and keep

@@ -928,7 +928,11 @@ pub struct QueryLoopConfig {
     pub session_memory: Option<Arc<SessionMemory>>,
     /// Consecutive compact failures — shared with the engine for circuit breaker.
     pub compact_fail_count: usize,
-    /// Recent messages snapshot for rules path-matching (refreshed each turn).
+    /// Recent-messages snapshot for rules path-matching (last 10 messages).
+    /// Refreshed per API attempt in the main loop and again at reactive-
+    /// compact time; the submit-time value is only the initial snapshot.
+    /// The consumer reads only the tail, so snapshots slice, never clone
+    /// the whole history (#1198).
     pub recent_messages_for_rules: Vec<Message>,
     /// Shared file cache for reducing redundant file reads.
     pub file_cache: Option<Arc<tokio::sync::Mutex<crate::engine::file_cache::FileCache>>>,

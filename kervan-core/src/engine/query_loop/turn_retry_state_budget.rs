@@ -47,6 +47,13 @@ impl TurnRetryState {
         BudgetAction::None
     }
 
+    /// True once either grace message (resource budget or iteration limit)
+    /// has been injected: the next response is the grace response, whose
+    /// tool calls must not execute (#1198).
+    pub(super) fn grace_active(&self) -> bool {
+        self.budget_exhausted_injected || self.budget_grace_turn.is_some()
+    }
+
     /// 70%/90% iteration warnings, each fired at most once per query.
     pub(super) fn iteration_warnings(
         &mut self,

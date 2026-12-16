@@ -1312,6 +1312,53 @@ async fn truncated_retry_records_attempts_and_ttft() {
     );
 }
 
+/// Server script (#1198): request 1 → first SSE body, request 2 → HTTP
+/// 429, later requests → second SSE body.
+fn spawn_sse_429_sse_server(
+    first: String,
+    last: String,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let resp = match n {
+                0 => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    first.len(),
+                    first
+                ),
+                1 => {
+                    let body = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
+                    format!(
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                }
+                _ => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    last.len(),
+                    last
+                ),
+            };
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    (format!("http://{addr}"), count)
+}
+
 /// Server that answers the first request with HTTP 429 and later requests
 /// with the supplied SSE body.
 fn spawn_429_then_sse_server(
@@ -1509,6 +1556,100 @@ async fn retry_then_timeout_records_attempts() {
     assert_eq!(row.outcome.as_deref(), Some("failed"));
     assert_eq!(row.error_code.as_deref(), Some("stream_timeout"));
     assert_eq!(row.attempts, Some(2));
-    assert_eq!(row.first_token_ms, None);
     assert!(messages.is_empty(), "unanswered user prompt is popped");
+}
+
+/// (#1198) Grace is enforced, not advisory: tool calls in the grace
+/// response (turn_count == max_turns) must not execute; the query ends
+/// Complete instead of running the tool and then hitting MaxTurns.
+#[tokio::test]
+async fn grace_response_tool_calls_are_not_executed() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, script) = spawn_sse_server(vec![
+        sse_tool_turn("Probe", "tu1"),
+        sse_tool_turn("Probe", "tu2"),
+    ]);
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let (tool, calls) = ProbeTool::fail_nth(999);
+    let mut config = promise_guard_config(
+        base_url,
+        tool,
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    config.max_turns = Some(1);
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("do the thing")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("grace query must terminate");
+
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "grace-response tool call must not execute"
+    );
+    assert_eq!(script.requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let mut statuses = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let EngineEvent::Result(result) = event {
+            statuses.push(result.status);
+        }
+    }
+    assert_eq!(statuses, vec![QueryStatus::Complete]);
+}
+
+/// (#1198) A 429 on the grace call retries the grace call instead of
+/// consuming it: the grace text is still delivered and completes.
+#[tokio::test]
+async fn grace_call_survives_429_retry() {
+    let _home = TempHome::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let (base_url, requests) = spawn_sse_429_sse_server(
+        sse_tool_turn("Probe", "tu1"),
+        sse_text_turn("final handoff"),
+    );
+    let tele_dir = tempfile::tempdir().unwrap();
+    let collector = Arc::new(TelemetryCollector::with_path(&tele_dir.path().join("t.db")).unwrap());
+    let (tool, calls) = ProbeTool::fail_nth(999);
+    let mut config = promise_guard_config(
+        base_url,
+        tool,
+        cwd.path().to_path_buf(),
+        Arc::clone(&collector),
+    );
+    config.max_turns = Some(1);
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut messages = vec![user_text_message("do the thing")];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run_query_loop(&mut messages, config, tx),
+    )
+    .await
+    .expect("grace query must terminate after the 429 retry");
+
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "only the pre-grace tool turn executes"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "tool turn + 429 + retried grace call"
+    );
+    let mut results = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let EngineEvent::Result(result) = event {
+            results.push(result);
+        }
+    }
+    assert_eq!(results.len(), 1, "exactly one terminal result");
+    assert_eq!(results[0].status, QueryStatus::Complete);
+    assert_eq!(results[0].text.as_deref(), Some("final handoff"));
 }

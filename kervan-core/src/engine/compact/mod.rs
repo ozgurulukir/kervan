@@ -68,7 +68,11 @@ pub async fn compact_messages(
         truncated_summary
     );
 
-    let main_request = build_api_request(messages, config);
+    // Fresh rules snapshot: the submit-time one is stale by compact time (#1198).
+    let mut compact_config = config.clone();
+    compact_config.recent_messages_for_rules =
+        crate::engine::failover::recent_messages_snapshot(messages);
+    let main_request = build_api_request(messages, &compact_config);
     let old_api_messages: Vec<serde_json::Value> = old_messages
         .iter()
         .filter_map(|msg| match &msg.content {
@@ -93,13 +97,9 @@ pub async fn compact_messages(
         &summary_instruction,
     );
 
-    // Same bound as the main API call (failover.rs). The abort select! below
-    // only fires once stream events arrive, so a provider that accepts the
-    // connection and stalls would otherwise wedge the whole turn (compaction
-    // runs inline on the hot path) with Ctrl+C ignored. The bound covers the
-    // entire round trip: summaries are capped (max_tokens 4096), so the main
-    // call timeout is generous. No client-level reqwest timeout is used — a
-    // request timeout applies to the whole response body and would break the
+    // Same bound as the main API call (failover.rs): the abort select! only
+    // fires once stream events arrive, so a stalling provider would wedge the
+    // turn with Ctrl+C ignored. No reqwest timeout — it would break the
     // long-lived main streaming calls sharing this client.
     let timeout_secs = if config.api_timeout_secs > 0 {
         config.api_timeout_secs
