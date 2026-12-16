@@ -1,7 +1,8 @@
 //! Loop-level compaction policy regressions (#1166/#1170).
 
 use super::turn_loop_control_tests::{
-    make_loop_config, spawn_sse_server, sse_text_turn, user_text_message, TempHome,
+    make_loop_config, spawn_sse_server, spawn_stall_sse_server, sse_text_turn, user_text_message,
+    TempHome,
 };
 use super::*;
 use crate::api::protocol::ApiClientConfig;
@@ -221,5 +222,69 @@ async fn blocking_budget_rechecks_threshold_after_compaction_progress() {
     assert!(
         messages.len() < before_len,
         "reactive compaction should have reduced the history"
+    );
+}
+
+/// #1209: an abort landing during a mid-loop Compact budget compaction must
+/// end the turn as `Aborted`, not `Error`. The budget path used to return Ok
+/// on abort and let loop-top handle it; after fail-closed compaction it
+/// returns `compact_aborted`, which must route through the shared abort exit.
+#[tokio::test]
+async fn compact_budget_abort_terminates_with_aborted_status() {
+    use crate::engine::token_counter::BudgetStatus;
+
+    let _home = TempHome::new();
+    // Stall the compaction summary so the abort lands inside collect_summary_text.
+    let (base_url, ready) =
+        spawn_stall_sse_server(String::new(), std::time::Duration::from_secs(5));
+    let (tx, mut rx) = mpsc::channel(256);
+    // Large first message + short tail forces a token-aware split, so
+    // compact_messages actually issues the summary API call we abort.
+    let mut messages = vec![
+        user_text_message(&"x".repeat(4_000)),
+        user_text_message("tail"),
+    ];
+    let mut config = make_loop_config();
+    config.initial_budget = Some((BudgetStatus::Compact, 200_000));
+    config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+        api_key: "test".to_string(),
+        base_url: Some(base_url),
+        max_retries: None,
+        api_path: None,
+    }));
+    let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+    config.abort_rx = abort_rx;
+
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let loop_fut = run_query_loop(&mut messages, config, tx);
+        tokio::pin!(loop_fut);
+        tokio::select! {
+            _ = ready.notified() => {
+                abort_tx.send(true).unwrap();
+                loop_fut.await;
+            }
+            _ = &mut loop_fut => {}
+        }
+    })
+    .await
+    .expect("aborted compact-budget query must terminate");
+
+    let mut errors = Vec::new();
+    let mut terminal_status = None;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            EngineEvent::Error(err) => errors.push(err.code),
+            EngineEvent::Result(result) => terminal_status = Some(result.status),
+            _ => {}
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "abort must not emit an Error event: {errors:?}"
+    );
+    assert_eq!(
+        terminal_status,
+        Some(QueryStatus::Aborted),
+        "abort during Compact budget compaction must be Aborted, not Error"
     );
 }

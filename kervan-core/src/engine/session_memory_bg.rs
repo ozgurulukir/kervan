@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use futures::StreamExt;
-
-use crate::api::protocol::{ApiStreamEvent, CreateMessageRequest};
+use crate::api::protocol::CreateMessageRequest;
 use crate::api::unified::UnifiedClient;
 use crate::engine::compact::tail_chars;
 use crate::engine::query_engine::{format_messages_for_summary, QueryLoopConfig};
@@ -25,6 +23,7 @@ pub(crate) fn maybe_spawn_session_memory_update(messages: &[Message], config: &Q
             let api = Arc::clone(&config.api_client);
             let mdl = config.model.clone();
             let session_id = config.session_id.clone();
+            let config_abort_rx = config.abort_rx.clone();
             // Same bound as the main API call (failover.rs).
             let timeout_secs = if config.api_timeout_secs > 0 {
                 config.api_timeout_secs
@@ -44,6 +43,7 @@ pub(crate) fn maybe_spawn_session_memory_update(messages: &[Message], config: &Q
                     existing,
                     session_id,
                     timeout_secs,
+                    config_abort_rx,
                 )
                 .await;
             });
@@ -68,6 +68,7 @@ impl Drop for UpdateInFlightGuard {
 /// when `session_memory.should_update()` returns true. Uses a lightweight
 /// API call (no tools, no conversation history) to generate a rolling
 /// summary that is loaded instantly on next session startup.
+#[allow(clippy::too_many_arguments)]
 pub async fn update_session_memory_background(
     messages: Vec<Message>,
     session_memory: Arc<SessionMemory>,
@@ -76,6 +77,7 @@ pub async fn update_session_memory_background(
     existing_summary: String,
     session_id: Option<String>,
     timeout_secs: u64,
+    abort_rx: tokio::sync::watch::Receiver<bool>,
 ) {
     let msg_count = messages.len();
     if msg_count < 4 {
@@ -144,29 +146,16 @@ pub async fn update_session_memory_background(
     // is used — a request timeout applies to the whole response body and
     // would break the long-lived main streaming calls sharing this client.
     let round_trip = async {
-        let mut stream = api_client
+        let stream = api_client
             .create_message_stream(request)
             .await
             .map_err(|e| format!("{e}"))?;
-        let mut summary_text = String::new();
-        while let Some(event_result) = stream.next().await {
-            match event_result {
-                Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => {
-                    if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                        summary_text.push_str(text);
-                    }
-                }
-                Err(e) => {
-                    crate::log_lifecycle!(
-                        warn,
-                        "Session memory background update stream error: {e}"
-                    );
-                    return Err(format!("Stream error: {e}"));
-                }
-                _ => {}
-            }
-        }
-        Ok::<String, String>(summary_text)
+        // Shared collector (#1184): abort, stream errors, `Error` events,
+        // EOF-before-MessageStop, and empty text all fail instead of
+        // committing a partial summary over the previous one.
+        crate::engine::compact::collect_summary_text(stream, abort_rx)
+            .await
+            .map_err(|e| format!("{}: {}", e.code, e.message))
     };
     match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), round_trip).await {
         Ok(Ok(summary_text)) => {
@@ -230,6 +219,7 @@ mod tests {
             String::new(),
             None,
             API_CALL_TIMEOUT_SECS,
+            tokio::sync::watch::channel(false).1,
         )
         .await;
         assert!(

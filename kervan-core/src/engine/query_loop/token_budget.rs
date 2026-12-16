@@ -145,6 +145,13 @@ pub(super) async fn enforce_token_budget(
                 }
 
                 if !made_progress {
+                    if config.is_aborted() {
+                        return Err(EngineError {
+                            code: "compact_aborted".to_string(),
+                            message: "User aborted compaction".to_string(),
+                            details: None,
+                        });
+                    }
                     // Reactive fallback: drop oldest turns by cumulative token size.
                     let reactive_before = estimate_tokens(messages);
                     reactive_compact(messages, None);
@@ -222,6 +229,59 @@ pub(super) async fn enforce_token_budget(
         }
         _ => Ok(()), // Normal
     }
+}
+
+/// Route a failed mid-loop budget enforcement to exactly one terminal event:
+/// an abort during compaction shares the loop-top abort exit, every other
+/// failure keeps the operator-visible error path (#1209).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn finish_budget_error(
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    config: &QueryLoopConfig,
+    traj_prompt: &str,
+    traj_actions: &mut Vec<crate::engine::evolution::TrajectoryAction>,
+    pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    start_time: std::time::Instant,
+    cost_tracker: &crate::engine::cost_tracker::CostTracker,
+    total_usage: crate::models::message::Usage,
+    turn_count: u32,
+    err: EngineError,
+    metrics: crate::engine::telemetry::types::TurnMetrics,
+) {
+    if err.code == "compact_aborted" {
+        super::abort_turn(
+            messages,
+            tx,
+            config,
+            traj_prompt,
+            traj_actions,
+            pending_nudge,
+            start_time,
+            cost_tracker,
+            total_usage,
+            turn_count,
+            metrics,
+        )
+        .await;
+        return;
+    }
+    let _ = tx.send(EngineEvent::Error(err.clone())).await;
+    super::telemetry_exit::finalize_error_query(
+        config,
+        traj_prompt,
+        traj_actions,
+        pending_nudge,
+        tx,
+        start_time,
+        cost_tracker,
+        total_usage,
+        turn_count,
+        err,
+        None,
+        metrics,
+    )
+    .await;
 }
 
 /// Build the terminal error for an exhausted API retry budget.

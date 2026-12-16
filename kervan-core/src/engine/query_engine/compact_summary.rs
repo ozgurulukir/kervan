@@ -2,11 +2,15 @@
 
 use super::{EngineError, QueryEngine};
 use crate::api::protocol::CreateMessageRequest;
-use futures::StreamExt;
-use tracing::{debug, warn};
 
 impl QueryEngine {
     /// Call the API to generate a summary of old messages.
+    ///
+    /// Bounded by the same wall-clock timeout as the sibling compaction
+    /// paths (`api_timeout_secs`, default 300s). Abort, stream errors, an
+    /// `Error` event, EOF before `MessageStop`, and empty text all fail
+    /// via the shared collector — never partial text — so the caller
+    /// leaves history untouched on any of them (#1184).
     pub(super) async fn call_api_for_summary(&self, prompt: &str) -> Result<String, EngineError> {
         let request = CreateMessageRequest {
             model: self.config.model.clone(),
@@ -26,71 +30,31 @@ impl QueryEngine {
             session_id: self.config.session_id.clone(),
         };
 
-        let stream_result = self.config.api_client.create_message_stream(request).await;
-        let mut stream = match stream_result {
-            Ok(s) => s,
-            Err(e) => {
-                return Err(EngineError {
+        let timeout_secs = if self.config.api_timeout_secs > 0 {
+            self.config.api_timeout_secs
+        } else {
+            crate::engine::failover::API_CALL_TIMEOUT_SECS
+        };
+        let round_trip = async {
+            let stream = self
+                .config
+                .api_client
+                .create_message_stream(request)
+                .await
+                .map_err(|e| EngineError {
                     code: "api_error".to_string(),
                     message: format!("Failed to call API for summary: {}", e),
                     details: None,
-                });
-            }
+                })?;
+            crate::engine::compact::collect_summary_text(stream, self.abort_rx.clone()).await
         };
-
-        let mut summary_text = String::new();
-        loop {
-            let event_result = tokio::select! {
-                r = stream.next() => r,
-                _ = crate::engine::wait_for_abort(self.abort_rx.clone()) => {
-                    debug!("Aborted during summary streaming");
-                    break;
-                }
-            };
-            let Some(event_result) = event_result else {
-                break;
-            };
-            match event_result {
-                Ok(event) => match event {
-                    crate::api::protocol::ApiStreamEvent::ContentBlockDelta { delta, .. } => {
-                        if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                            summary_text.push_str(text);
-                        }
-                    }
-                    crate::api::protocol::ApiStreamEvent::MessageStop => break,
-                    crate::api::protocol::ApiStreamEvent::Error { error } => {
-                        return Err(EngineError {
-                            code: error.error_type,
-                            message: error.message,
-                            details: None,
-                        });
-                    }
-                    _ => {}
-                },
-                Err(e) => {
-                    return Err(EngineError {
-                        code: "stream_error".to_string(),
-                        message: format!("{}", e),
-                        details: None,
-                    });
-                }
-            }
-        }
-
-        if summary_text.is_empty() {
-            warn!(
-                "Compact: API returned empty summary (model: {})",
-                self.config.model
-            );
-            return Err(EngineError {
-                code: "empty_summary".to_string(),
-                message:
-                    "API returned an empty summary. Try /compact again or reduce conversation size."
-                        .to_string(),
+        match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), round_trip).await {
+            Ok(result) => result,
+            Err(_) => Err(EngineError {
+                code: "compact_failed".to_string(),
+                message: format!("Summary API call timed out after {}s", timeout_secs),
                 details: None,
-            });
+            }),
         }
-
-        Ok(summary_text)
     }
 }
