@@ -141,6 +141,12 @@ fn test_invalid_json_fallback() {
     let config = load_config_from(&path);
     assert_eq!(config.model, "claude-sonnet-4-20250514");
     assert_eq!(config.max_retries_per_model, 2);
+    // #1182: a corrupt existing file must not silently downgrade to the
+    // trust-disabled `KervanConfig::default()` — the fallback fails closed.
+    assert!(
+        config.trust_gate.enabled,
+        "corrupt config must fall back with trust enabled (#1182)"
+    );
 }
 
 #[test]

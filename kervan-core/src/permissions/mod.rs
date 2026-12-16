@@ -118,11 +118,13 @@ impl PermissionBridge {
 /// Write the current permission rules to ~/.kervan/config.json
 /// (`permissions`), preserving every other config field. Mirrors
 /// the idiom of the permission.* RPC handlers.
+///
+/// The load-modify-save cycle runs under the config mutex via
+/// `modify_config_file` (#1182): loading outside the lock and only locking
+/// the save let a concurrent writer's update be overwritten by this
+/// stale snapshot.
 pub fn persist_context_to_config(ctx: &manager::ToolPermissionContext) {
-    let mut cfg = crate::config::load_global_config();
-    cfg.permissions = Some(ctx.clone());
-    cfg.extra.remove("permissions");
-    if let Err(e) = cfg.save() {
+    if let Err(e) = persist_context_to_config_at(&crate::config::config_path(), ctx) {
         crate::log_lifecycle!(
             warn,
             "[permissions] WARN: could not persist allow-always rule to config: {}",

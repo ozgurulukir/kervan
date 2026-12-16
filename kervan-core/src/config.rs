@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
-use tracing::warn;
+use tracing::{error, warn};
 
 pub(crate) struct RedactedSecret<'a>(pub(crate) &'a Option<String>);
 
@@ -1271,7 +1271,7 @@ pub fn config_path() -> PathBuf {
 /// always use [`load_hierarchical_config`].
 ///
 /// If the file does not exist, creates a default config file and returns defaults.
-/// If the file contains invalid JSON, logs a warning and returns defaults.
+/// If an existing file is corrupt/unreadable, logs an error and returns fail-closed defaults (trust enabled) (#1182).
 /// Missing fields are filled with defaults; unknown fields are preserved.
 pub fn load_global_config() -> KervanConfig {
     load_config_from(&config_path())
@@ -1295,19 +1295,34 @@ pub fn warn_unknown_config_keys(config: &KervanConfig) {
     );
 }
 
-/// Load configuration from a specific path (for testing).
+/// Load configuration from a specific path (for testing). An existing-but-corrupt
+/// file logs an error and falls back to fail-closed defaults (trust enabled)
+/// instead of the trust-disabled `KervanConfig::default()` (#1182); RMW callers
+/// get the error via [`modify_config_file`] and never clobber the file.
 pub fn load_config_from(path: &std::path::Path) -> KervanConfig {
-    load_config_from_inner(path, true)
+    load_config_from_inner(path, true).unwrap_or_else(|e| {
+        error!(
+            "Cannot load config at {} because {e}. To fix, repair or remove the file; using fail-closed defaults (trust on).",
+            path.display()
+        );
+        let mut fresh = fresh_install_default_config();
+        finalize_config(&mut fresh);
+        fresh
+    })
 }
 
 /// Load under an already-held `CONFIG_MUTEX`. Returns defaults on a missing
 /// file WITHOUT writing a default file — `save_default_config_to` would
 /// re-lock the non-reentrant mutex on the same thread and deadlock (#545).
-fn load_config_from_unlocked(path: &std::path::Path) -> KervanConfig {
+/// An existing-but-corrupt file is an `Err` so RMW never overwrites it (#1182).
+fn load_config_from_unlocked(path: &std::path::Path) -> Result<KervanConfig, std::io::Error> {
     load_config_from_inner(path, false)
 }
 
-fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: bool) -> KervanConfig {
+fn load_config_from_inner(
+    path: &std::path::Path,
+    create_default_if_missing: bool,
+) -> Result<KervanConfig, std::io::Error> {
     let mut config = match std::fs::read_to_string(path) {
         Ok(content) => match serde_json::from_str::<KervanConfig>(&content) {
             Ok(config) => {
@@ -1315,11 +1330,10 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
                 config
             }
             Err(e) => {
-                warn!(
-                    "Warning: invalid config JSON at {}: {e}, using defaults",
+                return Err(std::io::Error::other(format!(
+                    "invalid config JSON at {}: {e}",
                     path.display()
-                );
-                KervanConfig::default()
+                )));
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1335,13 +1349,7 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             }
             fresh
         }
-        Err(e) => {
-            warn!(
-                "Warning: could not read config at {}: {e}, using defaults",
-                path.display()
-            );
-            KervanConfig::default()
-        }
+        Err(e) => return Err(e),
     };
 
     // Normalize: auto-migrate old format to profiles if needed, sync the
@@ -1360,7 +1368,7 @@ fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: boo
             }
         }
     }
-    config
+    Ok(config)
 }
 
 /// Normalize config: if old format (model + fallback_models strings),
@@ -1498,6 +1506,8 @@ pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(
 
 /// Atomically modify the configuration file at `path` under process-wide mutual exclusion.
 /// Loads the freshest state from disk, applies `mutate`, and saves it back (#524).
+/// Load, mutate, and save all happen under the one lock (no lost updates); a
+/// corrupt existing file is an `Err` and is left untouched (#1182).
 pub fn modify_config_file<F, T>(
     path: &std::path::Path,
     mutate: F,
@@ -1506,7 +1516,7 @@ where
     F: FnOnce(&mut KervanConfig) -> Result<T, std::io::Error>,
 {
     let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let mut config = load_config_from_unlocked(path);
+    let mut config = load_config_from_unlocked(path)?;
     let result = mutate(&mut config)?;
     save_config_to_unlocked(&config, path)?;
     Ok((config, result))
@@ -2025,6 +2035,12 @@ const GATEWAY_LEAF_RENAMES: &[(&str, &str)] = &[
     ("media_enabled", "mediaEnabled"),
     ("media_max_size_mb", "mediaMaxSizeMb"),
     ("escalation_chat_id", "escalationChatId"),
+    ("allowed_user_ids", "allowedUserIds"),
+    // Alias-only camelCase spellings whose serialized name stays snake_case:
+    // mapping the leaf to itself folds camelCase input back via squash-match (#1182).
+    ("thinking_preview_chars", "thinking_preview_chars"),
+    ("session_id", "session_id"),
+    ("bot_open_id", "bot_open_id"),
 ];
 
 /// Rewrites a dotted mutation key under `gateways.*` so its leaf segment
@@ -2039,17 +2055,25 @@ const GATEWAY_LEAF_RENAMES: &[(&str, &str)] = &[
 /// Non-gateway keys (and gateway leaves with no rename) pass through
 /// unchanged.
 fn normalize_gateway_mutation_key(key: &str) -> String {
-    if !key.to_ascii_lowercase().starts_with("gateways.") {
+    let lower = key.to_ascii_lowercase();
+    let is_gateway = lower.starts_with("gateways.")
+        || ["telegram.", "feishu.", "whatsapp.", "web."]
+            .iter()
+            .any(|p| lower.starts_with(p));
+    if !is_gateway {
         return key.to_string();
     }
     let mut parts: Vec<&str> = key.split('.').collect();
     let Some(last) = parts.last_mut() else {
         return key.to_string();
     };
-    if let Some((_, target)) = GATEWAY_LEAF_RENAMES
-        .iter()
-        .find(|(leaf, _)| last.eq_ignore_ascii_case(leaf))
-    {
+    // Squash-match: callers lowercase first (#1182), so `allowedChatIds`
+    // arrives as `allowedchatids` — squashing folds every spelling together.
+    let squashed = last.replace('_', "");
+    if let Some((_, target)) = GATEWAY_LEAF_RENAMES.iter().find(|(leaf, target)| {
+        squashed.eq_ignore_ascii_case(&leaf.replace('_', ""))
+            || squashed.eq_ignore_ascii_case(&target.replace('_', ""))
+    }) {
         *last = target;
     }
     parts.join(".")
@@ -2110,10 +2134,11 @@ pub fn apply_config_mutation(
         return Err(ConfigMutationError::ConfirmationRequired(key.to_string()));
     }
 
-    // The JSON path is the user's key with the gateway leaf spelled the
-    // way the struct serializes it; errors and echoes keep the user's
-    // original spelling.
-    let path_key = normalize_gateway_mutation_key(key);
+    // Admission is case-insensitive, so application must be too: canonicalize
+    // to lowercase before matching serde fields, or a mixed-case key lands in
+    // `extra` as an accepted no-op (#1182). Errors keep the user's spelling.
+    let canonical = key.to_lowercase();
+    let path_key = normalize_gateway_mutation_key(&canonical);
 
     let mut root = serde_json::to_value(&*cfg).map_err(|e| ConfigMutationError::InvalidValue {
         key: key.to_string(),
@@ -2168,7 +2193,7 @@ pub fn apply_config_mutation(
     // arm and the `KERVAN_MODEL` env handling perform. Without this, the
     // profile→legacy sync would silently undo the mutation.
     let mut edit = LegacyProfileEdit::default();
-    match key {
+    match canonical.as_str() {
         "model" => edit.model = Some(new_cfg.model.clone()),
         "api_type" => edit.api_type = Some(new_cfg.api_type.clone()),
         "context_window" => edit.context_window = Some(new_cfg.context_window),
@@ -2213,20 +2238,20 @@ pub fn apply_config_mutation(
     }
 
     // Update live atomics if applicable
-    if key == "max_parallel_tools" {
+    if canonical == "max_parallel_tools" {
         set_max_parallel_tools(new_cfg.max_parallel_tools);
-    } else if key == "bash_max_timeout_ms" {
+    } else if canonical == "bash_max_timeout_ms" {
         set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
-    } else if key == "tool_output_threshold_chars" {
+    } else if canonical == "tool_output_threshold_chars" {
         set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
-    } else if key == "project_instructions_max_total_bytes"
-        || key == "project_instructions_max_file_bytes"
+    } else if canonical == "project_instructions_max_total_bytes"
+        || canonical == "project_instructions_max_file_bytes"
     {
         set_project_instruction_caps(
             new_cfg.project_instructions_max_total_bytes,
             new_cfg.project_instructions_max_file_bytes,
         );
-    } else if key == "bash_env_allowlist" {
+    } else if canonical == "bash_env_allowlist" {
         set_bash_env_allowlist(new_cfg.bash_env_allowlist.clone());
     }
 

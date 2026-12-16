@@ -143,6 +143,9 @@ fn test_invalid_path_is_directory() {
 
     let config = load_config_from(path);
     let mut expected = KervanConfig::default();
+    // #1182: an unreadable existing path falls back fail-closed (trust on),
+    // never to the trust-disabled default.
+    expected.trust_gate.enabled = true;
     normalize_profiles(&mut expected);
     sync_profiles_to_legacy(&mut expected);
     assert_eq!(config, expected);
@@ -161,10 +164,10 @@ fn test_invalid_path_unwritable_parent() {
     // and attempting to create/save default config will fail.
     let config = load_config_from(&invalid_path);
     let mut expected = KervanConfig::default();
-    if cfg!(windows) {
-        // Windows reports NotFound under a regular file (fresh-install arm).
-        expected.trust_gate.enabled = true;
-    }
+    // Windows reports NotFound under a regular file (fresh-install arm);
+    // other platforms report ENOTDIR (unreadable arm). Both fail closed
+    // with trust enabled (#1182).
+    expected.trust_gate.enabled = true;
     normalize_profiles(&mut expected);
     sync_profiles_to_legacy(&mut expected);
     assert_eq!(config, expected);
@@ -232,7 +235,7 @@ fn load_config_from_unlocked_does_not_write_default_file() {
     let path = config_in(dir.path());
     // Under CONFIG_MUTEX, writing a default file would recursively lock the
     // non-reentrant mutex and deadlock (#545).
-    let cfg = load_config_from_unlocked(&path);
+    let cfg = load_config_from_unlocked(&path).unwrap();
     assert_eq!(cfg.model, KervanConfig::default().model);
     assert!(
         !path.exists(),
