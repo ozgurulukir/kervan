@@ -134,7 +134,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBufWriter {
 #[tokio::test]
 async fn compact_then_persist_then_reload_bounds_a_huge_single_message() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "huge-1";
     let messages = huge_history();
     let tokens_before = estimate_tokens(&messages);
@@ -201,7 +201,7 @@ async fn compact_then_persist_then_reload_bounds_a_huge_single_message() {
 #[test]
 fn size_based_bound_compacts_oversized_live_artifacts_and_respects_skip_set() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "big-1";
     let messages = huge_history();
     let tokens_before = estimate_tokens(&messages);
@@ -244,7 +244,7 @@ fn size_based_bound_compacts_oversized_live_artifacts_and_respects_skip_set() {
 #[tokio::test]
 async fn prune_pass_compacts_oversized_transcript_and_logs_counts_and_bytes() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "live-big";
     let messages = huge_history();
     persist_snapshot(&dir, id, &messages);
@@ -450,7 +450,7 @@ fn set_modified(path: &Path, modified: std::time::SystemTime) {
 #[test]
 fn bound_prefers_a_newer_transcript_over_a_stale_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "stale-snapshot";
     let old_messages = vec![
         user_message("old"),
@@ -486,7 +486,7 @@ fn bound_prefers_a_newer_transcript_over_a_stale_snapshot() {
 #[test]
 fn bound_repairs_corrupt_snapshot_once_and_removes_untracked_corruption() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "corrupt-tracked";
     let messages = huge_history();
     persist_snapshot(&dir, id, &messages);
@@ -500,7 +500,7 @@ fn bound_repairs_corrupt_snapshot_once_and_removes_untracked_corruption() {
     assert_eq!(second.compacted_sessions, 0, "repair must not churn");
 
     let temp2 = tempfile::tempdir().unwrap();
-    let dir2 = temp2.path().join("sessions");
+    let dir2 = temp2.path().canonicalize().unwrap().join("sessions");
     let id2 = "corrupt-untracked";
     std::fs::create_dir_all(&dir2).unwrap();
     std::fs::write(dir2.join(format!("{id2}.json")), "bad ".repeat(400_000)).unwrap();
@@ -514,7 +514,7 @@ fn bound_repairs_corrupt_snapshot_once_and_removes_untracked_corruption() {
 #[test]
 fn bound_live_transcripts_for_only_touches_listed_candidates() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let candidate = "candidate-1";
     let other = "other-1";
     let messages = huge_history();
@@ -553,7 +553,7 @@ fn bound_live_transcripts_for_only_touches_listed_candidates() {
 #[test]
 fn bound_rewrites_stale_oversized_transcript_when_newer_snapshot_already_fits() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "crash-between-writes";
     let messages = huge_history();
     let (compacted, dropped, truncated) =
@@ -591,7 +591,7 @@ fn bound_rewrites_stale_oversized_transcript_when_newer_snapshot_already_fits() 
 #[tokio::test]
 async fn micro_compacted_tool_result_is_restored_from_user_message_transcript() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "micro-user-restore";
     let full_result = user_tool_result("tu-user", "FULL USER TOOL OUTPUT");
     persist_snapshot(&dir, id, std::slice::from_ref(&full_result));
@@ -636,7 +636,7 @@ async fn micro_compacted_tool_result_is_restored_from_user_message_transcript() 
 #[tokio::test]
 async fn micro_compacted_placeholders_are_restored_from_the_previous_transcript() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "micro-restore";
     let full_assistant = assistant_with_tool_use(
         "tu-fill",
@@ -695,7 +695,7 @@ async fn micro_compacted_placeholders_are_restored_from_the_previous_transcript(
 #[test]
 fn bound_repairs_unreadable_oversized_transcript_from_newer_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "torn-transcript";
     let messages = huge_history();
     let (compacted, dropped, truncated) =
@@ -725,7 +725,7 @@ fn bound_repairs_unreadable_oversized_transcript_from_newer_snapshot() {
 #[test]
 fn bound_unshrinkable_tool_unit_does_not_churn_on_boundary_identity() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("sessions");
+    let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "unshrinkable-tool";
     let mut input = serde_json::Map::new();
     for i in 0..6000 {

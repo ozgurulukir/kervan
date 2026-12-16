@@ -80,7 +80,7 @@ fn test_engine_with_memory(
 
 #[tokio::test]
 async fn pre_query_tail_trim_persists_history_without_duplicating_current_prompt() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::test_support::CanonTestDir::new();
     let sessions = temp.path().join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     let id = "pre-1";
@@ -112,7 +112,7 @@ async fn pre_query_tail_trim_persists_history_without_duplicating_current_prompt
 
 #[tokio::test]
 async fn pre_query_session_memory_compact_persists_transcript_and_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::test_support::CanonTestDir::new();
     let sessions = temp.path().join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     let id = "pre-memory";
