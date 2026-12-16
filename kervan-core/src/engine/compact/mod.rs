@@ -2,8 +2,8 @@ mod micro;
 pub mod pre_query;
 mod split;
 pub mod strategies;
+mod summary_stream;
 
-use futures::StreamExt;
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -19,12 +19,15 @@ pub use strategies::{
 };
 pub use strategies::{ADAPTIVE_KEEP_RECENT_MAX, ADAPTIVE_KEEP_RECENT_MIN};
 
-use crate::api::protocol::{ApiStreamEvent, CreateMessageRequest};
+use crate::api::protocol::CreateMessageRequest;
+use summary_stream::engine_error;
+
 use crate::engine::api_builder::build_api_request;
 use crate::engine::query_engine::{
     estimate_tokens, format_messages_for_summary, EngineError, EngineEvent, QueryLoopConfig,
 };
 use crate::models::message::{Message, MessageContent};
+pub(crate) use summary_stream::collect_summary_text;
 
 /// Compact messages in-place via API and a boundary; uses the shared
 /// token-aware split and commits only when estimated tokens drop. `over_budget`
@@ -39,11 +42,10 @@ pub async fn compact_messages(
     let tokens_before = estimate_tokens(messages);
     let old_count = token_aware_compact_split(messages, keep_recent, over_budget);
     if old_count == 0 || old_count >= messages.len() {
-        return Err(EngineError {
-            code: "compact_no_progress".to_string(),
-            message: "Compaction made no progress: no old messages to summarize".to_string(),
-            details: None,
-        });
+        return Err(engine_error(
+            "compact_no_progress",
+            "Compaction made no progress: no old messages to summarize".to_string(),
+        ));
     }
     let old_messages: Vec<Message> = messages[..old_count].to_vec();
     let recent_messages: Vec<Message> = messages[old_count..].to_vec();
@@ -101,57 +103,21 @@ pub async fn compact_messages(
     // fires once stream events arrive, so a stalling provider would wedge the
     // turn with Ctrl+C ignored. No reqwest timeout — it would break the
     // long-lived main streaming calls sharing this client.
-    let timeout_secs = if config.api_timeout_secs > 0 {
-        config.api_timeout_secs
-    } else {
-        crate::engine::failover::API_CALL_TIMEOUT_SECS
-    };
+    let timeout_secs = crate::engine::stream_ingest::stream_timeout_secs(config);
     let summary_round_trip = async {
-        let stream_result = config.api_client.create_message_stream(request).await;
-        let mut stream = match stream_result {
-            Ok(s) => s,
-            Err(e) => {
-                return Err(EngineError {
-                    code: "compact_failed".to_string(),
-                    message: format!("Failed to call summary API: {}", e),
-                    details: None,
-                });
-            }
-        };
-
-        let mut summary_text = String::new();
-        loop {
-            let event_result = tokio::select! {
-                r = stream.next() => r,
-                _ = crate::engine::wait_for_abort(config.abort_rx.clone()) => {
-                    crate::log_lifecycle!(info, "Compact aborted by user");
-                    return Err(EngineError {
-                        code: "compact_aborted".to_string(),
-                        message: "User aborted compaction".to_string(),
-                        details: None,
-                    });
-                }
-            };
-            let Some(event_result) = event_result else {
-                break;
-            };
-            match event_result {
-                Ok(event) => {
-                    if let ApiStreamEvent::ContentBlockDelta { delta, .. } = event {
-                        if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                            summary_text.push_str(text);
-                        }
-                    }
-                }
-                Err(e) => {
-                    crate::log_lifecycle!(warn, "Compact: stream error: {}", e);
-                    break;
-                }
-            }
-        }
-        Ok(summary_text)
+        let stream = config
+            .api_client
+            .create_message_stream(request)
+            .await
+            .map_err(|e| {
+                engine_error(
+                    "compact_failed",
+                    format!("Failed to call summary API: {}", e),
+                )
+            })?;
+        collect_summary_text(stream, config.abort_rx.clone()).await
     };
-    let mut summary_text = match tokio::time::timeout(
+    let summary_text = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
         summary_round_trip,
     )
@@ -160,20 +126,12 @@ pub async fn compact_messages(
         Ok(Ok(text)) => text,
         Ok(Err(err)) => return Err(err),
         Err(_) => {
-            return Err(EngineError {
-                code: "compact_failed".to_string(),
-                message: format!("Summary API call timed out after {}s", timeout_secs),
-                details: None,
-            });
+            return Err(engine_error(
+                "compact_failed",
+                format!("Summary API call timed out after {}s", timeout_secs),
+            ));
         }
     };
-
-    if summary_text.trim().is_empty() {
-        summary_text = format!(
-            "[Previous conversation ({} messages) was compacted]",
-            old_count
-        );
-    }
 
     let boundary = Message {
         uuid: uuid::Uuid::new_v4().to_string(),
@@ -190,14 +148,13 @@ pub async fn compact_messages(
 
     let tokens_after = estimate_tokens(&candidate);
     if tokens_after >= tokens_before {
-        return Err(EngineError {
-            code: "compact_no_progress".to_string(),
-            message: format!(
+        return Err(engine_error(
+            "compact_no_progress",
+            format!(
                 "Compaction made no progress: estimated tokens did not drop ({} -> {})",
                 tokens_before, tokens_after
             ),
-            details: None,
-        });
+        ));
     }
     *messages = candidate;
     crate::engine::transcript_persist::persist_for_config(config, messages).await;
@@ -210,12 +167,20 @@ pub async fn compact_messages(
     Ok(())
 }
 
+/// Outcome of [`context_overflow_compact`]: whether the retry may proceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowCompactOutcome {
+    Compacted,
+    NoProgress,
+    Aborted,
+}
+
 /// Compact on context window overflow and retry the query.
 pub async fn context_overflow_compact(
     messages: &mut Vec<Message>,
     tx: &mpsc::Sender<EngineEvent>,
     config: &QueryLoopConfig,
-) {
+) -> OverflowCompactOutcome {
     crate::log_lifecycle!(info, "Context window exceeded, auto-compacting...");
     let _ = tx
         .send(EngineEvent::AssistantChunk {
@@ -225,11 +190,14 @@ pub async fn context_overflow_compact(
         })
         .await;
 
-    if let Some(last) = messages.last() {
-        if matches!(&last.content, MessageContent::Assistant { .. }) {
-            messages.pop();
-        }
-    }
+    let trailing_assistant = if matches!(
+        messages.last().map(|m| &m.content),
+        Some(MessageContent::Assistant { .. })
+    ) {
+        messages.pop()
+    } else {
+        None
+    };
     let user_msg = messages.pop();
 
     let keep_recent: usize =
@@ -237,6 +205,7 @@ pub async fn context_overflow_compact(
     let tokens_before = estimate_tokens(messages);
     let split = token_aware_compact_split(messages, keep_recent, true);
     let mut compacted = false;
+    let mut aborted = false;
     if split > 0 && split < messages.len() {
         let old_messages = &messages[..split];
         let summary_prompt = format!(
@@ -267,57 +236,26 @@ pub async fn context_overflow_compact(
         // a provider that accepts the connection and stalls would otherwise
         // hang the retry forever. On timeout the existing error arm falls back
         // to truncating instead of compacting.
-        let timeout_secs = if config.api_timeout_secs > 0 {
-            config.api_timeout_secs
-        } else {
-            crate::engine::failover::API_CALL_TIMEOUT_SECS
-        };
+        let timeout_secs = crate::engine::stream_ingest::stream_timeout_secs(config);
         let summary_result =
             match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async move {
-                let mut stream = compact_api_client
+                let stream = compact_api_client
                     .create_message_stream(summary_request)
                     .await
-                    .map_err(|e| format!("{}", e))?;
-                let mut text = String::new();
-                let abort_rx = compact_abort_rx;
-                loop {
-                    let event_result = tokio::select! {
-                        r = stream.next() => r,
-                        _ = crate::engine::wait_for_abort(abort_rx.clone()) => {
-                            crate::log_lifecycle!(info, "Aborted during compact summary streaming");
-                            break;
-                        }
-                    };
-                    let Some(event_result) = event_result else {
-                        break;
-                    };
-                    match event_result {
-                        Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => {
-                            if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
-                                text.push_str(t);
-                            }
-                        }
-                        Ok(ApiStreamEvent::MessageStop) => break,
-                        Ok(ApiStreamEvent::Error { error }) => {
-                            return Err(format!("{}: {}", error.error_type, error.message));
-                        }
-                        Err(e) => return Err(format!("{}", e)),
-                        _ => {}
-                    }
-                }
-                Ok::<String, String>(text)
+                    .map_err(|e| engine_error("compact_failed", format!("{}", e)))?;
+                collect_summary_text(stream, compact_abort_rx).await
             })
             .await
             {
                 Ok(inner) => inner,
-                Err(_) => Err(format!(
-                    "Compact summary call timed out after {}s",
-                    timeout_secs
+                Err(_) => Err(engine_error(
+                    "compact_failed",
+                    format!("Compact summary call timed out after {}s", timeout_secs),
                 )),
             };
 
         let candidate = match summary_result {
-            Ok(summary_text) if !summary_text.is_empty() => {
+            Ok(summary_text) => {
                 let mut next = vec![Message {
                     uuid: uuid::Uuid::new_v4().to_string(),
                     timestamp: chrono::Utc::now().to_rfc3339(),
@@ -329,7 +267,11 @@ pub async fn context_overflow_compact(
                 next.extend(messages[split..].iter().cloned());
                 Some(next)
             }
-            Ok(_) | Err(_) => {
+            Err(e) if e.code == "compact_aborted" => {
+                aborted = true;
+                None
+            }
+            Err(_) => {
                 // Summary generation failed. The dropped prefix must leave an
                 // in-band marker so the model is not handed a history that
                 // begins mid-exchange with no signal (issue #560).
@@ -381,13 +323,22 @@ pub async fn context_overflow_compact(
         }
     }
 
-    if let Some(msg) = user_msg {
+    if aborted {
+        if let Some(msg) = trailing_assistant {
+            messages.push(msg);
+        }
+        if let Some(msg) = user_msg {
+            messages.push(msg);
+        }
+    } else if let Some(msg) = user_msg {
         messages.push(msg);
     }
     if compacted {
         crate::engine::transcript_persist::persist_for_config(config, messages).await;
     }
-    let status = if compacted {
+    let status = if aborted {
+        "⚠️ Compaction aborted — history unchanged.\n\n"
+    } else if compacted {
         "✅ Compaction complete — retrying...\n\n"
     } else {
         "⚠️ Compaction made no progress — retrying with unchanged context...\n\n"
@@ -398,4 +349,14 @@ pub async fn context_overflow_compact(
             tool_use_id: None,
         })
         .await;
+    if aborted {
+        OverflowCompactOutcome::Aborted
+    } else if compacted {
+        OverflowCompactOutcome::Compacted
+    } else {
+        OverflowCompactOutcome::NoProgress
+    }
 }
+
+#[cfg(test)]
+mod tests;

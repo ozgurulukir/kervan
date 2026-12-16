@@ -2,7 +2,10 @@
 
 mod pairing;
 
-use pairing::{has_tool_payload, retained_unit_start, strip_orphan_tool_results};
+use pairing::{
+    bound_retained_unit, replace_oversized_tool_payloads, retained_unit_start,
+    strip_orphan_tool_results,
+};
 
 use serde_json::Value;
 
@@ -62,6 +65,7 @@ pub fn compact_messages_for_budget(
         .collect();
     let mut dropped = start;
     dropped += strip_orphan_tool_results(&mut retained);
+    truncated += bound_retained_unit(&mut retained, available);
     let mut out = Vec::with_capacity(retained.len() + 1);
     if dropped > 0 || truncated > 0 {
         out.push(boundary_message(dropped, truncated, messages.len()));
@@ -154,7 +158,12 @@ fn shrink_message(message: &Message, cap: usize) -> (Message, bool) {
         MessageContent::System { content, .. } => *content = truncate_text(content, limit),
         MessageContent::Progress { data, .. } => shrink_json_strings(data, limit),
     }
-    if serialized_len(&out) > cap && !has_tool_payload(&out) {
+    if serialized_len(&out) > cap {
+        // Tool payloads keep their pairing blocks/ids; only the payload
+        // content is replaced with a marker (see pairing.rs).
+        replace_oversized_tool_payloads(&mut out);
+    }
+    if serialized_len(&out) > cap {
         let role = match &message.content {
             MessageContent::User { .. } => "user",
             MessageContent::Assistant { .. } => "assistant",

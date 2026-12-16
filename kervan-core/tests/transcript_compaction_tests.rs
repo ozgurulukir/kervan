@@ -387,7 +387,10 @@ fn shrink_keeps_tool_use_and_tool_result_in_the_same_retained_unit() {
 }
 
 #[test]
-fn shrink_keeps_oversized_tool_use_payload_ids_instead_of_marker_replacement() {
+fn shrink_marker_truncates_oversized_tool_use_payload_keeping_ids() {
+    // #1184: many medium strings each under the per-string limit used to
+    // defeat the cap and keep the message intact forever. The payload is
+    // now marker-truncated in place (ids kept, whole message not replaced).
     let mut input = serde_json::Map::new();
     for i in 0..200 {
         input.insert(format!("arg{i}"), Value::String("v".repeat(200)));
@@ -395,19 +398,23 @@ fn shrink_keeps_oversized_tool_use_payload_ids_instead_of_marker_replacement() {
     let big = assistant_with_tool_use("tu-big", &"x".repeat(200), Value::Object(input));
     let (out, _, truncated) = compact_messages_for_budget(&[big], 16_384, 1_000);
     assert_eq!(
-        truncated, 0,
-        "an unchanged oversized tool message is not counted as truncated"
+        truncated, 1,
+        "an oversized tool payload replaced with a marker counts as truncated"
     );
     assert_no_orphan_tool_results(&out);
     let json = serde_json::to_string(&out).unwrap();
     assert!(json.contains("tu-big"), "tool_use id must survive: {json}");
     assert!(
-        !json.contains("replaced an oversized"),
-        "tool-bearing message must not be replaced by a marker"
+        json.contains("truncated_by_transcript_maintenance"),
+        "oversized tool input must become a marker: {json}"
     );
     assert!(
-        !json.contains("Transcript compacted"),
-        "no boundary is emitted when nothing changed"
+        !json.contains("replaced an oversized"),
+        "tool-bearing message must not be replaced wholesale by a marker"
+    );
+    assert!(
+        json.contains("oversized message(s) truncated"),
+        "a boundary records the truncation: {json}"
     );
 }
 
@@ -723,7 +730,7 @@ fn bound_repairs_unreadable_oversized_transcript_from_newer_snapshot() {
 }
 
 #[test]
-fn bound_unshrinkable_tool_unit_does_not_churn_on_boundary_identity() {
+fn bound_oversized_tool_unit_truncates_payload_and_does_not_churn() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap().join("sessions");
     let id = "unshrinkable-tool";
@@ -758,8 +765,36 @@ fn bound_unshrinkable_tool_unit_does_not_churn_on_boundary_identity() {
 
     let first = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
     assert_eq!(first.compacted_sessions, 1);
+    assert!(
+        first.truncated_messages >= 1,
+        "oversized tool payload must be marker-truncated, not kept intact (#1184)"
+    );
     let transcript_after = std::fs::read(dir.join(format!("{id}.jsonl"))).unwrap();
     let snapshot_after = std::fs::read(dir.join(format!("{id}.json"))).unwrap();
+    assert!(
+        (transcript_after.len() as u64) <= MIN_TRANSCRIPT_MAX_BYTES,
+        "rewritten transcript must satisfy the bound, got {} bytes",
+        transcript_after.len()
+    );
+    let retained =
+        rebuild_messages_from_transcript(&TranscriptWriter::load_from_dir(id, &dir).unwrap());
+    let tool_use = retained.iter().find_map(|message| match &message.content {
+        MessageContent::Assistant { message, .. } => {
+            message.content.iter().find_map(|block| match block {
+                ContentBlock::ToolUse { id, input, .. } => Some((id.clone(), input.clone())),
+                _ => None,
+            })
+        }
+        _ => None,
+    });
+    let (tool_id, tool_input) = tool_use.expect("tool_use block must survive truncation");
+    assert_eq!(tool_id, "tu-big", "pairing block id must be preserved");
+    assert!(
+        tool_input
+            .get("truncated_by_transcript_maintenance")
+            .is_some(),
+        "oversized tool input must be replaced with a truncation marker, got {tool_input}"
+    );
     let second = bound_live_transcripts(&dir, MIN_TRANSCRIPT_MAX_BYTES, &HashSet::new()).unwrap();
     assert_eq!(
         second.compacted_sessions, 0,
@@ -772,5 +807,159 @@ fn bound_unshrinkable_tool_unit_does_not_churn_on_boundary_identity() {
     assert_eq!(
         std::fs::read(dir.join(format!("{id}.json"))).unwrap(),
         snapshot_after
+    );
+}
+
+fn many_key_object(count: usize) -> Value {
+    let mut map = serde_json::Map::new();
+    for i in 0..count {
+        map.insert(
+            format!("key{i:05}"),
+            Value::String(format!("v{}", "a".repeat(200))),
+        );
+    }
+    Value::Object(map)
+}
+
+fn tool_use_message(id: &str, input: Value) -> Message {
+    Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::Assistant {
+            message: ApiAssistantMessage {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::ToolUse {
+                    id: id.to_string(),
+                    name: "Write".to_string(),
+                    input,
+                }],
+                stop_reason: Some("tool_use".to_string()),
+                usage: None,
+            },
+            cost_usd: 0.0,
+            duration_ms: 0,
+        },
+    }
+}
+
+fn tool_result_message(tool_use_id: &str, content: Value) -> Message {
+    Message {
+        uuid: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        content: MessageContent::User {
+            message: ApiUserMessage {
+                role: "user".to_string(),
+                content: Value::Array(vec![serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                })]),
+            },
+            is_meta: false,
+            tool_use_result: None,
+        },
+    }
+}
+
+fn retained_tool_pair(retained: &[Message]) -> (String, Value) {
+    let mut use_id = None;
+    let mut result_content = None;
+    for message in retained {
+        match &message.content {
+            MessageContent::Assistant { message, .. } => {
+                for block in &message.content {
+                    if let ContentBlock::ToolUse { id, .. } = block {
+                        use_id = Some(id.clone());
+                    }
+                }
+            }
+            MessageContent::User { message, .. } => {
+                if let Value::Array(blocks) = &message.content {
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                            result_content = block.get("content").cloned();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (
+        use_id.expect("tool_use must survive"),
+        result_content.expect("tool_result must survive"),
+    )
+}
+
+/// Regression #1184: an oversized `tool_result` payload made of many medium
+/// strings (each under the per-string limit) must be marker-truncated in
+/// place instead of kept intact forever, keeping the pairing ids.
+#[test]
+fn oversized_tool_result_payload_is_marker_truncated_keeping_pairing() {
+    let messages = vec![
+        tool_use_message("tu-1", serde_json::json!({})),
+        tool_result_message("tu-1", many_key_object(3000)),
+    ];
+    let (retained, _dropped, truncated) =
+        compact_messages_for_budget(&messages, 512 * 1024, 256 * 1024);
+
+    assert!(truncated >= 1, "oversized tool_result must be truncated");
+    let (use_id, result_content) = retained_tool_pair(&retained);
+    assert_eq!(use_id, "tu-1");
+    let marker = result_content
+        .as_str()
+        .expect("tool_result content must be replaced with a marker string");
+    assert!(
+        marker.contains("truncated by transcript maintenance"),
+        "got {marker}"
+    );
+    let total = serde_json::to_string(&retained).unwrap().len();
+    assert!(
+        total <= 512 * 1024,
+        "retained tail must fit the budget, got {total}"
+    );
+}
+
+/// Regression #1184: when the newest tool unit alone exceeds the tail
+/// budget (each message under the per-message cap), the largest payloads
+/// are marker-truncated to fit instead of defeating the bound.
+#[test]
+fn oversized_tool_unit_truncated_to_fit_tail_budget() {
+    let messages = vec![
+        tool_use_message("tu-2", many_key_object(1000)),
+        tool_result_message("tu-2", many_key_object(1000)),
+    ];
+    let (retained, dropped, truncated) = compact_messages_for_budget(&messages, 300_000, 256_000);
+
+    assert_eq!(dropped, 0, "the whole newest unit is retained");
+    assert!(truncated >= 1, "unit payloads must be truncated to fit");
+    let (use_id, result_content) = retained_tool_pair(&retained);
+    assert_eq!(use_id, "tu-2");
+    // Largest-first truncation stops as soon as the unit fits, so at least
+    // one side of the pair carries the marker.
+    let use_input = retained.iter().find_map(|message| match &message.content {
+        MessageContent::Assistant { message, .. } => {
+            message.content.iter().find_map(|block| match block {
+                ContentBlock::ToolUse { input, .. } => Some(input.clone()),
+                _ => None,
+            })
+        }
+        _ => None,
+    });
+    let use_truncated = use_input
+        .as_ref()
+        .and_then(|input| input.get("truncated_by_transcript_maintenance"))
+        .is_some();
+    let result_truncated = result_content
+        .as_str()
+        .is_some_and(|text| text.contains("truncated by transcript maintenance"));
+    assert!(
+        use_truncated || result_truncated,
+        "at least one payload must be a truncation marker (use={use_input:?}, result={result_content:?})"
+    );
+    let total = serde_json::to_string(&retained).unwrap().len();
+    assert!(
+        total <= 300_000,
+        "retained tail must fit the budget, got {total}"
     );
 }

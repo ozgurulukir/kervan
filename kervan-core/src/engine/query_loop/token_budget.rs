@@ -145,6 +145,13 @@ pub(super) async fn enforce_token_budget(
                 }
 
                 if !made_progress {
+                    if config.is_aborted() {
+                        return Err(EngineError {
+                            code: "compact_aborted".to_string(),
+                            message: "User aborted compaction".to_string(),
+                            details: None,
+                        });
+                    }
                     // Reactive fallback: drop oldest turns by cumulative token size.
                     let reactive_before = estimate_tokens(messages);
                     reactive_compact(messages, None);

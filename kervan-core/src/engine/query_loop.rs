@@ -32,7 +32,7 @@ mod turn_retry_state;
 mod turn_retry_state_budget;
 
 use promise_guard_types::{PendingWork, PromiseNudgeTrigger};
-use telemetry_exit::{finalize_error_query, finish_aborted_query, record_aborted_trajectory};
+use telemetry_exit::{finalize_error_query, record_aborted_trajectory};
 use token_budget::{
     apply_micro_compact, compute_token_budget, enforce_token_budget, retry_limit_error,
 };
@@ -128,6 +128,51 @@ async fn await_index_task<T>(
         warn!("[cross-session] WARNING: index task join failed: {}", error);
         Err(format!("index task join failed: {}", error))
     })
+}
+
+/// Shared abort exit for the loop-top check, the closed-channel check, and
+/// the overflow-compact abort (#1184): patch orphan tool uses so history
+/// stays API-legal, record the aborted trajectory, and send the terminal
+/// Aborted result. On a closed channel the send is a no-op.
+#[allow(clippy::too_many_arguments)]
+async fn abort_turn(
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    config: &QueryLoopConfig,
+    traj_prompt: &str,
+    traj_actions: &mut Vec<crate::engine::evolution::TrajectoryAction>,
+    pending_nudge: Option<crate::engine::telemetry::types::PromiseGuardRecord>,
+    start_time: std::time::Instant,
+    cost_tracker: &CostTracker,
+    total_usage: Usage,
+    turn_count: u32,
+    metrics: TurnMetrics,
+) {
+    let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
+    if fixed > 0 {
+        debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
+    }
+    record_aborted_trajectory(
+        config,
+        traj_prompt,
+        traj_actions,
+        pending_nudge,
+        start_time,
+        metrics,
+    )
+    .await;
+    send_terminal_result(
+        tx,
+        start_time,
+        cost_tracker,
+        total_usage,
+        turn_count,
+        QueryStatus::Aborted,
+        None,
+        None,
+        None,
+    )
+    .await;
 }
 
 pub async fn run_query_loop(
@@ -298,29 +343,25 @@ pub async fn run_query_loop(
         let attempt_count = state.attempt_count(turn_count);
         // ── Event-channel liveness ──
         // The consumer may have dropped the receiver (client crash, closed
-        // terminal, gateway restart). Every send below is best-effort
-        // (`let _ = ...`), so without this check the loop would keep making
-        // billed model calls and running file-mutating tools that nobody
-        // will ever see, until a budget trips (issue #414 defect 3).
+        // terminal, gateway restart): without this check the loop would keep
+        // making billed calls nobody sees until a budget trips (#414 defect 3).
         if tx.is_closed() {
             warn!(
                 "[query_loop] event channel closed by consumer — stopping before turn {}",
                 turn_id_counter + 1
             );
             // Keep the history API-legal for the next query (mirrors abort).
-            let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
-            if fixed > 0 {
-                debug!(
-                    "Cleaned up {} orphan tool_use block(s) after channel close",
-                    fixed
-                );
-            }
-            record_aborted_trajectory(
+            abort_turn(
+                messages,
+                &tx,
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
                 start_time,
+                &cost_tracker,
+                total_usage,
+                turn_count,
                 turn_metrics.snapshot(),
             )
             .await;
@@ -345,16 +386,13 @@ pub async fn run_query_loop(
         if config.is_aborted() {
             // Clean up any orphan tool_use blocks before returning, so the
             // message history stays API-legal for the next query.
-            let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
-            if fixed > 0 {
-                debug!("Cleaned up {} orphan tool_use block(s) after abort", fixed);
-            }
-            finish_aborted_query(
+            abort_turn(
+                messages,
+                &tx,
                 &config,
                 &traj_prompt,
                 &mut traj_actions,
                 pending_nudge.take(),
-                &tx,
                 start_time,
                 &cost_tracker,
                 total_usage,
@@ -643,12 +681,10 @@ pub async fn run_query_loop(
                     "Truncated stream (attempt {}/{}): {}, retrying...",
                     count, MAX_TRUNCATED_STREAM_RETRIES, err.message
                 );
-                let _ = tx
-                    .send(EngineEvent::Progress {
-                        tool_use_id: String::new(),
-                        data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", count, MAX_TRUNCATED_STREAM_RETRIES)}),
-                    })
-                    .await;
+                let _ = tx.send(EngineEvent::Progress {
+                    tool_use_id: String::new(),
+                    data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", count, MAX_TRUNCATED_STREAM_RETRIES)}),
+                }).await;
                 apply_retry_delay(action).await;
                 continue;
             }
@@ -656,12 +692,13 @@ pub async fn run_query_loop(
                 // Parity with the loop-top abort: record + awaited terminal
                 // Result (ingest no longer best-efforts it via try_send,
                 // which a full channel could drop).
-                finish_aborted_query(
+                abort_turn(
+                    messages,
+                    &tx,
                     &config,
                     &traj_prompt,
                     &mut traj_actions,
                     pending_nudge.take(),
-                    &tx,
                     start_time,
                     &cost_tracker,
                     total_usage,
@@ -749,7 +786,24 @@ pub async fn run_query_loop(
                     return;
                 }
                 apply_retry_delay(action).await;
-                context_overflow_compact(messages, &tx, &config).await;
+                let overflow_outcome = context_overflow_compact(messages, &tx, &config).await;
+                if overflow_outcome == OverflowCompactOutcome::Aborted {
+                    abort_turn(
+                        messages,
+                        &tx,
+                        &config,
+                        &traj_prompt,
+                        &mut traj_actions,
+                        pending_nudge.take(),
+                        start_time,
+                        &cost_tracker,
+                        total_usage,
+                        turn_count,
+                        turn_metrics.snapshot(),
+                    )
+                    .await;
+                    return;
+                }
                 if let Some(ref sm) = config.session_memory {
                     sm.set_message_count(messages.len());
                 }
@@ -1747,7 +1801,7 @@ pub use crate::engine::session_memory_bg::update_session_memory_background;
 
 pub use crate::engine::compact::{
     adjust_compact_split, compact_messages, context_overflow_compact, micro_compact,
-    reactive_compact, session_memory_compact, tail_chars,
+    reactive_compact, session_memory_compact, tail_chars, OverflowCompactOutcome,
 };
 
 /// Turn a JSON payload into a trajectory action summary: secret-masked, then

@@ -296,7 +296,9 @@ async fn handle_bad_request(
             }
             Err(_) => {
                 config.compact_fail_count += 1;
-                apply_reactive_compact(messages, config).await;
+                if !config.is_aborted() {
+                    apply_reactive_compact(messages, config).await;
+                }
             }
         }
     }
