@@ -406,12 +406,17 @@ impl Tool for UnifiedSearchTool {
             .to_string()
     }
 
+    // A local-memory hit records a decay recall boost, which rewrites
+    // memory.jsonl. Declaring this a read-only lookup would let headless
+    // engines bypass the permission gate for a real state write (#1222 review).
     fn is_read_only(&self, _input: &Value) -> bool {
-        true
+        false
     }
 
+    // The recall write is a read-modify-write of the whole memory store;
+    // parallel calls can lose boosts even though retrieval itself is safe.
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
-        true
+        false
     }
 
     async fn call(

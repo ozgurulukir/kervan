@@ -4,52 +4,12 @@ use std::sync::Arc;
 pub use crate::tools::execution_result::{ToolExecutionKind, ToolExecutionResult};
 
 use super::allow_always::{derive as derive_allow_always_grant, AllowAlwaysGrant};
+pub use super::executor_channels::{ChannelProgressSender, PermissionChannels};
 use super::trait_def::*;
 use crate::engine::query_engine::EngineEvent;
+use crate::mesh::events_feed::{emit_global, read_only_ask_bypass_event};
 use crate::permissions::gate::PermissionDecision;
 use crate::permissions::manager::PermissionResult;
-
-/// A ProgressSender that forwards progress events through an mpsc channel as EngineEvents.
-pub struct ChannelProgressSender {
-    tx: tokio::sync::mpsc::Sender<EngineEvent>,
-}
-
-impl ChannelProgressSender {
-    pub fn new(tx: tokio::sync::mpsc::Sender<EngineEvent>) -> Self {
-        Self { tx }
-    }
-}
-
-#[async_trait::async_trait]
-impl ProgressSender for ChannelProgressSender {
-    async fn send_progress(&self, tool_use_id: &str, data: Value) {
-        let _ = self
-            .tx
-            .send(EngineEvent::Progress {
-                tool_use_id: tool_use_id.to_string(),
-                data,
-            })
-            .await;
-    }
-}
-
-/// Working handle for interactive permission checks inside the executor: the
-/// engine's PermissionBridge joined with the event channel of the turn
-/// currently being executed.
-#[derive(Clone)]
-pub struct PermissionChannels {
-    pub bridge: crate::permissions::PermissionBridge,
-    pub event_tx: tokio::sync::mpsc::Sender<EngineEvent>,
-}
-
-impl PermissionChannels {
-    pub fn new(
-        bridge: crate::permissions::PermissionBridge,
-        event_tx: tokio::sync::mpsc::Sender<EngineEvent>,
-    ) -> Self {
-        Self { bridge, event_tx }
-    }
-}
 
 /// A pending tool use from the LLM
 #[derive(Clone, Debug)]
@@ -94,11 +54,13 @@ pub async fn execute_tool(
         }
         ToolPermissionCheckResult::Ask { message, .. } => {
             if tool.is_read_only(&request.input) {
-                crate::log_lifecycle!(
-                    warn,
-                    "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
-                    tool_name
-                );
+                // #1194: the bypass is a decision, so it lands in the queryable
+                // events feed — not only in a warn log nobody can search.
+                emit_global(read_only_ask_bypass_event(
+                    &tool_name,
+                    &tool_use_id,
+                    "direct",
+                ));
             } else {
                 return ToolExecutionResult::normal(
                     tool_use_id,
@@ -286,11 +248,13 @@ fn resolve_ask_boundary(
             }
         }
         None if tool.is_read_only(&request.input) && !force_prompt => {
-            crate::log_lifecycle!(
-                warn,
-                "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
-                tool_name
-            );
+            // Reachable only when !force_prompt: an operator's explicit Ask
+            // rule always prompts (#635), so this is the fall-through case.
+            emit_global(read_only_ask_bypass_event(
+                tool_name,
+                &request.id,
+                "fall_through",
+            ));
             AskResolution::ProceedDirectly
         }
         None => AskResolution::PromptRequired {

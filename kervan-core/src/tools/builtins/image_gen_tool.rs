@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 
 use crate::tools::trait_def::*;
 
+pub(crate) use super::image_support::base64_encode_bytes;
+use super::image_support::IMAGE_RESULT_MAX_CHARS;
+
 /// Timeout for the image-generation API call (generation is slow).
 const IMAGE_API_TIMEOUT_SECS: u64 = 120;
 /// Timeout for downloading the generated image bytes.
@@ -66,12 +69,14 @@ impl Tool for ImageGenTool {
     fn is_read_only(&self, _input: &Value) -> bool {
         false
     }
+    // Stateless HTTP calls: no shared mutable state, so parallel image work
+    // must not be serialized (#1194).
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
-        false
+        true
     }
 
     fn max_result_size_chars(&self) -> usize {
-        10_000_000
+        IMAGE_RESULT_MAX_CHARS
     }
 
     fn prompt(&self) -> String {
@@ -224,28 +229,4 @@ impl Tool for ImageGenTool {
             is_error: false,
         })
     }
-}
-
-pub(crate) fn base64_encode_bytes(bytes: &[u8]) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            result.push(CHARS[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            result.push('=');
-        }
-        if chunk.len() > 2 {
-            result.push(CHARS[(triple & 0x3F) as usize] as char);
-        } else {
-            result.push('=');
-        }
-    }
-    result
 }

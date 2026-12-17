@@ -7,6 +7,7 @@ use crate::api::protocol::ApiClientConfig;
 use crate::api::unified::UnifiedClient;
 use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::task_manager::{BgTaskStatus, TaskManager};
+use crate::mesh::extraction::canonicalize_existing_prefix;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::trait_def::{ProgressSender, Tool, ToolContext};
 
@@ -368,4 +369,82 @@ async fn test_task_tool_aliases_and_cwd_resolution() {
         .await
         .unwrap();
     assert_eq!(list_res.data.get("count").unwrap().as_u64().unwrap(), 1);
+}
+
+/// #1194: the operator approves the resolved directory, not the model's
+/// spelling, and a traversal attempt is denied before any prompt is shown.
+#[tokio::test]
+async fn test_task_start_ask_discloses_resolved_cwd_and_denies_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = make_test_context();
+    ctx.cwd = dir.path().to_path_buf();
+    let (mgr, _) = make_test_task_manager();
+    let tool = TaskTool::new(mgr);
+
+    let input = json!({
+        "operation": "start",
+        "description": "contained",
+        "prompt": "echo ok",
+        "path": "./build/../work"
+    });
+    let check = tool.check_permissions(&input, &ctx).await;
+    match check {
+        crate::tools::trait_def::ToolPermissionCheckResult::Ask { message, .. } => {
+            assert!(message.contains("resolved cwd"), "{message}");
+            // Windows canonicalization normalizes drive-letter case and short
+            // names; compare the same spelling the prompt actually publishes.
+            let expected = canonicalize_existing_prefix(&dir.path().join("work"));
+            assert!(
+                message.contains(&expected.to_string_lossy().to_string()),
+                "{message}"
+            );
+        }
+        other => panic!("expected Ask for start, got {other:?}"),
+    }
+
+    for outside in [json!("../escape"), json!("/etc")] {
+        let bad = json!({
+            "operation": "start",
+            "description": "escape",
+            "prompt": "echo bad",
+            "cwd": outside
+        });
+        let denied = tool.check_permissions(&bad, &ctx).await;
+        assert!(
+            matches!(
+                denied,
+                crate::tools::trait_def::ToolPermissionCheckResult::Deny { .. }
+            ),
+            "traversal must be denied: {bad}"
+        );
+        // A headless bypass skips the prompt but never the containment check.
+        let res = tool.call(bad, &ctx, &DummyProgress).await;
+        assert!(res.is_err(), "headless start must fail closed outside root");
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("outside the allowed workspace"));
+    }
+    assert!(tool.prompt().contains("resolved workspace cwd"));
+}
+
+/// The containment helper must publish the canonical spelling on every host,
+/// not only Unix (where its dedicated test module lives).
+#[test]
+fn task_cwd_resolution_publishes_canonical_spelling_on_every_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = make_test_context();
+    ctx.cwd = dir.path().to_path_buf();
+    let input = json!({
+        "operation": "start",
+        "description": "contained",
+        "prompt": "echo ok",
+        "path": "./build/../work"
+    });
+    let resolved = super::task_tool_path::resolve_task_cwd(&input, &ctx)
+        .expect("a path inside the workspace resolves");
+    assert_eq!(
+        resolved,
+        canonicalize_existing_prefix(&dir.path().join("work"))
+    );
 }

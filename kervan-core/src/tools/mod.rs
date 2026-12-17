@@ -4,6 +4,7 @@ pub mod allow_always;
 pub mod builtins;
 pub mod execution_result;
 pub mod executor;
+pub mod executor_channels;
 pub mod executor_telemetry;
 pub mod registry;
 pub mod skill_script_policy;

@@ -1,11 +1,5 @@
-//! Evolve tool — allows the agent to create, improve, and manage skills autonomously.
-//!
-//! Operations:
-//! - create_skill: Write a new skill from observed patterns
-//! - improve_skill: Refine an existing skill based on usage feedback
-//! - list_candidates: Show auto-extracted skill candidates
-//! - promote: Promote a candidate to a real skill
-//! - export_training: Export trajectory data for RLHF fine-tuning
+//! Evolve tool: create, improve, list, promote and export skills (#1194).
+//! Writes are atomic and skill directories are created when absent.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -14,6 +8,8 @@ use std::sync::Arc;
 
 use crate::engine::evolution::{is_safe_skill_name, EvolutionEngine};
 use crate::tools::trait_def::*;
+
+use super::evolve_skill_io::prepare_skill_dir;
 
 pub struct EvolveTool {
     evolution: Arc<EvolutionEngine>,
@@ -143,7 +139,7 @@ Guidelines for skill creation:
                     .unwrap_or("Auto-created by evolution engine");
 
                 let skills_dir = skill_target_dir(&input, &context.cwd)?;
-                let _ = tokio::fs::create_dir_all(&skills_dir).await;
+                prepare_skill_dir(&skills_dir).await?;
                 let skill_path = skills_dir.join(format!("{}.md", name));
 
                 // Add metadata header
@@ -154,7 +150,7 @@ Guidelines for skill creation:
                     content
                 );
 
-                tokio::fs::write(&skill_path, &full_content)
+                crate::fs_atomic::write_atomic_async(skill_path.clone(), full_content.into_bytes())
                     .await
                     .map_err(|e| {
                         ToolError::ExecutionFailed(format!("Failed to write skill: {}", e))
@@ -182,6 +178,7 @@ Guidelines for skill creation:
                     .unwrap_or("Improved based on usage");
 
                 let skills_dir = skill_target_dir(&input, &context.cwd)?;
+                prepare_skill_dir(&skills_dir).await?;
                 let skill_path = skills_dir.join(format!("{}.md", name));
 
                 // Read existing to get version (async: `call` is on the runtime).
@@ -205,7 +202,7 @@ Guidelines for skill creation:
                     content
                 );
 
-                tokio::fs::write(&skill_path, &full_content)
+                crate::fs_atomic::write_atomic_async(skill_path.clone(), full_content.into_bytes())
                     .await
                     .map_err(|e| {
                         ToolError::ExecutionFailed(format!("Failed to write skill: {}", e))
@@ -275,7 +272,7 @@ Guidelines for skill creation:
 
                 // Also write to a file atomically for easy access
                 let dir = context.cwd.join(".kervan").join(EVOLUTION_DIR);
-                let _ = tokio::fs::create_dir_all(&dir).await;
+                prepare_skill_dir(&dir).await?;
                 let export_path = dir.join("training_export.jsonl");
                 let mut buf = Vec::new();
                 use std::io::Write;
