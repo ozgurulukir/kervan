@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  FEISHU_MAX_REPLY_CHUNKS,
   parseCardActionLine,
   parseIncomingEventLine,
   sendPlainReply,
@@ -47,6 +48,16 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
     assert.ok(sent.every((chunk) => chunk.length <= 15000));
     assert.equal(sent.join(""), longText);
     assert.match(sent[sent.length - 1], /end$/);
+  });
+
+  test("a pathological reply is capped with an explicit truncation notice (#1202 review)", async () => {
+    const sent: string[] = [];
+    const longText = "x".repeat(15_000 * (FEISHU_MAX_REPLY_CHUNKS + 2));
+    await sendReply("oc_chat1", longText, async (_chatId, text) => {
+      sent.push(text);
+    });
+    assert.equal(sent.length, FEISHU_MAX_REPLY_CHUNKS + 1);
+    assert.match(sent[sent.length - 1], /reply truncated/);
   });
 
   test("sendPlainReply splits long text and sends each chunk with markdown=false", async () => {

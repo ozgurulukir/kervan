@@ -37,6 +37,8 @@ export function isAllowedSender(
   ) {
     return false;
   }
-  if (allowAnySender === true) return true;
+  // The opt-in fills the empty-allowlist case only: an explicit allowlist
+  // stays authoritative, so setting both cannot widen access (#1202 review).
+  if (allowAnySender === true && !allowedUserIds?.length) return true;
   return Array.isArray(allowedUserIds) && allowedUserIds.includes(senderId);
 }

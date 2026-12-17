@@ -23,7 +23,9 @@ describe("Feishu inbound authorization", () => {
 
   test("an explicit opt-in accepts only well-formed sender ids (#1202)", () => {
     assert.equal(isAllowedSender("ou_user", [], true), true);
-    assert.equal(isAllowedSender("ou_user", ["someone-else"], true), true);
+    // An explicit allowlist wins over the opt-in (#1202 review).
+    assert.equal(isAllowedSender("ou_user", ["someone-else"], true), false);
+    assert.equal(isAllowedSender("ou_attacker", ["ou_admin"], true), false);
     assert.equal(isAllowedSender("ou_user\nother", [], true), false);
     assert.equal(isAllowedSender("   ", [], true), false);
   });

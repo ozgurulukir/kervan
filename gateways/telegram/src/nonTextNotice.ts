@@ -25,14 +25,26 @@ export async function handleNonTextMessage(
   log: (line: string) => void = () => {},
 ): Promise<boolean> {
   if (msg.voice || msg.video_note) {
-    log(`Voice note in chat ${chatId}: no STT surface configured; notice sent`);
-    await sendMessage(chatId, VOICE_NOTICE);
-    return true;
+    try {
+      await sendMessage(chatId, VOICE_NOTICE);
+      log(
+        `Voice note in chat ${chatId}: no STT surface configured; notice sent`,
+      );
+      return true;
+    } catch (err) {
+      log(`Voice note in chat ${chatId}: notice failed: ${String(err)}`);
+      return false;
+    }
   }
   if (msg.audio) {
-    log(`Audio message in chat ${chatId}: unsupported format; notice sent`);
-    await sendMessage(chatId, AUDIO_NOTICE);
-    return true;
+    try {
+      await sendMessage(chatId, AUDIO_NOTICE);
+      log(`Audio message in chat ${chatId}: unsupported format; notice sent`);
+      return true;
+    } catch (err) {
+      log(`Audio message in chat ${chatId}: notice failed: ${String(err)}`);
+      return false;
+    }
   }
   log(
     `Ignoring non-text Telegram message in chat ${chatId}: no handler and no user-visible payload`,

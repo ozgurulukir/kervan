@@ -103,6 +103,11 @@ pub struct FeishuConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_user_ids: Option<Vec<String>>,
+    /// Explicit opt-in to any well-formed sender when no allowlist is set.
+    /// The Rust config owns config.json, so a load→mutate→save must preserve
+    /// the camelCase key the TS gateway reads (#1202 review).
+    #[serde(default, rename = "allowAnySender", alias = "allow_any_sender")]
+    pub allow_any_sender: bool,
     #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
     pub bot_open_id: Option<String>,
 }
@@ -114,6 +119,7 @@ impl fmt::Debug for FeishuConfig {
             .field("app_secret", &RedactedSecret(&self.app_secret))
             .field("allowed_chat_ids", &self.allowed_chat_ids)
             .field("allowed_user_ids", &self.allowed_user_ids)
+            .field("allow_any_sender", &self.allow_any_sender)
             .field("bot_open_id", &self.bot_open_id)
             .finish()
     }

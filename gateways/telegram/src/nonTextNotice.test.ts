@@ -30,6 +30,21 @@ describe("non-text Telegram outcomes (#1202)", () => {
     }
   });
 
+  test("a rejected notice is reported as failed, not as sent (#1202 review)", async () => {
+    const logs: string[] = [];
+    const handled = await handleNonTextMessage(
+      { voice: {} },
+      42,
+      async () => {
+        throw new Error("Telegram 403");
+      },
+      (line) => logs.push(line),
+    );
+    assert.equal(handled, false);
+    assert.match(logs[0], /notice failed/);
+    assert.doesNotMatch(logs[0], /notice sent/);
+  });
+
   test("other non-text payloads are logged, never silently returned", async () => {
     const logs: string[] = [];
     let sends = 0;

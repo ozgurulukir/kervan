@@ -275,15 +275,26 @@ export type FeishuSender = (
   markdown?: boolean,
 ) => Promise<void>;
 
+/** Continuation budget: one pathological tool result must not flood the chat. */
+export const FEISHU_MAX_REPLY_CHUNKS = 20;
+
 export async function sendReply(
   chatId: string,
   text: string,
   sender: FeishuSender = sendFeishuMessage,
 ): Promise<void> {
   const formatted = formatForFeishu(text);
-  const chunks = splitMessage(formatted);
+  const all = splitMessage(formatted);
+  const chunks = all.slice(0, FEISHU_MAX_REPLY_CHUNKS);
   for (const chunk of chunks) {
     await sender(chatId, chunk, true); // use --markdown
+  }
+  if (all.length > chunks.length) {
+    await sender(
+      chatId,
+      `… reply truncated after ${FEISHU_MAX_REPLY_CHUNKS} messages …`,
+      true,
+    );
   }
 }
 

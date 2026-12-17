@@ -143,19 +143,30 @@ export function parseCardAction(
   raw: unknown,
 ): { chatId: string; decision: PermissionDecision; senderId?: string } | null {
   const candidates = [raw, (raw as any)?.event, (raw as any)?.body];
+  // The chat id and the button value can live in different envelope layers:
+  // find the sender across all candidates before returning on the first
+  // chat/decision match, or default-deny silently rejects real card clicks
+  // (#1202 review).
+  let senderId: string | undefined;
+  for (const c of candidates) {
+    if (!c || typeof c !== "object") continue;
+    const candidate: unknown =
+      c.open_id ?? c.user_id ?? c.operator?.open_id ?? c.context?.open_id;
+    if (!senderId && typeof candidate === "string" && candidate) {
+      senderId = candidate;
+    }
+  }
   for (const c of candidates) {
     if (!c || typeof c !== "object") continue;
     const chatId: unknown =
       c.open_chat_id ?? c.chat_id ?? c.context?.open_chat_id;
-    const senderId: unknown =
-      c.open_id ?? c.user_id ?? c.operator?.open_id ?? c.context?.open_id;
     const value = c.action?.value ?? c.value;
     const decision = parseCardActionValue(value);
     if (typeof chatId === "string" && chatId && decision) {
       return {
         chatId,
         decision,
-        ...(typeof senderId === "string" ? { senderId } : {}),
+        ...(senderId ? { senderId } : {}),
       };
     }
   }
