@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use super::error_scrub::{log_retry_after, scrub_error_body};
 use super::protocol::{ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest};
 
 mod normalize;
@@ -187,13 +188,8 @@ impl OpenAiClient {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             let raw = response.text().await.unwrap_or_default();
-            let message = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(&raw);
-            if raw != message {
-                crate::log_lifecycle!(warn, "provider error body was scrubbed before IPC");
-            }
-            if let Some(value) = retry_after.as_deref() {
-                crate::log_lifecycle!(info, "provider rate limit Retry-After: {}", value);
-            }
+            let message = scrub_error_body(&raw);
+            log_retry_after(retry_after.as_deref());
             if status == 400 {
                 // Opt-in diagnostics (`KERVAN_DEBUG=1`): log message shape
                 // only — roles and payload sizes, never content — so the

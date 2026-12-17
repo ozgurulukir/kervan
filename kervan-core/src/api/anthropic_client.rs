@@ -2,6 +2,7 @@
 //! as-is (it is already Anthropic-shaped) and parses Anthropic SSE
 //! streams back into protocol events.
 
+use super::error_scrub::{log_retry_after, scrub_error_body};
 use super::protocol::{ApiClientConfig, ApiError, CreateMessageRequest};
 
 /// The Anthropic API client for streaming message creation.
@@ -229,13 +230,8 @@ impl AnthropicClient {
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
-            let message = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(&raw);
-            if raw != message {
-                crate::log_lifecycle!(warn, "provider error body was scrubbed before IPC");
-            }
-            if let Some(value) = retry_after.as_deref() {
-                crate::log_lifecycle!(info, "provider rate limit Retry-After: {}", value);
-            }
+            let message = scrub_error_body(&raw);
+            log_retry_after(retry_after.as_deref());
 
             return Err(match status {
                 401 => ApiError::AuthError,

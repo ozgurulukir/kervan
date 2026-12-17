@@ -2,6 +2,7 @@
 // provider dialect (Anthropic passthrough, OpenAI-compatible translation).
 
 pub mod anthropic_client;
+pub(crate) mod error_scrub;
 pub mod fallback;
 pub mod openai_client;
 pub mod protocol;
