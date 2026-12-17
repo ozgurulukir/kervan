@@ -1,4 +1,11 @@
 /** Pure inbound authorization checks kept independent from gateway startup. */
+
+export interface FeishuSenderPolicy {
+  allowedUserIds: readonly string[] | undefined;
+  /** Explicit opt-in: any well-formed sender id is accepted (#1202). */
+  allowAnySender?: boolean;
+}
+
 export function isAllowedChat(
   chatId: string,
   allowedChatIds: readonly string[],
@@ -11,19 +18,25 @@ export function isAllowedChat(
   );
 }
 
-/** Check sender identity (open_id or user_id) against optional allowlist (#533). */
+/**
+ * Check sender identity (open_id or user_id) against the configured
+ * allowlist. Empty allowlist denies by default; `allowAnySender` must be
+ * explicitly true to restore chat-only authorization (#1202). Control
+ * characters are rejected in both modes so the opt-in is not an injection
+ * surface.
+ */
 export function isAllowedSender(
   senderId: string | undefined,
   allowedUserIds: readonly string[] | undefined,
+  allowAnySender = false,
 ): boolean {
-  if (!allowedUserIds || allowedUserIds.length === 0) {
-    // If no user allowlist is configured, keep backward-compatible chat-only policy
-    return true;
+  if (
+    typeof senderId !== "string" ||
+    senderId.trim().length === 0 ||
+    /[\u0000-\u001f\u007f]/.test(senderId)
+  ) {
+    return false;
   }
-  return (
-    typeof senderId === "string" &&
-    senderId.trim().length > 0 &&
-    !/[\u0000-\u001f\u007f]/.test(senderId) &&
-    allowedUserIds.includes(senderId)
-  );
+  if (allowAnySender === true) return true;
+  return Array.isArray(allowedUserIds) && allowedUserIds.includes(senderId);
 }

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { brandHomeOpt } from "./brand.js";
 import { securePrivateFile } from "./security.js";
 import { createLogger } from "./logger.js";
+import { filterFeishuIds, parseFeishuAllowAnySender } from "./feishuConfig.js";
 
 const logger = createLogger("config");
 
@@ -37,6 +38,8 @@ export interface FeishuConfig {
   appSecret?: string;
   allowedChatIds: string[];
   allowedUserIds?: string[];
+  /** Explicit any-sender opt-in (#1202); empty allowlist denies without it. */
+  allowAnySender?: boolean;
 }
 
 export interface WhatsAppConfig {
@@ -302,6 +305,7 @@ export function createDefaultConfig(): KervanConfig {
     feishu: {
       allowedChatIds: [],
       allowedUserIds: [],
+      allowAnySender: false,
     },
     whatsapp: { ...DEFAULT_WHATSAPP_CONFIG },
     web: {
@@ -517,18 +521,9 @@ export function loadConfig(
     appId: typeof feishu.appId === "string" ? feishu.appId : undefined,
     appSecret:
       typeof feishu.appSecret === "string" ? feishu.appSecret : undefined,
-    allowedChatIds: Array.isArray(feishu.allowedChatIds)
-      ? feishu.allowedChatIds.filter(
-          (id: unknown): id is string =>
-            typeof id === "string" && id.length > 0,
-        )
-      : [],
-    allowedUserIds: Array.isArray(feishu.allowedUserIds)
-      ? feishu.allowedUserIds.filter(
-          (id: unknown): id is string =>
-            typeof id === "string" && id.length > 0,
-        )
-      : [],
+    allowedChatIds: filterFeishuIds(feishu.allowedChatIds),
+    allowedUserIds: filterFeishuIds(feishu.allowedUserIds),
+    allowAnySender: parseFeishuAllowAnySender(feishu.allowAnySender),
   };
 
   const wa =
