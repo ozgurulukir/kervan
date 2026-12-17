@@ -182,12 +182,19 @@ fn no_ipc_send_result_is_discarded() {
         ] {
             let mut offset = 0;
             while let Some(start) = source[offset..].find(method).map(|i| offset + i) {
-                let line_start = source[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                // Walk back to the start of the enclosing statement: a
+                // `log_send(` can sit a line above a multi-line send call.
+                let before = &source[..start];
+                let window_start = before
+                    .rfind(';')
+                    .map(|i| i + 1)
+                    .unwrap_or(0)
+                    .max(start.saturating_sub(2000));
                 let end = source[start..]
                     .find(';')
                     .map(|i| start + i + 1)
                     .unwrap_or(source.len());
-                let statement = &source[line_start..end];
+                let statement = &source[window_start..end];
                 let observed = [
                     "log_send(",
                     "report_send(",
