@@ -131,7 +131,23 @@ fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> 
         return None;
     }
     match std::fs::read_to_string(&canonical_path) {
-        Ok(content) => Some(content),
+        Ok(content) => {
+            // Re-check after the read: an actor with write access to the
+            // fixture tree could swap a contained file for a symlink between
+            // the containment check and the open (#1226 review).
+            if std::fs::canonicalize(&path)
+                .map(|after| after != canonical_path)
+                .unwrap_or(true)
+            {
+                crate::log_lifecycle!(
+                    warn,
+                    "[fixture-render] WARN refusing template file '{}': path changed during read",
+                    path.display()
+                );
+                return None;
+            }
+            Some(content)
+        }
         Err(e) => {
             crate::log_lifecycle!(
                 warn,

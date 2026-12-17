@@ -308,8 +308,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 5073,
-    "reason": "bounded terminal snapshots and DAG JoinError recovery (#1186)"
+    "max": 5097,
+    "reason": "Emit terminal events and map JoinError ids through one shared DAG failure path (#1186, #1226 review)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,

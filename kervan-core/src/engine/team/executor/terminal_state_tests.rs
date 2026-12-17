@@ -30,14 +30,44 @@ fn dag_team() -> AgentTeam {
 
 #[tokio::test]
 async fn join_error_marks_node_and_agent_failed_and_skips_dependents() {
-    // A real tokio JoinError, from an actually panicking task.
-    let err = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
+    // A real JoinError id from a panicking JoinSet task — the same id the
+    // live DAG loop keys its task→agent map on (#1226 review).
+    let mut joinset = tokio::task::JoinSet::new();
+    let task_id = joinset.spawn(async { panic!("boom") }).id().to_string();
+    let err = joinset
+        .join_next()
+        .await
+        .expect("one task")
+        .expect_err("panicked task");
     assert!(err.is_panic());
+    let mut task_agents = std::collections::HashMap::new();
+    task_agents.insert(task_id, "root".to_string());
+    let failed_id = failed_agent_for(&mut task_agents, &err);
+    assert_eq!(failed_id, "root");
+    assert!(task_agents.is_empty(), "the failed slot must be released");
+
     let reason = format!("DAG task panicked: {err}");
+    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(16);
+    let executor = make_executor().with_event_sender(event_tx);
     let mut team = dag_team();
     let mut scheduler = DagScheduler::from_team(&team).expect("valid dag");
     scheduler.build().expect("build");
-    mark_dag_join_failed(&mut team, &mut scheduler, "root", &reason);
+    mark_dag_join_failed(
+        &executor,
+        "team-x",
+        &mut team,
+        &mut scheduler,
+        &failed_id,
+        &reason,
+    );
+    assert!(
+        matches!(
+            event_rx.try_recv(),
+            Ok(TeamEvent::AgentCompleted { agent_id, success: false, .. })
+                if agent_id == "root"
+        ),
+        "the panicked agent must emit a terminal event"
+    );
 
     assert_eq!(
         scheduler.get_node("root").map(|n| n.status.clone()),

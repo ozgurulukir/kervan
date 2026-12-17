@@ -401,6 +401,8 @@ impl Drop for SharedRunGuard {
 /// skip its dependents in both the scheduler and the team, and keep the
 /// reason machine-readable in the node metadata.
 fn mark_dag_join_failed(
+    executor: &TeamExecutor,
+    team_id: &str,
     team: &mut AgentTeam,
     scheduler: &mut crate::engine::team::scheduler::DagScheduler,
     agent_id: &str,
@@ -415,9 +417,24 @@ fn mark_dag_join_failed(
         if let Some(agent) = team.get_agent_mut(&skipped_id) {
             if agent.status == SubAgentStatus::Pending {
                 agent.skip(reason.to_string());
+                executor.emit_agent_skipped(team_id, &skipped_id, reason);
             }
         }
     }
+    // The cockpit keys on AgentCompleted to retire in-flight rows; without
+    // this the panicked agent stays "running" until the rollup closes.
+    executor.emit_agent_completed(team_id, agent_id, false, 0, 0);
+}
+
+/// Map the failed task id back to its agent exactly once. Extracted so a
+/// regression test can use a real `JoinError` id (#1226 review).
+fn failed_agent_for(
+    task_agents: &mut std::collections::HashMap<String, String>,
+    err: &tokio::task::JoinError,
+) -> String {
+    task_agents
+        .remove(&err.id().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 /// Build the engine config for one team sub-agent run.
@@ -2462,9 +2479,12 @@ impl TeamExecutor {
             }
 
             if !join_set.is_empty() {
-                if let Some(result) = join_set.join_next().await {
+                if let Some(result) = join_set.join_next_with_id().await {
                     match result {
-                        Ok((agent_id, agent_result, state)) => {
+                        Ok((task_id, (agent_id, agent_result, state))) => {
+                            // Both arms key off the same task id, so the
+                            // agent map cannot leak entries (#1226 review).
+                            let _ = task_agents.remove(&task_id.to_string());
                             let outcome = self
                                 .absorb_outcome(
                                     &pre,
@@ -2520,12 +2540,16 @@ impl TeamExecutor {
                             self.persist_team_snapshot(&team).await;
                         }
                         Err(err) => {
-                            let task_id = err.id().to_string();
-                            let failed_id = task_agents
-                                .remove(&task_id)
-                                .unwrap_or_else(|| "unknown".to_string());
+                            let failed_id = failed_agent_for(&mut task_agents, &err);
                             let reason = format!("DAG task panicked: {err}");
-                            mark_dag_join_failed(&mut team, &mut scheduler, &failed_id, &reason);
+                            mark_dag_join_failed(
+                                self,
+                                &pre.team_id,
+                                &mut team,
+                                &mut scheduler,
+                                &failed_id,
+                                &reason,
+                            );
                             any_failed = true;
                             self.persist_team_snapshot(&team).await;
                         }
