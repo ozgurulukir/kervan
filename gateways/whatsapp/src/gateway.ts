@@ -57,6 +57,8 @@ import {
   setDaemonInfo,
 } from "./commands.js";
 import { MediaHandler } from "./media.js";
+import { handleQuotedMedia, quotedMessage } from "./quotedMedia.js";
+import { SocketBindingRegistry } from "./socketBindings.js";
 
 const logger = createLogger("whatsapp");
 
@@ -115,15 +117,11 @@ export class WhatsAppGateway {
 
   // Senders waiting for the active slot to be released (#534)
   private waitingSenders = new Set<string>();
-  // Senders whose reconnect retry arrived while their queue loop was
-  // still settling: `retryWaitingSenders` keeps their marker and the
-  // loop's `finally` drains them once `finishProcessing` clears, so a
-  // retry landing mid-settle is deferred, never lost (#1040 review).
+  // Deferred retries drain from their own loop's `finally` (#1040).
   private deferredRetrySenders = new Set<string>();
-  // Active Baileys socket reference
   private sock: any = null;
-  // This connection's shared-session client id (null = legacy daemon).
-  private ownClientId: number | null = null;
+  private socketBindings = new SocketBindingRegistry();
+  private ownClientId: number | null = null; // null = legacy daemon
   // Reply target pinned at turn start so an inbound group message from the
   // same phone cannot retarget an in-flight DM turn (#470).
   private turnTargets = new Map<string, { jid: string; isGroup: boolean }>();
@@ -136,12 +134,8 @@ export class WhatsAppGateway {
   private turnSession: TurnSession<string> | null = null;
   /** Socket captured by `setupStreamHandler` for `onEvent` sends. */
   private streamSock: any = null;
-  /**
-   * Whether the current daemon outage already got its one queued-notice
-   * (#1040). Reset only when a submit request actually resolves, so a
-   * connected-check flicker cannot re-arm a second notice for the same
-   * outage; each new outage notifies exactly once instead of per message.
-   */
+  /** One notice per outage: reset only after a submit resolves, so a flicker
+   *  cannot re-arm it; each outage notifies once (#1040). */
   private disconnectNoticeSent = false;
   /** Attachments of the submitting entry. Invariant: `submitTurn` snapshots
    *  this synchronously under the single active slot; a queued-mode caller
@@ -178,6 +172,7 @@ export class WhatsAppGateway {
       config.phoneNumber ?? undefined,
       config.proxy ?? undefined,
     );
+    this.session.onSocketReplaced((sock) => this.rebindSocketHandlers(sock));
     return { logFile };
   }
 
@@ -189,8 +184,7 @@ export class WhatsAppGateway {
     this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
 
     if (!this.config.enabled) {
-      // An empty `configPath` = no state root, so the loader used the default
-      // (`enabled: false`): "disabled in configuration" would hide the cause.
+      // Empty configPath means no state root; the default `enabled: false` would hide that.
       if (!this.configPath) refuseNoStateRoot(seams);
       logger.info(
         "WhatsApp is disabled in configuration (whatsapp.enabled = false). Exiting.",
@@ -301,20 +295,24 @@ export class WhatsAppGateway {
     (seams.setupShutdown ?? ((s) => this.setupShutdownHandlers(s)))(sock);
   }
 
-  /**
-   * 4.2 — Inbound: WhatsApp msg → dedup → allowlist → rate limit → queue → submitMessage RPC.
-   * Handles text, image, document, permission replies, and commands.
-   */
+  /** A fresh Baileys socket replaces the old emitter: dispose the old inbound
+   *  binding and point outbound turn sends at the new socket. The daemon
+   *  stream subscription is IPC-side and survives a Baileys reconnect, so it
+   *  is rebound only by reconnectDaemon (which resets the turn session). */
+  private rebindSocketHandlers(sock: any): void {
+    this.sock = sock;
+    this.streamSock = sock;
+    this.setupInboundHandler(sock);
+  }
+
+  /** 4.2 — Inbound pipeline: WhatsApp msg → queue → daemon. */
   private setupInboundHandler(sock: any): void {
-    sock.ev.on("messages.upsert", async (m: any) => {
+    const inbound = async (m: any) => {
       if (this.shuttingDown) return;
       const messages = m.messages || [];
 
-      // The event buffer invokes this listener without awaiting it, so a
-      // throw here becomes an unhandled rejection — one malformed payload
-      // must not take the whole gateway down. Each message is contained
-      // individually; the failure is logged and the rest of the batch is
-      // still processed.
+      // An unawaited listener throw becomes an unhandled rejection: contain
+      // each batch entry individually.
       for (const msg of messages) {
         try {
           await this.processIncomingMessage(sock, msg);
@@ -322,16 +320,15 @@ export class WhatsAppGateway {
           logger.error(`Inbound message handler error: ${err?.message ?? err}`);
         }
       }
-    });
+    };
+    this.socketBindings.bindInbound(sock, "messages.upsert", inbound);
   }
 
   /** Dedup → policy → allowlist → rate limit → queue → submitMessage RPC. */
   private async processIncomingMessage(sock: any, msg: any): Promise<void> {
-    // Dedup check
     const msgId = msg.key?.id;
     if (msgId && this.messageQueue.isDuplicate(msgId)) return;
 
-    // Skip broadcasts only (allow fromMe for self-testing)
     if (msg.key?.remoteJid === "status@broadcast") return;
 
     // Baileys 7+ uses LID addressing by default. The real phone-number JID
@@ -342,7 +339,6 @@ export class WhatsAppGateway {
     const replyJid = rawJid;
     const isGroup = rawJid.endsWith("@g.us");
 
-    // Policy check
     if (isGroup && this.config.groupPolicy === "ignore") return;
     if (!isGroup && this.config.dmPolicy === "ignore") return;
 
@@ -352,14 +348,12 @@ export class WhatsAppGateway {
       : (msg.key as any).remoteJidAlt || rawJid;
     const senderPhone = normalizeJid(senderJid);
 
-    // Trace inbound for diagnostics
     const previewText =
       msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? "";
     logger.info(
       `📥 inbound: replyJid=${replyJid} senderJid=${senderJid} senderPhone=${senderPhone} group=${isGroup} text="${String(previewText).slice(0, 60)}"`,
     );
 
-    // Allowlist check
     if (!isAllowed(senderPhone, this.config.allowFrom)) {
       logger.info(
         `  ↳ rejected by allowlist (allowFrom=${JSON.stringify(this.config.allowFrom)})`,
@@ -367,7 +361,6 @@ export class WhatsAppGateway {
       return;
     }
 
-    // Rate limit check
     if (!this.rateLimiter.tryConsume(senderPhone)) {
       logger.info(`Rate limited: ${senderPhone}`);
       try {
@@ -378,10 +371,8 @@ export class WhatsAppGateway {
       return;
     }
 
-    // Register sender → JID mapping (use replyJid so outbound replies go to the right place)
     this.senderTracker.registerSender(senderPhone, replyJid, isGroup);
 
-    // Mark message as read
     if (msg.key && typeof sock.readMessages === "function") {
       try {
         await sock.readMessages([msg.key]);
@@ -389,6 +380,9 @@ export class WhatsAppGateway {
         logger.warn(`Failed to mark message as read: ${err.message}`);
       }
     }
+
+    const text =
+      msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
 
     // ── Document message handling ──
     if (
@@ -403,11 +397,7 @@ export class WhatsAppGateway {
             this.ipcClient,
           );
           if (doc) {
-            // Document uploaded: the attachment block rides with the queued
-            // text and processQueue forwards it via submitMessage (#967).
-            // An enqueue refusal (count or the attachment byte budget) is
-            // answered, never swallowed — the block is megabytes the queue
-            // would otherwise hold indefinitely (#967 review).
+            // Refusals are answered, never swallowed (#967).
             const enqueued = this.messageQueue.enqueue(
               senderPhone,
               `[Document uploaded: ${doc.fileName}]`,
@@ -442,7 +432,6 @@ export class WhatsAppGateway {
         try {
           const imagePath = await this.mediaHandler.handleImage(sock, msg);
           if (imagePath) {
-            // Image downloaded, send path as message content
             const caption =
               msg.message.imageMessage.caption || "Please describe this image";
             this.messageQueue.enqueue(
@@ -461,9 +450,59 @@ export class WhatsAppGateway {
       return;
     }
 
+    // ── Quoted media (reply to an image/file) ──
+    // Keep the common no-quote path synchronous: the inbound event emitter
+    // does not await this listener, and command replies must stay in the same
+    // microtask as the message (existing gateway tests pin this).
+    if (
+      quotedMessage(msg) &&
+      (await handleQuotedMedia(msg, text, {
+        enabled: this.config.mediaEnabled,
+        downloadImage: async (w) => {
+          try {
+            return await this.mediaHandler.handleImage(sock, w);
+          } catch (err: any) {
+            logger.error(`Quoted media download error: ${err?.message ?? err}`);
+            return null;
+          }
+        },
+        uploadDocument: async (w) => {
+          if (!this.ipcClient?.connected) return null;
+          try {
+            return await this.mediaHandler.handleDocument(
+              sock,
+              w,
+              this.ipcClient,
+            );
+          } catch (err: any) {
+            logger.error(`Quoted media upload error: ${err?.message ?? err}`);
+            return null;
+          }
+        },
+        submit: (entry) => {
+          const accepted = this.messageQueue.enqueue(
+            senderPhone,
+            entry.prompt,
+            this.config.maxQueueSize,
+            entry.attachments,
+          );
+          if (accepted && !this.messageQueue.isProcessing(senderPhone)) {
+            this.processQueue(senderPhone, sock);
+          }
+          return accepted;
+        },
+        notify: async (notice) => {
+          try {
+            await sock.sendMessage(replyJid, { text: notice });
+          } catch {}
+        },
+        cleanupImage: (p) => this.mediaHandler.cleanup(p),
+      }))
+    ) {
+      return;
+    }
+
     // ── Text message ──
-    const text =
-      msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
     if (!text) return;
 
     // Permission reply check (before command check). Right after a
@@ -494,7 +533,6 @@ export class WhatsAppGateway {
       }
     }
 
-    // Command check
     if (text.startsWith("/")) {
       const parsed = parseCommand(text);
       if (parsed && isRegisteredCommand(parsed.name)) {
@@ -538,7 +576,6 @@ export class WhatsAppGateway {
       }
     }
 
-    // Normal message → queue
     const enqueued = this.messageQueue.enqueue(
       senderPhone,
       text,
@@ -729,12 +766,9 @@ export class WhatsAppGateway {
           attachments?: unknown[];
           imagePaths: string[];
         } | null = null;
-        // The try starts at dequeue: a throw from pinning/matching
-        // below must still settle the charge in `finally`, never leak
-        // it (and lose the entry) silently.
         try {
-          // Pin the reply target at turn start: an inbound group message from the
-          // same phone must NOT retarget this in-flight turn (#470).
+          // Pin the reply target so an inbound group message cannot retarget
+          // the in-flight turn (#470).
           const state = this.senderTracker.getState(sender);
           this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
 
@@ -754,8 +788,6 @@ export class WhatsAppGateway {
           }
         } catch (err) {
           if (err instanceof TurnBusyError) {
-            // Another sender took the slot between the check above and
-            // `run()`: park without losing the entry.
             this.messageQueue.unshift(entry);
             requeued = true;
             this.waitingSenders.add(sender);
@@ -840,9 +872,11 @@ export class WhatsAppGateway {
     this.resetTurnSession();
     if (!this.ipcClient) return;
 
-    this.ipcClient.onNotification("stream/event", (params: unknown) => {
-      this.turnSession?.handleStreamEvent(params);
-    });
+    this.socketBindings.bindStream(
+      this.ipcClient.onNotification("stream/event", (params: unknown) => {
+        this.turnSession?.handleStreamEvent(params);
+      }),
+    );
     // (Re)connect: resume senders parked across a daemon outage (#1040).
     // Entries requeued by the pre-flight disconnect path were never
     // submitted, so draining them now cannot duplicate a turn. A sender
@@ -1011,31 +1045,25 @@ export class WhatsAppGateway {
     }
   }
 
-  /**
-   * 4.4 — Graceful shutdown: SIGTERM/SIGINT, save auth, close UDS, 10s force exit.
-   */
+  /** 4.4 — Graceful shutdown with a 10s force exit. */
   private setupShutdownHandlers(_sock: any): void {
     const shutdown = async (signal: string) => {
       if (this.shuttingDown) return;
       this.shuttingDown = true;
       logger.info(`\nShutdown initiated (${signal}).`);
 
-      // Force exit after timeout
       const forceTimer = setTimeout(() => {
         logger.warn("Shutdown timeout exceeded (10s). Force exiting.");
         process.exit(1);
       }, SHUTDOWN_TIMEOUT_MS);
       forceTimer.unref();
 
-      // Clean up PermissionManager timers
       this.permissionManager.cleanup();
       // Settle any pending turn so its awaiter rejects instead of hanging.
       this.turnSession?.dispose();
-      // Clean up MediaHandler temp files
       this.mediaHandler.cleanupAll();
 
       try {
-        // Save auth state and disconnect WhatsApp
         await this.session.disconnect();
         logger.info("WhatsApp session saved and disconnected.");
       } catch (err) {
@@ -1043,7 +1071,6 @@ export class WhatsAppGateway {
       }
 
       try {
-        // Close UDS connection
         if (this.ipcClient) {
           await this.ipcClient.disconnect();
           logger.info("Daemon connection closed.");
@@ -1052,12 +1079,10 @@ export class WhatsAppGateway {
         logger.error(`Error disconnecting daemon: ${err}`);
       }
 
-      // Stop config watcher
       if (this.configWatcher) {
         this.configWatcher.close();
       }
 
-      // Remove PID file
       this.removePidFile();
 
       clearTimeout(forceTimer);
@@ -1110,7 +1135,8 @@ export class WhatsAppGateway {
           reconnectCount: this.daemonConnector.reconnectCount,
           lastConnectAt: this.daemonConnector.lastConnectAt,
         });
-        this.setupStreamHandler(sock);
+        // A Baileys replacement may already have rebound to a newer socket.
+        this.rebindSocketHandlers(this.sock ?? sock);
         client.onDisconnect(() => {
           if (!this.shuttingDown) {
             logger.warn("Daemon connection lost. Reconnecting...");
@@ -1164,9 +1190,7 @@ async function main() {
   }
 }
 
-// Only start when invoked directly (mirrors the Telegram guard): importing the
-// module in a test must not run main(), which would process.exit on a disabled
-// config and silently skip every test in this file.
+// Only start when invoked directly: importing in a test must not run main()/process.exit.
 function entryFileUrl(entryPath: string): string {
   try {
     return new URL(`file://${fs.realpathSync(entryPath)}`).href;

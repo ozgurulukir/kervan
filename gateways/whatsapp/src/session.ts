@@ -1,14 +1,14 @@
-/**
- * Baileys Session Manager (v7.x).
- * WhatsApp Web connection via QR code (default) or pairing code (--pairing flag).
- */
+/** Baileys Session Manager (v7.x); QR or pairing code via --pairing. */
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 import { createLogger } from "kervan-ipc/logger";
 import { retryDelayMs, type SessionLifecycleState } from "kervan-ipc/gateway";
-// Single source of truth for reconnect backoff and lifecycle states (the SDK's
-// gateway/sessionManager.ts); the local copies used to drift.
+import {
+  notifySocketReplacement,
+  type SocketReplacementHandler,
+} from "./socketBindings.js";
+// Single source of truth for reconnect backoff and lifecycle states.
 export { retryDelayMs };
 export type { SessionLifecycleState };
 
@@ -21,7 +21,6 @@ let useMultiFileAuthState: any;
 let DisconnectReason: any;
 let Browsers: any;
 let fetchLatestBaileysVersion: any;
-
 async function loadDeps() {
   const baileys = await import("@whiskeysockets/baileys");
   makeWASocket = baileys.makeWASocket ?? baileys.default;
@@ -30,7 +29,6 @@ async function loadDeps() {
   Browsers = baileys.Browsers;
   fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
 }
-
 const MAX_RETRIES = 5;
 const usePairingMode = process.argv.includes("--pairing");
 
@@ -60,7 +58,6 @@ function secureAuthDirectory(authDir: string): void {
     if (entry.isFile()) fs.chmodSync(entryPath, 0o600);
   }
 }
-
 function rejectSymlinkedPathPrefix(target: string): void {
   let current = path.resolve(target);
   while (true) {
@@ -91,9 +88,7 @@ function prompt(question: string): Promise<string> {
 }
 
 function displayQR(qr: string) {
-  // qrcode-terminal prints directly to stdout when called without callback
   try {
-    // ESM dynamic import of CJS — qrcode-terminal writes to process.stdout
     import("qrcode-terminal")
       .then((mod: any) => {
         const qt = mod.default ?? mod;
@@ -133,13 +128,10 @@ export class SessionManager {
   private pendingReject: ((reason?: unknown) => void) | null = null;
   private stopping = false;
   private lifecycleState: SessionLifecycleState = "idle";
+  private boundSocket: unknown = null;
+  private socketReplacedHandler: SocketReplacementHandler | null = null;
 
-  /**
-   * `authDir` is required: the credential directory is resolved **once**, by the
-   * gateway's `requireAuthDir`, which is also what performs the one-time
-   * adoption. Re-resolving here would read ambient env behind the gateway's back
-   * and let a test silently point at the operator's real session.
-   */
+  /** authDir is resolved once by requireAuthDir; never re-resolve here. */
   constructor(authDir: string, pairingPhone?: string, proxyUrl?: string) {
     this.authDir = authDir;
     this.pairingPhone = pairingPhone ?? null;
@@ -186,14 +178,12 @@ export class SessionManager {
       }
     }
   }
-
   private async initializeInternal(lifecycleGeneration: number): Promise<any> {
     await loadDeps();
     if (lifecycleGeneration !== this.lifecycleGeneration || this.stopping) {
       throw new Error("WhatsApp initialization was stopped");
     }
     await this.initProxy();
-
     let waVersion: number[] | undefined;
     try {
       const latest = await fetchLatestBaileysVersion();
@@ -203,11 +193,9 @@ export class SessionManager {
         `Could not fetch latest WhatsApp version: ${err.message}`,
       );
     }
-
     if (lifecycleGeneration !== this.lifecycleGeneration || this.stopping) {
       throw new Error("WhatsApp initialization was stopped");
     }
-
     rejectSymlinkedPathPrefix(this.authDir);
     try {
       const existing = fs.lstatSync(this.authDir);
@@ -244,7 +232,6 @@ export class SessionManager {
       };
 
       this.pendingReject = settleReject;
-
       const startSocket = () => {
         if (this.stopping || lifecycleGeneration !== this.lifecycleGeneration) {
           settleReject(new Error("WhatsApp initialization was stopped"));
@@ -270,6 +257,16 @@ export class SessionManager {
 
         const isCurrentSocket = () =>
           generation === this.connectionGeneration && this.sock === sock;
+
+        // A retry creates a new socket after close cleared this.sock.
+        const previousSocket = this.boundSocket;
+        this.boundSocket = sock;
+        notifySocketReplacement(
+          previousSocket,
+          sock,
+          isCurrentSocket,
+          this.socketReplacedHandler,
+        );
 
         const scheduleRetry = () => {
           if (this.stopping || this.retryTimer) return;
@@ -391,7 +388,6 @@ export class SessionManager {
       startSocket();
     });
   }
-
   getPhoneNumber(): string | null {
     return this.phoneNumber;
   }
@@ -404,7 +400,10 @@ export class SessionManager {
   getLifecycleState(): SessionLifecycleState {
     return this.lifecycleState;
   }
-
+  /** Subscribe to fresh-socket replacements (generation-guarded in makeSocket). */
+  onSocketReplaced(handler: SocketReplacementHandler | null): void {
+    this.socketReplacedHandler = handler;
+  }
   async disconnect(): Promise<void> {
     this.stopping = true;
     this.lifecycleState = "stopping";
