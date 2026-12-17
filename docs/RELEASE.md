@@ -41,7 +41,7 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 3. Update the matching `CHANGELOG.md` section and the literal version pins
    in the docs (`README.md` title, `docs/USAGE.md`,
    `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
-4. Run `npm run verify-all` (includes format check, shellcheck, the tooling self-tests, the version-sync check, lint, typecheck, `cargo check`, `npm test`, and `cargo test`).
+4. Run `npm run verify-all` (includes format check, shellcheck, the tooling self-tests, the version-sync check, lint, typecheck, `cargo check --locked`, `npm test`, and `cargo test --locked`).
 5. Commit the version and changelog changes.
 6. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
 7. Push the commit and tag together: `git push origin HEAD v<version>`.
@@ -60,8 +60,8 @@ confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
 ## Tag release artifacts
 
 Pushing a `v*` tag runs the `release-build` job in `.github/workflows/ci.yml`.
-It builds both Rust binaries, fails if either is missing, and creates (or
-updates) the GitHub Release for that tag with these assets:
+It builds both Rust binaries with `--locked`, fails if either is missing, and
+creates (or updates) the GitHub Release for that tag with these assets:
 
 - `kervan-core` — the daemon
 - `kervan-team` — the multi-agent team CLI
@@ -74,6 +74,15 @@ copies the pair and the Windows package contains both — so the job fails rathe
 than publish a daemon without its team CLI (#574). The offline test
 `scripts/release-artifacts.test.mjs` asserts the workflow's artifact list still
 names both binaries.
+
+The tag-only `release-windows` job runs after `release-build` succeeds on
+`windows-latest`. It builds native `.exe` binaries with `--locked`, bundles the
+CLI, packages them with `scripts/package-windows.ps1`, checks the zip contains
+both binaries plus `kervan.mjs`, `INSTALL.txt` and `skills/`, uploads the zip as
+a workflow artifact and attaches it to the same GitHub Release with
+`gh release upload --clobber`. Its `contents: write` permission is scoped to the
+job. The offline release-artifacts guard fails if that packager, verification
+or upload wiring is removed; it never needs a tag, token or Windows host.
 
 ## Supported Platforms and Recovery
 
@@ -93,13 +102,13 @@ names both binaries.
 
 ## Windows Release Asset
 
-The Windows asset is packaged from locally built release binaries with
-`scripts/package-windows.ps1` (reads the version from
-`kervan-core/Cargo.toml`). The tag job has already created the release, so the
-`gh release upload` below attaches the zip to it:
+The Windows zip is CI-guarded: a `v*` tag run packages it in the tag-only
+`release-windows` job described above, so no manual upload is part of the normal
+release flow. The commands below are for local rehearsal on a Windows host, or
+for repairing a failed tag leg; CI remains the authority:
 
 ```powershell
-# Prerequisites: cargo build --release (kervan-core/) + npm run build (ts-ipc/)
+# Prerequisites: cargo build --release --locked (kervan-core/) + npm run build:cli (root)
 PowerShell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 # → dist/kervan-<ver>-x86_64-windows.zip (kervan-core.exe, kervan-team.exe,
 #   kervan.mjs, INSTALL.txt)

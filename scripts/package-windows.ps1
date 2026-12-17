@@ -11,7 +11,7 @@
 # `kervan-core.exe skills install --bundled --source <extracted>\skills`.
 # Keep the two in sync: the layout is documented in INSTALL.txt as well.
 #
-# Usage (from anywhere; run after `cargo build --release` in kervan-core/
+# Usage (from anywhere; run after `cargo build --release --locked` in kervan-core/
 # and `npm run build` in ts-ipc/):
 #   PowerShell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 # Upload with: gh release upload v<ver> dist/kervan-<ver>-x86_64-windows.zip
@@ -35,7 +35,7 @@ $distDir = Join-Path $RepoPath 'dist'
 
 foreach ($f in $coreExe, $teamExe, $mjs) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) {
-        Write-Error "Missing artifact: $f — build first (cargo build --release in kervan-core/, npm run build in ts-ipc/)."
+        Write-Error "Missing artifact: $f — build first (cargo build --release --locked in kervan-core/, npm run build in ts-ipc/)."
         exit 1
     }
 }
@@ -75,17 +75,37 @@ if (-not $ver) {
     exit 1
 }
 
-$staging = Join-Path $env:TEMP "kervan-pkg-$ver"
-if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
-New-Item -ItemType Directory -Path $staging | Out-Null
+# #1203: never stage into a predictable TEMP path and never recurse into a
+# reparse point planted under it. A GUID suffix makes the path unguessable;
+# try/finally removes the directory we created even when packaging throws.
+$staging = Join-Path ([System.IO.Path]::GetTempPath()) ("kervan-pkg-$ver-" + [guid]::NewGuid().ToString('N'))
+$stagingCreated = $false
 
-Copy-Item $coreExe $staging
-Copy-Item $teamExe $staging
-Copy-Item $mjs (Join-Path $staging 'kervan.mjs')
-# `skills\` at the zip root (NOT nested under a subdir): install.ps1 points
-# --source straight at it. The marker file (.kervan-bundled.json) is NOT part
-# of the repo tree - the target install writes it.
-Copy-Item -LiteralPath $skills -Destination (Join-Path $staging 'skills') -Recurse -Force
+function Remove-Staging([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $root = Get-Item -LiteralPath $Path -Force
+    if (($root.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing recursive delete of a reparse point: $Path"
+    }
+    $links = @(Get-ChildItem -LiteralPath $Path -Force -Recurse -Attributes ReparsePoint)
+    if ($links.Count -gt 0) {
+        throw "Refusing recursive delete: reparse point under staging: $($links[0].FullName)"
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+
+try {
+    if (Test-Path -LiteralPath $staging) { throw "Staging path already exists: $staging" }
+    New-Item -ItemType Directory -Path $staging -ErrorAction Stop | Out-Null
+    $stagingCreated = $true
+
+    Copy-Item $coreExe $staging
+    Copy-Item $teamExe $staging
+    Copy-Item $mjs (Join-Path $staging 'kervan.mjs')
+    # `skills\` at the zip root (NOT nested under a subdir): install.ps1 points
+    # --source straight at it. The marker file (.kervan-bundled.json) is NOT part
+    # of the repo tree - the target install writes it.
+    Copy-Item -LiteralPath $skills -Destination (Join-Path $staging 'skills') -Recurse -Force
 
 @"
 Kervan v$ver - Windows x86_64
@@ -127,7 +147,9 @@ if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | O
 $zip = Join-Path $distDir "kervan-$ver-x86_64-windows.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip
-Remove-Item $staging -Recurse -Force
+} finally {
+    if ($stagingCreated) { Remove-Staging -Path $staging }
+}
 
 Write-Host "Packaged: $zip"
 Write-Host "Skills:   skills\ ($($skillDirs.Count) dirs + $($skillFiles.Count) files) at the zip root;"

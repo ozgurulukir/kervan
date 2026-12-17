@@ -18,7 +18,12 @@ packages share one npm workspace root (single root lockfile).
   first `cargo` invocation; "green locally" then means "green in CI". The
   `rust-version` MSRV floor in [`kervan-core/Cargo.toml`](kervan-core/Cargo.toml)
   stays 1.97.
-- **Node.js** ≥ 22 (24 recommended) and **npm** ≥ 11
+- **Node.js** — the exact development, CI and sandbox-image pin lives in
+  [`.nvmrc`](.nvmrc) (`24.20.0`; use `nvm use` or another version manager that
+  reads that file). CI's `actions/setup-node` steps use
+  `node-version-file: .nvmrc`. The root `package.json` `engines.node`
+  (`>=22.19.0`) is a compatibility floor for end users, not a second pin.
+- **npm** ≥ 11
 - **ShellCheck** (`shellcheck`) — the `*.sh` gate, locally in `verify-all` and
   the pre-commit hook, and in CI
 - Linux, macOS, or Windows (native; WSL2 also works)
@@ -37,16 +42,20 @@ cd kervan
 For development without the installer:
 
 ```bash
-make install                                     # cargo fetch + npm install
-cargo build --manifest-path kervan-core/Cargo.toml --release
+make install                                     # cargo fetch --locked + npm install
+cargo build --manifest-path kervan-core/Cargo.toml --release --locked
 npm run build:cli                                # bundle the TS CLI
 ```
+
+Cargo invocations in CI, `make`, `npm run lint/check` and the commit hook use
+`--locked`, so gates build from the committed `Cargo.lock` rather than silently
+resolving a new dependency graph.
 
 ## Running Tests
 
 ```bash
 # Rust test suite (library + integration; CI uses --test-threads=2)
-cargo test --manifest-path kervan-core/Cargo.toml
+cargo test --manifest-path kervan-core/Cargo.toml --locked
 make test-fast                                   # unit tests only
 
 # TypeScript test suites across all workspaces
@@ -70,6 +79,11 @@ scripts/check-workspace-links.sh          # report dangling node_modules symlink
 scripts/check-workspace-links.sh --fix    # repoint node_modules/kervan-ipc -> ../ts-ipc
 ```
 
+The checker uses portable `find -type l -print` plus the shell's own
+`[ -L ] && [ ! -e ]` predicate (the same test as its repair path), so it works
+with BSD/macOS `find` as well as GNU; a `find` failure is reported instead of
+being swallowed into an empty result.
+
 ## Quality Gates
 
 ```bash
@@ -83,7 +97,12 @@ the `shellcheck` linter as well. On Windows native that usually means Git Bash
 or WSL: without a prerequisite each gate reports a skip with the reason instead
 of failing, and CI passes `--require` to both runners plus
 `KERVAN_REQUIRE_POSIX_SHELL=1` for the self-tests, so it can never skip them
-(#826). `scripts/posix-shell.mjs` owns the bash probe.
+(#826). `scripts/posix-shell.mjs` owns the bash probe. The precedence is
+deliberate: `lint-staged` runs `shellcheck` directly on staged `*.sh`, so a
+missing linter fails the commit; `verify-all` calls `check-shell.mjs` without
+`--require` and reports skip-with-reason; CI calls it with `--require`, so the
+same absence fails the build. `scripts/run-sh.mjs` applies the same split for
+bash.
 
 A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
 `cargo clippy`, `cargo check`, `rustfmt`, and `shellcheck` on staged files

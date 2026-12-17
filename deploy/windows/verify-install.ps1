@@ -77,7 +77,7 @@ Run-Step BUILD {
         Write-Host (Get-Item $coreExe | Out-String); return $true
     }
     Push-Location (Join-Path $RepoPath 'kervan-core')
-    try { cargo build --release 2>&1 | ForEach-Object { Write-Host "$_" }; return ($LASTEXITCODE -eq 0) }
+    try { cargo build --release --locked 2>&1 | ForEach-Object { Write-Host "$_" }; return ($LASTEXITCODE -eq 0) }
     finally { Pop-Location }
 }
 

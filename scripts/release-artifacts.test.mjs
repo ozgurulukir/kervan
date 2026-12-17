@@ -1,8 +1,10 @@
 // Guards the tag-release artifact set — `node --test scripts/release-artifacts.test.mjs`
 //
 // A future workflow edit must not silently drop one half of the release unit.
-// These tests read the workflow text rather than executing it, so they run
-// offline and need no tag, token or build.
+// The Windows zip is wired through a real tag leg, so its steps are pinned too:
+// deleting the packaging or upload step fails here (#1203). These tests read
+// the workflow text rather than executing it, so they run offline and need no
+// tag, token or build.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -73,12 +75,58 @@ describe("tag release artifact set", () => {
     assert.match(release, /gh release upload/);
   });
 
-  test("write permission is scoped to the release job, not global", () => {
+  test("write permission is scoped to the release jobs, not global", () => {
     const global = CI.match(/^permissions:\s*\n(\s+)contents:\s*(\S+)/m);
     assert.ok(global, "global permissions block is missing");
     assert.equal(global[2], "read");
-    const releaseJob = CI.match(/^  release-build:[\s\S]*?(?=^  [a-z-]+:)/m);
-    assert.ok(releaseJob, "release-build job is missing");
-    assert.match(releaseJob[0], /permissions:\s*\n\s+contents:\s*write/);
+    for (const job of ["release-build", "release-windows"]) {
+      const block = CI.match(
+        new RegExp(`^  ${job}:[\\s\\S]*?(?=^  [a-z-]+:)`, "m"),
+      );
+      assert.ok(block, `${job} job is missing`);
+      assert.match(block[0], /permissions:\s*\n\s+contents:\s*write/);
+    }
+  });
+});
+
+describe("Windows tag release asset", () => {
+  const job = CI.match(/^  release-windows:[\s\S]*?(?=^  [a-z-]+:)/m)?.[0];
+
+  test("the Windows leg runs on tags after the Linux release exists", () => {
+    assert.ok(job, "release-windows job is missing from ci.yml");
+    assert.match(job, /runs-on:\s*windows-latest/);
+    assert.match(job, /needs:\s*\[release-build\]/);
+    assert.match(job, /if:\s*startsWith\(github\.ref, 'refs\/tags\/v'\)/);
+  });
+
+  test("the real packager builds both native binaries and checks the zip", () => {
+    assert.match(
+      stepBlock("Build Windows release binaries"),
+      /cargo build .*--locked --bin kervan-core --bin kervan-team/,
+    );
+    assert.match(
+      stepBlock("Package Windows asset"),
+      /scripts\/package-windows\.ps1/,
+    );
+    const verify = stepBlock("Verify Windows zip layout");
+    for (const member of [
+      "kervan-core.exe",
+      "kervan-team.exe",
+      "kervan.mjs",
+      "INSTALL.txt",
+      "skills/",
+    ]) {
+      assert.ok(verify.includes(member), `zip guard must check ${member}`);
+    }
+  });
+
+  test("the zip is uploaded and attached to the GitHub Release", () => {
+    assert.match(
+      stepBlock("Upload Windows release artifact"),
+      /dist\/kervan-\*-x86_64-windows\.zip/,
+    );
+    const attach = stepBlock("Attach Windows asset to GitHub Release");
+    assert.match(attach, /gh release upload/);
+    assert.match(attach, /dist\/kervan-\*-x86_64-windows\.zip/);
   });
 });

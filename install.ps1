@@ -59,10 +59,10 @@ if (-not $SkipBuild) {
     Write-Step 'Building Rust core (release)...'
     Push-Location (Join-Path $repoRoot 'kervan-core')
     try {
-        cargo build --release --quiet
+        cargo build --release --locked --quiet
         if ($LASTEXITCODE -ne 0) { Fail "cargo build failed (exit $LASTEXITCODE)" }
         if (-not (Test-Path (Join-Path $releaseDir 'kervan-team.exe'))) {
-            cargo build --release --bin kervan-team --quiet
+            cargo build --release --locked --bin kervan-team --quiet
             if ($LASTEXITCODE -ne 0) { Fail "cargo build --bin kervan-team failed (exit $LASTEXITCODE)" }
         }
     } finally {
