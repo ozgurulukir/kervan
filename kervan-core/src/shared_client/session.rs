@@ -139,10 +139,10 @@ pub(super) async fn drain_submit_events(
 
         if !disconnected {
             let mut conn_guard = task_writer.lock().await;
-            if send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id))
-                .await
-                .is_err()
-            {
+            let sent = send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id)).await;
+            let failed = sent.is_err();
+            super::rpc_errors::report_send("turn engine event", sent);
+            if failed {
                 disconnected = true;
             }
         }

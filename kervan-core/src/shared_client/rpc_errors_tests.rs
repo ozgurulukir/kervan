@@ -135,8 +135,9 @@ fn send_failure_is_logged_with_context() {
     assert_eq!(log.lines().count(), 1, "successful sends must not log");
 }
 
-/// #1193: every IPC send in the shared client must be observed. A regression
-/// that reintroduces `let _ = conn_guard.send_...` silently drops failures.
+/// #1193: every IPC send in the shared client must be observed. This catches
+/// both `let _ = conn_guard.send_...` and a bare discarded `send_...().await;`
+/// written as the tail expression of a block (#1223 review).
 #[test]
 fn no_ipc_send_result_is_discarded() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shared_client");
@@ -171,6 +172,46 @@ fn no_ipc_send_result_is_discarded() {
                 ));
             }
             offset = start + "let _ =".len();
+        }
+
+        for method in [
+            ".send_response(",
+            ".send_error(",
+            ".send_error_with_data(",
+            ".send_notification(",
+        ] {
+            let mut offset = 0;
+            while let Some(start) = source[offset..].find(method).map(|i| offset + i) {
+                let line_start = source[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let end = source[start..]
+                    .find(';')
+                    .map(|i| start + i + 1)
+                    .unwrap_or(source.len());
+                let statement = &source[line_start..end];
+                let observed = [
+                    "log_send(",
+                    "report_send(",
+                    "let ",
+                    "return ",
+                    "match ",
+                    "?;",
+                    ".unwrap()",
+                    ".expect(",
+                    ".is_err()",
+                    ".is_ok()",
+                    ".ok()",
+                ]
+                .iter()
+                .any(|marker| statement.contains(marker));
+                if !observed {
+                    offenders.push(format!(
+                        "{}:{} (bare send)",
+                        path.file_name().unwrap().to_string_lossy(),
+                        source[..start].lines().count() + 1
+                    ));
+                }
+                offset = start + method.len();
+            }
         }
     }
     assert!(offenders.is_empty(), "discarded IPC sends: {offenders:?}");

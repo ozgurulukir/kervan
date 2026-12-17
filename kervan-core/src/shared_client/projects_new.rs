@@ -201,11 +201,13 @@ pub(crate) async fn scm_projects_new(
                         .await,
                 );
             }
+            // A registry refusal (e.g. a duplicate path) is a project error,
+            // like every other registry/trust-gate refusal on this surface.
             Err(ProjectsNewError::Other(error)) => {
                 let mut conn_guard = writer.lock().await;
                 super::super::log_send(
                     conn_guard
-                        .send_error(Some(id), JSONRPC_APP_ERROR, error)
+                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
                         .await,
                 );
             }

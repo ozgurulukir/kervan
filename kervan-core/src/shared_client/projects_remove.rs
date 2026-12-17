@@ -1,4 +1,4 @@
-use super::{JSONRPC_APP_ERROR, JSONRPC_PROJECT_ERROR};
+use super::JSONRPC_PROJECT_ERROR;
 use kervan_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
@@ -64,7 +64,7 @@ pub(crate) async fn scm_projects_remove(
             let mut conn_guard = writer.lock().await;
             super::super::log_send(
                 conn_guard
-                    .send_error(Some(id), JSONRPC_APP_ERROR, err)
+                    .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
                     .await,
             );
         }
