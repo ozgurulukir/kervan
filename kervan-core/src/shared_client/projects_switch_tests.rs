@@ -38,7 +38,12 @@ async fn resolver_handles_prefix_index_cwd_and_unknown() {
     assert!(resolve_project_query(&registry, "no-such-project")
         .await
         .is_err());
-    assert!(resolve_project_query(&registry, "99").await.is_err());
+    // An all-digit query can still be the hash prefix of a generated id
+    // ("99" matched when that id happened to start with 99). Use a non-hex
+    // key so the unknown case is deterministic on every host.
+    assert!(resolve_project_query(&registry, "zzzz-not-a-project")
+        .await
+        .is_err());
 }
 
 #[test]
