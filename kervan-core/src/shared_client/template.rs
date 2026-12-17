@@ -24,12 +24,14 @@ pub(super) async fn scm_template_list(writer: WriterRef<'_>, id: RequestId) {
         })
         .collect();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"templates": result, "count": result.len()}),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"templates": result, "count": result.len()}),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_template_create(writer: WriterRef<'_>, id: RequestId, json: String) {
@@ -38,33 +40,39 @@ pub(super) async fn scm_template_create(writer: WriterRef<'_>, id: RequestId, js
         Ok(template) => match engine.create_template(&template) {
             Ok(()) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_response(
-                        id,
-                        serde_json::json!({"success": true, "name": template.name}),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_response(
+                            id,
+                            serde_json::json!({"success": true, "name": template.name}),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to create template: {}", e),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to create template: {}", e),
+                        )
+                        .await,
+                );
             }
         },
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Invalid template JSON: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Invalid template JSON: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -74,19 +82,23 @@ pub(super) async fn scm_template_delete(writer: WriterRef<'_>, id: RequestId, na
     match engine.delete_template(&name) {
         Ok(()) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"success": true, "name": name}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"success": true, "name": name}))
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Failed to delete template: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to delete template: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -96,17 +108,19 @@ pub(super) async fn scm_template_export(writer: WriterRef<'_>, id: RequestId, na
     match engine.export_template(&name) {
         Ok(json_str) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_response(id, serde_json::json!({"name": name, "template": serde_json::from_str::<serde_json::Value>(&json_str).unwrap_or_default()})).await;
+            super::log_send(conn_guard.send_response(id, serde_json::json!({"name": name, "template": serde_json::from_str::<serde_json::Value>(&json_str).unwrap_or_default()})).await);
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Failed to export template: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to export template: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -116,17 +130,19 @@ pub(super) async fn scm_template_import(writer: WriterRef<'_>, id: RequestId, ur
     match engine.import_template_url(&url).await {
         Ok(template) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_response(id, serde_json::json!({"success": true, "name": template.name, "trigger": template.trigger})).await;
+            super::log_send(conn_guard.send_response(id, serde_json::json!({"success": true, "name": template.name, "trigger": template.trigger})).await);
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Failed to import template: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to import template: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }

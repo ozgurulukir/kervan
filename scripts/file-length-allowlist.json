@@ -540,24 +540,28 @@
     "reason": "state-root protection root getter promoted to pub for the bin-crate Bypass bridge inheritance (#1097)"
   },
   "kervan-core/src/shared_client/catalog.rs": {
-    "max": 724,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 786,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/history.rs": {
-    "max": 362,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "max": 374,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
+  },
+  "kervan-core/src/shared_client/memory.rs": {
+    "max": 316,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/mesh.rs": {
-    "max": 1326,
-    "reason": "wire cross-node consent gate + cancel timed-out prompts (#636)"
+    "max": 1396,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 1037,
-    "reason": "evolution.candidates dispatch arm (#1053)"
+    "max": 1038,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 323,
-    "reason": "named JSONRPC_INVALID_PARAMS replaces the raw -32602 literal (#978)"
+    "max": 347,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/projects.rs": {
     "max": 367,
@@ -568,16 +572,16 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 727,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "max": 737,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/team.rs": {
-    "max": 1023,
-    "reason": "teamExecute re-runs reset via AgentTeam::reset_for_rerun; IPC spawn paths attach the shared manager (#1086)"
+    "max": 1089,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/shared_client/trust.rs": {
-    "max": 314,
-    "reason": "error-code constants replace raw send-site numbers; line growth from a longer identifier beside the lock-poisoning sweep (#971)"
+    "max": 320,
+    "reason": "explicit send-failure logging wraps each IPC reply site (#1193)"
   },
   "kervan-core/src/skills_cli.rs": {
     "max": 764,

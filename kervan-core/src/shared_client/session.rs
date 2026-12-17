@@ -1,4 +1,7 @@
-use super::{JSONRPC_APP_ERROR, JSONRPC_SESSION_BUSY, JSONRPC_SESSION_MUTATION_BUSY};
+use super::{
+    send_error_reply, send_reply, send_turn_terminal, JSONRPC_APP_ERROR, JSONRPC_SESSION_BUSY,
+    JSONRPC_SESSION_MUTATION_BUSY,
+};
 use kervan_core::engine::shared_session::ClearConversationError;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_REQUEST;
 use std::sync::atomic::Ordering;
@@ -25,14 +28,13 @@ pub(super) async fn scm_submit_message(
     attachments: Option<Vec<serde_json::Value>>,
 ) -> ScmFlow {
     if !session.try_acquire_submitter(client_id).await {
-        let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_SESSION_BUSY,
-                "session busy: another client is currently submitting a message".into(),
-            )
-            .await;
+        send_error_reply(
+            writer,
+            id,
+            JSONRPC_SESSION_BUSY,
+            "session busy: another client is currently submitting a message",
+        )
+        .await;
         return ScmFlow::Continue;
     }
     session.touch_active().await;
@@ -137,10 +139,10 @@ pub(super) async fn drain_submit_events(
 
         if !disconnected {
             let mut conn_guard = task_writer.lock().await;
-            if send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id))
-                .await
-                .is_err()
-            {
+            let sent = send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id)).await;
+            let failed = sent.is_err();
+            super::rpc_errors::report_send("turn engine event", sent);
+            if failed {
                 disconnected = true;
             }
         }
@@ -179,32 +181,13 @@ pub(super) async fn drain_submit_events(
         ));
     }
 
-    let mut conn_guard = task_writer.lock().await;
-    match terminal_error {
-        Some((code, message)) => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "status": "error",
-                        "error": {"code": code, "message": message}
-                    }),
-                )
-                .await;
-        }
-        None => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"status": "complete"}))
-                .await;
-        }
-    }
+    send_turn_terminal(&task_writer, id, terminal_error).await;
 }
 
 pub(super) async fn scm_abort(session: &Arc<SharedSession>, writer: WriterRef<'_>, id: RequestId) {
     let engine = session.engine_read().await;
     engine.abort();
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, serde_json::json!("ok")).await;
+    send_reply(writer, id, serde_json::json!("ok")).await;
 }
 
 pub(super) async fn scm_shutdown(
@@ -212,8 +195,7 @@ pub(super) async fn scm_shutdown(
     writer: WriterRef<'_>,
     id: RequestId,
 ) -> ScmFlow {
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, serde_json::json!("ok")).await;
+    send_reply(writer, id, serde_json::json!("ok")).await;
     // Shutdown terminates the daemon for all clients. The graceful work
     // (persist_all + MCP teardown) runs in main.rs after the accept loop
     // breaks on this flag — see `startup::graceful_stop` (issue #419).
@@ -250,8 +232,7 @@ pub(super) async fn scm_update_settings(
             }
         }
     }
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, serde_json::json!("ok")).await;
+    send_reply(writer, id, serde_json::json!("ok")).await;
 }
 
 pub(super) async fn scm_permission_response(
@@ -274,21 +255,11 @@ pub(super) async fn scm_permission_response(
     let delivered = shared
         .permission_gate
         .respond(session_id, &tool_use_id, perm_decision);
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"delivered": delivered}))
-        .await;
+    send_reply(writer, id, serde_json::json!({"delivered": delivered})).await;
 }
 
 pub(super) async fn scm_initialize(writer: WriterRef<'_>, id: RequestId) {
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_error(
-            Some(id),
-            JSONRPC_INVALID_REQUEST,
-            "Already initialized".into(),
-        )
-        .await;
+    send_error_reply(writer, id, JSONRPC_INVALID_REQUEST, "Already initialized").await;
 }
 
 pub(super) async fn scm_compact(
@@ -297,37 +268,32 @@ pub(super) async fn scm_compact(
     id: RequestId,
 ) -> ScmFlow {
     if session.has_active_submitter().await {
-        let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_SESSION_MUTATION_BUSY,
-                "session busy: cannot compact while a message is being processed".into(),
-            )
-            .await;
+        send_error_reply(
+            writer,
+            id,
+            JSONRPC_SESSION_MUTATION_BUSY,
+            "session busy: cannot compact while a message is being processed",
+        )
+        .await;
         return ScmFlow::Continue;
     }
     let mut engine = session.engine_write().await;
     match engine.compact().await {
         Ok(result) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "tokens_saved": result.tokens_saved,
-                        "summary_tokens": result.summary_tokens,
-                        "tokens_before": result.tokens_before,
-                        "tokens_after": result.tokens_after,
-                    }),
-                )
-                .await;
+            send_reply(
+                writer,
+                id,
+                serde_json::json!({
+                    "tokens_saved": result.tokens_saved,
+                    "summary_tokens": result.summary_tokens,
+                    "tokens_before": result.tokens_before,
+                    "tokens_after": result.tokens_after,
+                }),
+            )
+            .await;
         }
         Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
-                .await;
+            send_error_reply(writer, id, JSONRPC_APP_ERROR, e.message).await;
         }
     }
     ScmFlow::Continue
@@ -343,47 +309,38 @@ pub(super) async fn scm_clear_session(
     id: RequestId,
 ) {
     if session.has_active_submitter().await {
-        let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_SESSION_MUTATION_BUSY,
-                "session busy: cannot clear while a message is being processed".into(),
-            )
-            .await;
+        send_error_reply(
+            writer,
+            id,
+            JSONRPC_SESSION_MUTATION_BUSY,
+            "session busy: cannot clear while a message is being processed",
+        )
+        .await;
         return;
     }
     match shared.session_registry.clear_conversation(session_id).await {
         Ok(removed) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "cleared": true,
-                        "messages_removed": removed,
-                    }),
-                )
-                .await;
+            send_reply(
+                writer,
+                id,
+                serde_json::json!({"cleared": true, "messages_removed": removed}),
+            )
+            .await;
         }
         // The pre-check above is only a fast path: the registry layer
         // re-checks under the engine write lock (#424), so a submitter
         // acquired in between still maps to the session-busy error.
         Err(ClearConversationError::SessionBusy) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_SESSION_MUTATION_BUSY,
-                    "session busy: cannot clear while a message is being processed".into(),
-                )
-                .await;
+            send_error_reply(
+                writer,
+                id,
+                JSONRPC_SESSION_MUTATION_BUSY,
+                "session busy: cannot clear while a message is being processed",
+            )
+            .await;
         }
         Err(other) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, other.to_string())
-                .await;
+            send_error_reply(writer, id, JSONRPC_APP_ERROR, other.to_string()).await;
         }
     }
 }

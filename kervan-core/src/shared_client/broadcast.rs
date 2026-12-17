@@ -27,11 +27,10 @@ pub(crate) fn spawn_shared_broadcast(
                     // Stamp with owning client id so gateways drop other runs' events.
                     let params = engine_event_params_with_owner(&event, owner);
                     let mut conn_guard = writer.lock().await;
-                    if conn_guard
-                        .send_notification(&notif.method, params)
-                        .await
-                        .is_err()
-                    {
+                    let sent = conn_guard.send_notification(&notif.method, params).await;
+                    let failed = sent.is_err();
+                    super::rpc_errors::report_send("broadcast stream event", sent);
+                    if failed {
                         break;
                     }
                 }
@@ -50,11 +49,10 @@ pub(crate) fn spawn_shared_broadcast(
                     });
                     let params = engine_event_params_with_owner(&lag_event, None);
                     let mut conn_guard = writer.lock().await;
-                    if conn_guard
-                        .send_notification("stream/event", params)
-                        .await
-                        .is_err()
-                    {
+                    let sent = conn_guard.send_notification("stream/event", params).await;
+                    let failed = sent.is_err();
+                    super::rpc_errors::report_send("broadcast lagged event", sent);
+                    if failed {
                         break;
                     }
                 }

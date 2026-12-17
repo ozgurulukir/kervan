@@ -185,12 +185,14 @@ pub(in crate::shared_client) async fn scm_projects_list(
 
     let count = enriched.len();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"projects": enriched, "count": count}),
-        )
-        .await;
+    super::super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"projects": enriched, "count": count}),
+            )
+            .await,
+    );
 }
 
 #[cfg(test)]

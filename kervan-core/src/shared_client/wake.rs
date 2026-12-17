@@ -31,12 +31,14 @@ pub(super) async fn scm_wake_add(
         .await
     {
         Ok(sub) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({ "subscription": sub }))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({ "subscription": sub }))
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
 }
@@ -52,9 +54,11 @@ pub(super) async fn scm_wake_remove(
         .remove_subscription(&subscription_id)
         .await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({ "removed": removed }))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({ "removed": removed }))
+            .await,
+    );
 }
 
 pub(super) async fn scm_wake_toggle(
@@ -70,18 +74,22 @@ pub(super) async fn scm_wake_toggle(
         .await
     {
         Some(enabled) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({ "enabled": enabled }))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({ "enabled": enabled }))
+                    .await,
+            );
         }
         None => {
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    "Subscription not found".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        "Subscription not found".to_string(),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -89,31 +97,35 @@ pub(super) async fn scm_wake_toggle(
 pub(super) async fn scm_wake_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let subscriptions = shared.wake_manager.list_subscriptions().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "subscriptions": subscriptions,
-                "count": subscriptions.len()
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "subscriptions": subscriptions,
+                    "count": subscriptions.len()
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_wake_status(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let status = shared.wake_manager.status().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "subscriptions": status.subscriptions,
-                "count": status.subscriptions.len(),
-                "history": status.history,
-                "fired_total": status.fired_total,
-                "skipped_total": status.skipped_total,
-                "wake_slots_available": status.wake_slots_available,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "subscriptions": status.subscriptions,
+                    "count": status.subscriptions.len(),
+                    "history": status.history,
+                    "fired_total": status.fired_total,
+                    "skipped_total": status.skipped_total,
+                    "wake_slots_available": status.wake_slots_available,
+                }),
+            )
+            .await,
+    );
 }

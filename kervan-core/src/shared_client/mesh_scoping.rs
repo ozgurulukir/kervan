@@ -73,7 +73,7 @@ pub(super) async fn scm_mesh_approve_consent(
             Ok(t) => t,
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+                super::log_send(guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
                 return;
             }
         },
@@ -87,14 +87,16 @@ pub(super) async fn scm_mesh_approve_consent(
             match router.decide_tool_consent(&node_id, true).await {
                 Ok(Some(req)) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard
-                        .send_response(id, json!({ "status": "approved", "tool_consent": req }))
-                        .await;
+                    super::log_send(
+                        guard
+                            .send_response(id, json!({ "status": "approved", "tool_consent": req }))
+                            .await,
+                    );
                     return;
                 }
                 Err(msg) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await;
+                    super::log_send(guard.send_error(Some(id), JSONRPC_APP_ERROR, msg).await);
                     return;
                 }
                 Ok(None) => {}
@@ -112,16 +114,20 @@ pub(super) async fn scm_mesh_approve_consent(
                     disc.reevaluate_discovered().await;
                 }
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "approved", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "approved", "peer": peer }))
+                        .await,
+                );
                 return;
             }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                        .await,
+                );
                 return;
             }
             Err(_) => {}
@@ -138,13 +144,15 @@ pub(super) async fn scm_mesh_approve_consent(
             Ok(mut reg) => pin_with_tier(&mut reg, &node_id, tier, normalized_projects.as_deref()),
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer registry error: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer registry error: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         }
@@ -155,18 +163,22 @@ pub(super) async fn scm_mesh_approve_consent(
             disc.reevaluate_discovered().await;
         }
         let mut guard = writer.lock().await;
-        let _ = guard
-            .send_response(id, json!({ "status": "approved", "peer": peer }))
-            .await;
+        super::log_send(
+            guard
+                .send_response(id, json!({ "status": "approved", "peer": peer }))
+                .await,
+        );
     } else {
         let mut guard = writer.lock().await;
-        let _ = guard
-            .send_error(
-                Some(id),
-                JSONRPC_APP_ERROR,
-                format!("Peer or pending consent matching '{node_id}' not found"),
-            )
-            .await;
+        super::log_send(
+            guard
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Peer or pending consent matching '{node_id}' not found"),
+                )
+                .await,
+        );
     }
 }
 
@@ -200,21 +212,25 @@ pub(super) async fn scm_mesh_set_projects(
         match srv.set_peer_projects(&identifier, normalized.clone()).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "updated", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "updated", "peer": peer }))
+                        .await,
+                );
                 return;
             }
             Ok(None) => {}
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to set projects: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to set projects: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         }
@@ -225,40 +241,48 @@ pub(super) async fn scm_mesh_set_projects(
         Ok(mut reg) => match reg.set_projects(&identifier, normalized) {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "updated", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "updated", "peer": peer }))
+                        .await,
+                );
             }
             Ok(None) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer matching '{identifier}' not found in registry"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer matching '{identifier}' not found in registry"),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Disk write error: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Disk write error: {e}"),
+                        )
+                        .await,
+                );
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Peer registry error: {e}"),
-                )
-                .await;
+            super::log_send(
+                guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
+                    .await,
+            );
         }
     }
 }

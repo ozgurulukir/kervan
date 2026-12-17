@@ -11,12 +11,14 @@ pub(super) async fn scm_git_status(work_cwd: &PathBuf, writer: WriterRef<'_>, id
     let mut conn_guard = writer.lock().await;
     match ipc::handlers::git::handle_git_status(std::path::Path::new(work_cwd)) {
         Ok(res) => {
-            let _ = conn_guard.send_response(id, res).await;
+            super::log_send(conn_guard.send_response(id, res).await);
         }
         Err(err) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, err)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, err)
+                    .await,
+            );
         }
     }
 }
@@ -36,28 +38,34 @@ pub(super) async fn scm_git_diff(work_cwd: &PathBuf, writer: WriterRef<'_>, id: 
             } else {
                 stdout
             };
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"diff": result}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"diff": result}))
+                    .await,
+            );
         }
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("git diff failed: {}", stderr),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("git diff failed: {}", stderr),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Not a git repository or git not available: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Not a git repository or git not available: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -92,51 +100,64 @@ pub(super) async fn scm_git_commit(
                         .and_then(|h| String::from_utf8(h.stdout).ok())
                         .map(|s| s.trim().to_string())
                         .unwrap_or_default();
-                    let _ = conn_guard
-                        .send_response(id, serde_json::json!({"hash": hash, "message": message}))
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_response(
+                                id,
+                                serde_json::json!({"hash": hash, "message": message}),
+                            )
+                            .await,
+                    );
                 }
                 Ok(co) => {
                     let stderr = String::from_utf8_lossy(&co.stderr).to_string();
                     let stdout = String::from_utf8_lossy(&co.stdout).to_string();
                     let msg = if stderr.is_empty() { stdout } else { stderr };
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_APP_ERROR,
-                            format!("git commit failed: {}", msg),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_APP_ERROR,
+                                format!("git commit failed: {}", msg),
+                            )
+                            .await,
+                    );
                 }
                 Err(e) => {
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_APP_ERROR,
-                            format!("git commit error: {}", e),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_APP_ERROR,
+                                format!("git commit error: {}", e),
+                            )
+                            .await,
+                    );
                 }
             }
         }
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("git add failed: {}", stderr),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("git add failed: {}", stderr),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Not a git repository or git not available: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Not a git repository or git not available: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -169,7 +190,7 @@ pub(super) async fn scm_git_pr_list(
         Err(e) => serde_json::json!({"error": format!("{}", e)}),
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_git_pr_create(
@@ -218,7 +239,7 @@ pub(super) async fn scm_git_pr_create(
         }
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_git_branch_list(
@@ -247,7 +268,7 @@ pub(super) async fn scm_git_branch_list(
             Err(e) => serde_json::json!({"error": format!("{}", e)}),
         };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }
 
 pub(super) async fn scm_git_conflict_check(
@@ -275,5 +296,5 @@ pub(super) async fn scm_git_conflict_check(
         Err(e) => serde_json::json!({"error": format!("{}", e)}),
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
+    super::log_send(conn_guard.send_response(id, result).await);
 }

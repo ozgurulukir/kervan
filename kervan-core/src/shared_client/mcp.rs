@@ -34,9 +34,11 @@ pub(super) async fn scm_list_mcp_servers(
         .collect();
     let count = servers.len();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"servers": servers, "count": count}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"servers": servers, "count": count}))
+            .await,
+    );
 }
 
 pub(super) async fn scm_mcp_refresh(
@@ -54,7 +56,9 @@ pub(super) async fn scm_mcp_refresh(
         .collect();
     let count = servers.len();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"servers": servers, "count": count}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"servers": servers, "count": count}))
+            .await,
+    );
 }

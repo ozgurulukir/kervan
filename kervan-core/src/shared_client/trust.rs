@@ -120,15 +120,17 @@ pub(super) async fn scm_trust_list(shared: &SharedState, writer: WriterRef<'_>, 
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "enabled": cfg.trust_gate.enabled,
-                "workspaces": cfg.trust_gate.trusted_workspaces,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "enabled": cfg.trust_gate.enabled,
+                    "workspaces": cfg.trust_gate.trusted_workspaces,
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_trust_add(
@@ -146,9 +148,11 @@ pub(super) async fn scm_trust_add(
         (Ok(s), Ok(v)) => (s, v),
         (Err(e), _) | (_, Err(e)) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                    .await,
+            );
             return ScmFlow::Continue;
         }
     };
@@ -183,7 +187,7 @@ pub(super) async fn scm_trust_add(
                 None
             };
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
+            super::log_send(conn_guard
                 .send_response(
                     id,
                     serde_json::json!({
@@ -198,11 +202,11 @@ pub(super) async fn scm_trust_add(
                         },
                     }),
                 )
-                .await;
+                .await);
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
     ScmFlow::Continue
@@ -235,20 +239,22 @@ pub(super) async fn scm_trust_revoke(
                 .trust_gate
                 .enabled;
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "success": true,
-                        "removed": removed,
-                        "enabled": enabled,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "success": true,
+                            "removed": removed,
+                            "enabled": enabled,
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await;
+            super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
         }
     }
     ScmFlow::Continue

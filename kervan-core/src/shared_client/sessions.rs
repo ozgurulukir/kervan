@@ -91,7 +91,7 @@ where
 pub(super) async fn scm_health(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let payload = health_reply(shared).await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, payload).await;
+    super::log_send(conn_guard.send_response(id, payload).await);
 }
 
 pub(super) async fn scm_sessions_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -114,7 +114,7 @@ pub(super) async fn scm_sessions_list(shared: &SharedState, writer: WriterRef<'_
     let mut payload = session_snapshot::sessions_payload(&snapshot, merge.total, merge.hidden);
     kervan_core::engine::log_sink::extend_payload(&mut payload).await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, payload).await;
+    super::log_send(conn_guard.send_response(id, payload).await);
 }
 
 #[cfg(test)]

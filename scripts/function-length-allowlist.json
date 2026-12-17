@@ -43,6 +43,10 @@
     "max": 930,
     "reason": "evolution.candidates dispatch arm (#1053)"
   },
+  "kervan-core/src/shared_client/team.rs::scm_team_spawn_and_run": {
+    "max": 310,
+    "reason": "send-failure logging wraps reply sites in the spawn handler (#1193)"
+  },
   "ts-ipc/cli.ts::main": {
     "max": 811,
     "reason": "cliCtx.sessionId threaded for session-scoped /rate (#1052)"

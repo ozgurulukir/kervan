@@ -22,9 +22,11 @@ pub(super) async fn scm_catalog_list(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({ "entries": [], "count": 0 }))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({ "entries": [], "count": 0 }))
+                    .await,
+            );
             return;
         }
     };
@@ -42,15 +44,17 @@ pub(super) async fn scm_catalog_list(
     let count = entries.len();
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "entries": entries,
-                "count": count,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "entries": entries,
+                    "count": count,
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_catalog_get(
@@ -63,13 +67,15 @@ pub(super) async fn scm_catalog_get(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INTERNAL_ERROR,
-                    "Catalog is not available".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INTERNAL_ERROR,
+                        "Catalog is not available".to_string(),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -88,18 +94,22 @@ pub(super) async fn scm_catalog_get(
     let mut conn_guard = writer.lock().await;
     match entry {
         Some(e) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::to_value(e).unwrap_or_default())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::to_value(e).unwrap_or_default())
+                    .await,
+            );
         }
         None => {
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INVALID_PARAMS,
-                    format!("Entry not found in catalog: {}", urn_or_path),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INVALID_PARAMS,
+                        format!("Entry not found in catalog: {}", urn_or_path),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -117,9 +127,11 @@ pub(super) async fn scm_catalog_query(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({ "results": [], "count": 0 }))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({ "results": [], "count": 0 }))
+                    .await,
+            );
             return;
         }
     };
@@ -137,15 +149,17 @@ pub(super) async fn scm_catalog_query(
     let count = entries.len();
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "results": entries,
-                "count": count,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "results": entries,
+                    "count": count,
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_catalog_freshness(
@@ -160,13 +174,15 @@ pub(super) async fn scm_catalog_freshness(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INTERNAL_ERROR,
-                    "Catalog is not available".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INTERNAL_ERROR,
+                        "Catalog is not available".to_string(),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -192,18 +208,22 @@ pub(super) async fn scm_catalog_freshness(
     let mut conn_guard = writer.lock().await;
     match status {
         Some(st) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::to_value(st).unwrap_or_default())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::to_value(st).unwrap_or_default())
+                    .await,
+            );
         }
         None => {
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INVALID_PARAMS,
-                    format!("Entry not found in catalog: {}", urn_or_path),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INVALID_PARAMS,
+                        format!("Entry not found in catalog: {}", urn_or_path),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -221,13 +241,15 @@ pub(super) async fn scm_catalog_watch(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INTERNAL_ERROR,
-                    "Catalog is not available".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INTERNAL_ERROR,
+                        "Catalog is not available".to_string(),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -272,21 +294,25 @@ pub(super) async fn scm_catalog_watch(
             });
 
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "status": "watching",
-                        "from_seq": from_seq
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "status": "watching",
+                            "from_seq": from_seq
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -302,13 +328,15 @@ pub(super) async fn scm_catalog_checkpoint(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INTERNAL_ERROR,
-                    "Catalog is not available".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INTERNAL_ERROR,
+                        "Catalog is not available".to_string(),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -317,50 +345,58 @@ pub(super) async fn scm_catalog_checkpoint(
         Some(s) => match catalog.set_checkpoint(&consumer, s) {
             Ok(()) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_response(
-                        id,
-                        serde_json::json!({
-                            "consumer": consumer,
-                            "seq": s,
-                            "updated": true
-                        }),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_response(
+                            id,
+                            serde_json::json!({
+                                "consumer": consumer,
+                                "seq": s,
+                                "updated": true
+                            }),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_INTERNAL_ERROR,
-                        format!("Failed to set checkpoint: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_INTERNAL_ERROR,
+                            format!("Failed to set checkpoint: {e}"),
+                        )
+                        .await,
+                );
             }
         },
         None => match catalog.get_checkpoint(&consumer) {
             Ok(cp_seq) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_response(
-                        id,
-                        serde_json::json!({
-                            "consumer": consumer,
-                            "seq": cp_seq
-                        }),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_response(
+                            id,
+                            serde_json::json!({
+                                "consumer": consumer,
+                                "seq": cp_seq
+                            }),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_INTERNAL_ERROR,
-                        format!("Failed to get checkpoint: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_INTERNAL_ERROR,
+                            format!("Failed to get checkpoint: {e}"),
+                        )
+                        .await,
+                );
             }
         },
     }
@@ -378,13 +414,15 @@ pub(super) async fn scm_catalog_history(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INTERNAL_ERROR,
-                    "Catalog is not available".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INTERNAL_ERROR,
+                        "Catalog is not available".to_string(),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -400,13 +438,15 @@ pub(super) async fn scm_catalog_history(
                 Some(e) => e.urn,
                 None => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_INVALID_PARAMS,
-                            format!("Entry not found in catalog: {}", urn_or_path),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_INVALID_PARAMS,
+                                format!("Entry not found in catalog: {}", urn_or_path),
+                            )
+                            .await,
+                    );
                     return;
                 }
             },
@@ -419,9 +459,11 @@ pub(super) async fn scm_catalog_history(
                 Ok(r) => r,
                 Err(e) => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
+                            .await,
+                    );
                     return;
                 }
             };
@@ -437,22 +479,26 @@ pub(super) async fn scm_catalog_history(
             }
             let count = records.len();
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "urn": target_urn,
-                        "count": count,
-                        "events": records,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "urn": target_urn,
+                            "count": count,
+                            "events": records,
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -468,13 +514,15 @@ pub(super) async fn scm_catalog_why(
         Some(cat) => cat,
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INTERNAL_ERROR,
-                    "Catalog is not available".to_string(),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INTERNAL_ERROR,
+                        "Catalog is not available".to_string(),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -490,13 +538,15 @@ pub(super) async fn scm_catalog_why(
                 Some(e) => e.urn,
                 None => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_INVALID_PARAMS,
-                            format!("Entry not found in catalog: {}", urn_or_path),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_INVALID_PARAMS,
+                                format!("Entry not found in catalog: {}", urn_or_path),
+                            )
+                            .await,
+                    );
                     return;
                 }
             },
@@ -506,9 +556,11 @@ pub(super) async fn scm_catalog_why(
     match catalog.why(&target_urn, at_opt.as_deref()).await {
         Ok(explanation) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(id, serde_json::to_value(explanation).unwrap_or_default())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::to_value(explanation).unwrap_or_default())
+                    .await,
+            );
         }
         Err(e) => {
             let code = match &e {
@@ -522,7 +574,7 @@ pub(super) async fn scm_catalog_why(
                 _ => JSONRPC_INVALID_PARAMS,
             };
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
+            super::log_send(conn_guard.send_error(Some(id), code, e.to_string()).await);
         }
     }
 }
@@ -548,15 +600,19 @@ pub(super) async fn scm_catalog_fleet_status(
     match federation.fleet_status().await {
         Ok(report) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(id, serde_json::to_value(report).unwrap_or_default())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::to_value(report).unwrap_or_default())
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INTERNAL_ERROR, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INTERNAL_ERROR, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -614,15 +670,17 @@ pub(super) async fn scm_catalog_subscribe(
     *subscription_handle = Some(handle);
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "subscribed": true,
-                "message": "Subscribed to fleet catalog events"
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "subscribed": true,
+                    "message": "Subscribed to fleet catalog events"
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_catalog_unsubscribe(
@@ -638,15 +696,17 @@ pub(super) async fn scm_catalog_unsubscribe(
     };
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "unsubscribed": true,
-                "was_subscribed": was_subscribed
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "unsubscribed": true,
+                    "was_subscribed": was_subscribed
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_unified_search(
@@ -713,12 +773,14 @@ pub(super) async fn scm_unified_search(
     let mut conn_guard = writer.lock().await;
     match res {
         Ok(tool_res) => {
-            let _ = conn_guard.send_response(id, tool_res.data).await;
+            super::log_send(conn_guard.send_response(id, tool_res.data).await);
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INTERNAL_ERROR, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INTERNAL_ERROR, e.to_string())
+                    .await,
+            );
         }
     }
 }

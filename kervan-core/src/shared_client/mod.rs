@@ -20,6 +20,7 @@ pub(crate) mod mesh_scoping;
 pub(crate) mod permissions;
 pub(crate) mod permissions_mode;
 pub(crate) mod projects;
+pub(crate) mod rpc_errors;
 pub(crate) mod session;
 pub(crate) mod session_info;
 pub(crate) mod sessions;
@@ -37,7 +38,7 @@ pub(crate) mod web_roots;
 use kervan_core::engine::query_engine::EngineEvent;
 use kervan_core::engine::shared_session::{ClientId, SharedSession};
 use kervan_core::ipc::protocol::JsonRpcMessage;
-use kervan_core::ipc::protocol::{JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND};
+use kervan_core::ipc::protocol::JSONRPC_INVALID_REQUEST;
 use kervan_core::ipc::router::{parse_client_method, ClientMethod};
 use kervan_core::ipc::server::{IpcConnection, IpcError, IpcWriter};
 use std::path::PathBuf;
@@ -55,6 +56,7 @@ use self::memory::*;
 use self::permissions::*;
 use self::permissions_mode::scm_permissions_set_mode;
 use self::projects::*;
+use self::rpc_errors::*;
 use self::session::*;
 use self::spec::*;
 use self::system::*;
@@ -228,13 +230,15 @@ pub(super) async fn handle_shared_client(
             );
             {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        None,
-                        JSONRPC_INVALID_REQUEST,
-                        "Only JSON-RPC requests are accepted on this connection".into(),
-                    )
-                    .await;
+                log_send(
+                    conn_guard
+                        .send_error(
+                            None,
+                            JSONRPC_INVALID_REQUEST,
+                            "Only JSON-RPC requests are accepted on this connection".into(),
+                        )
+                        .await,
+                );
             }
             continue;
         }
@@ -355,13 +359,13 @@ pub(super) async fn handle_shared_client(
                             // Commit is a WRITE operation (#456): blocked while an active submitter owns the session.
                             if session.has_active_submitter().await {
                                 let mut conn_guard = writer.lock().await;
-                                let _ = conn_guard
+                                log_send(conn_guard
                                     .send_error(
                                         Some(id.clone()),
                                         JSONRPC_APP_ERROR,
                                         "gitCommit refused: a turn is active on this session; commits are write operations and cannot run concurrently with a submit.".to_string(),
                                     )
-                                    .await;
+                                    .await);
                                 continue;
                             }
                             scm_git_commit(&work_cwd, &writer, id, message).await;
@@ -987,10 +991,7 @@ pub(super) async fn handle_shared_client(
                     }
                 }
                 Err(e) => {
-                    let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(Some(id), JSONRPC_METHOD_NOT_FOUND, format!("{}", e))
-                        .await;
+                    send_parse_failure(&writer, id, &e).await;
                 }
             }
         }
