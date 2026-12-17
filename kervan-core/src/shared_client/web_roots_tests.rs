@@ -21,6 +21,12 @@ fn mkdir(parent: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// The resolver canonicalizes roots; Windows canonicalize returns a `\\?\`
+/// prefixed path, so compare against the same spelling on every host.
+fn canon(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap()
+}
+
 #[test]
 fn knob_names_match_the_gateway_bundle() {
     // The CLI warns about the same knobs the gateway's launcher default and
@@ -48,17 +54,17 @@ fn resolution_follows_env_allowed_then_config_then_launcher_default() {
     );
     assert_eq!(
         resolve_web_roots(None, &[], None, Some(home_raw)),
-        Some(vec![home_dir.clone()]),
+        Some(vec![canon(&home_dir)]),
         "no env and no config: the launcher default resolves to the operator home"
     );
     assert_eq!(
         resolve_web_roots(None, &[], Some(default_raw), Some(home_raw)),
-        Some(vec![default_dir.clone()]),
+        Some(vec![canon(&default_dir)]),
         "an exported KERVAN_WEB_DEFAULT_ROOTS beats the home default"
     );
     assert_eq!(
         resolve_web_roots(Some("   "), &[], None, Some(home_raw)),
-        Some(vec![home_dir.clone()]),
+        Some(vec![canon(&home_dir)]),
         "a blank env value is not a source: the next one resolves"
     );
     assert_eq!(
@@ -68,15 +74,15 @@ fn resolution_follows_env_allowed_then_config_then_launcher_default() {
     );
     assert_eq!(
         resolve_web_roots(None, &[], Some(default_raw), None),
-        Some(vec![default_dir.clone()])
+        Some(vec![canon(&default_dir)])
     );
     assert_eq!(
         resolve_web_roots(None, std::slice::from_ref(&cfg_raw), None, None),
-        Some(vec![cfg_dir])
+        Some(vec![canon(&cfg_dir)])
     );
     assert_eq!(
         resolve_web_roots(Some(env_raw), &[cfg_raw], Some(default_raw), Some(home_raw)),
-        Some(vec![env_dir]),
+        Some(vec![canon(&env_dir)]),
         "the env source wins over config and launcher default"
     );
 }
@@ -116,7 +122,7 @@ fn unusable_root_entries_mirror_the_gateway_s_refuse_everything() {
     );
     assert_eq!(
         resolve_web_roots(Some(&raw), &[], None, None),
-        Some(vec![real.clone()]),
+        Some(vec![canon(&real)]),
         "non-absolute and non-existent entries never become predicted roots"
     );
     // A source that resolved but lost every entry: the gateway in that spot
