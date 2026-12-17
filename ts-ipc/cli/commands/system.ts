@@ -16,7 +16,10 @@ import {
   type CliLogLevel,
 } from "../../logger.js";
 import type { CliCommand, CliContext } from "../types.js";
-import { stopPidForSocket } from "../daemonStopTarget.js";
+import {
+  daemonCmdlineVerified,
+  stopPidForSocket,
+} from "../daemonStopTarget.js";
 
 export const quitCommand: CliCommand = {
   name: "/quit",
@@ -53,9 +56,12 @@ export const shutdownCommand: CliCommand = {
         }
         await new Promise((r) => setTimeout(r, 200));
       }
+      // Re-check identity immediately before the signal: the pid could have
+      // been recycled during the grace wait, and liveness alone is not identity.
       try {
         process.kill(daemonPid, 0);
-        process.kill(daemonPid, "SIGKILL");
+        if (daemonCmdlineVerified(daemonPid))
+          process.kill(daemonPid, "SIGKILL");
       } catch {}
     }
     process.exit(0);

@@ -26,7 +26,7 @@ function meta(overrides: Record<string, unknown> = {}): string {
 function planted(
   dir: string,
   body: string,
-  uid: number = process.getuid?.() ?? UID,
+  uid: number = UID,
 ): DaemonStopProbeOptions {
   const metaPath = path.join(dir, "planted.json");
   fs.writeFileSync(metaPath, body);
@@ -36,6 +36,7 @@ function planted(
     socketDir: dir,
     platform: "linux",
     procRoot: path.join(dir, "proc"),
+    currentUid: UID,
     lstat: () =>
       ({
         isFile: () => true,

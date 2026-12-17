@@ -18,6 +18,8 @@ export interface DaemonStopProbeOptions {
   platform?: NodeJS.Platform;
   procRoot?: string;
   lstat?: (p: string) => fs.Stats;
+  /** Trusted uid for the meta-file ownership check; defaults to process.getuid(). */
+  currentUid?: number;
   readFile?: (p: string) => string;
   readDir?: (p: string) => string[];
 }
@@ -34,11 +36,13 @@ export function daemonCmdlineVerified(
     const read =
       options.readFile ?? ((p: string) => fs.readFileSync(p, "utf-8"));
     const cmdline = read(path.join(root, String(pid), "cmdline"));
-    // Daemon binaries are installed as kervan-core and launched with
-    // `--daemon`; accept either unambiguous marker, never an arbitrary pid.
+    // Match argv[0] by basename and --daemon as an exact argument: a
+    // substring search would accept `cat /opt/kervan-core/config` (#1192 review).
+    const argv = cmdline.split("\0").filter(Boolean);
+    const executable = path.basename(argv[0] ?? "");
     return (
-      cmdline.includes("kervan-core") ||
-      (cmdline.includes("kervan") && cmdline.includes("--daemon"))
+      executable === "kervan-core" ||
+      (executable === "kervan" && argv.includes("--daemon"))
     );
   } catch {
     return false;
@@ -64,7 +68,8 @@ export function stopPidForSocket(
     if (!file.endsWith(".json")) continue;
     const metaPath = path.join(dir, file);
     try {
-      if (!metaFileTrustworthy(metaPath, options.lstat)) continue;
+      if (!metaFileTrustworthy(metaPath, options.lstat, options.currentUid))
+        continue;
       const meta = validateDaemonMeta(JSON.parse(readFile(metaPath)));
       if (!meta || meta.socket !== socketPath) continue;
       if (!daemonCmdlineVerified(meta.pid, options)) continue;
