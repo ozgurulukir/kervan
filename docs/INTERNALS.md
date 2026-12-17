@@ -41,15 +41,15 @@ operation that would publish the in-memory snapshot over the file refuses instea
 of erasing the real `memory.jsonl`. Each path reports the refusal in its own
 vocabulary, and the differences matter:
 
-| operation                                        | outcome while degraded                                                                                                     |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `delete`, `clear`                                | `Err(MemoryError::Degraded { .. })`; nothing mutated                                                                       |
-| `archive_by_id`                                  | `Err(MemoryError::Degraded { .. })`, **not** `Ok(None)` — the IPC layer replies with the refusal, never `Memory not found` |
-| `archive_low_importance`                         | an empty `ArchiveResult::default()`; nothing moved into the archive                                                        |
-| `record_recall`                                  | the recall is **dropped**: no boost is applied and nothing is written                                                      |
-| `upsert_deliverable_decision`, `upsert_incident` | `Err(MemoryError::Degraded { .. })` at function entry, so the _insert_ branch is refused as well as the update             |
-| `restore_from_archive`                           | allowed — appends one restored line, never republishes                                                                     |
-| `run_maintenance`                                | archives nothing (refused as above), but still runs the archive's own `cleanup()`, so `deleted_count` is _not_ zero        |
+| operation                                        | outcome while degraded                                                                                                                   |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`, `clear`                                | `Err(MemoryError::Degraded { .. })`; nothing mutated                                                                                     |
+| `archive_by_id`                                  | `Err(MemoryError::Degraded { .. })`, **not** `Ok(None)` — the IPC layer replies with the refusal, never `Memory not found`               |
+| `archive_low_importance`                         | an empty `ArchiveResult::default()`; nothing moved into the archive                                                                      |
+| `record_recall`                                  | the recall is **dropped**: no boost is applied and nothing is written                                                                    |
+| `upsert_deliverable_decision`, `upsert_incident` | `Err(MemoryError::Degraded { .. })` at function entry, so the _insert_ branch is refused as well as the update                           |
+| `restore_from_archive`                           | allowed — appends one restored line, never republishes (a degraded _archive_ still refuses, since it cannot distinguish an absent entry) |
+| `run_maintenance`                                | archives nothing (refused as above), but still runs the archive's own `cleanup()`, so `deleted_count` is _not_ zero                      |
 
 Policy: **dedup-promising operations refuse on a degraded store, because the
 in-memory index cannot see what is on disk and would duplicate; plain appends are
@@ -67,6 +67,32 @@ those two happens. `try_archive_memories` rolls its own in-memory push back when
 the archive write fails, and `archive_low_importance` restores the exact
 pre-archive snapshot (order included) rather than appending the removed entries at
 the end.
+
+**Durable JSONL writes and fail-closed archive reads (#1189):** the store and
+`MemoryArchive` share `engine/memory/jsonl.rs`. A missing file reads as empty,
+but an unreadable or non-UTF-8 file is an error; the archive treats a malformed
+JSON line as `InvalidData` too. Any such load marks that store/archive
+_degraded_, and every whole-file rewrite refuses while the marker is set —
+publishing a snapshot of lines nobody could read would erase real memories.
+Every whole-file rewrite goes to a unique sibling temp
+(`.jsonl.tmp.<pid>.<nanos>.<counter>`, opened with `create_new`), is fsynced,
+renamed over the active path, then has its parent directory fsynced on Unix;
+owner-only (0600) permissions are re-applied, and any failure removes the temp
+instead of leaving a partial body at the active path. A `persist` mutex
+serializes disk mutations, and the in-memory snapshot is rolled back when a write
+fails: archive/restore/delete/cleanup after an archive rewrite failure,
+`archive_by_id` after a failed active rewrite _or_ failed archive write,
+`restore_from_archive` after a failed active append, and two-file maintenance
+after a failed active rewrite (both halves restored). Incident upserts/inserts
+roll back too, and `restore_from_archive` now returns `Err` instead of a
+successful-looking entry when persistence failed.
+
+**Idempotent decay (#1189):** `apply_decay` writes the decayed importance and
+advances `last_recalled_at` together, so a second maintenance pass starts from
+the same anchor and cannot exponentiate the score again (or archive an entry
+prematurely). Prompt ranking reads that same anchor, and the decay-only branch
+of maintenance now persists the advanced anchors even when no entry is archived.
+A regression test applies decay twice and asserts the importance is unchanged.
 
 **Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
 in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,

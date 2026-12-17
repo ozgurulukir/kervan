@@ -17,28 +17,6 @@ use crate::engine::memory::decay::{boost_on_recall, days_since_anchor, decay_sco
 use crate::engine::security::validate_memory_content;
 
 const MEMORY_FILE: &str = "memory.jsonl";
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-/// Unique sibling temp path for a whole-file rewrite. Several processes own a
-/// store over the same file, so the name carries the pid and a counter — a
-/// fixed name lets one writer truncate and publish another's partial body.
-fn temp_path_for(path: &std::path::Path) -> std::path::PathBuf {
-    let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // A crash can leave a temp behind and the OS can reuse the pid for a later
-    // writer. Include the wall clock so the first write after a restart cannot
-    // collide with that orphan and fail on `create_new`.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    path.with_extension(format!(
-        "jsonl.tmp.{}.{}.{}",
-        std::process::id(),
-        nanos,
-        suffix
-    ))
-}
-
 /// Quiet window for recall persistence. The first recall in a burst writes
 /// immediately; subsequent recalls coalesce into ONE trailing write so the
 /// final boost is never dropped (#545).
@@ -464,8 +442,7 @@ impl MemoryStore {
         path: &std::path::Path,
         entries: &[MemoryEntry],
     ) -> Result<(), MemoryError> {
-        use tokio::io::AsyncWriteExt;
-        let lines: Vec<String> = entries
+        let lines = entries
             .iter()
             .map(serde_json::to_string)
             .collect::<Result<Vec<_>, _>>()?;
@@ -474,36 +451,7 @@ impl MemoryStore {
         } else {
             lines.join("\n") + "\n"
         };
-        // Write to a unique sibling temp and rename: a crash mid-write must
-        // never leave a truncated active file, and a fixed temp name would let
-        // one process publish another's partial body (#561).
-        let tmp = temp_path_for(path);
-        let result = async {
-            let mut file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .await?;
-            file.write_all(body.as_bytes()).await?;
-            file.sync_all().await?;
-            drop(file);
-            tokio::fs::rename(&tmp, path).await?;
-            // Fsync the parent so the rename itself survives a crash. Windows
-            // has no portable directory fsync; the rename stays atomic there.
-            #[cfg(unix)]
-            if let Some(parent) = path.parent() {
-                if let Ok(dir) = tokio::fs::File::open(parent).await {
-                    let _ = dir.sync_all().await;
-                }
-            }
-            Ok::<(), std::io::Error>(())
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&tmp).await;
-        }
-        result?;
-        ensure_private_perms_async(path).await;
+        super::jsonl::write_all_atomic(path, body.as_bytes()).await?;
         Ok(())
     }
 
@@ -620,7 +568,7 @@ impl MemoryStore {
             f.write_all(format!("{}\n", serialized_line).as_bytes())
                 .await?;
             f.flush().await?;
-            ensure_private_perms_async(&fp).await;
+            super::jsonl::ensure_private_perms_async(&fp).await;
             Ok::<(), MemoryError>(())
         }
         .await;
@@ -734,7 +682,7 @@ impl MemoryStore {
             f.write_all(format!("{}\n", serialized_line).as_bytes())
                 .await?;
             f.flush().await?;
-            ensure_private_perms_async(&fp).await;
+            super::jsonl::ensure_private_perms_async(&fp).await;
             Ok::<(), MemoryError>(())
         }
         .await;
@@ -796,6 +744,7 @@ impl MemoryStore {
                 });
             }
 
+            let prev_entry = existing.clone();
             existing.content = content;
             existing.importance = 0.85;
             existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
@@ -807,6 +756,12 @@ impl MemoryStore {
 
             let fp = self.file_path.lock().await.clone();
             if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                // Restore the exact prior entry while `_persist` is held:
+                // a failed rewrite must leave no partial incident behind.
+                let mut entries = self.entries.lock().await;
+                if let Some(slot) = entries.iter_mut().find(|x| x.id == prev_entry.id) {
+                    *slot = prev_entry;
+                }
                 error!("ERROR: memory incident upsert rewrite failed: {}", e);
                 return Err(e);
             }
@@ -844,7 +799,7 @@ impl MemoryStore {
             f.write_all(format!("{}\n", serialized_line).as_bytes())
                 .await?;
             f.flush().await?;
-            ensure_private_perms_async(&fp).await;
+            super::jsonl::ensure_private_perms_async(&fp).await;
             Ok::<(), MemoryError>(())
         }
         .await;
@@ -855,6 +810,10 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
+                let mut entries = self.entries.lock().await;
+                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
+                    entries.remove(pos);
+                }
                 error!(
                     "ERROR: memory incident append failed for entry {}: {}",
                     entry.id, e
@@ -948,7 +907,7 @@ impl MemoryStore {
         // Drop entries lock, then do file I/O
         let fp = self.file_path.lock().await.clone();
         tokio::fs::write(&fp, b"").await?;
-        ensure_private_perms_async(&fp).await;
+        super::jsonl::ensure_private_perms_async(&fp).await;
         Ok(count)
     }
 
@@ -1167,6 +1126,7 @@ impl MemoryStore {
         if self.refuse_degraded_rewrite().await.is_err() {
             return ArchiveResult::default();
         }
+        let archive_pre = archive.list_archived().await;
         let (to_archive, pre_archive, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
 
@@ -1180,16 +1140,25 @@ impl MemoryStore {
             // Apply decay and find memories to archive
             let to_archive_ids = apply_decay(&mut entries, config);
 
-            if to_archive_ids.is_empty() {
-                return ArchiveResult::default();
-            }
-
-            // Collect memories to archive
             let to_archive: Vec<MemoryEntry> = entries
                 .iter()
                 .filter(|e| to_archive_ids.contains(&e.id))
                 .cloned()
                 .collect();
+
+            if to_archive.is_empty() {
+                // Decay already advanced the importance and the anchor in
+                // memory. Persist it before returning: an early exit here used
+                // to leave an unwritten mutation behind (#1189).
+                let snapshot = entries.clone();
+                drop(entries);
+                let fp = self.file_path.lock().await.clone();
+                if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                    *self.entries.lock().await = pre_archive;
+                    error!("ERROR: decay-only memory rewrite failed: {}", e);
+                }
+                return ArchiveResult::default();
+            }
 
             // Remove from active memory
             entries.retain(|e| !to_archive_ids.contains(&e.id));
@@ -1212,10 +1181,18 @@ impl MemoryStore {
         // Write updated memory file
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+            // Restore both halves: the archive must not keep entries that are
+            // still active on disk, and active importance must not keep a decay
+            // whose archive side already happened (#1189).
+            *self.entries.lock().await = pre_archive;
+            if let Err(rollback) = archive.try_replace_entries(archive_pre).await {
+                error!("ERROR: archive rollback after failed rewrite: {}", rollback);
+            }
             error!(
                 "ERROR: memory file rewrite during archive_low_importance failed: {}",
                 e
             );
+            return ArchiveResult::default();
         }
 
         info!(
@@ -1229,7 +1206,7 @@ impl MemoryStore {
     /// Archive a specific memory by ID.
     ///
     /// Moves the memory to the archive regardless of its importance score.
-    /// If the file rewrite fails, logs the error but still returns the archived entry.
+    /// If the file rewrite fails, both halves roll back and an error is returned.
     ///
     /// # Arguments
     /// * `id_prefix` - ID prefix of the memory to archive
@@ -1263,7 +1240,7 @@ impl MemoryStore {
         // into the archive while the store is degraded. Checked under the lock: a
         // project switch can degrade the store while this call waits for it (#667).
         self.refuse_degraded_rewrite().await?;
-        let (memory, entries_snapshot) = {
+        let (pre_write, memory, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
             let matching_indices: Vec<usize> = entries
                 .iter()
@@ -1285,21 +1262,33 @@ impl MemoryStore {
                 }
                 return Ok(None);
             }
+            let pre_write = entries.clone();
             let memory = entries.remove(matching_indices[0]);
-            (memory, entries.clone())
+            (pre_write, memory, entries.clone())
         };
 
-        // Write updated memory file
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+            *self.entries.lock().await = pre_write;
             error!(
                 "ERROR: memory file rewrite during archive_by_id failed: {}",
                 e
             );
+            return Err(e);
         }
 
-        // Add to archive
-        let archived = archive.archive_memory(memory).await;
+        // Only the successfully persisted removal is archived. A failure here
+        // restores the active file so the entry is not lost in either place.
+        let archived = match archive.archive_memory(memory).await {
+            Ok(entry) => entry,
+            Err(e) => {
+                *self.entries.lock().await = pre_write.clone();
+                if let Err(rollback) = Self::write_all_async(&fp, &pre_write).await {
+                    error!("ERROR: active rollback after archive failure: {}", rollback);
+                }
+                return Err(e.into());
+            }
+        };
 
         info!("Manually archived memory {}", id_prefix);
         Ok(Some(archived))
@@ -1307,72 +1296,52 @@ impl MemoryStore {
 
     /// Restore a memory from the archive.
     ///
-    /// Removes the memory from the archive and adds it back to active memory.
-    /// Resets the importance to default (0.5) to prevent immediate re-archival.
-    /// If the file write fails, logs the error but still returns the restored entry.
-    ///
-    /// # Arguments
-    /// * `id_prefix` - ID prefix of the memory to restore
-    /// * `archive` - The MemoryArchive instance to use
-    ///
-    /// # Returns
-    /// The restored memory entry, or None if not found in archive
+    /// Removes the memory from the archive and appends it back to active
+    /// memory with default importance. Both outcomes are reported: a write
+    /// failure is an `Err`, never a `Some` that hides a lost entry (#1189).
     pub async fn restore_from_archive(
         &self,
         id_prefix: &str,
         archive: &MemoryArchive,
-    ) -> Option<MemoryEntry> {
-        // Restore from archive
-        let mut memory = archive.restore_memory(id_prefix).await?;
-
-        // Reset importance to prevent immediate re-archival
+    ) -> Result<Option<MemoryEntry>, MemoryError> {
+        let archive_pre = archive.list_archived().await;
+        let Some(mut memory) = archive.restore_memory(id_prefix).await? else {
+            return Ok(None);
+        };
         memory.importance = DEFAULT_IMPORTANCE;
         memory.archived = false;
-
-        let line = match serde_json::to_string(&memory) {
-            Ok(l) => l,
-            Err(e) => {
-                error!(
-                    "ERROR: failed to serialize restored memory {}: {}",
-                    id_prefix, e
-                );
-                return Some(memory);
-            }
-        };
+        let line = serde_json::to_string(&memory)?;
 
         let _persist = self.persist.lock().await;
-        // Add back to active memory
-        {
-            let mut entries = self.entries.lock().await;
-            entries.push(memory.clone());
-        }
-
         let fp = self.file_path.lock().await.clone();
-        use tokio::io::AsyncWriteExt;
-        match tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&fp)
-            .await
-        {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(format!("{}\n", line).as_bytes()).await {
-                    error!("ERROR: memory restore write failed: {}", e);
-                } else {
-                    let _ = f.flush().await;
-                    ensure_private_perms_async(&fp).await;
-                }
-            }
-            Err(e) => {
+        let write_res = async {
+            use tokio::io::AsyncWriteExt;
+            let mut f = tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&fp)
+                .await?;
+            f.write_all(format!("{}\n", line).as_bytes()).await?;
+            f.flush().await?;
+            super::jsonl::ensure_private_perms_async(&fp).await;
+            Ok::<(), MemoryError>(())
+        }
+        .await;
+
+        if let Err(e) = write_res {
+            // The archive removal must not outlive a failed active append.
+            if let Err(rollback) = archive.try_replace_entries(archive_pre).await {
                 error!(
-                    "ERROR: failed to open memory file for restore of {}: {}",
-                    id_prefix, e
+                    "ERROR: archive rollback after restore failure: {}",
+                    rollback
                 );
             }
+            error!("ERROR: memory restore write failed: {}", e);
+            return Err(e);
         }
-
+        self.entries.lock().await.push(memory.clone());
         info!("Restored memory {} from archive", id_prefix);
-        Some(memory)
+        Ok(Some(memory))
     }
 
     /// Run periodic memory maintenance.
@@ -1399,7 +1368,10 @@ impl MemoryStore {
         let result = self.archive_low_importance(archive, config).await;
 
         // Run archive cleanup
-        let cleanup_count = archive.cleanup().await;
+        let cleanup_count = archive.cleanup().await.unwrap_or_else(|e| {
+            error!("ERROR: archive cleanup rewrite failed: {}", e);
+            0
+        });
 
         info!(
             "Maintenance complete: {} archived, {} cleaned up",
@@ -1493,27 +1465,6 @@ impl MemoryStore {
     }
 }
 
-/// Restrict a memory file to owner-only permissions (best-effort, unix only).
-/// The store holds everything the model has been told across sessions, so a
-/// world-readable file would leak it to every local account.
-pub(crate) async fn ensure_private_perms_async(path: &std::path::Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = tokio::fs::metadata(path).await {
-            let mut perms = meta.permissions();
-            if perms.mode() & 0o777 != 0o600 {
-                perms.set_mode(0o600);
-                let _ = tokio::fs::set_permissions(path, perms).await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-}
-
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
@@ -1533,3 +1484,7 @@ mod degraded_tests;
 #[cfg(test)]
 #[path = "store_degraded_rewrite_tests.rs"]
 mod degraded_rewrite_tests;
+
+#[cfg(test)]
+#[path = "store_write_failure_tests.rs"]
+mod write_failure_tests;

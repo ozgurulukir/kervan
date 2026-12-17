@@ -9,8 +9,8 @@ async fn memory_archive_failure_preserves_active_store() {
     let dir = tempdir().unwrap();
     let active_path = dir.path().join("memory.jsonl");
     let archive_path = dir.path().join("memory_archive.jsonl");
-    // Pre-create a directory at the archive tmp path so write fails with EISDIR (#667).
-    std::fs::create_dir_all(archive_path.with_extension("tmp")).unwrap();
+    // The archive file path becomes a directory after load: atomic tmp+rename
+    // now fails on rename, so the old fixed-.tmp collision seam is gone (#1189).
 
     let store = MemoryStore::load_with_path(active_path.clone());
     let added = store
@@ -25,6 +25,8 @@ async fn memory_archive_failure_preserves_active_store() {
     let id = added.entry.id.clone();
 
     let archive = MemoryArchive::load_with_path(archive_path.clone());
+    std::fs::remove_file(&archive_path).ok();
+    std::fs::create_dir_all(&archive_path).unwrap();
     let decay_cfg = DecayConfig {
         archive_threshold: 0.99,
         ..DecayConfig::default()

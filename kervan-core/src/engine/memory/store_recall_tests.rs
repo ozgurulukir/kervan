@@ -1,5 +1,6 @@
 use super::tests::{entry, temp_store};
 use super::*;
+use crate::engine::memory::jsonl::temp_path_for;
 
 #[tokio::test]
 async fn switch_project_resets_recall_debounce() {

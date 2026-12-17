@@ -216,7 +216,10 @@ async fn test_memory_short_prefix_delete_and_archive_rejected() {
     assert!(del_ok, "exact 8-character prefix delete must succeed");
 
     // Archive file permissions (#517)
-    archive.archive_memory(e.entry).await;
+    archive
+        .archive_memory(e.entry)
+        .await
+        .expect("archive write must succeed");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

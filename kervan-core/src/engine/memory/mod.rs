@@ -15,6 +15,7 @@ pub mod cleanup;
 pub mod decay;
 pub mod extractor;
 pub mod incidents;
+mod jsonl;
 pub mod registry;
 pub mod search;
 pub mod store;

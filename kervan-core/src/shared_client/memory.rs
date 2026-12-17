@@ -194,20 +194,19 @@ pub(super) async fn scm_memory_restore(
         .store_for(cwd)
         .restore_from_archive(&mem_id, &shared.memory_archive)
         .await;
+    let reply = match restored {
+        Ok(Some(entry)) => Ok(serde_json::json!({"restored": entry})),
+        Ok(None) => Err(format!("Archived memory not found: {}", mem_id)),
+        Err(e) => Err(format!("Memory restore failed: {}", e)),
+    };
     let mut conn_guard = writer.lock().await;
-    match restored {
-        Some(entry) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"restored": entry}))
-                .await;
+    match reply {
+        Ok(payload) => {
+            let _ = conn_guard.send_response(id, payload).await;
         }
-        None => {
+        Err(message) => {
             let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Archived memory not found: {}", mem_id),
-                )
+                .send_error(Some(id), JSONRPC_APP_ERROR, message)
                 .await;
         }
     }

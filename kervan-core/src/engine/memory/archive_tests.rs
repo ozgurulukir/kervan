@@ -32,7 +32,7 @@ async fn test_archive_single_memory() {
     let (_dir, archive) = fresh_archive().await;
 
     let memory = create_test_memory("test-archive-1", 0.05);
-    let archived = archive.archive_memory(memory.clone()).await;
+    let archived = archive.archive_memory(memory.clone()).await.unwrap();
 
     assert!(archived.archived);
     assert_eq!(archived.id, "test-archive-1");
@@ -50,7 +50,7 @@ async fn test_archive_multiple_memories() {
         create_test_memory("test-multi-2", 0.03),
     ];
 
-    let result = archive.archive_memories(memories).await;
+    let result = archive.try_archive_memories(memories).await.unwrap();
 
     assert_eq!(result.archived_ids.len(), 2);
     assert!(result.archived_ids.contains(&"test-multi-1".to_string()));
@@ -70,9 +70,9 @@ async fn test_restore_memory() {
     let (_dir, archive) = fresh_archive().await;
 
     let memory = create_test_memory("test-restore", 0.05);
-    archive.archive_memory(memory).await;
+    archive.archive_memory(memory).await.unwrap();
 
-    let restored = archive.restore_memory("test-restore").await;
+    let restored = archive.restore_memory("test-restore").await.unwrap();
 
     assert!(restored.is_some());
     let restored = restored.unwrap();
@@ -88,7 +88,7 @@ async fn test_restore_memory() {
 async fn test_restore_nonexistent() {
     let (_dir, archive) = fresh_archive().await;
 
-    let result = archive.restore_memory("nonexistent").await;
+    let result = archive.restore_memory("nonexistent").await.unwrap();
     assert!(result.is_none());
 }
 
@@ -97,7 +97,7 @@ async fn test_get_archived() {
     let (_dir, archive) = fresh_archive().await;
 
     let memory = create_test_memory("test-get", 0.05);
-    archive.archive_memory(memory).await;
+    archive.archive_memory(memory).await.unwrap();
 
     let retrieved = archive.get_archived("test-get").await;
     assert!(retrieved.is_some());
@@ -113,9 +113,9 @@ async fn test_delete_archived() {
     let (_dir, archive) = fresh_archive().await;
 
     let memory = create_test_memory("test-delete", 0.05);
-    archive.archive_memory(memory).await;
+    archive.archive_memory(memory).await.unwrap();
 
-    let deleted = archive.delete_archived("test-delete").await;
+    let deleted = archive.delete_archived("test-delete").await.unwrap();
     assert!(deleted);
 
     // Should no longer be in archive
@@ -127,7 +127,7 @@ async fn test_delete_archived() {
 async fn test_delete_nonexistent() {
     let (_dir, archive) = fresh_archive().await;
 
-    let deleted = archive.delete_archived("nonexistent").await;
+    let deleted = archive.delete_archived("nonexistent").await.unwrap();
     assert!(!deleted);
 }
 
@@ -141,7 +141,7 @@ async fn test_list_archived() {
         create_test_memory("test-list-1", 0.05),
         create_test_memory("test-list-2", 0.03),
     ];
-    archive.archive_memories(memories).await;
+    archive.try_archive_memories(memories).await.unwrap();
 
     let listed = archive.list_archived().await;
     assert_eq!(listed.len(), 2);
@@ -155,9 +155,9 @@ async fn test_clear() {
         create_test_memory("test-clear-1", 0.05),
         create_test_memory("test-clear-2", 0.03),
     ];
-    archive.archive_memories(memories).await;
+    archive.try_archive_memories(memories).await.unwrap();
 
-    let count = archive.clear().await;
+    let count = archive.clear().await.unwrap();
     assert_eq!(count, 2);
     assert!(archive.list_archived().await.is_empty());
 }
@@ -172,7 +172,7 @@ async fn test_count() {
         create_test_memory("test-count-1", 0.05),
         create_test_memory("test-count-2", 0.03),
     ];
-    archive.archive_memories(memories).await;
+    archive.try_archive_memories(memories).await.unwrap();
 
     assert_eq!(archive.count().await, 2);
 }
@@ -187,7 +187,10 @@ async fn test_search() {
     let mut memory2 = create_test_memory("test-search-2", 0.03);
     memory2.content = "User prefers dark mode".to_string();
 
-    archive.archive_memories(vec![memory1, memory2]).await;
+    archive
+        .try_archive_memories(vec![memory1, memory2])
+        .await
+        .unwrap();
 
     // Search for "rust"
     let results = archive.search("rust").await;
@@ -219,7 +222,7 @@ async fn test_cleanup() {
     }
 
     // Trigger cleanup with manual file write
-    let count = archive.cleanup().await;
+    let count = archive.cleanup().await.unwrap();
     // Should not trigger cleanup since we didn't set max_entries
     assert_eq!(count, 0);
 }
@@ -234,7 +237,7 @@ async fn test_needs_cleanup() {
     let memories: Vec<MemoryEntry> = (0..1001)
         .map(|i| create_test_memory(&format!("test-needs-{}", i), 0.05))
         .collect();
-    archive.archive_memories(memories).await;
+    archive.try_archive_memories(memories).await.unwrap();
 
     // Note: archive_memories performs cleanup, so this depends on max_entries
 }
