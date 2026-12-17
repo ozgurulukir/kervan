@@ -781,3 +781,7 @@ queue state carry over.
 - [Configuration reference](CONFIGURATION.md)
 - [Engine internals](INTERNALS.md)
 - [Usage guide](USAGE.md)
+
+## Terminal bookkeeping (issue #1186)
+
+The long-lived fixture executor retains terminal team snapshots for status readers but bounds them: every terminal close evicts the oldest completed/failed/aborted entries beyond `MAX_RETAINED_TERMINAL_TEAMS` through `remove_team`. A DAG task that panics returns a `JoinError` without its payload; the executor maps the task id back to its agent, transitions the node and agent to `Failed`, skips dependents, and persists the snapshot. The failed run no longer holds a parallelism slot or looks still-running to the stall sweep.
