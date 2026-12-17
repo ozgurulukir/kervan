@@ -25,9 +25,12 @@ fn parse_status(raw: &str) -> ToolStatus {
 
 /// Persist all tracked tool-health records and emit `tool_health_events` on
 /// status transitions.
-pub fn save_tool_health(conn: &Connection, records: &[ToolHealthRecord]) -> Result<(), String> {
+pub fn save_tool_health(
+    conn: &Connection,
+    records: &[ToolHealthRecord],
+    scrubber: &WireScrubber,
+) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp();
-    let scrubber = WireScrubber::default();
 
     for record in records.iter().take(MAX_PERSISTED_TOOLS) {
         let prev_status: Option<String> = conn

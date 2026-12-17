@@ -62,12 +62,16 @@ pub fn extract_excerpt(workspace_root: &Path, rel_path: &str, max_bytes: usize) 
         return None;
     }
 
-    let full_path = workspace_root.join(path_buf);
-    if !full_path.is_file() {
+    let root = std::fs::canonicalize(workspace_root).ok()?;
+    let full_path = root.join(path_buf);
+    // Lexical validation is not enough: an in-tree symlink may escape the
+    // workspace. Canonicalize before opening and re-check containment (#1187).
+    let canonical = std::fs::canonicalize(&full_path).ok()?;
+    if !canonical.starts_with(&root) || !canonical.is_file() {
         return None;
     }
 
-    let mut file = match File::open(&full_path) {
+    let mut file = match File::open(&canonical) {
         Ok(f) => f,
         Err(_) => return None,
     };

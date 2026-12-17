@@ -21,6 +21,7 @@ pub fn query_events(
     count: Option<u32>,
     cursor: Option<&str>,
     since: Option<i64>,
+    scrubber: &WireScrubber,
 ) -> Result<TelemetryEventsPage, String> {
     let limit = count
         .map(|c| (c as usize).clamp(1, MAX_EVENTS_COUNT))
@@ -31,7 +32,6 @@ pub fn query_events(
     };
     let since_ts = since.unwrap_or(i64::MIN);
     let fetch_each = limit + 1;
-    let scrubber = WireScrubber::default();
 
     let mut combined: Vec<(CursorKey, TelemetryEvent)> = Vec::new();
     collect_turn_events(
@@ -39,7 +39,7 @@ pub fn query_events(
         since_ts,
         fetch_each,
         cursor_key,
-        &scrubber,
+        scrubber,
         &mut combined,
     )?;
     collect_health_events(
@@ -47,7 +47,7 @@ pub fn query_events(
         since_ts,
         fetch_each,
         cursor_key,
-        &scrubber,
+        scrubber,
         &mut combined,
     )?;
 

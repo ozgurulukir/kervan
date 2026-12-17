@@ -1651,7 +1651,11 @@ hidden by `RUST_LOG`. (Session resume restoration was also split into
 
 ### Provider-facing hygiene (#1195)
 
-`gh pr list` uses the scalar `author` field (the nested `author{login}` selection is rejected by real `gh`), and `gh pr create` parses the printed URL for the new PR number then fetches full fields with `gh pr view`; `--json` is not a `pr create` flag. Provider error bodies are scrubbed through `WireScrubber` before entering `ApiError` (and therefore IPC events and gateway rendering), `Retry-After` is logged instead of discarded, and unsupported non-PDF document attachments are visibly rejected instead of replaced by a silent stub.
+`gh pr list` uses the scalar `author` field (the nested `author{login}` selection is rejected by real `gh`), and `gh pr create` parses the printed URL for the new PR number then fetches full fields with `gh pr view`; `--json` is not a `pr create` flag. Provider error bodies are scrubbed through `WireScrubber` before entering `ApiError` (and therefore IPC events and gateway rendering), `Retry-After` is scrubbed and truncated before logging, and unsupported non-PDF document attachments are visibly rejected instead of replaced by a silent stub.
+
+### Scrubbing on telemetry and search paths (#1187)
+
+Telemetry writes and `telemetryEvents` reads use the collector's installed `WireScrubber` (including configured exact secrets), not `WireScrubber::default()`, including the shared-client fallback collector, which now reads secrets from the daemon's loaded config instead of reloading (and possibly writing) one. Catalog excerpts are canonicalized and re-checked against the workspace root before reading (an in-tree symlink cannot escape), and emitted search snippets plus content-derived result fields (`name`, `description`, `path`) pass through the configured scrubber; structural routing fields (`urn`, `project`, `category`) are left intact.
 
 ## See also
 
