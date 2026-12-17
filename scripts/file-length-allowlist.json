@@ -1,7 +1,7 @@
 {
   "gateways/feishu/src/gateway.ts": {
-    "max": 1034,
-    "reason": "Feishu gateway hardening and IpcClient/reconnect fixes (#759, #760)"
+    "max": 1039,
+    "reason": "Cap continuation messages with an explicit truncation notice for pathological replies (#1202 review)"
   },
   "gateways/telegram/src/escalations.ts": {
     "max": 324,
