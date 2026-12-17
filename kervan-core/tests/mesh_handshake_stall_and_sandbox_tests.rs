@@ -275,8 +275,11 @@ fn test_sandbox_default_resolution_knob_override_and_lazy_creation() {
     let default_base = resolve_remote_worktree_base_in(None, home);
     assert_eq!(default_base, home.join("mesh").join("worktrees"));
 
-    // 2. Explicit knob override
-    let custom = "/var/lib/kervan-custom-sandboxes";
+    // 2. Explicit knob override. Derive from an absolute temp path: a POSIX
+    // literal is not absolute on Windows, where the override is refused by
+    // the #1197 absolute-only rule.
+    let custom = temp.path().join("custom-sandboxes");
+    let custom = custom.to_str().expect("absolute UTF-8 temp path");
     let override_base = resolve_remote_worktree_base_in(Some(custom), home);
     assert_eq!(override_base, PathBuf::from(custom));
 
