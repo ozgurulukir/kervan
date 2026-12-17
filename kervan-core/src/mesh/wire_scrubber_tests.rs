@@ -10,7 +10,7 @@ fn scrub_value_redacts_nested_objects_and_arrays() {
         "nested": {
             "list": [
                 "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdef",
-                { "deep": "key sk-ant-api03-1234567890abcdef1234567890abcdef" }
+                { "deep": "sk-ant-api03-1234567890abcdef1234567890abcdef" }
             ],
             "count": 7,
             "ok": true

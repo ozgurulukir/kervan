@@ -25,7 +25,10 @@ fn test_resolve_remote_worktree_base_default() {
 fn test_resolve_remote_worktree_base_override() {
     let temp = TempDir::new().unwrap();
     let home = temp.path();
-    let custom = "/opt/kervan-sandboxes";
+    // A POSIX literal is not absolute on Windows; derive the fixture from an
+    // absolute temp path so the override rule is exercised on every host.
+    let custom = temp.path().join("custom-sandboxes");
+    let custom = custom.to_str().expect("absolute UTF-8 temp path");
     let resolved = resolve_remote_worktree_base_in(Some(custom), home);
     assert_eq!(resolved, PathBuf::from(custom));
 }
@@ -69,9 +72,12 @@ fn relative_override_falls_back_to_default_home() {
             "relative override '{relative}' must be refused"
         );
     }
+    let absolute = temp.path().join("custom-sandboxes");
+    let absolute = absolute.to_str().expect("absolute UTF-8 temp path");
+    let padded = format!("  {absolute}  ");
     assert_eq!(
-        resolve_remote_worktree_base_in(Some("  /opt/kervan-sandboxes  "), home),
-        PathBuf::from("/opt/kervan-sandboxes")
+        resolve_remote_worktree_base_in(Some(&padded), home),
+        PathBuf::from(absolute)
     );
     // With no state root, even a refused relative override stays empty.
     assert_eq!(
