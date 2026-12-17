@@ -910,7 +910,7 @@ async fn scan_skills_dir(
 /// description" so the diagnostic names the right problem. Unreadable or
 /// non-UTF-8 files report no frontmatter.
 async fn read_skill_frontmatter(path: &Path) -> (Option<String>, Option<String>, bool) {
-    let Ok(content) = fs::read_to_string(path).await else {
+    let Ok(content) = super::read_bounded_text(path).await else {
         return (None, None, false);
     };
     let (Some(yaml), _) = frontmatter::split_frontmatter(&content) else {
@@ -983,7 +983,7 @@ fn normalise_namespaced_name(name: &str) -> String {
 /// line / heading, truncated. Returns `None` when neither exists (the
 /// catalog then renders the flat entry as "(no description)").
 async fn read_flat_skill_description(path: &Path) -> Option<String> {
-    let content = fs::read_to_string(path).await.ok()?;
+    let content = super::read_bounded_text(path).await.ok()?;
     let mut in_frontmatter = false;
     for line in content.lines() {
         let trimmed = line.trim();

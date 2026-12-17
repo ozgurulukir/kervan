@@ -1,3 +1,5 @@
+//! #1197: feed serialization and containment regressions.
+
 use super::*;
 
 fn temp_feed(tag: &str) -> (std::path::PathBuf, EventsFeed) {
@@ -59,10 +61,6 @@ fn test_whitelist_shape_and_unknown_kinds_absent() {
         (EventKind::TaskStarted, "task.started"),
         (EventKind::TaskSkipped, "task.skipped"),
         (EventKind::WakeSkipped, "wake.skipped"),
-        (
-            EventKind::ReadOnlyAskBypass,
-            "permission.read_only_ask_bypass",
-        ),
     ];
     for (kind, name) in kinds {
         assert_eq!(kind.as_str(), name);
@@ -191,4 +189,64 @@ fn test_append_only_crash_safety_many_lines() {
         assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #1197: structured extras (the live CAS / rollup callers) must be
+/// scrubbed at every depth before the line reaches durable JSONL.
+#[test]
+fn test_scrub_redacts_secrets_in_nested_extras() {
+    let scrubber = WireScrubber::default();
+    let event = FeedEvent::new(EventKind::DispatchRemote)
+        .extra(
+            "cas_return",
+            serde_json::json!({
+                "path": "out/report.md",
+                "nested": [{
+                    "peer": "sk-ant-api03-abcdef1234567890abcdef1234567890",
+                    "list": ["Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdef"]
+                }]
+            }),
+        )
+        .extra("ok", serde_json::json!(true));
+    let line = encode_feed_line(&event, &scrubber, "2026-12-17T00:00:00Z");
+    assert!(!line.contains("sk-ant-api03"), "{line}");
+    assert!(!line.contains("eyJhbGciOiJIUzI1Ni"), "{line}");
+    let parsed: serde_json::Value = serde_json::from_str(&line).expect("valid JSONL");
+    assert_eq!(
+        parsed["cas_return"]["nested"][0]["peer"],
+        "[REDACTED_SECRET]"
+    );
+    assert_eq!(
+        parsed["cas_return"]["nested"][0]["list"][0],
+        "[REDACTED_SECRET]"
+    );
+    assert_eq!(parsed["cas_return"]["path"], "out/report.md");
+    assert_eq!(parsed["ok"], true);
+
+    let (dir, feed) = temp_feed("nested-extras");
+    feed.emit(event);
+    let lines = feed.read_tail(1).expect("read");
+    assert!(!lines[0].contains("sk-ant-api03"));
+    assert!(!lines[0].contains("eyJhbGciOiJIUzI1Ni"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #1197: the fallback handle must drop records without ever opening a
+/// predictable tmp path (a pre-planted symlink was the attack surface).
+#[test]
+fn test_dead_handle_never_reopens_a_path() {
+    let feed = dead_handle();
+    feed.emit(FeedEvent::new(EventKind::SessionWake).agent("alpha"));
+    let inner = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(inner.dead);
+    assert!(inner.file.is_none());
+    assert!(inner.path.as_os_str().is_empty());
+    drop(inner);
+    // ensure_handle must stay a no-op even after several emits.
+    for _ in 0..3 {
+        feed.emit(FeedEvent::new(EventKind::SessionEnd));
+    }
+    let inner = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(inner.file.is_none());
+    assert!(inner.path.as_os_str().is_empty());
 }

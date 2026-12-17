@@ -114,18 +114,30 @@ async fn test_discovered_peer_pairing_state_and_alias_lookup() {
     assert!(!discovered[0].is_blocked);
 
     // Lookup by alias (case-insensitive)
-    let found_by_alias = manager.find_discovered("TARGET-GPU-WORKER").await;
-    assert!(found_by_alias.is_some());
-    assert_eq!(found_by_alias.unwrap().node_id, node_id_remote);
+    // #1197: identifier resolution is Result<Option<_>, _> — ambiguity is an
+    // error, a missing peer is None; neither may be treated as a found peer.
+    let found_by_alias = manager
+        .find_discovered("TARGET-GPU-WORKER")
+        .await
+        .unwrap()
+        .expect("alias lookup");
+    assert_eq!(found_by_alias.node_id, node_id_remote);
 
     // Lookup by partial hex prefix (>= 8 chars)
-    let found_by_prefix = manager.find_discovered("11223344").await;
-    assert!(found_by_prefix.is_some());
-    assert_eq!(found_by_prefix.unwrap().alias, "target-gpu-worker");
+    let found_by_prefix = manager
+        .find_discovered("11223344")
+        .await
+        .unwrap()
+        .expect("prefix lookup");
+    assert_eq!(found_by_prefix.alias, "target-gpu-worker");
 
     // Lookup by URN
-    let found_by_urn = manager.find_discovered(&node_urn_remote).await;
-    assert!(found_by_urn.is_some());
+    let found_by_urn = manager
+        .find_discovered(&node_urn_remote)
+        .await
+        .unwrap()
+        .expect("URN lookup");
+    assert_eq!(found_by_urn.node_urn, node_urn_remote);
 
     // Update with another endpoint
     manager
@@ -138,7 +150,11 @@ async fn test_discovered_peer_pairing_state_and_alias_lookup() {
         )
         .await;
 
-    let updated = manager.find_discovered("target-gpu-worker").await.unwrap();
+    let updated = manager
+        .find_discovered("target-gpu-worker")
+        .await
+        .unwrap()
+        .expect("updated peer");
     assert_eq!(updated.endpoints.len(), 2);
     assert_eq!(updated.endpoints[0], "10.0.0.5:4242");
     assert!(updated
@@ -183,7 +199,11 @@ async fn test_first_encounter_consent_gate_and_approval_transition() {
         .await;
 
     // Verify unapproved state
-    let unapproved = manager.find_discovered(&id_b.alias).await.unwrap();
+    let unapproved = manager
+        .find_discovered(&id_b.alias)
+        .await
+        .unwrap()
+        .expect("unapproved peer");
     assert!(!unapproved.is_pinned);
 
     // Operator pins Node B
@@ -217,7 +237,11 @@ async fn test_first_encounter_consent_gate_and_approval_transition() {
         )
         .await;
 
-    let approved = manager.find_discovered(&id_b.alias).await.unwrap();
+    let approved = manager
+        .find_discovered(&id_b.alias)
+        .await
+        .unwrap()
+        .expect("approved peer");
     assert!(approved.is_pinned);
 
     manager.shutdown();
@@ -387,7 +411,11 @@ async fn test_blocked_peer_ignored_during_discovery() {
         )
         .await;
 
-    let found = manager.find_discovered("rogue-spammer").await.unwrap();
+    let found = manager
+        .find_discovered("rogue-spammer")
+        .await
+        .unwrap()
+        .expect("blocked peer");
     assert!(found.is_blocked);
 
     manager.shutdown();

@@ -80,6 +80,25 @@ impl WireScrubber {
         current
     }
 
+    /// Redacts a structured JSON value recursively (#1197): every string at
+    /// any depth passes through [`Self::scrub_text`], while object keys stay
+    /// structural so the consumer's field names cannot be rewritten by DLP.
+    /// Non-string scalars pass through unchanged.
+    pub fn scrub_value(&self, value: &serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(s) => serde_json::Value::String(self.scrub_text(s)),
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.iter().map(|item| self.scrub_value(item)).collect())
+            }
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), self.scrub_value(item)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
     /// Redacts known secrets and credential patterns from arbitrary wire bytes.
     /// Non-UTF-8 payloads are returned borrowed and untouched.
     pub fn scrub_bytes<'a>(&self, plaintext: &'a [u8]) -> Cow<'a, [u8]> {
@@ -196,3 +215,7 @@ mod tests {
         assert_eq!(wire.scrub_text(urn), urn);
     }
 }
+
+#[cfg(test)]
+#[path = "wire_scrubber_tests.rs"]
+mod structured_tests;

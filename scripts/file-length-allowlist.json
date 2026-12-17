@@ -464,8 +464,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801); sanitize peer alias before logging (#997)"
   },
   "kervan-core/src/mesh/events_feed.rs": {
-    "max": 582,
-    "reason": "scheduler lifecycle event kinds (#1104)"
+    "max": 412,
+    "reason": "Combine #1197 structured-scrubbing split with #1194 read-only Ask bypass event kind (#1194 + #1197 merge)"
   },
   "kervan-core/src/mesh/extraction.rs": {
     "max": 471,

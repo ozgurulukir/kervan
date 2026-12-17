@@ -198,23 +198,14 @@ fn encode_feed_line(event: &FeedEvent, scrubber: &WireScrubber, ts: &str) -> Str
         }
     }
     for (key, value) in &event.extra {
-        // Extra scalar string values are scrubbed too; structured values are
-        // serialized as-is (they must not embed secrets — caller's contract).
-        match value {
-            serde_json::Value::String(s) => {
-                parts.push(format!(
-                    "\"{key}\":{}",
-                    serde_json::to_string(&scrubber.scrub_text(s))
-                        .unwrap_or_else(|_| "\"\"".into())
-                ));
-            }
-            other => {
-                parts.push(format!(
-                    "\"{key}\":{}",
-                    serde_json::to_string(other).unwrap_or_else(|_| "null".into())
-                ));
-            }
-        }
+        // #1197: extras are frequently structured (peer/agent usage fields).
+        // Scrub recursively so a token nested inside an object or array can
+        // never reach the durable JSONL — top-level strings were never enough.
+        let scrubbed = scrubber.scrub_value(value);
+        parts.push(format!(
+            "\"{key}\":{}",
+            serde_json::to_string(&scrubbed).unwrap_or_else(|_| "null".into())
+        ));
     }
     format!("{{{}}}", parts.join(","))
 }
@@ -228,6 +219,8 @@ pub struct EventsFeed {
 struct FeedInner {
     path: PathBuf,
     file: Option<File>,
+    /// A no-state-root fallback: never re-open any path (#1197).
+    dead: bool,
 }
 
 impl EventsFeed {
@@ -240,6 +233,7 @@ impl EventsFeed {
             inner: Mutex::new(FeedInner {
                 path,
                 file: Some(file),
+                dead: false,
             }),
             scrubber: WireScrubber::default(),
         })
@@ -290,6 +284,13 @@ impl EventsFeed {
     /// reached [`FEED_ROTATE_BYTES`]. Rotation renames `live.jsonl` to
     /// `live.1.jsonl` (replacing any older generation).
     fn ensure_handle(&self, inner: &mut FeedInner) -> std::io::Result<()> {
+        // A dead handle stays dead: dropping records is the whole point of
+        // the no-state-root fallback; re-opening a predictable tmp path
+        // (#1197) would write where no feed reader looks and follow a
+        // pre-planted symlink.
+        if inner.dead {
+            return Ok(());
+        }
         let needs_reopen = match inner.file.as_ref() {
             Some(file) => {
                 // Refresh metadata; a missing file (rotated away underneath
@@ -329,8 +330,10 @@ static FEED: OnceLock<Arc<EventsFeed>> = OnceLock::new();
 fn dead_handle() -> EventsFeed {
     EventsFeed {
         inner: Mutex::new(FeedInner {
-            path: std::env::temp_dir().join("kervan-events-dead"),
+            // Empty path sentinel: nothing can be opened or rotated (#1197).
+            path: PathBuf::new(),
             file: None,
+            dead: true,
         }),
         scrubber: WireScrubber::default(),
     }

@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 
 use crate::brand;
 
+#[cfg(test)]
+#[path = "bounded_read_tests.rs"]
+mod bounded_read_tests;
 pub mod frontmatter;
 pub mod mcp_config;
 pub mod mcp_config_tests;
@@ -141,4 +144,61 @@ fn brand_home_from_env() -> Option<PathBuf> {
 /// that `.kervan/…` and `.agents/…` roots hang off.
 fn user_home_from_env() -> Option<PathBuf> {
     brand::user_home_opt()
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// #1197 — bounded metadata reads
+//
+// Skill frontmatter, MCP configs and plugin manifests are metadata, never
+// whole corpora. A FIFO (or a symlink to one) blocked `read_to_string`
+// forever; an oversized file could exhaust the daemon. One shared reader
+// checks the file type and cap before reading, then caps the read itself
+// against a metadata/handle race.
+// ══════════════════════════════════════════════════════════════════════
+
+/// Hard cap on any single discovery metadata file (256 KiB).
+pub(crate) const MAX_DISCOVERY_METADATA_BYTES: u64 = 256 * 1024;
+
+/// Reads at most [`MAX_DISCOVERY_METADATA_BYTES`] from a regular file.
+/// Non-regular files (FIFOs, directories, devices) and oversized files are
+/// refused with `InvalidData` before any content read. Symlinks to regular
+/// files still work; symlinks to FIFOs are refused by the metadata check.
+pub(crate) async fn read_bounded_text(path: &Path) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+
+    let meta = tokio::fs::metadata(path).await?;
+    if !meta.file_type().is_file() || meta.len() > MAX_DISCOVERY_METADATA_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "discovery metadata must be a regular file within the size cap",
+        ));
+    }
+    // O_NONBLOCK keeps a path swapped to a FIFO between the two metadata
+    // checks from blocking the open; the handle check still rejects it.
+    #[cfg(unix)]
+    let file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .await?;
+    #[cfg(not(unix))]
+    let file = tokio::fs::File::open(path).await?;
+    let handle_meta = file.metadata().await?;
+    if !handle_meta.file_type().is_file() || handle_meta.len() > MAX_DISCOVERY_METADATA_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "discovery metadata changed during open (non-regular or oversized)",
+        ));
+    }
+    let mut content = String::new();
+    file.take(MAX_DISCOVERY_METADATA_BYTES + 1)
+        .read_to_string(&mut content)
+        .await?;
+    if content.len() as u64 > MAX_DISCOVERY_METADATA_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "discovery metadata exceeds the size cap",
+        ));
+    }
+    Ok(content)
 }

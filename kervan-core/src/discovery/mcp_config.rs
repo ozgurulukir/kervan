@@ -190,7 +190,7 @@ async fn scan_plugin_mcp_scoped(plugins_dir: &Path, project_scope: bool) -> Vec<
 /// A missing file is normal (silent); a file that EXISTS but fails to parse
 /// is a misconfiguration the operator must see.
 pub(super) async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerInfo> {
-    let content = match fs::read_to_string(path).await {
+    let content = match super::read_bounded_text(path).await {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(e) => {

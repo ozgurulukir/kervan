@@ -172,24 +172,21 @@ impl PairingState {
         map.values().cloned().collect()
     }
 
-    /// Resolves a discovered peer by alias, URN, full hex ID, or partial prefix.
-    pub async fn find_discovered(&self, query: &str) -> Option<DiscoveredPeer> {
-        let q = query.trim();
-        let stripped = q.strip_prefix("urn:kervan:node:").unwrap_or(q);
+    /// Resolves a discovered peer by exact node id / URN, unique alias, or
+    /// unique >=8-char node-id prefix. Ambiguous matches are errors (#1197);
+    /// the same shared resolver serves the Consent Gate and `mesh pair`.
+    pub async fn find_discovered(&self, query: &str) -> Result<Option<DiscoveredPeer>, String> {
         let map = self.discovered.read().await;
-
-        if let Some(p) = map.get(stripped) {
-            return Some(p.clone());
-        }
-        for p in map.values() {
-            if p.alias.eq_ignore_ascii_case(q) || p.node_urn == q {
-                return Some(p.clone());
-            }
-            if stripped.len() >= 8 && p.node_id.starts_with(stripped) {
-                return Some(p.clone());
-            }
-        }
-        None
+        let id = crate::mesh::resolve_identifier(
+            query,
+            map.values().map(|p| crate::mesh::IdentifierFields {
+                node_id: &p.node_id,
+                node_urn: &p.node_urn,
+                alias: &p.alias,
+                sas_code: "",
+            }),
+        )?;
+        Ok(id.and_then(|node_id| map.get(node_id).cloned()))
     }
 
     /// Prunes entries not seen within `ttl_secs`. Wired into the discovery
@@ -228,11 +225,11 @@ mod tests {
 
         state.record_peer(peer.clone()).await;
 
-        let found_by_alias = state.find_discovered("worker-box").await;
+        let found_by_alias = state.find_discovered("worker-box").await.unwrap();
         assert!(found_by_alias.is_some());
         assert_eq!(found_by_alias.unwrap().node_id, peer.node_id);
 
-        let found_by_prefix = state.find_discovered("abcdef12").await;
+        let found_by_prefix = state.find_discovered("abcdef12").await.unwrap();
         assert!(found_by_prefix.is_some());
 
         let list = state.list_discovered().await;
@@ -286,6 +283,7 @@ mod tests {
         let stored = state
             .find_discovered("cap-peer")
             .await
+            .unwrap()
             .expect("Discovered")
             .endpoints;
         assert_eq!(stored.len(), MAX_DISCOVERED_ENDPOINTS);
@@ -293,3 +291,7 @@ mod tests {
         assert!(!stored.contains(&format!("10.0.0.{}:4242", MAX_DISCOVERED_ENDPOINTS + 2)));
     }
 }
+
+#[cfg(test)]
+#[path = "pairing_resolution_tests.rs"]
+mod resolution_tests;

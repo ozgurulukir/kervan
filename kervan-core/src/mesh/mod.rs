@@ -30,6 +30,7 @@ pub mod legacy_state;
 pub mod mailbox;
 pub mod noise;
 pub mod pairing;
+pub mod pairing_resolution;
 pub mod peers;
 pub mod router;
 mod router_cas;
@@ -59,6 +60,7 @@ pub use cas::{
     CAS_MAX_TRANSFER_BYTES, DEFAULT_CAS_BUDGET_BYTES,
 };
 pub use cli_args::{has_yes_flag, mesh_positionals, parse_projects_flag, parse_tier_flag};
+pub use consent_gate::{resolve_identifier, IdentifierFields};
 pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
 pub use extraction::{ExtractionError, ExtractionGuard};
@@ -82,6 +84,7 @@ pub use noise::{
     evaluate_remote_hello, HandshakeHello, HandshakeOutcome, NoiseError, NoiseSession,
 };
 pub use pairing::{detect_system_capabilities, DiscoveredPeer, PairingState, ReachabilityStatus};
+pub use pairing_resolution::{is_endpoint_literal, resolve_pair_endpoint};
 pub use peers::{
     format_allowed_projects, format_project_denial_hint, normalize_allowed_projects,
     parse_projects_value, refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload,
