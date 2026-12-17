@@ -424,8 +424,8 @@
     "reason": "leveled tracing macros replace accept-path warnings (#604); drop-order comment on the reclaim-redundant remove_file (#905)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1817,
-    "reason": "merge_git_env kit field init (#1152)"
+    "max": 1821,
+    "reason": "install the configured exact-secret scrubber on the daemon search engine (#1187)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 819,

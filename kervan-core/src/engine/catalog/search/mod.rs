@@ -23,6 +23,7 @@ pub use vector::{cosine_similarity, EmbeddingProvider, LocalHeuristicEmbedding, 
 
 use crate::config::CatalogSearchConfig;
 use crate::engine::catalog::entry::IndexEntry;
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// Thread-safe hybrid search engine for catalog deliverables.
 #[derive(Clone)]
@@ -33,6 +34,10 @@ pub struct CatalogSearchEngine {
     embedder: Arc<dyn EmbeddingProvider>,
     max_doc_bytes: usize,
     enabled: bool,
+    /// Installed by the daemon from `config.wire_secret_values()` so emitted
+    /// search fields cannot carry configured exact secrets (#1187). `Arc`
+    /// keeps the engine `Clone` without requiring `WireScrubber: Clone`.
+    scrubber: Arc<WireScrubber>,
 }
 
 impl CatalogSearchEngine {
@@ -54,7 +59,14 @@ impl CatalogSearchEngine {
             embedder,
             max_doc_bytes: config.max_doc_bytes,
             enabled: config.enabled,
+            scrubber: Arc::new(WireScrubber::default()),
         }
+    }
+
+    /// Install the daemon's configured scrubber before the engine is shared.
+    pub fn with_scrubber(mut self, scrubber: WireScrubber) -> Self {
+        self.scrubber = Arc::new(scrubber);
+        self
     }
 
     /// Check if hybrid search is enabled by configuration.
@@ -193,7 +205,13 @@ impl CatalogSearchEngine {
         // 3. RRF merge
         let all_results = {
             let docs = self.docs.read().await;
-            reciprocal_rank_fusion(&bm25_ranks, &vec_ranks, &docs, fetch_k)
+            reciprocal_rank_fusion(
+                &bm25_ranks,
+                &vec_ranks,
+                &docs,
+                fetch_k,
+                self.scrubber.as_ref(),
+            )
         };
 
         // 4. Project filter & limit

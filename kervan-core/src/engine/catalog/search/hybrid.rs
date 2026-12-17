@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::indexer::SearchDocument;
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// Ranked search result item with metadata and freshness badge.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -28,11 +29,17 @@ pub struct SearchResultItem {
 ///
 /// Constant $k = 60$ ensures stable score distribution. Fresh deliverables
 /// receive a 15% freshness factor boost to outrank stale ones.
+///
+/// `scrubber` is the daemon's configured scrubber (exact secrets included);
+/// callers construct it once, not per result. `urn`, `project` and `category`
+/// are structural identifiers used for routing and filtering, so they are
+/// deliberately left intact — scrubbing them would break result identity.
 pub fn reciprocal_rank_fusion(
     bm25_results: &[(String, f64)],
     vec_results: &[(String, f64)],
     docs: &HashMap<String, SearchDocument>,
     top_k: usize,
+    scrubber: &WireScrubber,
 ) -> Vec<SearchResultItem> {
     const K: f64 = 60.0;
     const FRESHNESS_BOOST: f64 = 1.15;
@@ -70,7 +77,7 @@ pub fn reciprocal_rank_fusion(
             };
 
             let snippet = doc.excerpt.as_ref().map(|exc| {
-                let scrubbed = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(exc);
+                let scrubbed = scrubber.scrub_text(exc);
                 let exc = scrubbed.as_str();
                 if exc.len() > 160 {
                     let truncated =
@@ -87,9 +94,10 @@ pub fn reciprocal_rank_fusion(
                 project: doc.project_slug.clone(),
                 urn: doc.urn.clone(),
                 category: doc.category.clone(),
-                path: doc.path.clone(),
-                name: doc.name.clone(),
-                description: doc.description.clone(),
+                // These three become tool-result title/snippet text (#1187).
+                path: scrubber.scrub_text(&doc.path),
+                name: scrubber.scrub_text(&doc.name),
+                description: doc.description.as_ref().map(|d| scrubber.scrub_text(d)),
                 score,
                 freshness_badge,
                 is_fresh: doc.is_fresh,
@@ -142,7 +150,7 @@ mod tests {
         let bm25 = vec![("doc1".to_string(), 10.0), ("doc2".to_string(), 5.0)];
         let vec = vec![("doc1".to_string(), 0.9), ("doc3".to_string(), 0.8)];
 
-        let results = reciprocal_rank_fusion(&bm25, &vec, &docs, 10);
+        let results = reciprocal_rank_fusion(&bm25, &vec, &docs, 10, &WireScrubber::default());
         assert!(!results.is_empty());
         assert_eq!(results[0].urn, "doc1", "doc1 in both lists must rank first");
         assert!(results[0].is_fresh);
@@ -160,7 +168,7 @@ mod tests {
         let bm25 = vec![("doc_stale".to_string(), 10.0)];
         let vec = vec![("doc_fresh".to_string(), 0.9)];
 
-        let results = reciprocal_rank_fusion(&bm25, &vec, &docs, 10);
+        let results = reciprocal_rank_fusion(&bm25, &vec, &docs, 10, &WireScrubber::default());
         assert_eq!(results.len(), 2);
         assert_eq!(
             results[0].urn, "doc_fresh",

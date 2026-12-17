@@ -45,5 +45,6 @@ fn telemetry_paths_use_installed_scrubber_not_default() {
     assert!(COLLECTOR.contains("let scrubber = &self.scrubber;"));
     assert!(EVENTS.contains("scrubber: &WireScrubber,"));
     assert!(HEALTH.contains("scrubber: &WireScrubber,"));
-    assert!(SHARED.contains("cfg.wire_secret_values()"));
+    assert!(SHARED.contains(".wire_secret_values()"));
+    assert!(!SHARED.contains("brand_home::state_path"));
 }

@@ -1378,9 +1378,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     catalog_store.set_memory_store(Arc::clone(&memory_store));
 
-    let search_engine = Arc::new(engine::catalog::CatalogSearchEngine::new(
-        &kervan_config.catalog.search,
-    ));
+    let search_engine = Arc::new(
+        engine::catalog::CatalogSearchEngine::new(&kervan_config.catalog.search).with_scrubber(
+            kervan_core::mesh::wire_scrubber::WireScrubber::new(
+                &kervan_config.wire_secret_values(),
+            ),
+        ),
+    );
     catalog_store
         .set_search_engine(Arc::clone(&search_engine))
         .await;

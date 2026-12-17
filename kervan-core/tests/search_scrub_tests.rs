@@ -1,7 +1,11 @@
 //! Regression tests for #1187: search indexing must not follow in-tree
 //! symlinks out of the workspace, and emitted snippets must be scrubbed.
 
-use kervan_core::engine::catalog::search::indexer::extract_excerpt;
+use std::collections::HashMap;
+
+use kervan_core::engine::catalog::search::hybrid::reciprocal_rank_fusion;
+use kervan_core::engine::catalog::search::indexer::{extract_excerpt, SearchDocument};
+use kervan_core::mesh::wire_scrubber::{WireScrubber, REDACTION_MARKER};
 use tempfile::tempdir;
 
 #[cfg(unix)]
@@ -20,10 +24,45 @@ fn symlink_escape_is_not_indexed() {
 }
 
 #[test]
-fn snippets_are_scrubbed_before_emission() {
-    const HYBRID: &str = include_str!("../src/engine/catalog/search/hybrid.rs");
-    assert!(
-        HYBRID.contains("WireScrubber::default().scrub_text(exc)"),
-        "search snippets must pass through the scrubber"
-    );
+fn configured_secret_is_scrubbed_from_emitted_search_fields() {
+    const SECRET: &str = "MYSECRET987";
+    let doc_id = "urn:kervan:artifact:test:leaky";
+    let doc = SearchDocument {
+        doc_id: doc_id.to_string(),
+        project_slug: "test".to_string(),
+        urn: doc_id.to_string(),
+        category: "artifact".to_string(),
+        name: format!("report-{SECRET}"),
+        path: format!("docs/{SECRET}.md"),
+        description: Some(format!("summary contains {SECRET}")),
+        excerpt: Some(format!("body contains {SECRET}")),
+        updated_at: chrono::Utc::now(),
+        is_fresh: true,
+    };
+    let mut docs = HashMap::new();
+    docs.insert(doc_id.to_string(), doc);
+
+    // Pattern-only scrubbing would leave this non-pattern secret intact.
+    let scrubber = WireScrubber::new(&[SECRET.to_string()]);
+    let results = reciprocal_rank_fusion(&[(doc_id.to_string(), 1.0)], &[], &docs, 10, &scrubber);
+
+    let item = results.first().expect("the indexed doc must be returned");
+    for field in [
+        item.name.as_str(),
+        item.path.as_str(),
+        item.description.as_deref().unwrap_or(""),
+        item.excerpt_snippet.as_deref().unwrap_or(""),
+    ] {
+        assert!(
+            !field.contains(SECRET),
+            "secret leaked in emitted field: {field}"
+        );
+        assert!(
+            field.contains(REDACTION_MARKER),
+            "field was not scrubbed: {field}"
+        );
+    }
+    // Structural identity survives scrubbing.
+    assert_eq!(item.urn, doc_id);
+    assert_eq!(item.project, "test");
 }

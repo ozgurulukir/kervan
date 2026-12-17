@@ -39,7 +39,7 @@ pub fn query_events(
         since_ts,
         fetch_each,
         cursor_key,
-        &scrubber,
+        scrubber,
         &mut combined,
     )?;
     collect_health_events(
@@ -47,7 +47,7 @@ pub fn query_events(
         since_ts,
         fetch_each,
         cursor_key,
-        &scrubber,
+        scrubber,
         &mut combined,
     )?;
 

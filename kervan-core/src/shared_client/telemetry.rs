@@ -26,16 +26,25 @@ where
     F: FnOnce(&TelemetryCollector) -> Result<T, (i32, String)> + Send + 'static,
 {
     let existing: Option<Arc<TelemetryCollector>> = shared.telemetry.clone();
+    // Read the daemon's live config before crossing into spawn_blocking: the
+    // RwLock guard is not Send, and re-reading the file here would both create
+    // a default config on a fresh install and bypass live config edits (#1187).
+    let wire_secrets: Vec<String> = if existing.is_some() {
+        Vec::new()
+    } else {
+        shared
+            .kervan_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .wire_secret_values()
+    };
     tokio::task::spawn_blocking(move || match existing {
         Some(c) => op(&c),
         None => {
             let mut c = TelemetryCollector::new()
                 .map_err(|e| (JSONRPC_APP_ERROR, format!("Telemetry unavailable: {e}")))?;
-            let cfg = kervan_core::config::load_config_from(&kervan_core::brand_home::state_path(
-                "config.json",
-            ));
             c.set_scrubber(kervan_core::mesh::wire_scrubber::WireScrubber::new(
-                &cfg.wire_secret_values(),
+                &wire_secrets,
             ));
             op(&c)
         }
