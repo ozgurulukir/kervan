@@ -37,15 +37,35 @@ fn usd_to_micros(usd: f64) -> u64 {
     (usd * MICROS_PER_USD).round().max(0.0) as u64
 }
 
-/// RAII release of an in-flight cost reservation.
+/// RAII release of an in-flight cost reservation. Recorded spend consumes
+/// the reservation it belongs to, so `spend + reserved` never counts the same
+/// agent's upper bound twice (#1185).
 pub struct CostReservation {
-    reserved: Arc<AtomicU64>,
-    micros: u64,
+    shared: Arc<AtomicU64>,
+    remaining: Arc<AtomicU64>,
+}
+
+impl CostReservation {
+    /// Fold this agent's recorded cost against its own reservation, leaving
+    /// other agents' reservations untouched (#1185).
+    pub fn consume_usd(&self, cost_usd: f64) {
+        let micros = usd_to_micros(cost_usd);
+        if let Ok(before) =
+            self.remaining
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    Some(left.saturating_sub(micros))
+                })
+        {
+            self.shared
+                .fetch_sub(before - before.saturating_sub(micros), Ordering::Relaxed);
+        }
+    }
 }
 
 impl Drop for CostReservation {
     fn drop(&mut self) {
-        self.reserved.fetch_sub(self.micros, Ordering::Relaxed);
+        let left = self.remaining.swap(0, Ordering::Relaxed);
+        self.shared.fetch_sub(left, Ordering::Relaxed);
     }
 }
 
@@ -64,6 +84,9 @@ pub struct TeamBudgetGuard {
     pub(crate) spend_tokens: Arc<AtomicU64>,
     /// Cost reserved by in-flight agents, not yet recorded as actual spend.
     reserved_micros: Arc<AtomicU64>,
+    /// #1093 run generation carried to each agent's abort registration so a
+    /// fixed-id re-run cannot cross-abort an older run's engines (#1185).
+    pub(crate) abort_generation: u64,
 }
 
 impl TeamBudgetGuard {
@@ -75,7 +98,14 @@ impl TeamBudgetGuard {
             spend_micros: Arc::new(AtomicU64::new(0)),
             spend_tokens: Arc::new(AtomicU64::new(0)),
             reserved_micros: Arc::new(AtomicU64::new(0)),
+            abort_generation: 0,
         }
+    }
+
+    /// Stamp the run's abort generation onto the per-run ledger (#1185).
+    pub fn with_abort_generation(mut self, generation: u64) -> Self {
+        self.abort_generation = generation;
+        self
     }
 
     /// Fold one agent's spend into the shared ledger.
@@ -85,6 +115,20 @@ impl TeamBudgetGuard {
             .fetch_add(usd_to_micros(cost_usd), Ordering::Relaxed);
     }
 
+    /// Record spend while consuming it against that agent's own reservation,
+    /// so the pre-spawn gate never counts one agent's cost twice (#1185).
+    pub fn record_with_reservation(
+        &self,
+        reservation: Option<&CostReservation>,
+        tokens: u64,
+        cost_usd: f64,
+    ) {
+        self.record(tokens, cost_usd);
+        if let Some(res) = reservation {
+            res.consume_usd(cost_usd);
+        }
+    }
+
     /// Reserve an agent's upper-bound cost while it is in flight. The
     /// reservation is released by the returned guard and never counted as
     /// actual spend (#1185).
@@ -92,8 +136,8 @@ impl TeamBudgetGuard {
         let micros = usd_to_micros(cost_usd);
         self.reserved_micros.fetch_add(micros, Ordering::Relaxed);
         CostReservation {
-            reserved: Arc::clone(&self.reserved_micros),
-            micros,
+            shared: Arc::clone(&self.reserved_micros),
+            remaining: Arc::new(AtomicU64::new(micros)),
         }
     }
 
