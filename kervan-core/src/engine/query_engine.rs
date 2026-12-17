@@ -458,6 +458,12 @@ impl QueryEngine {
         let _ = self.abort_tx.send(true);
     }
 
+    /// Clone of the abort sender, so a coordinator can stop a detached query
+    /// loop even after its event pump future has been dropped (#1185).
+    pub fn abort_handle(&self) -> watch::Sender<bool> {
+        self.abort_tx.clone()
+    }
+
     /// Shared warmup manager (for inspecting rule usage stats and the warm
     /// file cache).
     pub fn warmup_manager_arc(

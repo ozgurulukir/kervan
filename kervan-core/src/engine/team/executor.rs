@@ -1053,6 +1053,10 @@ impl TeamExecutor {
             {
                 Ok(res) => res,
                 Err(_) => {
+                    // Dropping the mode future also drops every agent's event
+                    // pump, so the normal pump -> engine.abort() path is gone.
+                    // Signal the engines directly before reporting timeout.
+                    engine_aborts::abort_team(&team_id);
                     let _ = abort_tx_clone.send(true);
                     let err_msg = format!("Team execution timed out after {}s", secs);
                     let timed_out_team = self
@@ -1277,7 +1281,7 @@ impl TeamExecutor {
         team_id: &str,
         agent_id: &str,
     ) -> Option<String> {
-        let reason = budget.breach_reason(0)?;
+        let reason = budget.breach_reason_reserved(0, 0.0)?;
         self.emit_team_error(team_id, Some(agent_id), format!("spawn skipped: {reason}"));
         Some(reason)
     }
@@ -2531,6 +2535,9 @@ impl TeamExecutor {
         let max_budget = agent_policy.as_ref().and_then(|p| p.max_cost_usd);
         let max_tokens_budget = agent_policy.as_ref().and_then(|p| p.max_tokens);
         let agent_timeout_secs = agent_policy.as_ref().map(|p| p.timeout_secs);
+        // Reserve the agent's upper-bound cost so the pre-spawn gate of later
+        // agents sees in-flight spend, not only recorded spend (#1185).
+        let _cost_reservation = budget.and_then(|guard| max_budget.map(|c| guard.reserve_cost(c)));
 
         // Filter tools based on policy and enforce anti-tamper exclusions
         let filtered_tools = {
@@ -2574,7 +2581,7 @@ impl TeamExecutor {
         // #382: the recorded trajectory needs the team run id (the events
         // path defaults a missing id to ""), so keep it before the unwrap.
         let team_id_for_record = team_id.as_ref().filter(|t| !t.is_empty()).cloned();
-        let team_id_for_events = team_id.unwrap_or_default();
+        let team_id_for_events = team_id.clone().unwrap_or_default();
 
         let config = subagent_engine_config(
             &kit,
@@ -2592,6 +2599,9 @@ impl TeamExecutor {
         );
 
         let mut engine = QueryEngine::new(config);
+        let _abort_registration = team_id
+            .as_deref()
+            .map(|team| engine_aborts::Registration::new(team, &agent_id, engine.abort_handle()));
         let mut rx = engine.submit_message(prompt).await;
 
         let mut final_text = String::new();
@@ -4949,6 +4959,7 @@ mod worktree_preservation_tests {
 }
 mod absorb;
 mod dispatch;
+mod engine_aborts;
 
 use absorb::AbsorbStrategy;
 use dispatch::{DispatchFailure, DispatchRequest};

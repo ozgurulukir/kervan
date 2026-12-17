@@ -37,6 +37,18 @@ fn usd_to_micros(usd: f64) -> u64 {
     (usd * MICROS_PER_USD).round().max(0.0) as u64
 }
 
+/// RAII release of an in-flight cost reservation.
+pub struct CostReservation {
+    reserved: Arc<AtomicU64>,
+    micros: u64,
+}
+
+impl Drop for CostReservation {
+    fn drop(&mut self) {
+        self.reserved.fetch_sub(self.micros, Ordering::Relaxed);
+    }
+}
+
 /// Live team-spend ledger for one team run, shared by every agent of the run
 /// through `Arc` counters (issue #162 item 6). Microdollars keep the cost
 /// accumulator integral across threads without rounding sub-$0.005 spend to
@@ -50,6 +62,8 @@ pub struct TeamBudgetGuard {
     pub(crate) max_tokens: Option<u64>,
     pub(crate) spend_micros: Arc<AtomicU64>,
     pub(crate) spend_tokens: Arc<AtomicU64>,
+    /// Cost reserved by in-flight agents, not yet recorded as actual spend.
+    reserved_micros: Arc<AtomicU64>,
 }
 
 impl TeamBudgetGuard {
@@ -60,6 +74,7 @@ impl TeamBudgetGuard {
             max_tokens: budget.max_tokens,
             spend_micros: Arc::new(AtomicU64::new(0)),
             spend_tokens: Arc::new(AtomicU64::new(0)),
+            reserved_micros: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -68,6 +83,46 @@ impl TeamBudgetGuard {
         self.spend_tokens.fetch_add(tokens, Ordering::Relaxed);
         self.spend_micros
             .fetch_add(usd_to_micros(cost_usd), Ordering::Relaxed);
+    }
+
+    /// Reserve an agent's upper-bound cost while it is in flight. The
+    /// reservation is released by the returned guard and never counted as
+    /// actual spend (#1185).
+    pub fn reserve_cost(&self, cost_usd: f64) -> CostReservation {
+        let micros = usd_to_micros(cost_usd);
+        self.reserved_micros.fetch_add(micros, Ordering::Relaxed);
+        CostReservation {
+            reserved: Arc::clone(&self.reserved_micros),
+            micros,
+        }
+    }
+
+    /// Breach reason including the cost reserved by all in-flight agents.
+    pub fn breach_reason_reserved(
+        &self,
+        pending_tokens: u64,
+        pending_cost_usd: f64,
+    ) -> Option<String> {
+        let reason = self.breach_reason_live(pending_tokens, pending_cost_usd);
+        if reason.is_some() {
+            return reason;
+        }
+        let reserved = self.reserved_micros.load(Ordering::Relaxed);
+        let micros = self
+            .spend_micros
+            .load(Ordering::Relaxed)
+            .saturating_add(reserved)
+            .saturating_add(usd_to_micros(pending_cost_usd));
+        if let Some(max) = self.max_cost_micros {
+            if micros >= max {
+                return Some(format!(
+                    "team cost budget reached with in-flight reservations: ${:.4} >= ${:.4}",
+                    micros as f64 / MICROS_PER_USD,
+                    max as f64 / MICROS_PER_USD
+                ));
+            }
+        }
+        None
     }
 
     /// Breach reason when the shared spend (+ `pending_tokens` not yet folded
