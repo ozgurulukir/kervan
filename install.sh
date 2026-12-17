@@ -38,7 +38,7 @@ echo ""
 # 1. Build Rust core
 echo "🔨 Building Rust core (release)..."
 cd "$SCRIPT_DIR/kervan-core"
-cargo build --release --quiet
+cargo build --release --locked --quiet
 cd "$SCRIPT_DIR"
 echo "✓ Rust core built"
 
@@ -82,7 +82,7 @@ echo "✓ Rust binary kervan-core → $INSTALL_DIR/bin/"
 
 if [ ! -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
   echo "⚠️  kervan-team binary not found in target/release/ — building kervan-team..."
-  (cd "$SCRIPT_DIR/kervan-core" && cargo build --release --bin kervan-team --quiet)
+  (cd "$SCRIPT_DIR/kervan-core" && cargo build --release --locked --bin kervan-team --quiet)
 fi
 if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
   bash "$BIN_INSTALLER" "$SCRIPT_DIR/kervan-core/target/release/kervan-team" "$INSTALL_DIR/bin/kervan-team"

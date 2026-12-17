@@ -85,7 +85,7 @@ BINARY="$SCRIPT_DIR/kervan-core/target/release/kervan-core"
 if [ ! -f "$BINARY" ]; then
   echo "🔨 Building Rust core (first time, may take a minute)..."
   cd "$SCRIPT_DIR/kervan-core"
-  if ! cargo build --release; then
+  if ! cargo build --release --locked; then
     echo "❌ Build failed"
     exit 1
   fi

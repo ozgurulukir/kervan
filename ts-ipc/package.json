@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"*.test.ts\" \"cli/*.test.ts\" \"cli/**/*.test.ts\" \"gateway/*.test.ts\" \"mesh/*.test.ts\"",
     "build": "esbuild cli.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/kervan.mjs --external:mammoth --external:pdf-parse",
-    "build:rust": "cd ../kervan-core && cargo build --release"
+    "build:rust": "cd ../kervan-core && cargo build --release --locked"
   },
   "dependencies": {
     "mammoth": "^1.13.1",

@@ -11,6 +11,12 @@
 // failure would only teach people that `verify-all` is broken on a fresh
 // machine. CI passes `--require`: there, a missing linter must be loud rather
 // than a gate that silently scanned nothing.
+//
+// Three-way precedence (#1203): the lint-staged pre-commit hook is strict and
+// runs `shellcheck` directly on staged `*.sh` (missing linter ⇒ commit fails);
+// `verify-all` calls this script without `--require` and reports skip-with-
+// reason when the linter is absent; CI calls it with `--require`, so the same
+// absence fails the build. `scripts/run-sh.mjs` follows the same split for bash.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
