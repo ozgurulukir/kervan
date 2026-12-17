@@ -52,16 +52,18 @@ pub(super) async fn scm_talk_tail(
         .collect();
     let total = messages.len();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "messages": tail,
-                "count": tail.len(),
-                "total": total,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "messages": tail,
+                    "count": tail.len(),
+                    "total": total,
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_search_history(
@@ -158,16 +160,18 @@ pub(super) async fn scm_search_history(
     }
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "results": results,
-                "count": results.len(),
-                "query": query,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "results": results,
+                    "count": results.len(),
+                    "query": query,
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_export(
@@ -207,13 +211,15 @@ pub(super) async fn scm_export(
 
     if export_entries.is_empty() {
         let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_APP_ERROR,
-                "No conversation history in the current session".to_string(),
-            )
-            .await;
+        super::log_send(
+            conn_guard
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    "No conversation history in the current session".to_string(),
+                )
+                .await,
+        );
     } else {
         let markdown = engine::export::format_transcript_to_markdown(&export_entries);
         let file_path = match output_path {
@@ -225,13 +231,15 @@ pub(super) async fn scm_export(
                     Ok(contained) => contained,
                     Err(e) => {
                         let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard
-                            .send_error(
-                                Some(id),
-                                JSONRPC_APP_ERROR,
-                                format!("Export path rejected: {e}"),
-                            )
-                            .await;
+                        super::log_send(
+                            conn_guard
+                                .send_error(
+                                    Some(id),
+                                    JSONRPC_APP_ERROR,
+                                    format!("Export path rejected: {e}"),
+                                )
+                                .await,
+                        );
                         return;
                     }
                 }
@@ -256,25 +264,29 @@ pub(super) async fn scm_export(
         let mut conn_guard = writer.lock().await;
         match write_res {
             Ok(()) => {
-                let _ = conn_guard
-                    .send_response(
-                        id,
-                        serde_json::json!({
-                            "file_path": file_path.to_string_lossy(),
-                            "message_count": export_entries.len(),
-                            "size_bytes": markdown.len(),
-                        }),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_response(
+                            id,
+                            serde_json::json!({
+                                "file_path": file_path.to_string_lossy(),
+                                "message_count": export_entries.len(),
+                                "size_bytes": markdown.len(),
+                            }),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to write export file: {}", e),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to write export file: {}", e),
+                        )
+                        .await,
+                );
             }
         }
     }

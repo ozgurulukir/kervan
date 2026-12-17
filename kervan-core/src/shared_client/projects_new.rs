@@ -105,13 +105,15 @@ pub(crate) async fn scm_projects_new(
     let abs_path = std::path::PathBuf::from(&expanded);
     if !abs_path.is_dir() {
         let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_APP_ERROR,
-                format!("Directory does not exist: {}", expanded),
-            )
-            .await;
+        super::super::log_send(
+            conn_guard
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("Directory does not exist: {}", expanded),
+                )
+                .await,
+        );
     } else {
         let desc = description.unwrap_or_else(|| {
             abs_path
@@ -167,37 +169,45 @@ pub(crate) async fn scm_projects_new(
                 {
                     Ok(message_count) => {
                         let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard
-                            .send_response(
-                                id,
-                                serde_json::json!({
-                                    "project": project,
-                                    "switched": true,
-                                    "message_count": message_count,
-                                    "session_id": session_id,
-                                }),
-                            )
-                            .await;
+                        super::super::log_send(
+                            conn_guard
+                                .send_response(
+                                    id,
+                                    serde_json::json!({
+                                        "project": project,
+                                        "switched": true,
+                                        "message_count": message_count,
+                                        "session_id": session_id,
+                                    }),
+                                )
+                                .await,
+                        );
                     }
                     Err(error) => {
                         let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard
-                            .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
-                            .await;
+                        super::super::log_send(
+                            conn_guard
+                                .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                                .await,
+                        );
                     }
                 }
             }
             Err(ProjectsNewError::Trust(error)) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
-                    .await;
+                super::super::log_send(
+                    conn_guard
+                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, error)
+                        .await,
+                );
             }
             Err(ProjectsNewError::Other(error)) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(Some(id), JSONRPC_APP_ERROR, error)
-                    .await;
+                super::super::log_send(
+                    conn_guard
+                        .send_error(Some(id), JSONRPC_APP_ERROR, error)
+                        .await,
+                );
             }
         }
     }

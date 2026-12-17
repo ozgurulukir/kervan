@@ -89,13 +89,15 @@ pub(super) async fn switch_model_in_registry(
     let new_model = new_model.trim().to_string();
     if new_model.is_empty() {
         let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_INVALID_PARAMS,
-                "model must not be empty".into(),
-            )
-            .await;
+        super::log_send(
+            conn_guard
+                .send_error(
+                    Some(id),
+                    JSONRPC_INVALID_PARAMS,
+                    "model must not be empty".into(),
+                )
+                .await,
+        );
         return;
     }
     let (caller_session, caller_session_id) = caller;
@@ -111,13 +113,15 @@ pub(super) async fn switch_model_in_registry(
                 // Not-found follows the repo-wide APP_ERROR convention; it must
                 // never carry SESSION_BUSY, whose value clients read as proof of
                 // a live turn on the submit path (web `isBusyRefusal`).
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("session not found: {tid}"),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("session not found: {tid}"),
+                        )
+                        .await,
+                );
                 return;
             }
         },
@@ -151,16 +155,18 @@ pub(super) async fn switch_model_in_registry(
         }
     }
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "switched": true,
-                "model": new_model,
-                "session_id": resolved_id,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "switched": true,
+                    "model": new_model,
+                    "session_id": resolved_id,
+                }),
+            )
+            .await,
+    );
 }
 
 async fn send_busy_model_error(
@@ -171,26 +177,28 @@ async fn send_busy_model_error(
     current_model: Option<String>,
 ) {
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_error_with_data(
-            Some(id),
-            JSONRPC_SESSION_MUTATION_BUSY,
-            format!(
-                "session busy: cannot switch model while a message is being processed{}",
-                current_model
-                    .as_deref()
-                    .map(|m| format!(" (current_model={m})"))
-                    .unwrap_or_default()
-            ),
-            serde_json::json!({
-                "code": "session_busy",
-                "session_id": resolved_id,
-                "current_model": current_model,
-                "requested_model": requested_model,
-                "deferred": false,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_error_with_data(
+                Some(id),
+                JSONRPC_SESSION_MUTATION_BUSY,
+                format!(
+                    "session busy: cannot switch model while a message is being processed{}",
+                    current_model
+                        .as_deref()
+                        .map(|m| format!(" (current_model={m})"))
+                        .unwrap_or_default()
+                ),
+                serde_json::json!({
+                    "code": "session_busy",
+                    "session_id": resolved_id,
+                    "current_model": current_model,
+                    "requested_model": requested_model,
+                    "deferred": false,
+                }),
+            )
+            .await,
+    );
 }
 
 /// The reply body. Split out so the wire shape — in particular `turn_busy`,

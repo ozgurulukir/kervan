@@ -26,21 +26,25 @@ pub(super) async fn scm_spec_new(
     let mut conn_guard = writer.lock().await;
     match spec_engine.create_spec(&feature_name, wf, st) {
         Ok(config) => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "status": "created",
-                        "feature_name": feature_name,
-                        "config": serde_json::to_value(&config).unwrap_or_default()
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "status": "created",
+                            "feature_name": feature_name,
+                            "config": serde_json::to_value(&config).unwrap_or_default()
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -50,14 +54,18 @@ pub(super) async fn scm_spec_list(work_cwd: &PathBuf, writer: WriterRef<'_>, id:
     let mut conn_guard = writer.lock().await;
     match spec_engine.list_specs() {
         Ok(specs) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"specs": specs}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"specs": specs}))
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -72,14 +80,18 @@ pub(super) async fn scm_spec_show(
     let mut conn_guard = writer.lock().await;
     match spec_engine.get_spec(&feature_name) {
         Ok(summary) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::to_value(&summary).unwrap_or_default())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::to_value(&summary).unwrap_or_default())
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -94,14 +106,18 @@ pub(super) async fn scm_spec_status(
     let mut conn_guard = writer.lock().await;
     match spec_engine.get_status(&feature_name) {
         Ok(progress) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::to_value(&progress).unwrap_or_default())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::to_value(&progress).unwrap_or_default())
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -120,9 +136,11 @@ pub(super) async fn scm_spec_run(
         match spec_engine.get_task(&feature_name, tid) {
             Ok(t) => Some(t),
             Err(e) => {
-                let _ = conn_guard
-                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                        .await,
+                );
                 return ScmFlow::Continue;
             }
         }
@@ -130,36 +148,42 @@ pub(super) async fn scm_spec_run(
         match spec_engine.next_task(&feature_name) {
             Ok(t) => t,
             Err(e) => {
-                let _ = conn_guard
-                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                        .await,
+                );
                 return ScmFlow::Continue;
             }
         }
     };
     match task {
         Some(t) => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "status": "ready",
-                        "task_id": t.id,
-                        "task_description": t.description,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "status": "ready",
+                            "task_id": t.id,
+                            "task_description": t.description,
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "status": "all_complete",
-                        "message": "All tasks are completed"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "status": "all_complete",
+                            "message": "All tasks are completed"
+                        }),
+                    )
+                    .await,
+            );
         }
     }
     ScmFlow::Continue
@@ -176,21 +200,25 @@ pub(super) async fn scm_spec_edit(
     let mut conn_guard = writer.lock().await;
     match spec_engine.read_phase_doc(&feature_name, &phase) {
         Ok(content) => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "feature_name": feature_name,
-                        "phase": phase,
-                        "content": content,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "feature_name": feature_name,
+                            "phase": phase,
+                            "content": content,
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_SESSION_BUSY, e.to_string())
+                    .await,
+            );
         }
     }
 }

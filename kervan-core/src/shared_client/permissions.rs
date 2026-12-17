@@ -37,12 +37,14 @@ pub(super) async fn scm_permission_status(
     let count = rule_list.len();
     let mode = serde_json::to_value(&ctx.mode).unwrap_or(serde_json::json!("default"));
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"rules": rule_list, "count": count, "mode": mode}),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"rules": rule_list, "count": count, "mode": mode}),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_permission_grant(
@@ -65,15 +67,17 @@ pub(super) async fn scm_permission_grant(
         "allow" => "allow",
         other => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_INVALID_PARAMS,
-                    format!(
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INVALID_PARAMS,
+                        format!(
                         "Invalid permission action '{other}'. Expected 'allow', 'deny', or 'ask'."
                     ),
-                )
-                .await;
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -81,9 +85,11 @@ pub(super) async fn scm_permission_grant(
         let mgr = shared.permission_manager.write().await;
         if let Err(e) = mgr.add_rule(category, "user", &tool, rule_content.clone()) {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                    .await,
+            );
             return;
         }
         if permanent {
@@ -91,18 +97,20 @@ pub(super) async fn scm_permission_grant(
         }
     }
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "tool": tool,
-                "action": action,
-                "target": target,
-                "permanent": permanent
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "success": true,
+                    "tool": tool,
+                    "action": action,
+                    "target": target,
+                    "permanent": permanent
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_permission_revoke(
@@ -126,12 +134,14 @@ pub(super) async fn scm_permission_revoke(
         count
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"success": removed > 0, "removed": removed}),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"success": removed > 0, "removed": removed}),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_permissions_info(
@@ -163,26 +173,30 @@ pub(super) async fn scm_permissions_add_rule(
         let mgr = shared.permission_manager.write().await;
         if let Err(e) = mgr.add_rule(&category, "config", &tool_name, rule_content.clone()) {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                    .await,
+            );
             return;
         }
         crate::permissions::persist_context_to_config(&mgr.get_context());
     }
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "message": "Rule added and persisted to config.",
-                "category": category,
-                "tool_name": tool_name,
-                "rule_content": rule_content
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "success": true,
+                    "message": "Rule added and persisted to config.",
+                    "category": category,
+                    "tool_name": tool_name,
+                    "rule_content": rule_content
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_permissions_remove_rule(
@@ -202,18 +216,20 @@ pub(super) async fn scm_permissions_remove_rule(
         count
     };
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": removed > 0,
-                "message": format!("Removed {} rule(s)", removed),
-                "category": category,
-                "tool_name": tool_name,
-                "rule_content": rule_content
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "success": removed > 0,
+                    "message": format!("Removed {} rule(s)", removed),
+                    "category": category,
+                    "tool_name": tool_name,
+                    "rule_content": rule_content
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_permissions_set_auto_allow(
@@ -234,21 +250,23 @@ pub(super) async fn scm_permissions_set_auto_allow(
         crate::permissions::persist_context_to_config(&mgr.get_context());
     }
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "channel": channel,
-                "enabled": enabled,
-                "message": format!(
-                    "Auto-allow for channel '{}' {}",
-                    channel,
-                    if enabled { "enabled" } else { "disabled" }
-                )
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "success": true,
+                    "channel": channel,
+                    "enabled": enabled,
+                    "message": format!(
+                        "Auto-allow for channel '{}' {}",
+                        channel,
+                        if enabled { "enabled" } else { "disabled" }
+                    )
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_permissions_set_ask_timeout(
@@ -267,28 +285,32 @@ pub(super) async fn scm_permissions_set_ask_timeout(
             crate::permissions::persist_context_to_config(&mgr.get_context());
         }
         let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_response(
-                id,
-                serde_json::json!({
-                    "success": true,
-                    "seconds": seconds,
-                    "message": format!(
-                        "Permission ask timeout set to {}s",
-                        seconds
-                    )
-                }),
-            )
-            .await;
+        super::log_send(
+            conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "success": true,
+                        "seconds": seconds,
+                        "message": format!(
+                            "Permission ask timeout set to {}s",
+                            seconds
+                        )
+                    }),
+                )
+                .await,
+        );
     } else {
         let mut conn_guard = writer.lock().await;
-        let _ = conn_guard
-            .send_error(
-                Some(id),
-                JSONRPC_APP_ERROR,
-                format!("ask timeout must be 5-3600 seconds, got {}", seconds),
-            )
-            .await;
+        super::log_send(
+            conn_guard
+                .send_error(
+                    Some(id),
+                    JSONRPC_APP_ERROR,
+                    format!("ask timeout must be 5-3600 seconds, got {}", seconds),
+                )
+                .await,
+        );
     }
 }
 
@@ -307,17 +329,19 @@ pub(super) async fn scm_permissions_set_persist_grants(
         crate::permissions::persist_context_to_config(&mgr.get_context());
     }
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "enabled": enabled,
-                "message": format!(
-                    "Allow-always grant persistence {}",
-                    if enabled { "enabled" } else { "disabled" }
-                )
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "success": true,
+                    "enabled": enabled,
+                    "message": format!(
+                        "Allow-always grant persistence {}",
+                        if enabled { "enabled" } else { "disabled" }
+                    )
+                }),
+            )
+            .await,
+    );
 }

@@ -17,12 +17,14 @@ pub(super) async fn scm_memory_list(
 ) {
     let entries = shared.memory_stores.store_for(cwd).list().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"memories": entries, "count": entries.len()}),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"memories": entries, "count": entries.len()}),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_memory_add(
@@ -44,22 +46,26 @@ pub(super) async fn scm_memory_add(
         Ok(outcome) => {
             // The store rejects credential/injection content and collapses
             // exact duplicates itself, so the response reflects its verdict.
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({"memory": outcome.entry, "created": outcome.created}),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({"memory": outcome.entry, "created": outcome.created}),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             kervan_core::log_lifecycle!(error, "ERROR: memory add failed: {}", e);
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Memory write failed: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Memory write failed: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -75,19 +81,23 @@ pub(super) async fn scm_memory_delete(
     let mut conn_guard = writer.lock().await;
     match result {
         Ok(deleted) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"deleted": deleted}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"deleted": deleted}))
+                    .await,
+            );
         }
         Err(e) => {
             kervan_core::log_lifecycle!(error, "ERROR: memory delete failed: {}", e);
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Memory delete failed: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Memory delete failed: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -102,19 +112,23 @@ pub(super) async fn scm_memory_clear(
     let mut conn_guard = writer.lock().await;
     match result {
         Ok(count) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"cleared": count}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"cleared": count}))
+                    .await,
+            );
         }
         Err(e) => {
             kervan_core::log_lifecycle!(error, "ERROR: memory clear failed: {}", e);
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Memory clear failed: {}", e),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Memory clear failed: {}", e),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -175,9 +189,11 @@ pub(super) async fn scm_memory_archive(
                 mem_id,
                 message
             );
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, message)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, message)
+                    .await,
+            );
         }
     }
 }
@@ -197,18 +213,22 @@ pub(super) async fn scm_memory_restore(
     let mut conn_guard = writer.lock().await;
     match restored {
         Some(entry) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"restored": entry}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"restored": entry}))
+                    .await,
+            );
         }
         None => {
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Archived memory not found: {}", mem_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Archived memory not found: {}", mem_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -220,28 +240,32 @@ pub(super) async fn scm_memory_archive_list(
 ) {
     let archived = shared.memory_archive.list_archived().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"archived": archived, "count": archived.len()}),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"archived": archived, "count": archived.len()}),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_memory_cleanup(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let result = shared.memory_cleanup.run_now().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "archived_count": result.archived_count,
-                "deleted_count": result.deleted_count,
-                "timestamp": result.timestamp,
-                "duration_ms": result.duration_ms,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "archived_count": result.archived_count,
+                    "deleted_count": result.deleted_count,
+                    "timestamp": result.timestamp,
+                    "duration_ms": result.duration_ms,
+                }),
+            )
+            .await,
+    );
 }
 
 #[cfg(test)]

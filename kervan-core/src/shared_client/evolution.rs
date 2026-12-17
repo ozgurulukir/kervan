@@ -21,13 +21,15 @@ pub(super) async fn scm_rate_trajectory(
         "neutral" => TrajectoryRating::Neutral,
         other => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("invalid rating '{}': expected good, bad, or neutral", other),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("invalid rating '{}': expected good, bad, or neutral", other),
+                    )
+                    .await,
+            );
             return;
         }
     };
@@ -64,28 +66,32 @@ pub(super) async fn scm_rate_trajectory(
     let mut conn_guard = writer.lock().await;
     match outcome {
         Ok(rated) => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "success": true,
-                        "message": format!(
-                            "rating recorded for trajectory {} at {}",
-                            rated.id, rated.timestamp
-                        ),
-                        "trajectory_id": rated.id,
-                        "timestamp": rated.timestamp,
-                        "session_id": rated.session_id,
-                        "candidate_name": candidate_name,
-                        "pending_candidates": pending_candidates,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "success": true,
+                            "message": format!(
+                                "rating recorded for trajectory {} at {}",
+                                rated.id, rated.timestamp
+                            ),
+                            "trajectory_id": rated.id,
+                            "timestamp": rated.timestamp,
+                            "session_id": rated.session_id,
+                            "candidate_name": candidate_name,
+                            "pending_candidates": pending_candidates,
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                    .await,
+            );
         }
     }
 }
@@ -105,15 +111,17 @@ pub(super) async fn scm_evolution_candidates(
         .list_candidate_summaries(limit)
         .await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "success": true,
-                "candidates": serde_json::to_value(&candidates)
-                    .unwrap_or_else(|_| serde_json::json!([])),
-                "total": total,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "success": true,
+                    "candidates": serde_json::to_value(&candidates)
+                        .unwrap_or_else(|_| serde_json::json!([])),
+                    "total": total,
+                }),
+            )
+            .await,
+    );
 }

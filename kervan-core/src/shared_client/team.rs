@@ -76,9 +76,11 @@ pub(super) async fn scm_team_spawn(
         Ok(m) => m,
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                    .await,
+            );
             return ScmFlow::Continue;
         }
     };
@@ -89,13 +91,15 @@ pub(super) async fn scm_team_spawn(
             Ok(policy) => Some(policy),
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_INVALID_PARAMS,
-                        format!("Invalid policy: {}", e),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_INVALID_PARAMS,
+                            format!("Invalid policy: {}", e),
+                        )
+                        .await,
+                );
                 return ScmFlow::Continue;
             }
         },
@@ -131,13 +135,15 @@ pub(super) async fn scm_team_spawn(
                 }
                 Err(err_msg) => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_APP_ERROR,
-                            format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_APP_ERROR,
+                                format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
+                            )
+                            .await,
+                    );
                     return ScmFlow::Continue;
                 }
             }
@@ -152,9 +158,11 @@ pub(super) async fn scm_team_spawn(
         Ok(scope) => scope,
         Err((message, data)) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
+                    .await,
+            );
             return ScmFlow::Continue;
         }
     };
@@ -216,13 +224,15 @@ pub(super) async fn scm_team_spawn(
                     .await
                 {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_APP_ERROR,
-                            format!("Failed to add agents: {}", e.message),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_APP_ERROR,
+                                format!("Failed to add agents: {}", e.message),
+                            )
+                            .await,
+                    );
                     return ScmFlow::Continue;
                 }
             }
@@ -234,22 +244,26 @@ pub(super) async fn scm_team_spawn(
             shared.team_executor.store_team(team).await;
 
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "team": team_json,
-                        "message": "Team created successfully"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "team": team_json,
+                            "message": "Team created successfully"
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
+                    .await,
+            );
         }
     }
     ScmFlow::Continue
@@ -262,15 +276,17 @@ pub(super) async fn scm_team_list(shared: &SharedState, writer: WriterRef<'_>, i
     let teams = shared.team_executor.list_teams_with_live_status().await;
     let count = teams.len();
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "teams": teams,
-                "count": count
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "teams": teams,
+                    "count": count
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_team_status(
@@ -283,25 +299,29 @@ pub(super) async fn scm_team_status(
         Some(team) => {
             let summary = team.summary();
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team": team,
-                        "summary": summary
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team": team,
+                            "summary": summary
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team not found: {}", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team not found: {}", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -330,29 +350,33 @@ pub(super) async fn scm_team_results(
                 })
                 .collect();
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "status": team.status.to_string(),
-                        "results": results,
-                        "agents": agents,
-                        "total_tokens": team.total_tokens,
-                        "total_cost_usd": team.total_cost_usd,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "status": team.status.to_string(),
+                            "results": results,
+                            "agents": agents,
+                            "total_tokens": team.total_tokens,
+                            "total_cost_usd": team.total_cost_usd,
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team not found: {}", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team not found: {}", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -366,26 +390,30 @@ pub(super) async fn scm_team_abort(
     match shared.team_executor.abort_team(&team_id).await {
         Some(team) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "status": team.status.to_string(),
-                        "message": "Team aborted"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "status": team.status.to_string(),
+                            "message": "Team aborted"
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team not found: {}", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team not found: {}", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -421,9 +449,11 @@ pub(super) async fn scm_team_execute(
                 Ok(scope) => scope,
                 Err((message, data)) => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
+                            .await,
+                    );
                     return;
                 }
             };
@@ -486,30 +516,34 @@ pub(super) async fn scm_team_execute(
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
 
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": result.team.id,
-                        "success": result.success,
-                        "error": result.error,
-                        "duration_ms": result.duration_ms,
-                        "status": result.team.status.to_string(),
-                        "total_tokens": result.team.total_tokens,
-                        "total_cost_usd": result.team.total_cost_usd,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": result.team.id,
+                            "success": result.success,
+                            "error": result.error,
+                            "duration_ms": result.duration_ms,
+                            "status": result.team.status.to_string(),
+                            "total_tokens": result.team.total_tokens,
+                            "total_cost_usd": result.team.total_cost_usd,
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team not found: {}", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team not found: {}", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -536,9 +570,11 @@ pub(super) async fn scm_team_spawn_and_run(
         Ok(m) => m,
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                    .await,
+            );
             return ScmFlow::Continue;
         }
     };
@@ -548,13 +584,15 @@ pub(super) async fn scm_team_spawn_and_run(
             Ok(policy) => Some(policy),
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_INVALID_PARAMS,
-                        format!("Invalid policy: {}", e),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_INVALID_PARAMS,
+                            format!("Invalid policy: {}", e),
+                        )
+                        .await,
+                );
                 return ScmFlow::Continue;
             }
         },
@@ -590,13 +628,15 @@ pub(super) async fn scm_team_spawn_and_run(
                 }
                 Err(err_msg) => {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            JSONRPC_APP_ERROR,
-                            format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
-                        )
-                        .await;
+                    super::log_send(
+                        conn_guard
+                            .send_error(
+                                Some(id),
+                                JSONRPC_APP_ERROR,
+                                format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
+                            )
+                            .await,
+                    );
                     return ScmFlow::Continue;
                 }
             }
@@ -611,9 +651,11 @@ pub(super) async fn scm_team_spawn_and_run(
         Ok(scope) => scope,
         Err((message, data)) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error_with_data(Some(id), JSONRPC_APP_ERROR, message, data)
+                    .await,
+            );
             return ScmFlow::Continue;
         }
     };
@@ -681,13 +723,15 @@ pub(super) async fn scm_team_spawn_and_run(
             Ok(t) => (t, true),
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_INVALID_PARAMS,
-                        format!("Invalid team payload: {}", e),
-                    )
-                    .await;
+                super::log_send(
+                    conn_guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_INVALID_PARAMS,
+                            format!("Invalid team payload: {}", e),
+                        )
+                        .await,
+                );
                 return ScmFlow::Continue;
             }
         },
@@ -725,7 +769,7 @@ pub(super) async fn scm_team_spawn_and_run(
                 (t, true)
             } else if team_mode == EngineTeamMode::Dag {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
+                super::log_send(conn_guard
                     .send_error(
                         Some(id),
                         JSONRPC_INVALID_PARAMS,
@@ -734,16 +778,18 @@ pub(super) async fn scm_team_spawn_and_run(
                             trimmed
                         ),
                     )
-                    .await;
+                    .await);
                 return ScmFlow::Continue;
             } else {
                 match executor.create_team(task.clone(), config).await {
                     Ok(t) => (t, false),
                     Err(e) => {
                         let mut conn_guard = writer.lock().await;
-                        let _ = conn_guard
-                            .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
-                            .await;
+                        super::log_send(
+                            conn_guard
+                                .send_error(Some(id), JSONRPC_APP_ERROR, e.message)
+                                .await,
+                        );
                         return ScmFlow::Continue;
                     }
                 }
@@ -764,13 +810,15 @@ pub(super) async fn scm_team_spawn_and_run(
             .await
         {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Failed to add agents: {}", e.message),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Failed to add agents: {}", e.message),
+                    )
+                    .await,
+            );
             return ScmFlow::Continue;
         }
     }
@@ -790,22 +838,24 @@ pub(super) async fn scm_team_spawn_and_run(
     let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({
-                "team_id": result.team.id,
-                "success": result.success,
-                "error": result.error,
-                "duration_ms": result.duration_ms,
-                "status": result.team.status.to_string(),
-                "total_tokens": result.team.total_tokens,
-                "total_cost_usd": result.team.total_cost_usd,
-                "cwd": result.team.cwd,
-                "project": project,
-            }),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "team_id": result.team.id,
+                    "success": result.success,
+                    "error": result.error,
+                    "duration_ms": result.duration_ms,
+                    "status": result.team.status.to_string(),
+                    "total_tokens": result.team.total_tokens,
+                    "total_cost_usd": result.team.total_cost_usd,
+                    "cwd": result.team.cwd,
+                    "project": project,
+                }),
+            )
+            .await,
+    );
     ScmFlow::Continue
 }
 
@@ -819,26 +869,30 @@ pub(super) async fn scm_team_pause(
         Some(handle) => {
             handle.checkpoint_gate.request_pause();
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "paused": true,
-                        "message": "Pause requested for next checkpoint"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "paused": true,
+                            "message": "Pause requested for next checkpoint"
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team {} is not actively running", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team {} is not actively running", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -857,26 +911,30 @@ pub(super) async fn scm_team_resume(
             }
             handle.checkpoint_gate.resume();
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "resumed": true,
-                        "message": "Team resumed"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "resumed": true,
+                            "message": "Team resumed"
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team {} is not actively running", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team {} is not actively running", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -892,26 +950,30 @@ pub(super) async fn scm_team_inject_state(
         Some(handle) => {
             handle.checkpoint_gate.inject_states(state).await;
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "injected": true,
-                        "message": "State injected"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "injected": true,
+                            "message": "State injected"
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team {} is not actively running", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team {} is not actively running", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -934,26 +996,30 @@ pub(super) async fn scm_team_subscribe(
             });
 
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": team_id,
-                        "subscribed": true,
-                        "message": "Subscribed to team events"
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "team_id": team_id,
+                            "subscribed": true,
+                            "message": "Subscribed to team events"
+                        }),
+                    )
+                    .await,
+            );
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Team {} is not actively running", team_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Team {} is not actively running", team_id),
+                    )
+                    .await,
+            );
         }
     }
 }

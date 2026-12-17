@@ -192,12 +192,14 @@ pub(super) async fn scm_mesh_scan(
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard
-        .send_response(
-            id,
-            json!({ "discovered": discovered, "rejections": rejections }),
-        )
-        .await;
+    super::log_send(
+        guard
+            .send_response(
+                id,
+                json!({ "discovered": discovered, "rejections": rejections }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_mesh_pair(
@@ -216,9 +218,11 @@ pub(super) async fn scm_mesh_pair(
             Ok(id) => id,
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(Some(id), JSONRPC_APP_ERROR, format!("Identity error: {e}"))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(Some(id), JSONRPC_APP_ERROR, format!("Identity error: {e}"))
+                        .await,
+                );
                 return;
             }
         };
@@ -227,13 +231,15 @@ pub(super) async fn scm_mesh_pair(
             Ok(reg) => Arc::new(RwLock::new(reg)),
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer registry error: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer registry error: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         };
@@ -267,43 +273,49 @@ pub(super) async fn scm_mesh_pair(
                                 .await;
                         }
                     }
-                    let _ = guard
-                        .send_response(
-                            id,
-                            json!({
-                                "status": "established",
-                                "peer": peer_meta,
-                            }),
-                        )
-                        .await;
+                    super::log_send(
+                        guard
+                            .send_response(
+                                id,
+                                json!({
+                                    "status": "established",
+                                    "peer": peer_meta,
+                                }),
+                            )
+                            .await,
+                    );
                 }
                 HandshakeOutcome::Quarantined {
                     candidate_peer,
                     sas_code,
                     ..
                 } => {
-                    let _ = guard
-                        .send_response(
-                            id,
-                            json!({
-                                "status": "pending_consent",
-                                "candidate_peer": candidate_peer,
-                                "sas_code": sas_code,
-                            }),
-                        )
-                        .await;
+                    super::log_send(
+                        guard
+                            .send_response(
+                                id,
+                                json!({
+                                    "status": "pending_consent",
+                                    "candidate_peer": candidate_peer,
+                                    "sas_code": sas_code,
+                                }),
+                            )
+                            .await,
+                    );
                 }
             }
         }
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Pairing connection failed: {e}"),
-                )
-                .await;
+            super::log_send(
+                guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Pairing connection failed: {e}"),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -324,9 +336,11 @@ pub(super) async fn scm_mesh_reject_consent(
             match router.decide_tool_consent(&node_id, false).await {
                 Ok(Some(req)) => {
                     let mut guard = writer.lock().await;
-                    let _ = guard
-                        .send_response(id, json!({ "status": "rejected", "tool_consent": req }))
-                        .await;
+                    super::log_send(
+                        guard
+                            .send_response(id, json!({ "status": "rejected", "tool_consent": req }))
+                            .await,
+                    );
                     return;
                 }
                 Err(msg) => {
@@ -344,9 +358,11 @@ pub(super) async fn scm_mesh_reject_consent(
             Ok(d) => dropped = d,
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(Some(id), JSONRPC_APP_ERROR, e.to_string())
+                        .await,
+                );
                 return;
             }
         }
@@ -368,12 +384,14 @@ pub(super) async fn scm_mesh_reject_consent(
     }
 
     let mut guard = writer.lock().await;
-    let _ = guard
-        .send_response(
-            id,
-            json!({ "status": "rejected", "node_id": node_id, "dropped": dropped }),
-        )
-        .await;
+    super::log_send(
+        guard
+            .send_response(
+                id,
+                json!({ "status": "rejected", "node_id": node_id, "dropped": dropped }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_mesh_block(
@@ -386,21 +404,25 @@ pub(super) async fn scm_mesh_block(
         match srv.block_peer(&identifier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "blocked", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "blocked", "peer": peer }))
+                        .await,
+                );
                 return;
             }
             Ok(None) => {}
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to block peer: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to block peer: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         }
@@ -411,40 +433,48 @@ pub(super) async fn scm_mesh_block(
         Ok(mut reg) => match reg.block_peer(&identifier, None) {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "blocked", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "blocked", "peer": peer }))
+                        .await,
+                );
             }
             Ok(None) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer matching '{identifier}' not found in registry"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer matching '{identifier}' not found in registry"),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Disk write error: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Disk write error: {e}"),
+                        )
+                        .await,
+                );
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Peer registry error: {e}"),
-                )
-                .await;
+            super::log_send(
+                guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -465,21 +495,25 @@ pub(super) async fn scm_mesh_unblock(
         match srv.unblock_peer(&identifier, tier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "unblocked", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "unblocked", "peer": peer }))
+                        .await,
+                );
                 return;
             }
             Ok(None) => {}
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to unblock peer: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to unblock peer: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         }
@@ -490,40 +524,48 @@ pub(super) async fn scm_mesh_unblock(
         Ok(mut reg) => match reg.unblock_peer(&identifier, tier) {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "unblocked", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "unblocked", "peer": peer }))
+                        .await,
+                );
             }
             Ok(None) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer matching '{identifier}' not found in registry"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer matching '{identifier}' not found in registry"),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Disk write error: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Disk write error: {e}"),
+                        )
+                        .await,
+                );
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Peer registry error: {e}"),
-                )
-                .await;
+            super::log_send(
+                guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -538,21 +580,25 @@ pub(super) async fn scm_mesh_remove_peer(
         match srv.remove_peer(&identifier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "removed", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "removed", "peer": peer }))
+                        .await,
+                );
                 return;
             }
             Ok(None) => {}
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to remove peer: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to remove peer: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         }
@@ -565,29 +611,35 @@ pub(super) async fn scm_mesh_remove_peer(
                 let removed = reg.get_peer(&peer_id).cloned();
                 let _ = reg.unpin_peer(&peer_id);
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "removed", "peer": removed }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "removed", "peer": removed }))
+                        .await,
+                );
             } else {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer matching '{identifier}' not found in registry"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer matching '{identifier}' not found in registry"),
+                        )
+                        .await,
+                );
             }
         }
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Peer registry error: {e}"),
-                )
-                .await;
+            super::log_send(
+                guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -612,21 +664,25 @@ pub(super) async fn scm_mesh_set_tier(
         match srv.set_peer_tier(&identifier, tier).await {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "updated", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "updated", "peer": peer }))
+                        .await,
+                );
                 return;
             }
             Ok(None) => {}
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Failed to set tier: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Failed to set tier: {e}"),
+                        )
+                        .await,
+                );
                 return;
             }
         }
@@ -637,40 +693,48 @@ pub(super) async fn scm_mesh_set_tier(
         Ok(mut reg) => match reg.set_tier(&identifier, tier) {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_response(id, json!({ "status": "updated", "peer": peer }))
-                    .await;
+                super::log_send(
+                    guard
+                        .send_response(id, json!({ "status": "updated", "peer": peer }))
+                        .await,
+                );
             }
             Ok(None) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Peer matching '{identifier}' not found in registry"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Peer matching '{identifier}' not found in registry"),
+                        )
+                        .await,
+                );
             }
             Err(e) => {
                 let mut guard = writer.lock().await;
-                let _ = guard
-                    .send_error(
-                        Some(id),
-                        JSONRPC_APP_ERROR,
-                        format!("Disk write error: {e}"),
-                    )
-                    .await;
+                super::log_send(
+                    guard
+                        .send_error(
+                            Some(id),
+                            JSONRPC_APP_ERROR,
+                            format!("Disk write error: {e}"),
+                        )
+                        .await,
+                );
             }
         },
         Err(e) => {
             let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Peer registry error: {e}"),
-                )
-                .await;
+            super::log_send(
+                guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Peer registry error: {e}"),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -827,20 +891,22 @@ pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>
     }
 
     let mut guard = writer.lock().await;
-    let _ = guard
-        .send_response(
-            id,
-            json!({
-                "folders": {
-                    "inbox": inbox,
-                    "outbox": outbox,
-                    "queued": queued,
-                    "expired": expired,
-                },
-                "generated_at": scm_mailbox_now_secs(),
-            }),
-        )
-        .await;
+    super::log_send(
+        guard
+            .send_response(
+                id,
+                json!({
+                    "folders": {
+                        "inbox": inbox,
+                        "outbox": outbox,
+                        "queued": queued,
+                        "expired": expired,
+                    },
+                    "generated_at": scm_mailbox_now_secs(),
+                }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_mailbox_detail(
@@ -924,12 +990,14 @@ pub(super) async fn scm_mailbox_thread(
         .collect();
 
     let mut guard = writer.lock().await;
-    let _ = guard
-        .send_response(
-            id,
-            json!({ "correlation_id": correlation_id, "messages": messages }),
-        )
-        .await;
+    super::log_send(
+        guard
+            .send_response(
+                id,
+                json!({ "correlation_id": correlation_id, "messages": messages }),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_mailbox_health(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -987,12 +1055,14 @@ pub(super) async fn scm_mailbox_health(shared: &SharedState, writer: WriterRef<'
     }
 
     let mut guard = writer.lock().await;
-    let _ = guard
-        .send_response(
-            id,
-            json!({ "peers": peer_rows, "journal_stats": journal_stats }),
-        )
-        .await;
+    super::log_send(
+        guard
+            .send_response(
+                id,
+                json!({ "peers": peer_rows, "journal_stats": journal_stats }),
+            )
+            .await,
+    );
 }
 
 #[cfg(test)]

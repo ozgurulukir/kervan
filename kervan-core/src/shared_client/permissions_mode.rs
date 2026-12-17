@@ -25,7 +25,7 @@ pub(super) async fn scm_permissions_set_mode(
         Ok(applied) => {
             let canonical = serde_json::to_value(&applied).unwrap_or(serde_json::Value::Null);
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
+            super::log_send(conn_guard
                 .send_response(
                     id,
                     serde_json::json!({
@@ -34,13 +34,14 @@ pub(super) async fn scm_permissions_set_mode(
                         "message": format!("Permission mode updated to {}", applied_str(applied)),
                     }),
                 )
-                .await;
+                .await);
         }
         Err(message) => {
             let mut g = writer.lock().await;
-            let _ = g
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, message)
-                .await;
+            super::log_send(
+                g.send_error(Some(id), JSONRPC_INVALID_PARAMS, message)
+                    .await,
+            );
         }
     }
 }

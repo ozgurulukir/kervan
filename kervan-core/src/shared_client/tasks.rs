@@ -24,9 +24,11 @@ pub(super) async fn scm_task_create(
         )
         .await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"task_id": task_id}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"task_id": task_id}))
+            .await,
+    );
 }
 
 pub(super) async fn scm_task_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -34,12 +36,14 @@ pub(super) async fn scm_task_list(shared: &SharedState, writer: WriterRef<'_>, i
     // every terminal task's full output; `scm_task_status` returns it whole.
     let tasks = shared.task_manager.list_tasks_summary().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(
-            id,
-            serde_json::json!({"tasks": tasks, "count": tasks.len()}),
-        )
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(
+                id,
+                serde_json::json!({"tasks": tasks, "count": tasks.len()}),
+            )
+            .await,
+    );
 }
 
 pub(super) async fn scm_task_status(
@@ -55,13 +59,15 @@ pub(super) async fn scm_task_status(
         }
         None => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(
-                    Some(id),
-                    JSONRPC_APP_ERROR,
-                    format!("Task not found: {}", task_id),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Task not found: {}", task_id),
+                    )
+                    .await,
+            );
         }
     }
 }
@@ -74,7 +80,9 @@ pub(super) async fn scm_task_stop(
 ) {
     let stopped = shared.task_manager.stop_task(&task_id).await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"stopped": stopped}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"stopped": stopped}))
+            .await,
+    );
 }

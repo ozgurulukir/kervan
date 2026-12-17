@@ -20,9 +20,11 @@ pub(super) async fn scm_cron_add(
         .await
     {
         Ok(job) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"job": job}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"job": job}))
+                    .await,
+            );
         }
         Err(e) => {
             super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);
@@ -38,9 +40,11 @@ pub(super) async fn scm_cron_remove(
 ) {
     let removed = shared.cron_manager.remove_job(&job_id).await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"removed": removed}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"removed": removed}))
+            .await,
+    );
 }
 
 pub(super) async fn scm_cron_toggle(
@@ -52,14 +56,18 @@ pub(super) async fn scm_cron_toggle(
     let mut conn_guard = writer.lock().await;
     match shared.cron_manager.toggle_job(&job_id).await {
         Some(enabled) => {
-            let _ = conn_guard
-                .send_response(id, serde_json::json!({"enabled": enabled}))
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(id, serde_json::json!({"enabled": enabled}))
+                    .await,
+            );
         }
         None => {
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, "Job not found".to_string())
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, "Job not found".to_string())
+                    .await,
+            );
         }
     }
 }
@@ -67,7 +75,9 @@ pub(super) async fn scm_cron_toggle(
 pub(super) async fn scm_cron_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let jobs = shared.cron_manager.list_jobs().await;
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"jobs": jobs, "count": jobs.len()}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"jobs": jobs, "count": jobs.len()}))
+            .await,
+    );
 }

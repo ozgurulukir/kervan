@@ -153,9 +153,11 @@ pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>,
     mask_secret_values(&mut config_json);
 
     let mut conn_guard = writer.lock().await;
-    let _ = conn_guard
-        .send_response(id, serde_json::json!({"config": config_json}))
-        .await;
+    super::log_send(
+        conn_guard
+            .send_response(id, serde_json::json!({"config": config_json}))
+            .await,
+    );
 }
 
 /// Apply the memory-related config to all three live memory components.
@@ -266,20 +268,24 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
         Ok(resp) => {
             let mut conn_guard = writer.lock().await;
             super::log_send(conn_guard.send_response(id, resp).await);
-            let _ = conn_guard
-                .send_notification(
-                    "config/reloaded",
-                    serde_json::json!({
-                        "reloaded_at": chrono::Utc::now().to_rfc3339(),
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_notification(
+                        "config/reloaded",
+                        serde_json::json!({
+                            "reloaded_at": chrono::Utc::now().to_rfc3339(),
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(message) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, message)
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_INVALID_PARAMS, message)
+                    .await,
+            );
         }
     }
 }
@@ -401,14 +407,16 @@ pub(super) async fn scm_config_set(
             }
             let mut conn_guard = writer.lock().await;
             super::log_send(conn_guard.send_response(id, resp_json).await);
-            let _ = conn_guard
-                .send_notification(
-                    "config/reloaded",
-                    serde_json::json!({
-                        "key": key,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_notification(
+                        "config/reloaded",
+                        serde_json::json!({
+                            "key": key,
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
@@ -462,17 +470,19 @@ pub(super) async fn scm_evolution_export(
     let mut conn_guard = writer.lock().await;
     match export {
         Ok(result) => {
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "success": true,
-                        "path": result.path,
-                        "rows": result.rows,
-                        "rated_rows": result.rated_rows,
-                    }),
-                )
-                .await;
+            super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "success": true,
+                            "path": result.path,
+                            "rows": result.rows,
+                            "rated_rows": result.rated_rows,
+                        }),
+                    )
+                    .await,
+            );
         }
         Err(e) => {
             super::log_send(conn_guard.send_error(Some(id), JSONRPC_APP_ERROR, e).await);

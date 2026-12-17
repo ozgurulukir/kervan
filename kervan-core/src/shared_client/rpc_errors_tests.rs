@@ -134,3 +134,44 @@ fn send_failure_is_logged_with_context() {
     );
     assert_eq!(log.lines().count(), 1, "successful sends must not log");
 }
+
+/// #1193: every IPC send in the shared client must be observed. A regression
+/// that reintroduces `let _ = conn_guard.send_...` silently drops failures.
+#[test]
+fn no_ipc_send_result_is_discarded() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shared_client");
+    let mut offenders = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("shared_client source dir") {
+        let path = entry.expect("readable entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("readable Rust source");
+        let mut offset = 0;
+        while let Some(start) = source[offset..].find("let _ =").map(|i| offset + i) {
+            let statement = &source[start..];
+            let end = statement
+                .find(".await;")
+                .map(|i| start + i + ".await;".len())
+                .unwrap_or(start + "let _ =".len());
+            let candidate = &source[start..end];
+            if [
+                ".send_response(",
+                ".send_error(",
+                ".send_error_with_data(",
+                ".send_notification(",
+            ]
+            .iter()
+            .any(|method| candidate.contains(method))
+            {
+                offenders.push(format!(
+                    "{}:{}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    source[..start].lines().count() + 1
+                ));
+            }
+            offset = start + "let _ =".len();
+        }
+    }
+    assert!(offenders.is_empty(), "discarded IPC sends: {offenders:?}");
+}

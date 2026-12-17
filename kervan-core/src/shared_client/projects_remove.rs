@@ -27,16 +27,20 @@ pub(crate) async fn scm_projects_remove(
                     projects[idx - 1].clone()
                 } else {
                     let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
-                        .await;
+                    super::super::log_send(
+                        conn_guard
+                            .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
+                            .await,
+                    );
                     return;
                 }
             } else {
                 let mut conn_guard = writer.lock().await;
-                let _ = conn_guard
-                    .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
-                    .await;
+                super::super::log_send(
+                    conn_guard
+                        .send_error(Some(id), JSONRPC_PROJECT_ERROR, err)
+                        .await,
+                );
                 return;
             }
         }
@@ -47,18 +51,22 @@ pub(crate) async fn scm_projects_remove(
     match shared.project_registry.remove(&project.id).await {
         Ok(removed) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({ "removed": true, "project": removed }),
-                )
-                .await;
+            super::super::log_send(
+                conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({ "removed": true, "project": removed }),
+                    )
+                    .await,
+            );
         }
         Err(err) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_error(Some(id), JSONRPC_APP_ERROR, err)
-                .await;
+            super::super::log_send(
+                conn_guard
+                    .send_error(Some(id), JSONRPC_APP_ERROR, err)
+                    .await,
+            );
         }
     }
 }
