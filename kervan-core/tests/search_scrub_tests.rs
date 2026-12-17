@@ -4,8 +4,11 @@
 use std::collections::HashMap;
 
 use kervan_core::engine::catalog::search::hybrid::reciprocal_rank_fusion;
-use kervan_core::engine::catalog::search::indexer::{extract_excerpt, SearchDocument};
+#[cfg(unix)]
+use kervan_core::engine::catalog::search::indexer::extract_excerpt;
+use kervan_core::engine::catalog::search::indexer::SearchDocument;
 use kervan_core::mesh::wire_scrubber::{WireScrubber, REDACTION_MARKER};
+#[cfg(unix)]
 use tempfile::tempdir;
 
 #[cfg(unix)]

@@ -1,4 +1,5 @@
 use super::export_path::contain_export_path;
+#[cfg(unix)]
 use std::path::Path;
 
 #[tokio::test]
