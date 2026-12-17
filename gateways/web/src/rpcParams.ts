@@ -32,7 +32,7 @@ type ParamSpec =
   | { kind: "number?"; min?: number; max?: number };
 
 /** `null` = unit-variant RPC (no params): forward undefined, drop extras. */
-const RPC_PARAM_SCHEMAS: Readonly<
+export const RPC_PARAM_SCHEMAS: Readonly<
   Record<string, Readonly<Record<string, ParamSpec>> | null>
 > = {
   // Session / tab plumbing

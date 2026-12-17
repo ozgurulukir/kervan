@@ -1227,9 +1227,15 @@ async function main() {
   // A tab that cannot know retrying is hopeless retries once per second
   // (#779): one line per value per minute, suppressed count folded in.
   const rejectionLog = createRejectionLog({ warn: (m) => logger.warn(m) });
-  // Static 404s now share the same keyed throttle as the auth surfaces: a
-  // scanner walking missing asset names cannot fill the journal per request.
-  const serve = createStaticServe(PUBLIC_DIR, { rejectionLog });
+  // Static 404s are unauthenticated and client-named: keep them in their own
+  // key space so a missing-asset scan cannot evict auth/workspace detail from
+  // the shared refusal log (#1224 review).
+  const staticRejectionLog = createRejectionLog({
+    warn: (m) => logger.warn(m),
+  });
+  const serve = createStaticServe(PUBLIC_DIR, {
+    rejectionLog: staticRejectionLog,
+  });
 
   // ── Crash containment (#421) ──
   // One socket error or one malformed header must not kill the gateway and
@@ -1305,6 +1311,7 @@ async function main() {
       expectedToken,
       authGate,
       maxClients: MAX_WS_CLIENTS,
+      rejectionLog,
     }),
   );
 

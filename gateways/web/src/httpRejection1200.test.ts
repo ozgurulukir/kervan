@@ -121,4 +121,27 @@ describe("throttled HTTP refusals (#1200)", () => {
       await fs.promises.rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("an expired overflow rollup is flushed with its count (#1224 review)", () => {
+    let now = 1_000;
+    const warnings: string[] = [];
+    const log = createRejectionLog({
+      warn: (m) => warnings.push(m),
+      now: () => now,
+      maxKeys: 1,
+      windowMs: 100,
+    });
+    log.log("a", "first a");
+    log.log("b", "first b"); // map full → overflow rollup
+    for (let i = 0; i < 5; i++) log.log("b", "more b");
+    assert.equal(warnings.length, 2); // first a + first overflow rollup
+    now += 101;
+    log.log("a", "again a"); // expired key retires the stale rollup
+    assert.ok(
+      warnings.some((line) =>
+        /distinct-value rollup \(suppressed 5\)/.test(line),
+      ),
+      warnings.join("\n"),
+    );
+  });
 });

@@ -2,7 +2,11 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { RPC_STRING_LIMITS, sanitizeRpcParams } from "./rpcParams.js";
+import {
+  RPC_PARAM_SCHEMAS,
+  RPC_STRING_LIMITS,
+  sanitizeRpcParams,
+} from "./rpcParams.js";
 import { RPC_ALLOWED_METHODS, isRpcMethodAllowed } from "./rpcAllowlist.js";
 
 describe("sanitizeRpcParams", () => {
@@ -212,6 +216,31 @@ describe("sanitizeRpcParams", () => {
         new RegExp(`'${field}' exceeds ${limit} characters`),
       );
     }
+
+    // Derive the covered fields from the schema, not from the table: a new
+    // string field with a literal `max` would otherwise skip this test.
+    const schemaFields = new Set<string>();
+    for (const fields of Object.values(RPC_PARAM_SCHEMAS)) {
+      if (!fields) continue;
+      for (const [field, spec] of Object.entries(fields)) {
+        if (
+          spec.kind === "string" ||
+          spec.kind === "string?" ||
+          spec.kind === "stringOrNull"
+        ) {
+          schemaFields.add(field);
+          assert.equal(
+            spec.max,
+            RPC_STRING_LIMITS[field as keyof typeof RPC_STRING_LIMITS],
+            `${field} must take its ceiling from the shared table`,
+          );
+        }
+      }
+    }
+    assert.deepEqual(
+      [...schemaFields].sort(),
+      Object.keys(RPC_STRING_LIMITS).sort(),
+    );
   });
 
   test("nullable stringOrNull still accepts null at the ceiling", () => {
