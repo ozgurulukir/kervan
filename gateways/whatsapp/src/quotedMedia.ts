@@ -114,8 +114,11 @@ function submitTextWithNotice(
   notice: string,
   deps: QuotedMediaDeps,
 ): Promise<boolean> {
-  deps.submit({ prompt: text, imagePaths: [] });
-  return deps.notify(notice).then(() => true);
+  const accepted = deps.submit({ prompt: text, imagePaths: [] });
+  return deps.notify(notice).then(async () => {
+    if (!accepted) await deps.notify(QUOTED_MEDIA_QUEUE_FULL);
+    return true;
+  });
 }
 
 /**

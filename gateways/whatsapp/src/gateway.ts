@@ -85,19 +85,31 @@ const DISCONNECT_QUEUED_TEXT =
   "⏳ Daemon connection lost — your message is queued and will be sent when it returns.";
 /** Bound a quoted-media I/O seam so one stalled download cannot wedge the batch. */
 const QUOTED_MEDIA_TIMEOUT_MS = 30_000;
-async function boundedQuotedMedia<T>(
+export async function boundedQuotedMedia<T>(
   work: Promise<T>,
   label: string,
+  onLate?: (value: T) => void,
+  timeoutMs = QUOTED_MEDIA_TIMEOUT_MS,
 ): Promise<T | null> {
   let timer: NodeJS.Timeout | undefined;
+  let timedOut = false;
+  // Observe a late success so a temp file written after the deadline is not
+  // orphaned; the race still resolves at the deadline.
+  void work.then(
+    (value) => {
+      if (timedOut && value != null) onLate?.(value);
+    },
+    () => {},
+  );
   try {
     return await Promise.race([
       work,
       new Promise<null>((resolve) => {
         timer = setTimeout(() => {
-          logger.warn(`${label} timed out after ${QUOTED_MEDIA_TIMEOUT_MS}ms`);
+          timedOut = true;
+          logger.warn(`${label} timed out after ${timeoutMs}ms`);
           resolve(null);
-        }, QUOTED_MEDIA_TIMEOUT_MS);
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -567,6 +579,9 @@ export class WhatsAppGateway {
             return await boundedQuotedMedia(
               this.mediaHandler.handleImage(sock, w),
               "Quoted image download",
+              (path) => {
+                if (path) this.mediaHandler.cleanup(path);
+              },
             );
           } catch (err: any) {
             logger.error(`Quoted media download error: ${err?.message ?? err}`);

@@ -208,3 +208,19 @@ describe("quoted media recovery (#1201)", () => {
     assert.deepEqual(s.notices, []);
   });
 });
+
+test("a full queue adds an explicit retry notice to a notice-only quote (#1227 round 2)", async () => {
+  const s = seam({ accept: false });
+  assert.equal(
+    await handleQuotedMedia(inbound({ audioMessage: {} }), "why?", s.deps),
+    true,
+  );
+  assert.deepEqual(s.notices, [
+    QUOTED_MEDIA_UNSUPPORTED,
+    QUOTED_MEDIA_QUEUE_FULL,
+  ]);
+  assert.deepEqual(
+    s.entries.map((e) => e.prompt),
+    ["why?"],
+  );
+});

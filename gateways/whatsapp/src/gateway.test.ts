@@ -5,7 +5,7 @@ import * as path from "path";
 import * as os from "os";
 import { DEFAULT_WHATSAPP_CONFIG } from "kervan-ipc/config";
 import { dispatchCommand } from "./commands.js";
-import { WhatsAppGateway } from "./gateway.js";
+import { boundedQuotedMedia, WhatsAppGateway } from "./gateway.js";
 
 function createMockSock() {
   const listeners: Record<string, ((...args: unknown[]) => unknown)[]> = {};
@@ -1853,4 +1853,22 @@ test("unsupported quoted media keeps the user's text in the queue (#1227)", asyn
     sock.sentMessages.some((m) => /not supported/.test(m.content.text)),
     "the user must see why the quote was not attached",
   );
+});
+
+test("a timed-out quoted image still cleans a late-written temp file (#1227 round 2)", async () => {
+  const cleaned: string[] = [];
+  let release: ((path: string) => void) | null = null;
+  const work = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  const result = await boundedQuotedMedia(
+    work,
+    "test image",
+    (late) => cleaned.push(late),
+    5,
+  );
+  assert.equal(result, null);
+  (release as unknown as (value: string) => void)("/tmp/kervan-wa-late.png");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(cleaned, ["/tmp/kervan-wa-late.png"]);
 });
