@@ -79,7 +79,6 @@ Hand-editing `memory.jsonl` while the daemon runs requires a restart to be seen.
 
 **Live recall:** `MemorySearch` gives the model keyword search over everything
 that didn't fit (or wasn't worth always-on injection). Matches are scored by
-keyword coverage + importance, and every returned entry is recorded as a
 keyword coverage + importance only. `MemorySearch` is a pure read: it never
 records a recall (`recall_count`, `last_recalled_at`, importance boost) —
 those are written only by explicit write paths such as `UnifiedSearch`
