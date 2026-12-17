@@ -724,8 +724,8 @@
     "reason": "case-insensitive config path divergence check on win32 (#942)"
   },
   "ts-ipc/client.ts": {
-    "max": 456,
-    "reason": "IpcRpcError now requires its code and implements the JsonRpcError protocol shape (#956)"
+    "max": 494,
+    "reason": "finite connect lifecycle with supersede/timeout/disconnect dedupe and chunked NDJSON reassembly (#1190 #1191)"
   },
   "ts-ipc/config.ts": {
     "max": 692,
