@@ -559,7 +559,7 @@ describe("IpcClient connection hardening (#463)", () => {
   );
 
   unixSocketTest(
-    "connect() rejects pending requests on replaced socket and skips disconnectHandlers on failed initial connect (#752)",
+    "connect() rejects pending requests on replaced socket and fires disconnectHandlers once on failed connect (#752/#1191)",
     async () => {
       const client = new IpcClient({ requestTimeoutMs: 5_000 });
       let disconnectCalls = 0;
@@ -576,8 +576,8 @@ describe("IpcClient connection hardening (#463)", () => {
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(
         disconnectCalls,
-        0,
-        "failed initial connect must not fire disconnectHandlers",
+        1,
+        "a fast-failed connect fires handlers exactly once",
       );
 
       await withServer(

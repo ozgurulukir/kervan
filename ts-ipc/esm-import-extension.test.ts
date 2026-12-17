@@ -120,6 +120,8 @@ describe("Property 1: Bug Condition — All relative imports include .js extensi
 const ALL_SOURCE_FILES = [
   "cli.ts",
   "client.ts",
+  "clientConnect.ts",
+  "clientNotifications.ts",
   "index.ts",
   "markdownRenderer.ts",
   "colors.ts",
@@ -143,7 +145,9 @@ const ALL_SOURCE_FILES = [
  */
 const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli.ts": ["readline", "path", "fs"],
-  "client.ts": ["net", "string_decoder"],
+  "client.ts": ["string_decoder"],
+  "clientConnect.ts": ["net"],
+  "clientNotifications.ts": [],
   "index.ts": [],
   "markdownRenderer.ts": [],
   "colors.ts": [],
