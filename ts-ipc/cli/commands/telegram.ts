@@ -13,6 +13,8 @@ import {
 } from "../../colors.js";
 import { kervanHomeOpt } from "../../config.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { verifyCoreBinary } from "../../coreBinary.js";
+import { selectTelegramGatewayScript } from "./telegramGatewayScript.js";
 
 export const telegramCommands: CliCommand[] = [
   {
@@ -39,30 +41,12 @@ export const telegramCommands: CliCommand[] = [
       // split `start`/`stop` from a relocated `KERVAN_HOME`.
       const tgPidFile = path.join(homeDir, "telegram-gateway.pid");
       const tgLogFile = path.join(homeDir, "telegram-gateway.log");
-      // The module lives three levels below the repo root
-      // (ts-ipc/cli/commands/), so the repo-relative candidate resolves to
-      // the workspace root's gateways tree.
+      // The helper keeps cwd checkouts out of the default candidate list
+      // (#1192); the chosen script is verified before spawn below.
       const scriptDir = path.dirname(
         new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"),
       );
-
-      const gatewayCandidates = [
-        path.join(homeDir, "gateways", "telegram", "src", "gateway.ts"),
-        path.resolve(
-          scriptDir,
-          "..",
-          "..",
-          "..",
-          "gateways",
-          "telegram",
-          "src",
-          "gateway.ts",
-        ),
-        path.join(process.cwd(), "gateways", "telegram", "src", "gateway.ts"),
-        path.join(homeDir, "kervan-telegram", "src", "gateway.ts"),
-      ];
-      const gatewayScript =
-        gatewayCandidates.find((p) => fs.existsSync(p)) || gatewayCandidates[0];
+      const gatewayScript = selectTelegramGatewayScript({ homeDir, scriptDir });
 
       if (subCmd === "start") {
         // Check if already running
@@ -84,9 +68,11 @@ export const telegramCommands: CliCommand[] = [
           }
         }
 
-        if (!fs.existsSync(gatewayScript)) {
+        try {
+          verifyCoreBinary(gatewayScript);
+        } catch (err) {
           console.error(
-            `\n${FG_RED}Cannot start Telegram gateway: script not found at ${gatewayScript}.${RESET}\n`,
+            `\n${FG_RED}Refusing to start Telegram gateway: ${err}${RESET}\n`,
           );
           ctx.printPrompt();
           return;

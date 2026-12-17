@@ -434,6 +434,8 @@ Read all trajectories → Create preference pairs
     Can be adapted for DPO/RLHF fine-tuning
 ```
 
+The RPC form (`evolution.export { path }`, #1192) resolves a relative path against the session cwd and accepts it only when the canonical target stays inside that cwd or the resolved state root. Symlinks along the path, `..` traversal outside those roots, and empty/NUL paths are refused before any write, with an `evolution.export.rejected` lifecycle log; allowed writes log `evolution.export.allowed` with the resolved path.
+
 #### Full Evolution Loop
 
 ```

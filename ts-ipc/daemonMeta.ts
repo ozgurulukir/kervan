@@ -123,15 +123,20 @@ export function processAlive(
 /**
  * Whether a meta file is a regular user-owned file (never a symlink) (#463).
  */
-export function metaFileTrustworthy(metaPath: string): boolean {
+export function metaFileTrustworthy(
+  metaPath: string,
+  lstat: (p: string) => fs.Stats = (p) => fs.lstatSync(p),
+  currentUid: number | undefined = process.getuid?.(),
+): boolean {
   let stats: fs.Stats;
   try {
-    stats = fs.lstatSync(metaPath);
+    stats = lstat(metaPath);
   } catch {
     return false;
   }
   if (!stats.isFile()) return false;
-  const uid = process.getuid?.();
-  if (typeof uid === "number" && stats.uid !== uid) return false;
+  // The caller may inject the trusted uid: a test that plants a "foreign"
+  // uid must not depend on the CI runner's own uid (#1192 review).
+  if (typeof currentUid === "number" && stats.uid !== currentUid) return false;
   return true;
 }

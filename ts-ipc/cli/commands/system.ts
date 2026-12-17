@@ -1,5 +1,3 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import {
   BOLD,
   DIM,
@@ -12,13 +10,16 @@ import {
 } from "../../colors.js";
 import { formatToolHealth, type ToolHealthData } from "../../toolHealth.js";
 import { isSecretKey, maskSecretValues } from "../../mask.js";
-import { getSocketDir } from "../../platform.js";
 import {
   getCliLogLevel,
   setCliLogLevel,
   type CliLogLevel,
 } from "../../logger.js";
 import type { CliCommand, CliContext } from "../types.js";
+import {
+  daemonCmdlineVerified,
+  stopPidForSocket,
+} from "../daemonStopTarget.js";
 
 export const quitCommand: CliCommand = {
   name: "/quit",
@@ -39,36 +40,7 @@ export const shutdownCommand: CliCommand = {
   description: "Stop the daemon process",
   execute: async (_args: string, ctx: CliContext): Promise<void> => {
     console.log(`\n${DIM}Shutting down daemon...${RESET}`);
-    let daemonPid: number | null = null;
-    try {
-      // Resolve via the platform seam so KERVAN_SOCKET_DIR overrides (Windows
-      // service layout, isolated runs) are honored — matching the daemon's
-      // metadata location instead of assuming the tmpdir default.
-      const socketDir = getSocketDir();
-      const files = await fs.promises.readdir(socketDir);
-      const jsonFiles = files.filter((f) => f.endsWith(".json"));
-
-      const results = await Promise.all(
-        jsonFiles.map(async (file) => {
-          try {
-            const content = await fs.promises.readFile(
-              path.join(socketDir, file),
-              "utf-8",
-            );
-            return JSON.parse(content);
-          } catch {
-            return null;
-          }
-        }),
-      );
-
-      for (const meta of results) {
-        if (meta && meta.socket === ctx.socketPath) {
-          daemonPid = meta.pid;
-          break;
-        }
-      }
-    } catch {}
+    const daemonPid = stopPidForSocket(ctx.socketPath);
     try {
       await ctx.client.call("shutdown");
     } catch {}
@@ -84,9 +56,12 @@ export const shutdownCommand: CliCommand = {
         }
         await new Promise((r) => setTimeout(r, 200));
       }
+      // Re-check identity immediately before the signal: the pid could have
+      // been recycled during the grace wait, and liveness alone is not identity.
       try {
         process.kill(daemonPid, 0);
-        process.kill(daemonPid, "SIGKILL");
+        if (daemonCmdlineVerified(daemonPid))
+          process.kill(daemonPid, "SIGKILL");
       } catch {}
     }
     process.exit(0);

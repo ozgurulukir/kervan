@@ -885,6 +885,8 @@ kervan
 | `/quit`                   | 断开连接（守护进程保持运行）                                                                                                                        |
 | `/shutdown`               | 停止守护进程                                                                                                                                        |
 
+CLI/IPC 安全边界（#1192）：`/shutdown` 先经 IPC 请求优雅停止；只有在随后验证到常规、属主正确的 rendezvous meta 且其字段匹配当前 socket，并且 `/proc/<pid>/cmdline` 确认是 Kervan 守护进程时，才考虑 SIGKILL 回退——非 Linux 或无 `/proc` 时只走 RPC。`/telegram start` 默认不在当前目录寻找网关脚本，除非设置 `KERVAN_DEV_WORKSPACE_BIN`；选中的脚本仍须通过 `verifyCoreBinary`（常规文件、当前 uid 属主、不可被组/其他用户写）。`evolution.export { path }` 只允许写入解析后的状态根或会话 cwd；符号链接逃逸、越界、空值/NUL 与不可解析路径会被拒绝并记录 `evolution.export.rejected`。
+
 ## 定时任务示例
 
 ```

@@ -171,6 +171,8 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli/sessions.ts": ["node:fs"],
   "cli/modelCmd.ts": ["node:fs"],
   "cli/status.ts": ["node:fs"],
+  "cli/daemonStopTarget.ts": ["node:fs", "node:path"],
+  "cli/telegramGatewayScript.ts": ["node:fs", "node:path"],
   "cli/telemetryRunner.ts": ["node:fs"],
   "cli/completions.ts": ["path", "fs"],
   "cli/helpText.ts": [],

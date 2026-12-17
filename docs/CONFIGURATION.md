@@ -378,10 +378,17 @@ Environment variables:
 - `KERVAN_DAEMON_SOCKET` — client-side daemon-endpoint override honored verbatim by `team_cli/client.rs::resolve_daemon_socket()` (the `kervan-team` CLI connect path) on every platform, taking precedence over `KERVAN_SOCKET_DIR` for those connects (the daemon bind and the TS discovery surfaces keep their own resolution); non-blank wins, blank = unset. The hermetic seam that actually relocates the endpoint on Windows, where the pipe name derives from the socket file name alone and `XDG_RUNTIME_DIR` moves nothing — tests asserting offline behavior pin it to a tempdir path whose unique file name lands on a pipe nobody listens on, so the connect fails cleanly into the offline fallback. The daemon's bind side never reads it (#910)
 - `KERVAN_TELEGRAM_SESSION` / `KERVAN_FEISHU_SESSION` / `KERVAN_WHATSAPP_SESSION` — shared-session tag each gateway connects under (default `home`); same key semantics as the browser's `?session=` — one distinct tag per gateway keeps gateway stream events separate from interactive sessions
 - `KERVAN_CORE_BIN` — CLI's daemon-binary override: the path the CLI launches (or probes) when starting the core daemon itself, instead of `./kervan-core/target/release/kervan-core`
+- `KERVAN_DEV_WORKSPACE_BIN` — explicit dev-workspace opt-in for the CLI: any non-empty value re-enables cwd-relative daemon-binary candidates and adds `<cwd>/gateways/telegram/src/gateway.ts` to the `/telegram start` script search. Unset by default: running `kervan` in an untrusted checkout can never execute a planted workspace binary or gateway script. Opted-in candidates still pass the same ownership/mode verification (#462, #1192)
 - `KERVAN_VIM` — set to `1` to start the CLI readline in vi mode (same as `--vim`)
 - `NODE_READLINE_VI_MODE` — Node readline vi-mode keybindings for the CLI (consumed by Node's readline when `KERVAN_VIM` activates vi mode)
 - `KERVAN_DEBUG` — set to any non-empty value other than `0` to opt in to diagnostic stderr logging in the Rust API clients (endpoint URL construction and request shape); unset by default so request internals never reach logs
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
+
+### CLI and IPC safety boundaries (#1192)
+
+- `/shutdown` asks the daemon to stop over IPC first. The SIGKILL fallback is only considered after that graceful request: the CLI must find a regular, user-owned rendezvous meta file whose validated fields name the connected socket, and the pid's `/proc/<pid>/cmdline` must identify a Kervan daemon (`kervan-core`, or `kervan` with `--daemon`). On non-Linux hosts, or where `/proc` is unavailable, the graceful RPC is the only path — no blind signal to an unvalidated pid.
+- `/telegram start` never searches the current directory for `gateways/telegram/src/gateway.ts` unless `KERVAN_DEV_WORKSPACE_BIN` is set. Every chosen script, including the dev-workspace one, must pass `verifyCoreBinary` (regular file, owned by the invoking uid, not group/other-writable) before spawn.
+- `evolution.export { path }` may only write under the resolved state root or the session cwd. Paths are resolved without traversing symlinks; traversal outside those roots, empty/NUL paths, and unresolvable paths are refused with a typed error and an `evolution.export.rejected` lifecycle log entry.
 
 ### 5-Tier Configuration Hierarchy
 
