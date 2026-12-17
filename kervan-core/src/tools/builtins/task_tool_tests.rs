@@ -7,6 +7,7 @@ use crate::api::protocol::ApiClientConfig;
 use crate::api::unified::UnifiedClient;
 use crate::engine::kit::HeadlessEngineKit;
 use crate::engine::task_manager::{BgTaskStatus, TaskManager};
+use crate::mesh::extraction::canonicalize_existing_prefix;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::trait_def::{ProgressSender, Tool, ToolContext};
 
@@ -390,8 +391,11 @@ async fn test_task_start_ask_discloses_resolved_cwd_and_denies_traversal() {
     match check {
         crate::tools::trait_def::ToolPermissionCheckResult::Ask { message, .. } => {
             assert!(message.contains("resolved cwd"), "{message}");
+            // Windows canonicalization normalizes drive-letter case and short
+            // names; compare the same spelling the prompt actually publishes.
+            let expected = canonicalize_existing_prefix(&dir.path().join("work"));
             assert!(
-                message.contains(&dir.path().join("work").to_string_lossy().to_string()),
+                message.contains(&expected.to_string_lossy().to_string()),
                 "{message}"
             );
         }
@@ -422,4 +426,25 @@ async fn test_task_start_ask_discloses_resolved_cwd_and_denies_traversal() {
             .contains("outside the allowed workspace"));
     }
     assert!(tool.prompt().contains("resolved workspace cwd"));
+}
+
+/// The containment helper must publish the canonical spelling on every host,
+/// not only Unix (where its dedicated test module lives).
+#[test]
+fn task_cwd_resolution_publishes_canonical_spelling_on_every_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = make_test_context();
+    ctx.cwd = dir.path().to_path_buf();
+    let input = json!({
+        "operation": "start",
+        "description": "contained",
+        "prompt": "echo ok",
+        "path": "./build/../work"
+    });
+    let resolved = super::task_tool_path::resolve_task_cwd(&input, &ctx)
+        .expect("a path inside the workspace resolves");
+    assert_eq!(
+        resolved,
+        canonicalize_existing_prefix(&dir.path().join("work"))
+    );
 }

@@ -30,11 +30,12 @@ fn parse_limit(input: &Value, default_limit: Option<usize>) -> Option<usize> {
 
 /// Result budget for `list` on every arm (local, project-scoped and
 /// cross-project). The schema promises default 20 / max 200; an explicit `0`
-/// must not reopen the unbounded list that #1194 found here.
+/// stays `0` ("no results") and must not become a one-result list or reopen
+/// the unbounded list that #1194 found here.
 pub(crate) fn list_limit(input: &Value) -> usize {
     parse_limit(input, Some(20))
         .unwrap_or(20)
-        .clamp(1, CATALOG_MAX_LIMIT)
+        .clamp(0, CATALOG_MAX_LIMIT)
 }
 
 /// Built-in tool for querying and discovering registered catalog items

@@ -834,7 +834,7 @@ fn list_limit_default_and_clamp() {
     assert_eq!(list_limit(&json!({})), 20);
     assert_eq!(list_limit(&json!({ "action": "list" })), 20);
     assert_eq!(list_limit(&json!({ "limit": 7 })), 7);
-    assert_eq!(list_limit(&json!({ "limit": 0 })), 1);
+    assert_eq!(list_limit(&json!({ "limit": 0 })), 0);
     assert_eq!(list_limit(&json!({ "limit": u64::MAX })), 200);
 }
 

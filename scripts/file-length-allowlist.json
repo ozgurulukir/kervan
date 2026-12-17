@@ -656,8 +656,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/tools/builtins/unified_search_tool.rs": {
-    "max": 639,
-    "reason": "unified search resolves the calling session's store (#588)"
+    "max": 644,
+    "reason": "Declare the recall-writing search contract honestly so headless engines cannot bypass the gate (#1222 review)"
   },
   "kervan-core/src/tools/builtins/wake_tool.rs": {
     "max": 362,

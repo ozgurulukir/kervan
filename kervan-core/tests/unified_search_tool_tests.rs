@@ -283,6 +283,18 @@ async fn test_local_recall_boost() {
     assert!(boosted.last_recalled_at.is_some());
 }
 
+/// The recall boost is a store write, so headless engines must not treat
+/// UnifiedSearch as a read-only lookup (#1222 review).
+#[test]
+fn test_unified_search_declares_mutating_contract() {
+    let tmp = tempdir().unwrap();
+    let mem_store = Arc::new(MemoryStore::load_with_path(tmp.path().join("memory.jsonl")));
+    let tool = UnifiedSearchTool::new(mem_store, None, None);
+    let input = json!({ "query": "curve25519", "scope": "all" });
+    assert!(!tool.is_read_only(&input));
+    assert!(!tool.is_concurrency_safe(&input));
+}
+
 #[tokio::test]
 async fn test_cross_project_fleet_discovery_read_only() {
     let tmp = tempdir().unwrap();

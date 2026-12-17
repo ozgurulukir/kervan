@@ -138,14 +138,27 @@ impl Tool for TaskTool {
                 // The operator approves the actual directory the child engine
                 // will run in, not whatever spelling the model supplied.
                 match resolve_task_cwd(input, context) {
-                    Ok(cwd) => ToolPermissionCheckResult::Ask {
-                        message: format!(
-                            "Background task management: operation '{}'; resolved cwd '{}'",
-                            op,
-                            cwd.display()
-                        ),
-                        updated_input: input.clone(),
-                    },
+                    Ok(cwd) => {
+                        // Bind the approval to the resolved directory: `call`
+                        // re-checks, but a symlink retargeted between prompt
+                        // and dispatch must not silently change what was
+                        // approved (#1222 review).
+                        let mut approved = input.clone();
+                        if let Some(object) = approved.as_object_mut() {
+                            object.insert(
+                                "cwd".to_string(),
+                                json!(cwd.to_string_lossy().to_string()),
+                            );
+                        }
+                        ToolPermissionCheckResult::Ask {
+                            message: format!(
+                                "Background task management: operation '{}'; resolved cwd '{}'",
+                                op,
+                                cwd.display()
+                            ),
+                            updated_input: approved,
+                        }
+                    }
                     Err(e) => ToolPermissionCheckResult::Deny { message: e },
                 }
             } else {
