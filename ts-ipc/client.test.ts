@@ -4,7 +4,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe } from "node:test";
-import { IpcClient, IpcRpcError } from "./client.js";
+import { IpcClient, IpcRpcError, MAX_FRAME_BYTES } from "./client.js";
 import { unixSocketTest } from "./socketTestSupport.js";
 
 /** Write a frame in byte-exact pieces so each arrives as its own `data` event. */
@@ -676,6 +676,118 @@ describe("IpcClient connection hardening (#463)", () => {
           assert.equal(handlerCompleted, false);
           await client.flushNotifications("stream/event");
           assert.equal(handlerCompleted, true);
+          await client.disconnect();
+        },
+      );
+    },
+  );
+});
+
+describe("IpcClient NDJSON frame cap parity (#1190)", () => {
+  /** 3 UTF-8 bytes per UTF-16 code unit: a byte cap cannot be a length cap. */
+  const cjk = Buffer.from("汉", "utf8");
+
+  unixSocketTest(
+    "rejects an oversized terminated frame counted in UTF-8 bytes",
+    async () => {
+      await withServer(
+        (socket) => {
+          socket.on("error", () => {});
+          const head = Buffer.from(
+            '{"jsonrpc":"2.0","id":1,"result":{"text":"',
+            "utf8",
+          );
+          const tail = Buffer.from('"}}\n', "utf8");
+          const pad = "汉".repeat(
+            Math.ceil(
+              (MAX_FRAME_BYTES - head.length - tail.length + 1) / cjk.length,
+            ),
+          );
+          // One valid, newline-terminated JSON frame: UTF-16 length stays
+          // below the cap while its UTF-8 bytes exceed it.
+          socket.write(Buffer.concat([head, Buffer.from(pad, "utf8"), tail]));
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 0 });
+          await client.connect(socketPath);
+          await assert.rejects(
+            () => client.request("oversized"),
+            (err: Error) => /Protocol error/.test(err.message),
+            "an oversized terminated frame must never be dispatched",
+          );
+          assert.equal(client.connected, false, "connection must be destroyed");
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "rejects an unterminated multibyte stream past the byte cap",
+    async () => {
+      await withServer(
+        (socket) => {
+          socket.on("error", () => {});
+          const piece = Buffer.from("汉".repeat(1024), "utf8");
+          const pieces = Math.floor(MAX_FRAME_BYTES / piece.length) + 1;
+          for (let i = 0; i < pieces; i += 1) socket.write(piece);
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 0 });
+          await client.connect(socketPath);
+          await assert.rejects(
+            () => client.request("unterminated"),
+            (err: Error) => /Protocol error/.test(err.message),
+            "byte count, not UTF-16 length, must trip the residual cap",
+          );
+          assert.equal(client.connected, false, "connection must be destroyed");
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "refuses oversized outbound request and notification before writing",
+    async () => {
+      const received: Record<string, unknown>[] = [];
+      await withServer(
+        (socket, request) => {
+          received.push(request);
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              result: request.params,
+            }) + "\n",
+          );
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 500 });
+          await client.connect(socketPath);
+          const data = "x".repeat(MAX_FRAME_BYTES);
+          await assert.rejects(
+            client.request("bulk", { data }),
+            /Frame exceeds the \d+-byte IPC cap/,
+          );
+          assert.throws(
+            () => client.notify("bulk", { data }),
+            /Frame exceeds the \d+-byte IPC cap/,
+          );
+          assert.deepStrictEqual(
+            received,
+            [],
+            "no oversized frame was emitted",
+          );
+          assert.equal(
+            (client as unknown as { pendingRequests: Map<unknown, unknown> })
+              .pendingRequests.size,
+            0,
+            "a refused request must not stay pending",
+          );
+          assert.deepStrictEqual(await client.request("echo", { ok: true }), {
+            ok: true,
+          });
           await client.disconnect();
         },
       );
