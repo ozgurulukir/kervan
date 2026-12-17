@@ -15,10 +15,20 @@
  * accepts a `cwd`: path containment is enforced at the handshake instead.
  */
 
+/** Per-field ceilings, mirrored by the schema below and pinned by tests. */
+export const RPC_STRING_LIMITS = {
+  query: 512,
+  model: 256,
+  server: 256,
+  task_id: 256,
+  urn_or_path: 1024,
+  at: 128,
+} as const;
+
 type ParamSpec =
-  | { kind: "string" }
-  | { kind: "string?" }
-  | { kind: "stringOrNull" }
+  | { kind: "string"; max: number }
+  | { kind: "string?"; max: number }
+  | { kind: "stringOrNull"; max: number }
   | { kind: "number?"; min?: number; max?: number };
 
 /** `null` = unit-variant RPC (no params): forward undefined, drop extras. */
@@ -29,14 +39,14 @@ const RPC_PARAM_SCHEMAS: Readonly<
   "session.tokens": null,
   talkTail: { count: { kind: "number?", min: 1, max: 1000 } },
   searchHistory: {
-    query: { kind: "string" },
+    query: { kind: "string", max: RPC_STRING_LIMITS.query },
     max_results: { kind: "number?", min: 1, max: 100 },
   },
   projectsList: null,
   sessionsList: null,
   // Model panel
   "config.model": null,
-  switchModel: { model: { kind: "string" } },
+  switchModel: { model: { kind: "string", max: RPC_STRING_LIMITS.model } },
   // Tools
   toolHealth: null,
   // Memory (list view only)
@@ -44,19 +54,19 @@ const RPC_PARAM_SCHEMAS: Readonly<
   cronList: null,
   // MCP panel
   listMcpServers: null,
-  mcpRefresh: { server: { kind: "string?" } },
+  mcpRefresh: { server: { kind: "string?", max: RPC_STRING_LIMITS.server } },
   // Tasks panel
   taskList: null,
-  taskStop: { task_id: { kind: "string" } },
+  taskStop: { task_id: { kind: "string", max: RPC_STRING_LIMITS.task_id } },
   // Graph & DAG panel
   teamList: null,
   catalogWhy: {
-    urn_or_path: { kind: "string" },
-    at: { kind: "stringOrNull" },
+    urn_or_path: { kind: "string", max: RPC_STRING_LIMITS.urn_or_path },
+    at: { kind: "stringOrNull", max: RPC_STRING_LIMITS.at },
   },
   catalogHistory: {
-    urn_or_path: { kind: "string" },
-    at: { kind: "stringOrNull" },
+    urn_or_path: { kind: "string", max: RPC_STRING_LIMITS.urn_or_path },
+    at: { kind: "stringOrNull", max: RPC_STRING_LIMITS.at },
     limit: { kind: "number?", min: 1, max: 1000 },
   },
 };
@@ -117,22 +127,21 @@ export function sanitizeRpcParams(
           : v;
       continue;
     }
-    if (spec.kind === "stringOrNull") {
-      if (v === null) {
-        out[key] = null;
-        continue;
-      }
-      if (!nonEmptyString(v)) {
-        return {
-          ok: false,
-          error: `${method}: '${key}' must be a string or null`,
-        };
-      }
-      out[key] = v;
+    if (spec.kind === "stringOrNull" && v === null) {
+      out[key] = null;
       continue;
     }
     if (!nonEmptyString(v)) {
-      return { ok: false, error: `${method}: '${key}' must be a string` };
+      return {
+        ok: false,
+        error: `${method}: '${key}' must be a string${spec.kind === "stringOrNull" ? " or null" : ""}`,
+      };
+    }
+    if (v.length > spec.max) {
+      return {
+        ok: false,
+        error: `${method}: '${key}' exceeds ${spec.max} characters`,
+      };
     }
     out[key] = v;
   }

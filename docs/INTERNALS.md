@@ -2112,3 +2112,17 @@ bodies, `scripts/function-length-allowlist.json` pins every grandfathered
 function, and CI fails on a new over-limit function or growth past a recorded
 count. `node scripts/check-file-length.mjs` runs both checks. Rules and the
 remaining debt: [`docs/FUNCTION-LENGTH.md`](FUNCTION-LENGTH.md).
+
+### Web gateway boundary hardening (#1200)
+
+- HTTP 401/404/429 refusals (`/api/auth`, entry document, static files) use the
+  same keyed, throttled rejection logger as post-handshake refusals; repeated
+  denials collapse into one warning plus a `(suppressed N)` line.
+- Static serving canonicalizes the public root and each requested path with
+  `realpath` and rechecks containment before reading; symlink escapes are
+  refused and the cwd fallback directory is validated.
+- Allowlisted RPC string parameters carry per-field ceilings (`RPC_STRING_LIMITS`)
+  enforced by the validator in addition to the 20 MiB frame cap.
+- Client-side numeric/system headers pass through `esc()` or numeric coercion:
+  inline history counts, compact-token labels and parked-tab `panelRpc` method
+  names can no longer inject HTML.

@@ -930,6 +930,13 @@ Provider-facing hygiene (#1195): `gh pr list` 使用标量 `author` 字段，`gh
         导出轨迹数据 ──→ RLHF/DPO 微调小模型
 ```
 
+## Web 边界加固（#1200）
+
+HTTP 401/404/429 拒绝现在与握手后拒绝共用带键的节流日志；静态文件服务在用
+`realpath` 规范化后再次校验包含关系，符号链接逃逸会被拒绝；RPC 字符串参数有
+逐字段长度上限；客户端历史计数、压缩 token 标签和已暂停标签页的 `panelRpc`
+方法名都会经过 `esc()` 或数值强制转换后再进入 `innerHTML`。
+
 ## 许可证
 
 MIT

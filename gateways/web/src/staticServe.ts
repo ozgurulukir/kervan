@@ -11,6 +11,11 @@
 import * as fs from "fs";
 import * as path from "path";
 import { createLogger } from "kervan-ipc/logger";
+import {
+  createRejectionLog,
+  loggable,
+  type RejectionLog,
+} from "./rejectionLog.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
 import { AssetCache, respondWithAsset } from "./assetCache.js";
 
@@ -44,33 +49,57 @@ export const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
+/** True only when `candidate` is `root` itself or sits beneath it. */
+export function isContained(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel))
+  );
+}
+
+/**
+ * A public directory is usable only when it is a real directory whose
+ * index.html resolves *inside* it. This is what validates the cwd fallback,
+ * which otherwise accepted any attacker-influenced `./public` that happened to
+ * contain a file with the right name (including a symlink out of the tree).
+ */
+export function validatePublicDir(candidate: string): string | null {
+  try {
+    const root = fs.realpathSync.native(path.resolve(candidate));
+    if (!fs.statSync(root).isDirectory()) return null;
+    const index = fs.realpathSync.native(path.join(root, "index.html"));
+    if (!isContained(root, index) || !fs.statSync(index).isFile()) return null;
+    return root;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The repo layout puts the entry document in `../public` next to the source,
  * but the deployed layout under `$KERVAN_HOME` and an ad-hoc `tsx` run differ,
- * so three strategies are tried in order of specificity.
+ * so three strategies are tried in order of specificity. Every one — including
+ * the cwd fallback — goes through the same realpath-based validator.
  */
 export function getPublicDir(): string {
-  // Strategy 1: relative to the script being executed (process.argv[1])
+  const candidates: string[] = [];
   const scriptPath = process.argv[1];
-  if (scriptPath) {
-    const candidate = path.join(path.dirname(scriptPath), "..", "public");
-    if (fs.existsSync(path.join(candidate, "index.html")))
-      return path.resolve(candidate);
-  }
-  // Strategy 2: import.meta.url
+  if (scriptPath)
+    candidates.push(path.join(path.dirname(scriptPath), "..", "public"));
   try {
     const thisFile = decodeURIComponent(new URL(import.meta.url).pathname);
-    const candidate = path.join(path.dirname(thisFile), "..", "public");
-    if (fs.existsSync(path.join(candidate, "index.html")))
-      return path.resolve(candidate);
+    candidates.push(path.join(path.dirname(thisFile), "..", "public"));
   } catch {}
-  // Strategy 3: __dirname equivalent via cwd
-  const candidate = path.join(process.cwd(), "public");
-  if (fs.existsSync(path.join(candidate, "index.html")))
-    return path.resolve(candidate);
-  // Fallback
-  logger.error("Cannot find public directory!");
-  return path.resolve("public");
+  candidates.push(path.join(process.cwd(), "public"));
+  for (const candidate of candidates) {
+    const valid = validatePublicDir(candidate);
+    if (valid) return valid;
+  }
+  logger.error("Cannot find a valid public directory!");
+  // A sentinel with no files, not an unvalidated `./public`: serving must fail
+  // closed when none of the candidates passed containment.
+  return path.resolve("__kervan_public_missing__");
 }
 
 export const PUBLIC_DIR = getPublicDir();
@@ -87,26 +116,58 @@ const assetCache = new AssetCache();
  * when the file is gone, 304 when the client's validator matches, and 200
  * with gzip when it is accepted.
  */
-export function createStaticServe(root: string = PUBLIC_DIR): StaticServe {
+export function createStaticServe(
+  root: string = PUBLIC_DIR,
+  opts: { rejectionLog?: RejectionLog } = {},
+): StaticServe {
+  const rootReal =
+    validatePublicDir(root) ??
+    (() => {
+      // A root without a valid index.html (a test dir of assets, or a missing
+      // dir) still resolves realpath so containment uses one canonical base.
+      try {
+        return fs.realpathSync.native(path.resolve(root));
+      } catch {
+        return path.resolve(root);
+      }
+    })();
+  const refusal =
+    opts.rejectionLog ?? createRejectionLog({ warn: (m) => logger.warn(m) });
   return async (res, urlPath, req, extraHeaders) => {
-    const filePath = path.join(root, urlPath === "/" ? "index.html" : urlPath);
-    const resolved = path.resolve(filePath);
-    // Boundary check with an explicit separator so sibling directories such as
-    // "public-evil" cannot pass a bare startsWith(PUBLIC_DIR) prefix test.
-    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    const filePath = path.resolve(
+      path.join(rootReal, urlPath === "/" ? "index.html" : urlPath),
+    );
+    // Lexical check first: a sibling directory such as "public-evil" cannot
+    // pass a bare startsWith(root) prefix test.
+    if (!isContained(rootReal, filePath)) {
+      res.writeHead(403, securityResponseHeaders());
+      res.end("Forbidden");
+      return;
+    }
+    // Reads follow symlinks, so resolve the requested path and re-check AFTER
+    // canonicalization. A link inside public/ to a file outside is refused
+    // before its bytes ever reach the cache or the response.
+    let canonical = filePath;
+    try {
+      canonical = await fs.promises.realpath(filePath);
+    } catch {
+      // Dangling link or missing file: `respondWithAsset` answers 404 below.
+    }
+    if (!isContained(rootReal, canonical)) {
       res.writeHead(403, securityResponseHeaders());
       res.end("Forbidden");
       return;
     }
     const asset = await respondWithAsset({
       cache: assetCache,
-      absPath: resolved,
-      contentType: MIME[path.extname(resolved)] || "application/octet-stream",
+      absPath: canonical,
+      contentType: MIME[path.extname(canonical)] || "application/octet-stream",
       acceptEncoding: req?.headers["accept-encoding"],
       ifNoneMatch: req?.headers["if-none-match"],
     });
     if (!asset) {
-      logger.error(`404: ${resolved}`);
+      const key = `404@${loggable(urlPath)}`;
+      refusal.log(key, `[web-static] 404 for ${loggable(urlPath)}`);
       res.writeHead(404, securityResponseHeaders());
       res.end("Not Found");
       return;

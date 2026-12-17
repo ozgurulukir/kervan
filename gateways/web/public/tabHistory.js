@@ -175,9 +175,9 @@
       }
       let h =
         '<div style="font-size:13px">\u{1F4DC} <b>History</b> (' +
-        msg.data.count +
+        esc(msg.data.count) +
         "/" +
-        msg.data.total +
+        esc(msg.data.total) +
         ')</div><div style="margin-top:8px;border-left:2px solid var(--border);padding-left:10px">';
       for (const m of ms) {
         const ts = esc(m.timestamp ? m.timestamp.slice(11, 19) : "");

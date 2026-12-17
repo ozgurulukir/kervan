@@ -2,7 +2,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { sanitizeRpcParams } from "./rpcParams.js";
+import { RPC_STRING_LIMITS, sanitizeRpcParams } from "./rpcParams.js";
 import { RPC_ALLOWED_METHODS, isRpcMethodAllowed } from "./rpcAllowlist.js";
 
 describe("sanitizeRpcParams", () => {
@@ -177,5 +177,57 @@ describe("sanitizeRpcParams", () => {
     const code = fs.readFileSync(panelsPath, "utf-8");
     assert.match(code, /panelRpc\("taskStop", \{ task_id: id \}\)/);
     assert.doesNotMatch(code, /panelRpc\("taskStop", \{ id \}\)/);
+  });
+
+  test("string ceilings refuse limit+1 and forward at-limit values", () => {
+    // #1200: unbounded strings in a browser RPC reached the daemon (and its
+    // logs). Every schema field gets its ceiling from the same exported table
+    // the schema is built from, so a new field cannot silently skip the check.
+    const methods: Record<string, string> = {
+      query: "searchHistory",
+      model: "switchModel",
+      server: "mcpRefresh",
+      task_id: "taskStop",
+      urn_or_path: "catalogWhy",
+      at: "catalogWhy",
+    };
+    const paramsFor = (field: string, value: string) =>
+      field === "at"
+        ? { urn_or_path: "urn:kervan:artifact:x", at: value }
+        : { [field]: value };
+    for (const [field, limit] of Object.entries(RPC_STRING_LIMITS)) {
+      const method = methods[field];
+      assert.ok(method, `${field} has a method mapping`);
+      const raw = paramsFor(field, "x".repeat(limit));
+      const atLimit = sanitizeRpcParams(method, raw);
+      assert.equal(atLimit.ok, true, `${field} at its limit`);
+      assert.deepEqual(atLimit.ok && atLimit.params, raw, field);
+      const over = sanitizeRpcParams(
+        method,
+        paramsFor(field, "x".repeat(limit + 1)),
+      );
+      assert.equal(over.ok, false, `${field} over its limit`);
+      assert.match(
+        over.ok === false ? over.error : "",
+        new RegExp(`'${field}' exceeds ${limit} characters`),
+      );
+    }
+  });
+
+  test("nullable stringOrNull still accepts null at the ceiling", () => {
+    // `at` is the one optional nullable field: null is valid even though a
+    // string of exactly RPC_STRING_LIMITS.at characters is the upper bound.
+    const raw = { urn_or_path: "urn:kervan:artifact:x", at: null };
+    const res = sanitizeRpcParams("catalogHistory", raw);
+    assert.deepEqual(res.ok && res.params, raw);
+    const over = sanitizeRpcParams("catalogHistory", {
+      ...raw,
+      at: "x".repeat(RPC_STRING_LIMITS.at + 1),
+    });
+    assert.equal(over.ok, false);
+    assert.match(
+      over.ok === false ? over.error : "",
+      /'at' exceeds 128 characters/,
+    );
   });
 });

@@ -347,6 +347,11 @@ function setStatus(t, c) {
 function fmtTok(n) {
   return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
 }
+// Tokens are untrusted: coerce to finite integers before innerHTML (#1200).
+const tokenCountLabel = (n) => {
+  const value = Math.floor(Number(n));
+  return Number.isFinite(value) ? Math.max(0, value).toLocaleString() : "0";
+};
 function esc(s) {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -2455,11 +2460,7 @@ function handleTabMessage(tab, msg) {
       if (isActive()) {
         const r = msg.data;
         addSystemMessage(
-          "\u{1F5DC}\uFE0F Compacted: " +
-            r.tokens_before.toLocaleString() +
-            " \u2192 " +
-            r.tokens_after.toLocaleString() +
-            " tokens",
+          `\u{1F5DC}\uFE0F Compacted: ${esc(tokenCountLabel(r.tokens_before))} \u2192 ${esc(tokenCountLabel(r.tokens_after))} tokens`,
         );
       }
       break;
@@ -2587,11 +2588,8 @@ function panelRpc(method, params, owner) {
   // of leaving a panel that looks like it is still working.
   if (tabs.get(activeTab)?.terminal) {
     setStatus("Not connected \u2014 press Retry", "error");
-    addSystemMessage(
-      "\u26D4 " +
-        method +
-        " needs a connection \u2014 press Retry in the sidebar to reconnect.",
-    );
+    const hint = "\u26D4 " + esc(method) + " needs a connection";
+    addSystemMessage(hint + " \u2014 press Retry in the sidebar to reconnect.");
   }
 }
 function requestPanelTail(count) {
