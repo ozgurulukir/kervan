@@ -180,8 +180,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/engine/fixture/engine/mod.rs": {
-    "max": 463,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 472,
+    "reason": "success-only fixture schedule state and retry bookkeeping (#1186)"
   },
   "kervan-core/src/engine/fixture/registry.rs": {
     "max": 377,
@@ -308,8 +308,8 @@
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4981,
-    "reason": "dispatch/absorb seam extraction (#958); generation-fenced abort registration and reservation-aware spend recording (#1185)"
+    "max": 5097,
+    "reason": "Emit terminal events and map JoinError ids through one shared DAG failure path (#1186, #1226 review)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,

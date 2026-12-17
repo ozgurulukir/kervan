@@ -233,7 +233,9 @@ impl FixtureEngine {
     /// Fire one fixture now as part of `chain`: quiet-hours gate → hop gate
     /// (bounded by the fixture's own `budget.max_hops`) → `fixture.run.start`
     /// emit → render → dispatch → `fixture.run.end` emit (with consumption
-    /// extras) → record + persist last-run. `Ok(id)` on dispatch;
+    /// extras) → record + persist last-run on success only. Failed runs
+    /// still appear in [`TickReport::fired`] (they did dispatch) but do not
+    /// advance the schedule (#1186). `Ok(id)` on dispatch;
     /// `Err(reason)` when a gate declined (reason lands in
     /// [`TickReport::skipped`]).
     fn fire(
@@ -321,8 +323,15 @@ impl FixtureEngine {
                     serde_json::Value::from(truncate_summary(&outcome.summary, 200)),
                 ),
         );
-        self.last_run.insert(spec.id.clone(), now);
-        self.persist_state();
+        // A dispatched run does not consume a schedule slot unless it
+        // actually succeeded (#1186): a `ok:false` outcome or a caught
+        // dispatcher panic still emits its terminal feed event, but leaves
+        // `last_run` untouched so the next tick retries the schedule. Gate
+        // declines return earlier and never reach this point either.
+        if outcome.ok {
+            self.last_run.insert(spec.id.clone(), now);
+            self.persist_state();
+        }
         Ok(spec.id.clone())
     }
 

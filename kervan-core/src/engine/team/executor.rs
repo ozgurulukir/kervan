@@ -288,6 +288,12 @@ fn describe_unsuccessful_agents(team: &AgentTeam, fallback: &str) -> String {
     }
 }
 
+/// Long-lived executors (the fixture loop is the production case) keep
+/// terminal snapshots for display/status readers, but never without bound:
+/// each terminal close trims the oldest ones through `remove_team` (#1186).
+/// Per-call executors (TeamTool RPCs) drop the whole map with the executor.
+const MAX_RETAINED_TERMINAL_TEAMS: usize = 32;
+
 /// Manages teams of sub-agents and their execution.
 pub struct TeamExecutor {
     /// API client for creating sub-agent engines.
@@ -387,6 +393,48 @@ impl Drop for SharedRunGuard {
             });
         }
     }
+}
+
+/// #1186: a panicked DAG task returns a `JoinError` without its payload, so
+/// nothing in the normal `Ok` arm can mark the node/agent terminal. Apply
+/// the same failure bookkeeping the `Ok(failure)` arm uses: fail the node,
+/// skip its dependents in both the scheduler and the team, and keep the
+/// reason machine-readable in the node metadata.
+fn mark_dag_join_failed(
+    executor: &TeamExecutor,
+    team_id: &str,
+    team: &mut AgentTeam,
+    scheduler: &mut crate::engine::team::scheduler::DagScheduler,
+    agent_id: &str,
+    reason: &str,
+) {
+    let _ = scheduler.fail_node(agent_id, Some(reason));
+    let skipped = scheduler.skip_dependents(agent_id, reason);
+    if let Some(agent) = team.get_agent_mut(agent_id) {
+        agent.fail(reason.to_string());
+    }
+    for skipped_id in skipped {
+        if let Some(agent) = team.get_agent_mut(&skipped_id) {
+            if agent.status == SubAgentStatus::Pending {
+                agent.skip(reason.to_string());
+                executor.emit_agent_skipped(team_id, &skipped_id, reason);
+            }
+        }
+    }
+    // The cockpit keys on AgentCompleted to retire in-flight rows; without
+    // this the panicked agent stays "running" until the rollup closes.
+    executor.emit_agent_completed(team_id, agent_id, false, 0, 0);
+}
+
+/// Map the failed task id back to its agent exactly once. Extracted so a
+/// regression test can use a real `JoinError` id (#1226 review).
+fn failed_agent_for(
+    task_agents: &mut std::collections::HashMap<String, String>,
+    err: &tokio::task::JoinError,
+) -> String {
+    task_agents
+        .remove(&err.id().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 /// Build the engine config for one team sub-agent run.
@@ -873,7 +921,50 @@ impl TeamExecutor {
         };
         self.persist_team_snapshot(team).await;
         self.emit_team_rollup(team, success);
+        // The team just closed stays visible; older terminal snapshots are
+        // evicted so a long-lived executor's map cannot grow forever.
+        self.evict_terminal_teams(&team.id).await;
         success
+    }
+
+    /// Bound the executor's own snapshot map: when it exceeds the retention
+    /// cap, drop the oldest terminal entries (never the team that just
+    /// closed, and never a non-terminal snapshot). `remove_team` stays the
+    /// single removal path so the rollup dedup set goes with the entry.
+    async fn evict_terminal_teams(&self, keep_id: &str) {
+        use crate::engine::team::types::TeamStatus;
+        let victims: Vec<String> = {
+            let teams = self.teams.read().await;
+            if teams.len() <= MAX_RETAINED_TERMINAL_TEAMS {
+                Vec::new()
+            } else {
+                let mut candidates: Vec<(&String, &AgentTeam)> = teams
+                    .iter()
+                    .filter(|(id, team)| {
+                        id.as_str() != keep_id
+                            && matches!(
+                                team.status,
+                                TeamStatus::Completed | TeamStatus::Failed | TeamStatus::Aborted
+                            )
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| {
+                    a.1.created_at
+                        .cmp(&b.1.created_at)
+                        .then_with(|| a.0.cmp(b.0))
+                });
+                let excess = teams.len() - MAX_RETAINED_TERMINAL_TEAMS;
+                candidates
+                    .into_iter()
+                    .take(excess)
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            }
+        };
+        // No read guard is held across the awaits below.
+        for id in victims {
+            let _ = self.remove_team(&id).await;
+        }
     }
 
     /// Persist the current team snapshot so a wall-clock timeout (which drops
@@ -2192,6 +2283,7 @@ impl TeamExecutor {
         let mut current_wave_idx = 0;
         let mut wave_start_time = std::time::Instant::now();
         let mut join_set = JoinSet::new();
+        let mut task_agents: HashMap<String, String> = HashMap::new();
         let mut any_failed = false;
         let mut stalled_nodes: Vec<String> = Vec::new();
 
@@ -2334,10 +2426,16 @@ impl TeamExecutor {
 
                 let agent_id_for_result = agent_id.clone();
                 let shared_state_clone = Arc::clone(&pre.shared_state);
-                join_set.spawn(async move {
-                    let result = Self::dispatch_spawned_agent(spawn).await;
-                    (agent_id_for_result, result, shared_state_clone)
-                });
+                // A panic drops the payload (including the agent id), so
+                // remember which task id owns each agent before spawning.
+                let task_id = join_set
+                    .spawn(async move {
+                        let result = Self::dispatch_spawned_agent(spawn).await;
+                        (agent_id_for_result, result, shared_state_clone)
+                    })
+                    .id()
+                    .to_string();
+                task_agents.insert(task_id, agent_id.clone());
             }
 
             if join_set.is_empty() && !scheduler.is_complete() {
@@ -2381,9 +2479,12 @@ impl TeamExecutor {
             }
 
             if !join_set.is_empty() {
-                if let Some(result) = join_set.join_next().await {
+                if let Some(result) = join_set.join_next_with_id().await {
                     match result {
-                        Ok((agent_id, agent_result, state)) => {
+                        Ok((task_id, (agent_id, agent_result, state))) => {
+                            // Both arms key off the same task id, so the
+                            // agent map cannot leak entries (#1226 review).
+                            let _ = task_agents.remove(&task_id.to_string());
                             let outcome = self
                                 .absorb_outcome(
                                     &pre,
@@ -2438,7 +2539,20 @@ impl TeamExecutor {
                             );
                             self.persist_team_snapshot(&team).await;
                         }
-                        Err(_) => any_failed = true,
+                        Err(err) => {
+                            let failed_id = failed_agent_for(&mut task_agents, &err);
+                            let reason = format!("DAG task panicked: {err}");
+                            mark_dag_join_failed(
+                                self,
+                                &pre.team_id,
+                                &mut team,
+                                &mut scheduler,
+                                &failed_id,
+                                &reason,
+                            );
+                            any_failed = true;
+                            self.persist_team_snapshot(&team).await;
+                        }
                     }
                 }
 
@@ -4979,3 +5093,5 @@ use dispatch::{DispatchFailure, DispatchRequest};
 
 #[cfg(test)]
 mod dispatch_pinning_tests;
+#[cfg(test)]
+mod terminal_state_tests;

@@ -702,7 +702,7 @@ fn panicking_dispatcher_still_emits_fixture_run_end_with_ok_false() {
     let mut engine = engine_with(
         &[scheduled_spec("panic-fixture", ScheduleSpec::EveryHours(1))],
         std::sync::Arc::new(PanickingDispatcher),
-        state,
+        state.clone(),
     )
     .with_feed_sink(sink.clone());
     engine.set_enabled(true);
@@ -730,5 +730,68 @@ fn panicking_dispatcher_still_emits_fixture_run_end_with_ok_false() {
         summary.contains("dispatcher panicked: simulated dispatch boom"),
         "unexpected summary: {summary}"
     );
+    // #1186: a caught panic is a failed run, so it leaves `last_run` empty
+    // and the schedule can retry on the next tick.
+    assert!(engine.last_run.is_empty());
+    assert!(
+        !state.exists(),
+        "a panicked dispatch must not persist advance state"
+    );
+    let retry = engine.tick(utc(2026, 7, 14, 9, 1, 0));
+    assert_eq!(retry.fired, vec!["panic-fixture".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A dispatcher that really ran but reported failure: it must be visible in
+/// `fired` (a dispatch happened) without consuming the schedule slot (#1186).
+struct FailingDispatcher;
+
+impl FixtureDispatcher for FailingDispatcher {
+    fn dispatch(
+        &self,
+        _spec: &FixtureSpec,
+        _rendered_prompt: String,
+        _run_id: &str,
+        _chain: &str,
+    ) -> super::super::render::FixtureRunOutcome {
+        super::super::render::FixtureRunOutcome {
+            ok: false,
+            tokens_used: 0,
+            cost_usd: 0.0,
+            duration_ms: 0,
+            summary: "dispatch failed".to_string(),
+        }
+    }
+}
+
+#[test]
+fn failed_run_does_not_advance_schedule_state() {
+    let dir = temp_state_dir("failed-schedule");
+    let state = dir.join(".state.json");
+    let dispatcher = std::sync::Arc::new(FailingDispatcher);
+    let mut engine = engine_with(
+        &[scheduled_spec("flaky-brief", ScheduleSpec::EveryHours(1))],
+        dispatcher.clone(),
+        state.clone(),
+    );
+    engine.set_enabled(true);
+    let now = utc(2026, 7, 14, 9, 0, 0);
+    let first = engine.tick(now);
+    assert_eq!(first.fired, vec!["flaky-brief".to_string()]);
+    assert!(
+        engine.last_run.is_empty(),
+        "a failed run must not record a last_run instant"
+    );
+    assert!(
+        !state.exists(),
+        "no successful run means no state to persist"
+    );
+
+    // One minute later the fixture is still due — the failed run did not
+    // eat the schedule slot.
+    let retry = engine.tick(now + chrono::Duration::minutes(1));
+    assert_eq!(retry.fired, vec!["flaky-brief".to_string()]);
+    assert!(engine.last_run.is_empty());
+    assert!(!state.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

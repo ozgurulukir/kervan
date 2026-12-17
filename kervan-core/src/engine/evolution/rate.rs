@@ -61,8 +61,9 @@ impl std::error::Error for EvolutionError {}
 /// miss is an error, never a silent fall-through to another session's
 /// turn (#1052). `store_lock` serializes the read-modify-write against
 /// concurrent append/compact so neither side loses an update (#1073);
-/// a scoped rating against a store with no parseable line at all is
-/// `UnparsableStore`, not a scoped miss (#1071).
+/// the rewrite goes through `fs_atomic::write_atomic` so a crash cannot
+/// leave a truncated store (#1186). A scoped rating against a store with
+/// no parseable line at all is `UnparsableStore`, not a scoped miss (#1071).
 pub(super) fn rate_last_trajectory_blocking(
     traj_path: &Path,
     session_id: Option<&str>,
@@ -113,9 +114,9 @@ pub(super) fn rate_last_trajectory_blocking(
             EvolutionError::Io(format!("could not serialize rated trajectory: {e}"))
         })?;
         lines[idx] = updated;
-        std::fs::write(traj_path, lines.join("\n") + "\n").map_err(|e| {
-            EvolutionError::Io(format!("could not update {}: {e}", traj_path.display()))
-        })?;
+        crate::fs_atomic::write_atomic(traj_path, (lines.join("\n") + "\n").as_bytes()).map_err(
+            |e| EvolutionError::Io(format!("could not update {}: {e}", traj_path.display())),
+        )?;
         return Ok(RatedTrajectory {
             id: traj.id,
             timestamp: traj.timestamp,
