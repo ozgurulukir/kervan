@@ -1855,6 +1855,52 @@ test("unsupported quoted media keeps the user's text in the queue (#1227)", asyn
   );
 });
 
+test("a no-caption quoted image is attached instead of dropped (#1227 review)", async () => {
+  const gateway = new WhatsAppGateway() as any;
+  const sock = createMockSock();
+  gateway.config = {
+    ...DEFAULT_WHATSAPP_CONFIG,
+    allowFrom: ["+1234567890"],
+    dmPolicy: "allow",
+    groupPolicy: "allow",
+    mediaEnabled: true,
+  };
+  gateway.ipcClient = createMockIpcClient();
+  gateway.control = { request: async () => ({}) };
+  gateway.mediaHandler = {
+    handleImage: async () => "/tmp/quoted-no-caption.png",
+    cleanup: () => {},
+  };
+  gateway.setupInboundHandler(sock);
+  sock.ev.emit("messages.upsert", {
+    messages: [
+      {
+        key: {
+          id: "quoted_no_caption",
+          remoteJid: "1234567890@s.whatsapp.net",
+        },
+        message: {
+          extendedTextMessage: {
+            text: "",
+            contextInfo: { quotedMessage: { imageMessage: {} } },
+          },
+        },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(
+    gateway.ipcClient.requests.some(
+      (r: { method: string; params: any }) =>
+        r.method === "submitMessage" &&
+        /Please describe this quoted image/.test(r.params?.prompt ?? "") &&
+        /quoted-no-caption\.png/.test(r.params?.prompt ?? ""),
+    ),
+    "a no-caption quoted image must reach the daemon as an attachment",
+  );
+});
+
 test("a timed-out quoted image still cleans a late-written temp file (#1227 round 2)", async () => {
   const cleaned: string[] = [];
   let release: ((path: string) => void) | null = null;

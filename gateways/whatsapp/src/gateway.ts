@@ -425,6 +425,7 @@ export class WhatsAppGateway {
 
     const text =
       msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
+    const quoted = quotedMessage(msg);
 
     // ── Document message handling ──
     if (
@@ -493,12 +494,14 @@ export class WhatsAppGateway {
     }
 
     // ── Text message ──
-    if (!text) return;
+    // A no-caption reply still carries a quoted payload; keep it alive so the
+    // quoted-media path below can attach it or send an explicit notice.
+    if (!text && !quoted) return;
 
     // Permission reply check (before command check). Right after a
     // request resolved, a keyword is acknowledged as a late reply so it
     // never leaks into the model as a chat prompt.
-    if (this.ipcClient?.connected) {
+    if (text && this.ipcClient?.connected) {
       const permissionReply = await this.permissionManager.handleResponse(
         senderPhone,
         text,
@@ -523,7 +526,7 @@ export class WhatsAppGateway {
       }
     }
 
-    if (text.startsWith("/")) {
+    if (text && text.startsWith("/")) {
       const parsed = parseCommand(text);
       if (parsed && isRegisteredCommand(parsed.name)) {
         try {
@@ -571,7 +574,7 @@ export class WhatsAppGateway {
     // does not await this listener, and command replies must stay in the same
     // microtask as the message (existing gateway tests pin this).
     if (
-      quotedMessage(msg) &&
+      quoted &&
       (await handleQuotedMedia(msg, text, {
         enabled: this.config.mediaEnabled,
         downloadImage: async (w) => {
@@ -594,6 +597,11 @@ export class WhatsAppGateway {
             return await boundedQuotedMedia(
               this.mediaHandler.handleDocument(sock, w, this.ipcClient),
               "Quoted document upload",
+              () => {
+                logger.warn(
+                  "Quoted document upload finished after the timeout; its daemon asset was not attached to any turn",
+                );
+              },
             );
           } catch (err: any) {
             logger.error(`Quoted media upload error: ${err?.message ?? err}`);

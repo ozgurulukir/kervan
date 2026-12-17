@@ -110,7 +110,7 @@ describe("quoted media recovery (#1201)", () => {
     assert.deepEqual(s.notices, []);
     assert.equal(s.entries.length, 1);
     assert.match(s.entries[0].prompt, /what is this\?/);
-    assert.deepEqual(s.entries[0].imagePaths, ["/tmp/quoted.png"]);
+    assert.match(s.entries[0].prompt, /\[Image path: \/tmp\/quoted\.png\]/);
     assert.equal(s.wrapped.length, 1);
   });
 
@@ -207,6 +207,16 @@ describe("quoted media recovery (#1201)", () => {
     );
     assert.deepEqual(s.notices, []);
   });
+});
+
+test("a no-caption notice-only quote never enqueues an empty prompt (#1227 review)", async () => {
+  const s = seam({});
+  assert.equal(
+    await handleQuotedMedia(inbound({ audioMessage: {} }), "", s.deps),
+    true,
+  );
+  assert.deepEqual(s.notices, [QUOTED_MEDIA_UNSUPPORTED]);
+  assert.deepEqual(s.entries, []);
 });
 
 test("a full queue adds an explicit retry notice to a notice-only quote (#1227 round 2)", async () => {

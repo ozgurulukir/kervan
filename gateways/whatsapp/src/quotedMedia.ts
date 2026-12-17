@@ -30,7 +30,6 @@ export interface QuotedMediaDocument {
 export interface QuotedMediaEntry {
   prompt: string;
   attachments?: unknown[];
-  imagePaths: string[];
 }
 
 export interface QuotedMediaDeps {
@@ -114,7 +113,12 @@ function submitTextWithNotice(
   notice: string,
   deps: QuotedMediaDeps,
 ): Promise<boolean> {
-  const accepted = deps.submit({ prompt: text, imagePaths: [] });
+  // A no-caption quote has no text of its own: notify, never enqueue an
+  // empty prompt that would reach the daemon as a blank turn.
+  if (!text.trim()) {
+    return deps.notify(notice).then(() => true);
+  }
+  const accepted = deps.submit({ prompt: text });
   return deps.notify(notice).then(async () => {
     if (!accepted) await deps.notify(QUOTED_MEDIA_QUEUE_FULL);
     return true;
@@ -159,7 +163,6 @@ export async function handleQuotedMedia(
         "Please describe this quoted image",
         `[Image path: ${path}]`,
       ),
-      imagePaths: [path],
     });
     if (!accepted) {
       deps.cleanupImage?.(path);
@@ -179,7 +182,6 @@ export async function handleQuotedMedia(
       `[Quoted document: ${doc.fileName}]`,
     ),
     attachments: [doc.attachment],
-    imagePaths: [],
   });
   if (!accepted) await deps.notify(QUOTED_MEDIA_QUEUE_FULL);
   return true;
