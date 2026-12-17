@@ -252,7 +252,7 @@ impl TelemetryCollector {
             return Ok(());
         }
         let now = chrono::Utc::now().timestamp();
-        let scrubber = WireScrubber::default();
+        let scrubber = &self.scrubber;
         let tool_names: Vec<&str> = tool_calls.iter().map(|c| c.tool_name.as_str()).collect();
         let tools_json = serde_json::to_string(&tool_names).unwrap_or_else(|_| "[]".to_string());
         let calls_json = serde_json::to_string(&tool_calls).unwrap_or_else(|_| "[]".to_string());
@@ -316,7 +316,7 @@ impl TelemetryCollector {
             return Ok(());
         }
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
-        super::tool_health_store::save_tool_health(&conn, records)
+        super::tool_health_store::save_tool_health(&conn, records, &self.scrubber)
     }
 
     pub fn load_tool_health(&self) -> Result<Vec<ToolHealthRecord>, String> {
@@ -348,7 +348,7 @@ impl TelemetryCollector {
         since: Option<i64>,
     ) -> Result<TelemetryEventsPage, String> {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;
-        super::events::query_events(&conn, count, cursor, since)
+        super::events::query_events(&conn, count, cursor, since, &self.scrubber)
     }
 
     /// Record a completed session. Updates the session entry with final stats.

@@ -29,8 +29,14 @@ where
     tokio::task::spawn_blocking(move || match existing {
         Some(c) => op(&c),
         None => {
-            let c = TelemetryCollector::new()
+            let mut c = TelemetryCollector::new()
                 .map_err(|e| (JSONRPC_APP_ERROR, format!("Telemetry unavailable: {e}")))?;
+            let cfg = kervan_core::config::load_config_from(&kervan_core::brand_home::state_path(
+                "config.json",
+            ));
+            c.set_scrubber(kervan_core::mesh::wire_scrubber::WireScrubber::new(
+                &cfg.wire_secret_values(),
+            ));
             op(&c)
         }
     })

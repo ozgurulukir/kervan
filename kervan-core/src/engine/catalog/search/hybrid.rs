@@ -70,6 +70,8 @@ pub fn reciprocal_rank_fusion(
             };
 
             let snippet = doc.excerpt.as_ref().map(|exc| {
+                let scrubbed = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(exc);
+                let exc = scrubbed.as_str();
                 if exc.len() > 160 {
                     let truncated =
                         crate::tools::builtins::unified_search_types::truncate_to_char_boundary(
@@ -77,7 +79,7 @@ pub fn reciprocal_rank_fusion(
                         );
                     format!("{}...", truncated)
                 } else {
-                    exc.clone()
+                    exc.to_string()
                 }
             });
 
