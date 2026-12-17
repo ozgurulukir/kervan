@@ -16,6 +16,7 @@ import {
 import { type IpcClient, type ControlChannel } from "kervan-ipc";
 
 const LOG_TAIL_CHARS = 3000;
+const LOG_TAIL_READ_BYTES = 64 * 1024;
 
 // ── WhatsApp CommandContext & Types ────────────────────────────────────────
 
@@ -109,17 +110,37 @@ async function handleGateway(ctx: CommandContext): Promise<string> {
       return "🏓 pong! Gateway is alive.";
     case "logs": {
       if (!_gatewayInfo) return "⚠️ Gateway info not initialized";
-      const n = parseInt(parts[1], 10) || 10;
+      const parsedN = Number.parseInt(parts[1], 10);
+      const n = Number.isNaN(parsedN) ? 10 : Math.max(1, Math.min(parsedN, 50));
+      let fh: fs.promises.FileHandle | null = null;
       try {
-        if (!fs.existsSync(_gatewayInfo.logFile))
-          return "⚠️ Log file not found";
-        const content = fs.readFileSync(_gatewayInfo.logFile, "utf-8");
-        const lines = content.trim().split("\n");
-        const recent = lines.slice(-Math.min(n, 50));
+        fh = await fs.promises.open(_gatewayInfo.logFile, "r");
+        const stat = await fh.stat();
+        if (stat.size === 0) return "📄 Log is empty";
+        // Read a few bytes before the exact cap: a tail can start inside a
+        // multibyte character (WhatsApp logs contain emoji). Drop through the
+        // first newline so only whole lines are reported.
+        const readLen = Math.min(stat.size, LOG_TAIL_READ_BYTES + 3);
+        const start = stat.size - readLen;
+        const buf = Buffer.alloc(readLen);
+        const { bytesRead } = await fh.read(buf, 0, readLen, start);
+        let content = buf.subarray(0, bytesRead).toString("utf-8").trim();
+        if (start > 0) {
+          const firstBreak = content.indexOf("\n");
+          content =
+            firstBreak >= 0
+              ? content.slice(firstBreak + 1)
+              : content.replace(/^\uFFFD/, "");
+        }
+        if (!content) return "📄 Log is empty";
+        const recent = content.split("\n").slice(-n);
         if (recent.length === 0) return "📄 Log is empty";
-        return `📄 *Last ${recent.length} log lines*\n\n\`\`\`\n${recent.join("\n").slice(0, LOG_TAIL_CHARS)}\n\`\`\``;
+        return `📄 *Last ${recent.length} log lines*\n\n\`\`\`\n${recent.join("\n").slice(-LOG_TAIL_CHARS)}\n\`\`\``;
       } catch (e: any) {
+        if (e?.code === "ENOENT") return "⚠️ Log file not found";
         return `⚠️ Unable to read log: ${e.message}`;
+      } finally {
+        await fh?.close().catch(() => {});
       }
     }
     default:

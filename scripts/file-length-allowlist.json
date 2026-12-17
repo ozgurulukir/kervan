@@ -36,8 +36,8 @@
     "reason": "keyed-only ConnectionIpc needs the dynamicIpcRequest helper for the mailbox/rpc casts (#1014)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1186,
-    "reason": "queue semantics after TurnSession migration: disconnect requeue + settleEntry wiring (#1040), plus requeue-safe image cleanup and deferred reconnect retry"
+    "max": 1267,
+    "reason": "Attach quoted media and guard no-caption replies inside the single inbound orchestrator (#1201, #1227 review)"
   },
   "gateways/whatsapp/src/media.ts": {
     "max": 411,

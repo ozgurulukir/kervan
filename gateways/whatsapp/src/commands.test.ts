@@ -3,10 +3,14 @@
  * taskList/talkTail/listMcpServers RPC shapes. */
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   dispatchCommand,
   formatHelp,
   COMMAND_REGISTRY,
+  setGatewayInfo,
   type CommandContext,
 } from "./commands.js";
 
@@ -203,4 +207,124 @@ test("WhatsApp COMMAND_REGISTRY includes every canonical command and gates privi
   });
   assert.match(out ?? "", /only available in a direct message/);
   assert.equal(ipc.calls.length, 0);
+});
+
+test("/gateway logs reads a bounded tail, never the whole log, on the message path (#1201)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-logs-"));
+  const logFile = path.join(dir, "gateway.log");
+  const head = `HEAD_MARKER_${"x".repeat(128 * 1024)}`;
+  const tail = Array.from({ length: 20 }, (_, i) => `TAIL_MARKER_${i}`).join(
+    "\n",
+  );
+  fs.writeFileSync(logFile, `${head}\n${tail}\n`);
+  setGatewayInfo({
+    pid: process.pid,
+    startTime: Date.now(),
+    logFile,
+    name: "WhatsApp",
+  });
+
+  try {
+    const out = await dispatchCommand(
+      makeCtx(
+        "/gateway logs 5",
+        mockIpcClient(() => ({})),
+      ),
+    );
+    assert.match(out ?? "", /TAIL_MARKER_19/);
+    assert.match(out ?? "", /TAIL_MARKER_15/);
+    assert.doesNotMatch(out ?? "", /HEAD_MARKER/);
+    assert.doesNotMatch(out ?? "", /TAIL_MARKER_14\b/);
+
+    // Structural guard: a future reintroduction of a whole-file synchronous
+    // read cannot pass the behavioural test above on a small CI log.
+    const source = fs.readFileSync(
+      new URL("./commands.ts", import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(source, /fs\.readFileSync/);
+    assert.match(source, /LOG_TAIL_READ_BYTES\s*=\s*64\s*\*\s*1024/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/gateway logs reports a missing file and clamps the requested line count (#1201)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-logs-missing-"));
+  const logFile = path.join(dir, "absent.log");
+  setGatewayInfo({
+    pid: process.pid,
+    startTime: Date.now(),
+    logFile,
+    name: "WhatsApp",
+  });
+  try {
+    const missing = await dispatchCommand(
+      makeCtx(
+        "/gateway logs",
+        mockIpcClient(() => ({})),
+      ),
+    );
+    assert.match(missing ?? "", /Log file not found/);
+    fs.writeFileSync(logFile, "one\ntwo\nthree\n");
+    const out = await dispatchCommand(
+      makeCtx(
+        "/gateway logs 99999",
+        mockIpcClient(() => ({})),
+      ),
+    );
+    assert.match(out ?? "", /one\ntwo\nthree/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/gateway logs keeps the newest requested line after a long middle line (#1227)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-logs-long-"));
+  const logFile = path.join(dir, "gateway.log");
+  fs.writeFileSync(logFile, `a\nb\nc\n${"X".repeat(4000)}\nFINAL_MARKER\n`);
+  setGatewayInfo({
+    pid: process.pid,
+    startTime: Date.now(),
+    logFile,
+    name: "WhatsApp",
+  });
+  try {
+    const out = await dispatchCommand(
+      makeCtx(
+        "/gateway logs 3",
+        mockIpcClient(() => ({})),
+      ),
+    );
+    assert.match(out ?? "", /Last 3 log lines/);
+    assert.match(out ?? "", /FINAL_MARKER/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/gateway logs clamps the requested line count to 50 (#1227)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-logs-clamp-"));
+  const logFile = path.join(dir, "gateway.log");
+  const lines = Array.from({ length: 60 }, (_, i) => `LINE_${i + 1}`);
+  fs.writeFileSync(logFile, `${lines.join("\n")}\n`);
+  setGatewayInfo({
+    pid: process.pid,
+    startTime: Date.now(),
+    logFile,
+    name: "WhatsApp",
+  });
+  try {
+    const out = await dispatchCommand(
+      makeCtx(
+        "/gateway logs 99999",
+        mockIpcClient(() => ({})),
+      ),
+    );
+    assert.match(out ?? "", /Last 50 log lines/);
+    assert.match(out ?? "", /LINE_11/);
+    assert.doesNotMatch(out ?? "", /LINE_10\b/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

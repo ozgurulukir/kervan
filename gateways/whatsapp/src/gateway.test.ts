@@ -5,7 +5,7 @@ import * as path from "path";
 import * as os from "os";
 import { DEFAULT_WHATSAPP_CONFIG } from "kervan-ipc/config";
 import { dispatchCommand } from "./commands.js";
-import { WhatsAppGateway } from "./gateway.js";
+import { boundedQuotedMedia, WhatsAppGateway } from "./gateway.js";
 
 function createMockSock() {
   const listeners: Record<string, ((...args: unknown[]) => unknown)[]> = {};
@@ -23,6 +23,9 @@ function createMockSock() {
             cb(data);
           }
         }
+      },
+      off(event: string, cb: (...args: unknown[]) => unknown) {
+        listeners[event] = (listeners[event] ?? []).filter((l) => l !== cb);
       },
     },
     async sendMessage(jid: string, content: any) {
@@ -69,6 +72,7 @@ function createMockIpcClient() {
       shouldFailSubmit = fail;
     },
     requests,
+    notificationListeners,
     onDisconnect(_cb: (...args: unknown[]) => unknown) {},
   };
 }
@@ -1697,4 +1701,220 @@ test("publishRunState() publishes logFile, writes PID file, and wires handlers (
   assert.equal(shutdownCalled, true);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("daemon reconnect callbacks never restore a superseded Baileys socket (#1227)", async () => {
+  const gateway = new WhatsAppGateway() as any;
+  const dead = createMockSock();
+  const live = createMockSock();
+  const ipc = createMockIpcClient();
+  let onDisconnect: (() => void) | null = null;
+  ipc.onDisconnect = (cb: () => void) => {
+    onDisconnect = cb;
+  };
+  gateway.config = { ...DEFAULT_WHATSAPP_CONFIG, reconnectMaxMs: 1 };
+  gateway.ipcClient = ipc;
+  gateway.publishRunState(dead, ipc, null, {
+    installErrorHandlers: () => {},
+    setupShutdown: () => {},
+  });
+  gateway.rebindSocketHandlers(live);
+
+  let reconnectArg: unknown = "not-called";
+  gateway.reconnectDaemon = async (arg?: unknown) => {
+    reconnectArg = arg;
+  };
+  (onDisconnect as (() => void) | null)?.();
+
+  assert.equal(reconnectArg, undefined);
+  assert.equal(gateway.sock, live);
+  assert.equal(dead.listeners["messages.upsert"]?.length, 0);
+  assert.equal(live.listeners["messages.upsert"]?.length, 1);
+});
+
+test("reconnectDaemon subscribes the fresh IPC client and keeps the live socket (#1227)", async () => {
+  const gateway = new WhatsAppGateway() as any;
+  const live = createMockSock();
+  const fresh = createMockIpcClient();
+  const info = {
+    pid: 4321,
+    session_id: "sess-1201",
+    cwd: "/tmp/proj",
+    socket: "/tmp/kervan.sock",
+  };
+  gateway.config = { ...DEFAULT_WHATSAPP_CONFIG, reconnectMaxMs: 1 };
+  gateway.sock = live;
+  gateway.control = { close: async () => {} };
+  gateway.daemonConnector = {
+    reconnectCount: 1,
+    lastConnectAt: new Date(),
+    discoverAndConnect: async () => ({
+      client: fresh,
+      info,
+      clientId: 9,
+    }),
+  };
+  gateway.setupInboundHandler(live);
+
+  await gateway.reconnectDaemon({
+    sleep: async () => {},
+    attachControl: async () => ({
+      request: async () => ({}),
+      close: async () => {},
+    }),
+  });
+
+  assert.equal(gateway.sock, live);
+  assert.equal(gateway.streamSock, live);
+  assert.equal(live.listeners["messages.upsert"]?.length, 1);
+  assert.equal(fresh.notificationListeners["stream/event"]?.length, 1);
+});
+
+test("a quoted /help still dispatches the command instead of queueing media (#1227)", async () => {
+  const gateway = new WhatsAppGateway() as any;
+  const sock = createMockSock();
+  gateway.config = {
+    ...DEFAULT_WHATSAPP_CONFIG,
+    allowFrom: ["+1234567890"],
+    dmPolicy: "allow",
+    groupPolicy: "allow",
+    mediaEnabled: true,
+  };
+  gateway.ipcClient = createMockIpcClient();
+  gateway.control = { request: async () => ({}) };
+  gateway.mediaHandler = {
+    handleImage: async () => {
+      throw new Error("quoted download must not run for commands");
+    },
+    cleanup: () => {},
+  };
+  gateway.setupInboundHandler(sock);
+  sock.ev.emit("messages.upsert", {
+    messages: [
+      {
+        key: { id: "quoted_cmd", remoteJid: "1234567890@s.whatsapp.net" },
+        message: {
+          extendedTextMessage: {
+            text: "/help",
+            contextInfo: { quotedMessage: { imageMessage: {} } },
+          },
+        },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(
+    sock.sentMessages.some((m) => /Commands|commands/.test(m.content.text)),
+    "quoted /help must still dispatch the command",
+  );
+  assert.equal(gateway.messageQueue.queueLength("+1234567890"), 0);
+});
+
+test("unsupported quoted media keeps the user's text in the queue (#1227)", async () => {
+  const gateway = new WhatsAppGateway() as any;
+  const sock = createMockSock();
+  gateway.config = {
+    ...DEFAULT_WHATSAPP_CONFIG,
+    allowFrom: ["+1234567890"],
+    dmPolicy: "allow",
+    groupPolicy: "allow",
+    mediaEnabled: true,
+  };
+  gateway.ipcClient = createMockIpcClient();
+  gateway.control = { request: async () => ({}) };
+  gateway.setupInboundHandler(sock);
+  sock.ev.emit("messages.upsert", {
+    messages: [
+      {
+        key: { id: "quoted_audio", remoteJid: "1234567890@s.whatsapp.net" },
+        message: {
+          extendedTextMessage: {
+            text: "Translate this voice note",
+            contextInfo: {
+              quotedMessage: { audioMessage: { fileLength: 100 } },
+            },
+          },
+        },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(
+    gateway.ipcClient.requests.some(
+      (r: { method: string; params: any }) =>
+        r.method === "submitMessage" &&
+        r.params?.prompt === "Translate this voice note",
+    ),
+    "the user's text must still reach the daemon",
+  );
+  assert.ok(
+    sock.sentMessages.some((m) => /not supported/.test(m.content.text)),
+    "the user must see why the quote was not attached",
+  );
+});
+
+test("a no-caption quoted image is attached instead of dropped (#1227 review)", async () => {
+  const gateway = new WhatsAppGateway() as any;
+  const sock = createMockSock();
+  gateway.config = {
+    ...DEFAULT_WHATSAPP_CONFIG,
+    allowFrom: ["+1234567890"],
+    dmPolicy: "allow",
+    groupPolicy: "allow",
+    mediaEnabled: true,
+  };
+  gateway.ipcClient = createMockIpcClient();
+  gateway.control = { request: async () => ({}) };
+  gateway.mediaHandler = {
+    handleImage: async () => "/tmp/quoted-no-caption.png",
+    cleanup: () => {},
+  };
+  gateway.setupInboundHandler(sock);
+  sock.ev.emit("messages.upsert", {
+    messages: [
+      {
+        key: {
+          id: "quoted_no_caption",
+          remoteJid: "1234567890@s.whatsapp.net",
+        },
+        message: {
+          extendedTextMessage: {
+            text: "",
+            contextInfo: { quotedMessage: { imageMessage: {} } },
+          },
+        },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(
+    gateway.ipcClient.requests.some(
+      (r: { method: string; params: any }) =>
+        r.method === "submitMessage" &&
+        /Please describe this quoted image/.test(r.params?.prompt ?? "") &&
+        /quoted-no-caption\.png/.test(r.params?.prompt ?? ""),
+    ),
+    "a no-caption quoted image must reach the daemon as an attachment",
+  );
+});
+
+test("a timed-out quoted image still cleans a late-written temp file (#1227 round 2)", async () => {
+  const cleaned: string[] = [];
+  let release: ((path: string) => void) | null = null;
+  const work = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  const result = await boundedQuotedMedia(
+    work,
+    "test image",
+    (late) => cleaned.push(late),
+    5,
+  );
+  assert.equal(result, null);
+  (release as unknown as (value: string) => void)("/tmp/kervan-wa-late.png");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(cleaned, ["/tmp/kervan-wa-late.png"]);
 });
