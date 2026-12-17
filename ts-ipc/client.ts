@@ -1,8 +1,19 @@
-import * as net from "net";
 import { StringDecoder } from "string_decoder";
+import {
+  ConnectLifecycle,
+  DEFAULT_CONNECT_TIMEOUT_MS,
+  DEFAULT_TIMERS,
+  defaultSocketFactory,
+  wireAttempt,
+  type ConnectAttempt,
+  type IpcClientOptions,
+  type IpcClientTimers,
+  type IpcSocketFactory,
+  type IpcSocketLike,
+} from "./clientConnect.js";
+import { NotificationDispatch } from "./clientNotifications.js";
 import type {
   DisconnectHandler,
-  IpcClientOptions,
   JsonRpcError,
   JsonRpcNotification,
   JsonRpcRequest,
@@ -11,10 +22,6 @@ import type {
 } from "./protocol/types.js";
 import type { IpcMethodMap, IpcMethodName } from "./protocol/methods.js";
 import { toConnectPath } from "./platform.js";
-import { createLogger } from "./logger.js";
-
-const logger = createLogger("ipc-client");
-
 export type { IpcClientOptions };
 
 /** Shared UTF-8-byte NDJSON cap for inbound and outbound frames (#1190). */
@@ -47,8 +54,11 @@ export class IpcRpcError extends Error implements JsonRpcError {
 }
 
 export class IpcClient {
-  private socket: net.Socket | null = null;
-  private disconnectHandled = true;
+  private socket: IpcSocketLike | null = null;
+  /** Generation whose disconnect handlers have already fired, if any. */
+  private disconnectedGeneration = -1;
+  /** An explicit disconnect fires handlers once, even if called twice (#1191 review). */
+  private explicitlyDisconnected = false;
   private buffer = "";
   // Raw chunks awaiting a newline: joining only when a frame completes
   // avoids O(n^2) copying while a large frame streams in (#1190 review).
@@ -57,11 +67,11 @@ export class IpcClient {
   private decoder = new StringDecoder("utf-8");
   private nextId = 1;
   private readonly defaultTimeoutMs: number;
-  /**
-   * Connection generation (#463): bumped on every `connect()`; a late close
-   * must not kill the healthy socket or leak a dead peer's partial line.
-   */
-  private generation = 0;
+  private readonly connectTimeoutMs: number;
+  private readonly socketFactory: IpcSocketFactory;
+  private readonly timers: IpcClientTimers;
+  /** Generation #463/#1191: bumped per attempt; late socket events are fenced. */
+  private readonly connectLifecycle = new ConnectLifecycle();
   private pendingRequests = new Map<
     number | string,
     {
@@ -70,12 +80,15 @@ export class IpcClient {
       timer: ReturnType<typeof setTimeout> | undefined;
     }
   >();
-  private notificationHandlers = new Map<string, NotificationHandler[]>();
-  private notificationQueues = new Map<string, Promise<void>>();
+  private readonly notifications = new NotificationDispatch();
   private disconnectHandlers: DisconnectHandler[] = [];
 
   constructor(options: IpcClientOptions = {}) {
     this.defaultTimeoutMs = options.requestTimeoutMs ?? 30000;
+    this.connectTimeoutMs =
+      options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.socketFactory = options.socketFactory ?? defaultSocketFactory;
+    this.timers = options.timers ?? DEFAULT_TIMERS;
   }
 
   /**
@@ -83,50 +96,65 @@ export class IpcClient {
    * socket file path on unix, or any daemon socket path on Windows (named
    * pipes: the path is mapped onto `\\.\pipe\kervan-<file_name>` via
    * `platform.toConnectPath`; identity on unix).
+   *
+   * A concurrent call supersedes the in-flight dial: the older promise is
+   * rejected with "Connection replaced", its socket destroyed, and no late
+   * callback from it can settle the newer promise (#1191).
    */
   async connect(socketPath: string): Promise<void> {
     const connectPath = toConnectPath(socketPath);
-    // New generation: the old socket's closures (if any) are now stale, and
-    // a partial frame from the previous peer must not corrupt this one's
-    // NDJSON framing (#463). Destroy any prior socket so its FD is not leaked.
-    const myGeneration = ++this.generation;
-    const prevSocket = this.socket;
-    this.socket = null;
-    this.disconnectHandled = true;
-    this.rejectPendingRequests(new Error("Connection replaced"));
-    this.notificationQueues.clear();
-    prevSocket?.destroy();
-    this.buffer = "";
-    this.pendingChunks = [];
-    this.pendingLength = 0;
-    this.decoder = new StringDecoder("utf-8");
     return new Promise<void>((resolve, reject) => {
-      const socket = net.createConnection(connectPath, () => {
-        if (this.generation !== myGeneration) return;
-        this.socket = socket;
-        this.disconnectHandled = false;
-        resolve();
+      let attempt!: ConnectAttempt;
+      const failAttempt = (failed: ConnectAttempt, error: Error): void => {
+        this.connectLifecycle.fail(failed, error);
+        this.handleDisconnect(error, failed.generation);
+      };
+      this.explicitlyDisconnected = false;
+      attempt = this.connectLifecycle.begin({
+        timeoutMs: this.connectTimeoutMs,
+        timers: this.timers,
+        resolve,
+        reject,
+        onFailed: failAttempt,
       });
 
-      socket.on("data", (data: Buffer) => {
-        if (this.generation !== myGeneration) return;
-        this.handleData(data);
-      });
+      const previousSocket = this.socket;
+      this.socket = null;
+      previousSocket?.destroy();
+      this.rejectPendingRequests(new Error("Connection replaced"));
+      this.notifications.clearQueues();
+      this.buffer = "";
+      // #1190 frame-cap parity: reset the raw-chunk reassembly state too.
+      this.pendingChunks = [];
+      this.pendingLength = 0;
+      this.decoder = new StringDecoder("utf-8");
 
-      socket.on("error", (err: Error) => {
-        if (this.generation !== myGeneration) return;
-        if (!this.socket) {
-          // Connection failed during initial connect
-          reject(err);
-        }
-        // For established connections, errors will trigger 'close'
-      });
-
-      socket.on("close", () => {
-        if (this.generation !== myGeneration) return;
-        this.socket = null;
-        this.handleDisconnect(new Error("Connection closed"));
-      });
+      try {
+        wireAttempt(
+          attempt,
+          this.socketFactory(connectPath),
+          connectPath,
+          {
+            onConnected: (connected) => {
+              this.socket = connected;
+              this.connectLifecycle.succeed(attempt);
+            },
+            onData: (data) => this.handleData(data),
+            onFailed: (error) => failAttempt(attempt, error),
+            onClosed: (error) => {
+              this.socket = null;
+              this.connectLifecycle.invalidate();
+              this.handleDisconnect(error, attempt.generation);
+            },
+          },
+          (generation) => this.connectLifecycle.isCurrent(generation),
+        );
+      } catch (err) {
+        failAttempt(
+          attempt,
+          err instanceof Error ? err : new Error(String(err)),
+        );
+      }
     });
   }
 
@@ -237,22 +265,7 @@ export class IpcClient {
    * @returns An unsubscribe function that removes this handler
    */
   onNotification(method: string, handler: NotificationHandler): () => void {
-    const handlers = this.notificationHandlers.get(method) ?? [];
-    handlers.push(handler);
-    this.notificationHandlers.set(method, handlers);
-
-    return () => {
-      const current = this.notificationHandlers.get(method);
-      if (current) {
-        const idx = current.indexOf(handler);
-        if (idx !== -1) {
-          current.splice(idx, 1);
-        }
-        if (current.length === 0) {
-          this.notificationHandlers.delete(method);
-        }
-      }
-    };
+    return this.notifications.on(method, handler);
   }
 
   /**
@@ -261,19 +274,20 @@ export class IpcClient {
    * awaits all active notification queues.
    */
   async flushNotifications(method?: string): Promise<void> {
-    if (method !== undefined) {
-      await (this.notificationQueues.get(method) ?? Promise.resolve());
-      return;
-    }
-    await Promise.all(this.notificationQueues.values());
+    await this.notifications.flush(method);
   }
 
   /**
    * Register a handler invoked when the connection closes (remote close or
-   * error). Fires on every disconnect, including after `disconnect()`.
+   * error, including a failed connect). Fires at most once per generation.
+   * @returns An unsubscribe function, mirroring `onNotification`.
    */
-  onDisconnect(handler: DisconnectHandler): void {
+  onDisconnect(handler: DisconnectHandler): () => void {
     this.disconnectHandlers.push(handler);
+    return () => {
+      const idx = this.disconnectHandlers.indexOf(handler);
+      if (idx !== -1) this.disconnectHandlers.splice(idx, 1);
+    };
   }
 
   /** Whether the socket is currently connected. */
@@ -286,14 +300,22 @@ export class IpcClient {
    * Rejects all pending requests and cleans up resources.
    */
   async disconnect(): Promise<void> {
-    this.notificationQueues.clear();
+    this.notifications.clearQueues();
+    this.connectLifecycle.supersede(new Error("Client disconnected"));
+    const generation = this.connectLifecycle.generation;
+    const socket = this.socket;
+    this.socket = null;
+    // `supersede` mints a fresh generation on every call, so the per-generation
+    // guard alone cannot dedupe two explicit disconnects (#1191 review).
+    if (!this.explicitlyDisconnected) {
+      this.explicitlyDisconnected = true;
+      this.handleDisconnect(new Error("Client disconnected"), generation);
+    }
+    if (!socket) return;
     return new Promise<void>((resolve) => {
-      this.handleDisconnect(new Error("Client disconnected"));
-      if (this.socket) {
-        const socket = this.socket;
-        this.socket = null;
+      try {
         socket.end(() => resolve());
-      } else {
+      } catch {
         resolve();
       }
     });
@@ -347,6 +369,7 @@ export class IpcClient {
   private rejectOversizedFrame(bytes: number, terminated: boolean): void {
     const socket = this.socket;
     this.socket = null;
+    this.connectLifecycle.invalidate();
     this.buffer = "";
     this.pendingChunks = [];
     this.pendingLength = 0;
@@ -360,6 +383,7 @@ export class IpcClient {
       new Error(
         `Protocol error: peer frame exceeded ${MAX_FRAME_BYTES} bytes (got ${bytes})`,
       ),
+      this.connectLifecycle.generation,
     );
   }
 
@@ -435,23 +459,7 @@ export class IpcClient {
 
     // Notifications (has 'method', no 'id'); serialize per method (#677/#678).
     if ("method" in parsed && typeof parsed.method === "string") {
-      const method = parsed.method;
-      const handlers = this.notificationHandlers.get(method);
-      if (handlers && handlers.length > 0) {
-        const snapshot = [...handlers];
-        const prev = this.notificationQueues.get(method) ?? Promise.resolve();
-        const next = prev.then(async () => {
-          for (const handler of snapshot) {
-            try {
-              await handler(parsed.params);
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              logger.error(`notification handler for ${method} threw: ${msg}`);
-            }
-          }
-        });
-        this.notificationQueues.set(method, next);
-      }
+      this.notifications.dispatch(parsed.method, parsed.params);
     }
   }
 
@@ -469,12 +477,13 @@ export class IpcClient {
   /**
    * Clean up all pending requests on disconnect and notify handlers.
    */
-  private handleDisconnect(error: Error): void {
-    if (this.disconnectHandled) return;
-    this.disconnectHandled = true;
+  private handleDisconnect(error: Error, generation: number): void {
+    if (this.disconnectedGeneration === generation) return;
+    this.disconnectedGeneration = generation;
     this.rejectPendingRequests(error);
 
-    for (const handler of this.disconnectHandlers) {
+    // Snapshot: an unsubscribing handler must not skip the next one.
+    for (const handler of [...this.disconnectHandlers]) {
       try {
         handler(error);
       } catch {
