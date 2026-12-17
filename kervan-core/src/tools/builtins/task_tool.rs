@@ -2,7 +2,10 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::engine::task_manager::{BackgroundTask, TaskManager};
+use crate::engine::task_manager::TaskManager;
+
+use super::task_tool_path::resolve_task_cwd;
+use super::task_tool_resolve;
 use crate::engine::wake::FOLLOWUP_SNIPPET_CHARS;
 use crate::tools::trait_def::*;
 
@@ -18,74 +21,6 @@ pub struct TaskTool {
 impl TaskTool {
     pub fn new(task_manager: Arc<TaskManager>) -> Self {
         Self { task_manager }
-    }
-
-    /// Resolve a task by exact ID, stripped prefix (`task-`, `task_`, `#`),
-    /// case-insensitive ID, prefix (>= 4 chars), or unique task description.
-    async fn resolve_task(&self, query: &str) -> Result<BackgroundTask, String> {
-        let query_trimmed = query.trim().trim_start_matches('#');
-        let query_lower = query_trimmed.to_ascii_lowercase();
-        let clean = if query_lower.starts_with("task-") || query_lower.starts_with("task_") {
-            &query_trimmed[5..]
-        } else {
-            query_trimmed
-        };
-        let tasks = self.task_manager.list_tasks().await;
-
-        // 1. Exact match by ID
-        if let Some(t) = tasks.iter().find(|t| t.id == clean) {
-            return Ok(t.clone());
-        }
-        // 2. Case-insensitive ID match
-        if let Some(t) = tasks.iter().find(|t| t.id.eq_ignore_ascii_case(clean)) {
-            return Ok(t.clone());
-        }
-        // 3. Prefix match by ID (if query is at least 4 characters)
-        if clean.len() >= 4 {
-            let prefix_matches: Vec<_> = tasks
-                .iter()
-                .filter(|t| {
-                    t.id.to_ascii_lowercase()
-                        .starts_with(&clean.to_ascii_lowercase())
-                })
-                .collect();
-            if prefix_matches.len() == 1 {
-                return Ok(prefix_matches[0].clone());
-            } else if prefix_matches.len() > 1 {
-                return Err(format!(
-                    "Ambiguous task ID prefix '{}' matches multiple tasks: {}",
-                    clean,
-                    prefix_matches
-                        .iter()
-                        .map(|t| t.id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-        }
-        // 4. Exact/case-insensitive match by task description
-        let desc_matches: Vec<_> = tasks
-            .iter()
-            .filter(|t| t.description.eq_ignore_ascii_case(query.trim()))
-            .collect();
-        if desc_matches.len() == 1 {
-            return Ok(desc_matches[0].clone());
-        } else if desc_matches.len() > 1 {
-            return Err(format!(
-                "Ambiguous task description '{}' matches multiple tasks: {}",
-                query,
-                desc_matches
-                    .iter()
-                    .map(|t| format!("{} ({})", t.description, t.id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-
-        Err(format!(
-            "No background task found with ID or description '{}'. Use TaskTool(operation: 'list') to view active tasks.",
-            query
-        ))
     }
 }
 
@@ -126,7 +61,7 @@ impl Tool for TaskTool {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Workspace working directory to execute in (optional, defaults to caller's cwd)"
+                    "description": "Workspace working directory to execute in (optional, defaults to caller's cwd). Must stay inside the calling workspace; traversal and symlink escapes are refused."
                 },
                 "model": {
                     "type": "string",
@@ -157,6 +92,7 @@ impl Tool for TaskTool {
              Use 'status' with 'task_id' to inspect execution state and retrieve final output. \
              Use 'list' to see all active and completed background tasks. \
              Use 'stop' with 'task_id' to abort a running task. \
+             A 'start' task runs in the resolved workspace cwd: 'cwd', 'path' and 'project' are canonicalized and confined to the calling workspace (no `..` or symlink escape), and the approval prompt names the resolved path. \
              Chaining envelope: results travel as files, not prompt text — an on_completion follow-up prompt is seeded with only the first {FOLLOWUP_SNIPPET_CHARS} characters of the result (a pointer, not the payload), so have the task write its full verdict/report to a deliverable file and name that file in its output; the follow-up session reads the file. Example chain: Task 'review PR #N, write the verdict to verdict.md' with on_completion 'read verdict.md; if APPROVE, merge; otherwise start a follow-up Task to fix and re-review — stop after 3 rounds'. Declare a max-rounds budget in the chain prompt and stop at it; an unbounded self-chain burns budget forever. Lifecycle is observable: task.started/task.completed events in the events feed, and origin=task turns in telemetryStats.",
             FOLLOWUP_SNIPPET_CHARS = FOLLOWUP_SNIPPET_CHARS
         )
@@ -184,7 +120,7 @@ impl Tool for TaskTool {
     async fn check_permissions(
         &self,
         input: &Value,
-        _context: &ToolContext,
+        context: &ToolContext,
     ) -> ToolPermissionCheckResult {
         if self.is_read_only(input) {
             ToolPermissionCheckResult::Allow {
@@ -195,9 +131,28 @@ impl Tool for TaskTool {
                 .get("operation")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            ToolPermissionCheckResult::Ask {
-                message: format!("Background task management: operation '{}'", op),
-                updated_input: input.clone(),
+            if op.trim().eq_ignore_ascii_case("start")
+                || op.trim().eq_ignore_ascii_case("create")
+                || op.trim().eq_ignore_ascii_case("run")
+            {
+                // The operator approves the actual directory the child engine
+                // will run in, not whatever spelling the model supplied.
+                match resolve_task_cwd(input, context) {
+                    Ok(cwd) => ToolPermissionCheckResult::Ask {
+                        message: format!(
+                            "Background task management: operation '{}'; resolved cwd '{}'",
+                            op,
+                            cwd.display()
+                        ),
+                        updated_input: input.clone(),
+                    },
+                    Err(e) => ToolPermissionCheckResult::Deny { message: e },
+                }
+            } else {
+                ToolPermissionCheckResult::Ask {
+                    message: format!("Background task management: operation '{}'", op),
+                    updated_input: input.clone(),
+                }
             }
         }
     }
@@ -244,20 +199,9 @@ impl Tool for TaskTool {
                             "Missing required parameter 'prompt' for operation 'start'".to_string(),
                         )
                     })?;
-                let cwd = input
-                    .get("cwd")
-                    .or_else(|| input.get("path"))
-                    .or_else(|| input.get("project"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        let p = std::path::PathBuf::from(s.trim());
-                        if p.is_relative() {
-                            context.cwd.join(p)
-                        } else {
-                            p
-                        }
-                    })
-                    .unwrap_or_else(|| context.cwd.clone());
+                // #1194: resolve and contain BEFORE spawning. The check lives
+                // in `call`, so headless bypass modes cannot skip it.
+                let cwd = resolve_task_cwd(&input, context).map_err(ToolError::ExecutionFailed)?;
                 let model = input
                     .get("model")
                     .and_then(|v| v.as_str())
@@ -275,7 +219,7 @@ impl Tool for TaskTool {
                     .create_task_with_hook(
                         description.to_string(),
                         prompt.to_string(),
-                        cwd,
+                        cwd.clone(),
                         model,
                         on_completion,
                     )
@@ -286,6 +230,7 @@ impl Tool for TaskTool {
                         "started": true,
                         "task_id": task_id,
                         "description": description,
+                        "cwd": cwd.to_string_lossy(),
                         "message": format!(
                             "Background task '{}' ({}) started. Use TaskTool(operation: 'status', task_id: '{}') to inspect progress.",
                             description, task_id, task_id
@@ -309,8 +254,7 @@ impl Tool for TaskTool {
                                 .to_string(),
                         )
                     })?;
-                let task = self
-                    .resolve_task(id_query)
+                let task = task_tool_resolve::resolve_task(&self.task_manager, id_query)
                     .await
                     .map_err(ToolError::ExecutionFailed)?;
 
@@ -373,8 +317,7 @@ impl Tool for TaskTool {
                             "Missing required parameter 'task_id' for operation 'stop'".to_string(),
                         )
                     })?;
-                let task = self
-                    .resolve_task(id_query)
+                let task = task_tool_resolve::resolve_task(&self.task_manager, id_query)
                     .await
                     .map_err(ToolError::ExecutionFailed)?;
                 let stopped = self.task_manager.stop_task(&task.id).await;

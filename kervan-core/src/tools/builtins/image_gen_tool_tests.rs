@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::image_gen_tool::{base64_encode_bytes, ImageGenTool};
+    use super::super::image_support::IMAGE_RESULT_MAX_CHARS;
     use crate::tools::trait_def::{ProgressSender, Tool, ToolContext, ToolError};
     use serde_json::json;
     use std::sync::Arc;
@@ -32,8 +33,10 @@ mod tests {
         assert_eq!(tool.name(), "ImageGenerator");
         assert_eq!(tool.aliases(), vec!["GenerateImage", "CreateImage"]);
         assert!(!tool.is_read_only(&json!({})));
-        assert!(!tool.is_concurrency_safe(&json!({})));
-        assert_eq!(tool.max_result_size_chars(), 10_000_000);
+        // Stateless HTTP calls are safe to parallelize (#1194), and the cap
+        // is the real executor-enforced one, not an inert 10M literal.
+        assert!(tool.is_concurrency_safe(&json!({})));
+        assert_eq!(tool.max_result_size_chars(), IMAGE_RESULT_MAX_CHARS);
         assert!(!tool.prompt().is_empty());
 
         let schema = tool.input_schema();
@@ -89,5 +92,18 @@ mod tests {
             }
             other => panic!("Unexpected error type: {:?}", other),
         }
+    }
+
+    /// #1194: the image-edit HTTP call is stateless and its result cap must
+    /// match the executor-enforced budget (an inert literal would not).
+    #[test]
+    fn image_edit_tool_declares_concurrency_and_result_cap() {
+        use super::super::image_edit_tool::ImageEditTool;
+        let tool = ImageEditTool::new();
+        assert_eq!(tool.name(), "ImageEditor");
+        assert!(!tool.is_read_only(&json!({})));
+        assert!(tool.is_concurrency_safe(&json!({})));
+        assert_eq!(tool.max_result_size_chars(), IMAGE_RESULT_MAX_CHARS);
+        assert!(!tool.prompt().is_empty());
     }
 }

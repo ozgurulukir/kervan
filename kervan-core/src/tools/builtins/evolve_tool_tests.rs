@@ -221,4 +221,153 @@ mod tests {
             "temp files must not remain after export"
         );
     }
+
+    /// #1194: skill writes are atomic and a failed mkdir is a tool error.
+    #[tokio::test]
+    async fn test_skill_write_mkdir_failure_propagates_and_writes_are_atomic() {
+        let dir = tempdir().unwrap();
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
+        let tool = EvolveTool::new(std::sync::Arc::new(engine));
+        let ctx = make_ctx(dir.path());
+        let progress = NoopProgress;
+
+        // Block `.kervan/skills` with a regular file: mkdir must fail loudly.
+        std::fs::write(dir.path().join(".kervan"), b"not a dir").unwrap();
+        let res = tool
+            .call(
+                json!({
+                    "operation": "create_skill",
+                    "skill_name": "atomic",
+                    "content": "# test",
+                    "scope": "project"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await;
+        assert!(res.is_err());
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("Failed to prepare skill directory"));
+
+        // A successful write leaves exactly one complete skill file, no temp.
+        std::fs::remove_file(dir.path().join(".kervan")).unwrap();
+        let res = tool
+            .call(
+                json!({
+                    "operation": "create_skill",
+                    "skill_name": "atomic",
+                    "content": "# complete skill",
+                    "scope": "project"
+                }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let path = dir.path().join(".kervan").join("skills").join("atomic.md");
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("# complete skill"));
+        assert!(content.contains("version: 1"));
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1,
+            "atomic rename must not leave temp files behind"
+        );
+    }
+
+    /// #1194: `improve_skill` must prepare its directory and fail loudly.
+    #[tokio::test]
+    async fn improve_skill_mkdir_failure_propagates() {
+        let dir = tempdir().unwrap();
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
+        let tool = EvolveTool::new(std::sync::Arc::new(engine));
+        let ctx = make_ctx(dir.path());
+        // `.kervan` is a file: creating `.kervan/skills` must fail.
+        std::fs::write(dir.path().join(".kervan"), b"not a dir").unwrap();
+        let res = tool
+            .call(
+                json!({
+                    "operation": "improve_skill",
+                    "skill_name": "improve-mkdir",
+                    "content": "# never written",
+                    "scope": "project"
+                }),
+                &ctx,
+                &NoopProgress,
+            )
+            .await;
+        assert!(res.is_err(), "mkdir failure must not be swallowed");
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("Failed to prepare skill directory"));
+    }
+
+    /// #1194: an improve write goes through atomic temp-file + rename. With
+    /// the skills directory read-only after the first write, the temp file
+    /// cannot be created, so the original must stay byte-identical; a swap
+    /// back to `tokio::fs::write` would succeed on the existing writable file
+    /// and fail this test. A successful improve must also swap the inode.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn improve_skill_write_is_atomic_and_failure_leaves_original() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempdir().unwrap();
+        let engine =
+            crate::engine::evolution::EvolutionEngine::with_base_dir(dir.path().to_path_buf());
+        let tool = EvolveTool::new(std::sync::Arc::new(engine));
+        let ctx = make_ctx(dir.path());
+        let skills = dir.path().join(".kervan").join("skills");
+        let path = skills.join("atomic_improve.md");
+        let improve = |content: &'static str| {
+            tool.call(
+                json!({
+                    "operation": "improve_skill",
+                    "skill_name": "atomic_improve",
+                    "content": content,
+                    "scope": "project"
+                }),
+                &ctx,
+                &NoopProgress,
+            )
+        };
+
+        let first = improve("# original").await.unwrap();
+        assert!(!first.is_error);
+        let original = std::fs::read_to_string(&path).unwrap();
+        let before_ino = std::fs::metadata(&path).unwrap().ino();
+        assert!(original.contains("# original"));
+
+        // Simulated mid-write failure: the parent no longer admits a new
+        // temp file, while the existing skill file itself stays writable.
+        let mut perms = std::fs::metadata(&skills).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&skills, perms).unwrap();
+        let failed = improve("# MUST NOT LAND").await;
+        let mut perms = std::fs::metadata(&skills).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&skills, perms).unwrap();
+        assert!(failed.is_err(), "temp-file creation must fail loudly");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let leftovers: Vec<_> = std::fs::read_dir(&skills)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no partial temp file may be loadable");
+
+        // The real write renames a fresh temp file over the target (new
+        // inode), never truncates the original in place.
+        let second = improve("# replacement").await.unwrap();
+        assert!(!second.is_error);
+        assert_ne!(std::fs::metadata(&path).unwrap().ino(), before_ino);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("# replacement"));
+    }
 }

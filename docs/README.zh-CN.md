@@ -301,7 +301,7 @@ Kervan 有两个互补的记忆层：**长期记忆**（跨会话的事实/偏�
 | **分类**     | `fact`（用户告知的事实）、`preference`（用户偏好）、`decision`（决策记录）      |
 | **存储**     | 追加写入 JSONL，每行一个 JSON 对象，文件权限收紧为仅属主（0600）                |
 | **注入方式** | 守护进程启动时加载 → `build_prompt_fragment()` → 追加到系统提示词               |
-| **召回**     | `MemorySearch` 工具 — 对记忆库的关键词搜索，命中的条目获得召回加权              |
+| **召回**     | `MemorySearch` 工具 — 对记忆库的只读关键词搜索，命中不会改变召回状态            |
 | **管理命令** | `/memory add`、`/memory list`、`/memory delete`、`/memory clear`                |
 
 守护进程启动时，`MemoryStore::load()` 读取全局 `~/.kervan/memory.jsonl`，`build_prompt_fragment()` 生成格式化文本块，成为每次对话（per query）都重新渲染并注入的 `append_system_prompt` 的一部分 —— 因此会话中途的 `MemoryTool` 保存无需重启即可生效。
@@ -310,7 +310,7 @@ Kervan 有两个互补的记忆层：**长期记忆**（跨会话的事实/偏�
 
 **单一写入方：** `MemoryTool` 与 `MemorySearchTool` 共享守护进程的常驻 `MemoryStore` 实例 —— 保存前经过内容校验（`validate_memory_content`，凭据/注入文本无法进入记忆库）、去重（完全相同的重复保存是幂等的），并且无需重启即可反映到提示词片段中。守护进程运行期间手工编辑 `memory.jsonl` 需重启才能生效。
 
-**实时召回：** `MemorySearch` 让模型可以用关键词检索所有未进入常驻片段（或不值得常驻）的记忆；命中按关键词覆盖率 + 重要度评分，且每次返回都会记录一次召回（`recall_count`、`last_recalled_at`、重要度加权）—— 这正是让常用记忆不被"仅按年龄衰减→归档"路径清掉的信号。
+**实时召回：** `MemorySearch` 让模型可以用关键词检索所有未进入常驻片段（或不值得常驻）的记忆；命中按关键词覆盖率 + 重要度评分。搜索是纯读取操作，不会更新 `recall_count`、`last_recalled_at` 或重要度（#1194）—— 因此并行搜索与调用顺序无关；召回状态的写入只发生在显式写入路径（如 `UnifiedSearch` 的本地记忆召回加权）。
 
 **写入规范（MemoryTool）：** `content`（一条陈述句）、`category`，以及可选的 `importance`（0.0–1.0，默认 0.5）—— 重要度决定条目在片段中的排序，并减缓其衰减。
 
