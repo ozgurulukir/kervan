@@ -191,8 +191,6 @@ async fn test_ipc_send_notification_refuses_oversized_frame() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 
     // The refusal must not corrupt the write half: a normal frame follows.
-
-    // A normal frame on the same connection still works after the refusal.
     conn.send_notification("stream/event", serde_json::json!({ "ok": true }))
         .await
         .unwrap();

@@ -50,7 +50,10 @@ export class IpcClient {
   private socket: net.Socket | null = null;
   private disconnectHandled = true;
   private buffer = "";
-  private pendingBytes = Buffer.alloc(0);
+  // Raw chunks awaiting a newline: joining only when a frame completes
+  // avoids O(n^2) copying while a large frame streams in (#1190 review).
+  private pendingChunks: Buffer[] = [];
+  private pendingLength = 0;
   private decoder = new StringDecoder("utf-8");
   private nextId = 1;
   private readonly defaultTimeoutMs: number;
@@ -94,7 +97,8 @@ export class IpcClient {
     this.notificationQueues.clear();
     prevSocket?.destroy();
     this.buffer = "";
-    this.pendingBytes = Buffer.alloc(0);
+    this.pendingChunks = [];
+    this.pendingLength = 0;
     this.decoder = new StringDecoder("utf-8");
     return new Promise<void>((resolve, reject) => {
       const socket = net.createConnection(connectPath, () => {
@@ -299,27 +303,43 @@ export class IpcClient {
   private handleData(data: Buffer): void {
     // Keep partial bytes across data events: StringDecoder alone cannot feed
     // a codepoint split between events into the next frame scan (#1190).
-    this.pendingBytes = Buffer.concat([this.pendingBytes, data]);
+    // Chunks are joined only when a newline arrives, so a frame streamed in
+    // many small chunks is copied once, not once per chunk (#1190 review).
+    this.pendingChunks.push(data);
+    this.pendingLength += data.length;
+    if (this.pendingLength > MAX_FRAME_BYTES) {
+      this.rejectOversizedFrame(this.pendingLength, false);
+      return;
+    }
+    if (!data.includes(0x0a)) return; // no complete frame yet
+
+    const joined =
+      this.pendingChunks.length === 1
+        ? this.pendingChunks[0]
+        : Buffer.concat(this.pendingChunks, this.pendingLength);
+    this.pendingChunks = [];
+    this.pendingLength = 0;
     let start = 0;
     let newline: number;
-    while ((newline = this.pendingBytes.indexOf(0x0a, start)) !== -1) {
+    while ((newline = joined.indexOf(0x0a, start)) !== -1) {
       const length = newline - start;
       if (length > MAX_FRAME_BYTES) {
         this.rejectOversizedFrame(length, true);
         return;
       }
-      this.buffer += this.decoder.write(
-        this.pendingBytes.subarray(start, newline),
-      );
+      this.buffer += this.decoder.write(joined.subarray(start, newline));
       const line = this.buffer.trim();
       this.buffer = "";
       this.decoder = new StringDecoder("utf-8");
       if (line.length > 0) this.handleMessage(line);
       start = newline + 1;
     }
-    this.pendingBytes = this.pendingBytes.subarray(start);
-    if (this.pendingBytes.length > MAX_FRAME_BYTES) {
-      this.rejectOversizedFrame(this.pendingBytes.length, false);
+    if (start < joined.length) {
+      this.pendingChunks.push(joined.subarray(start));
+      this.pendingLength = joined.length - start;
+      if (this.pendingLength > MAX_FRAME_BYTES) {
+        this.rejectOversizedFrame(this.pendingLength, false);
+      }
     }
   }
 
@@ -328,7 +348,8 @@ export class IpcClient {
     const socket = this.socket;
     this.socket = null;
     this.buffer = "";
-    this.pendingBytes = Buffer.alloc(0);
+    this.pendingChunks = [];
+    this.pendingLength = 0;
     this.decoder = new StringDecoder("utf-8");
     socket?.destroy(
       new Error(
@@ -369,15 +390,24 @@ export class IpcClient {
       "method" in parsed &&
       typeof parsed.method === "string"
     ) {
+      // The method name is peer-controlled and may be near the frame cap;
+      // truncating it keeps the -32601 reply itself under the cap so the
+      // encode cannot throw inside the socket data handler (#1190 review).
+      const method = String(parsed.method).slice(0, 256);
       const reply: JsonRpcResponse = {
         jsonrpc: "2.0",
         id: parsed.id as number | string,
         error: {
           code: -32601,
-          message: `Method not found: ${parsed.method}`,
+          message: `Method not found: ${method}`,
         },
       };
-      this.socket?.write(encodeFrameBytes(reply));
+      try {
+        this.socket?.write(encodeFrameBytes(reply));
+      } catch {
+        // An oversized id can still overflow the cap: drop the reply rather
+        // than crashing the client process with an uncaught encode error.
+      }
       return;
     }
 
