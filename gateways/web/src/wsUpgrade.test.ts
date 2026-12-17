@@ -5,8 +5,10 @@ import type * as http from "http";
 import type { Duplex } from "stream";
 import type { WebSocketServer } from "ws";
 import { createUpgradeHandler } from "./wsUpgrade.js";
+import { createSessionCredential } from "./authSession.js";
 
 const EXPECTED = "test-upgrade-token-0123456789abcdef";
+const SESSION = createSessionCredential(EXPECTED);
 
 function makeFakeSocket() {
   const chunks: string[] = [];
@@ -83,7 +85,7 @@ describe("createUpgradeHandler cookie & token auth (#733)", () => {
     });
 
     handler(
-      makeReq("/", { cookie: `kervan_web_token=${EXPECTED}` }),
+      makeReq("/", { cookie: `kervan_web_token=${SESSION}` }),
       fakeSock.socket,
       Buffer.alloc(0),
     );
@@ -104,7 +106,7 @@ describe("createUpgradeHandler cookie & token auth (#733)", () => {
     handler(
       makeReq("/", {
         origin: "https://evil.example",
-        cookie: `kervan_web_token=${EXPECTED}`,
+        cookie: `kervan_web_token=${SESSION}`,
       }),
       fakeSock.socket,
       Buffer.alloc(0),
@@ -127,7 +129,7 @@ describe("createUpgradeHandler cookie & token auth (#733)", () => {
       makeReq("/", {
         host: "evil.example:4200",
         origin: "http://evil.example:4200",
-        cookie: `kervan_web_token=${EXPECTED}`,
+        cookie: `kervan_web_token=${SESSION}`,
       }),
       fakeSock.socket,
       Buffer.alloc(0),
@@ -162,7 +164,7 @@ describe("createUpgradeHandler cookie & token auth (#733)", () => {
 
     handler(
       makeReq(`/?token=${EXPECTED}x`, {
-        cookie: `kervan_web_token=${EXPECTED}`,
+        cookie: `kervan_web_token=${SESSION}`,
       }),
       fakeSock.socket,
       Buffer.alloc(0),
@@ -182,12 +184,84 @@ describe("createUpgradeHandler cookie & token auth (#733)", () => {
     });
 
     handler(
-      makeReq("/?token=", { cookie: `kervan_web_token=${EXPECTED}` }),
+      makeReq("/?token=", { cookie: `kervan_web_token=${SESSION}` }),
       fakeSock.socket,
       Buffer.alloc(0),
     );
 
     assert.equal(fakeWss.upgraded, 1);
     assert.equal(fakeSock.destroyed, false);
+  });
+
+  test("a raw master token cookie is not a session credential (401)", () => {
+    const fakeWss = makeFakeWss();
+    const fakeSock = makeFakeSocket();
+    const handler = createUpgradeHandler(fakeWss.wss, {
+      host: "127.0.0.1",
+      expectedToken: EXPECTED,
+    });
+    handler(
+      makeReq("/", { cookie: `kervan_web_token=${EXPECTED}` }),
+      fakeSock.socket,
+      Buffer.alloc(0),
+    );
+    assert.equal(fakeWss.upgraded, 0);
+    assert.equal(fakeSock.destroyed, true);
+    assert.match(fakeSock.response, /^HTTP\/1\.1 401 Unauthorized/);
+  });
+
+  test("an expired session credential is refused (401)", () => {
+    const fakeWss = makeFakeWss();
+    const fakeSock = makeFakeSocket();
+    const handler = createUpgradeHandler(fakeWss.wss, {
+      host: "127.0.0.1",
+      expectedToken: EXPECTED,
+    });
+    const stale = createSessionCredential(EXPECTED, 1_000, 1);
+    handler(
+      makeReq("/", { cookie: `kervan_web_token=${stale}` }),
+      fakeSock.socket,
+      Buffer.alloc(0),
+    );
+    assert.equal(fakeWss.upgraded, 0);
+    assert.equal(fakeSock.destroyed, true);
+    assert.match(fakeSock.response, /^HTTP\/1\.1 401 Unauthorized/);
+  });
+
+  test("a tampered session signature is refused (401)", () => {
+    const fakeWss = makeFakeWss();
+    const fakeSock = makeFakeSocket();
+    const handler = createUpgradeHandler(fakeWss.wss, {
+      host: "127.0.0.1",
+      expectedToken: EXPECTED,
+    });
+    const parts = SESSION.split(".");
+    parts[3] = (parts[3][0] === "0" ? "1" : "0") + parts[3].slice(1);
+    handler(
+      makeReq("/", { cookie: `kervan_web_token=${parts.join(".")}` }),
+      fakeSock.socket,
+      Buffer.alloc(0),
+    );
+    assert.equal(fakeWss.upgraded, 0);
+    assert.equal(fakeSock.destroyed, true);
+    assert.match(fakeSock.response, /^HTTP\/1\.1 401 Unauthorized/);
+  });
+
+  test("a credential signed with another master token is refused (401)", () => {
+    const fakeWss = makeFakeWss();
+    const fakeSock = makeFakeSocket();
+    const handler = createUpgradeHandler(fakeWss.wss, {
+      host: "127.0.0.1",
+      expectedToken: EXPECTED,
+    });
+    const foreign = createSessionCredential("other-token-0123456789abcdef");
+    handler(
+      makeReq("/", { cookie: `kervan_web_token=${foreign}` }),
+      fakeSock.socket,
+      Buffer.alloc(0),
+    );
+    assert.equal(fakeWss.upgraded, 0);
+    assert.equal(fakeSock.destroyed, true);
+    assert.match(fakeSock.response, /^HTTP\/1\.1 401 Unauthorized/);
   });
 });

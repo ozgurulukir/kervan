@@ -5,16 +5,18 @@ import {
   readSessionCookie,
   requestIsSecure,
   serializeSessionCookie,
+  SESSION_COOKIE_MAX_AGE_SECONDS,
 } from "./sessionCookie.js";
 
 describe("entry-document session cookie (#731)", () => {
-  test("the serialized cookie is session-scoped, HttpOnly and SameSite=Strict", () => {
+  test("the cookie is HttpOnly, SameSite=Strict and max-age bounded (#1199)", () => {
     const cookie = serializeSessionCookie("sekrit", false);
     assert.equal(
       cookie,
-      `${SESSION_COOKIE_NAME}=sekrit; HttpOnly; SameSite=Strict; Path=/`,
+      `${SESSION_COOKIE_NAME}=sekrit; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`,
     );
-    assert.doesNotMatch(cookie, /Max-Age|Expires/, "must die with the session");
+    assert.equal(SESSION_COOKIE_MAX_AGE_SECONDS, 43200);
+    assert.doesNotMatch(cookie, /Expires/);
     assert.doesNotMatch(cookie, /Secure/, "plain HTTP must not set Secure");
   });
 
