@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import { IpcClient, type IpcClientOptions } from "./client.js";
 import type { IpcSocketLike, IpcClientTimers } from "./clientConnect.js";
 import type { NotificationDispatch } from "./clientNotifications.js";
+import { toConnectPath } from "./platform.js";
 
 /** A socket whose connect, close and frames are entirely test-driven. */
 class FakeSocket extends EventEmitter implements IpcSocketLike {
@@ -141,7 +142,7 @@ describe("IpcClient connection lifecycle (#1191)", () => {
       true,
       "in-flight socket was not tracked",
     );
-    assert.equal(sockets[0].path, "a.sock");
+    assert.equal(sockets[0].path, toConnectPath("a.sock"));
 
     sockets[1].complete();
     await bounded(second, "second connect");
