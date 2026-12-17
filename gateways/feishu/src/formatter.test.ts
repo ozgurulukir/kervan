@@ -110,7 +110,8 @@ describe("formatForFeishu", () => {
   });
 
   test("limits output to Feishu's message size", () => {
-    assert.strictEqual(formatForFeishu("x".repeat(15001)).length, 15000);
+    // #1202: formatting no longer truncates; splitting is the sender's job.
+    assert.strictEqual(formatForFeishu("x".repeat(15001)).length, 15001);
   });
 });
 

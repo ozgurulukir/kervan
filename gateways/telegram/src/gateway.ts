@@ -20,7 +20,6 @@ import { createLogger } from "kervan-ipc/logger";
 import {
   TurnBusyError,
   TurnSession,
-  sanitizeTelegramHtml,
   type TurnEvent,
   type TurnResult,
 } from "kervan-ipc/gateway";
@@ -49,6 +48,8 @@ import {
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
+import { sendCommandResult } from "./commandResult.js";
+import { handleNonTextMessage } from "./nonTextNotice.js";
 import { decideTurnError } from "./turnErrorDecision.js";
 import {
   isAllowedChat,
@@ -78,11 +79,7 @@ import {
   workspaceUntrustedMessage,
 } from "kervan-ipc/trust";
 import { ChatQueue } from "./chatQueue.js";
-import {
-  markdownToTelegramHtml,
-  extractBase64Images,
-  telegramHtmlToPlain,
-} from "./media.js";
+import { markdownToTelegramHtml, extractBase64Images } from "./media.js";
 import { createCommandHandlers } from "./handlers.js";
 import { pathToFileURL } from "url";
 
@@ -1218,7 +1215,12 @@ async function main() {
     }
 
     // ── Handle text messages ──
-    if (!msg.text) return;
+    if (!msg.text) {
+      await handleNonTextMessage(msg, chatId, sendMessage, (line) =>
+        logger.info(line),
+      );
+      return;
+    }
 
     // ── Permission reply fallback (before command routing) ──
     // A decision keyword only counts while a prompt is pending in this chat;
@@ -1276,18 +1278,8 @@ async function main() {
           };
           const result = await handler(parsed.args, chatId, auth);
           if (result) {
-            // Sanitize before splitting so escaping counts toward the
-            // 4096-char cap; daemon text that smuggled in tags renders
-            // literally instead of as live markup. Fall back to plain text
-            // per chunk if a split still lands inside a tag.
-            const html = sanitizeTelegramHtml(result);
-            for (const chunk of splitMessage(html, MAX_TG_MSG)) {
-              try {
-                await sendMessage(chatId, chunk, { parse_mode: "HTML" });
-              } catch {
-                await sendMessage(chatId, telegramHtmlToPlain(chunk));
-              }
-            }
+            // Sanitize, then split without cutting tags or entities (#1202).
+            await sendCommandResult(chatId, result, sendMessage, MAX_TG_MSG);
           }
         } catch (err) {
           await sendMessage(chatId, formatError(err));

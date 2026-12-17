@@ -412,6 +412,7 @@ test("loadConfig preserves a configured feishu.allowedUserIds allowlist", () => 
           allowedChatIds: ["oc_chat_1"],
           // Non-string entries are dropped, matching the chat-id filter.
           allowedUserIds: ["ou_user_1", "ou_user_2", 42],
+          allowAnySender: true,
         },
       }),
     );

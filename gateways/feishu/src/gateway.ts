@@ -39,6 +39,8 @@ import { loadConfig } from "kervan-ipc/config";
 import { logFilePath, pidFilePath, requireStateRoot } from "./stateRoot.js";
 import { TurnSession, type TurnEvent } from "kervan-ipc/gateway";
 import { isAllowedChat, isAllowedSender } from "./authorization.js";
+import { loadFeishuSenderPolicy, requireSenderPolicy } from "./senderPolicy.js";
+import { installFeishuErrorHandlers } from "./processHandlers.js";
 import { reconnectToDaemon } from "./reconnect.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
 import {
@@ -107,15 +109,6 @@ function loadAllowedChatIds(): string[] {
   try {
     const cfg = loadConfig();
     return cfg.feishu?.allowedChatIds ?? [];
-  } catch {
-    return [];
-  }
-}
-
-function loadAllowedUserIds(): string[] {
-  try {
-    const cfg = loadConfig();
-    return cfg.feishu?.allowedUserIds ?? [];
   } catch {
     return [];
   }
@@ -282,15 +275,26 @@ export type FeishuSender = (
   markdown?: boolean,
 ) => Promise<void>;
 
+/** Continuation budget: one pathological tool result must not flood the chat. */
+export const FEISHU_MAX_REPLY_CHUNKS = 20;
+
 export async function sendReply(
   chatId: string,
   text: string,
   sender: FeishuSender = sendFeishuMessage,
 ): Promise<void> {
   const formatted = formatForFeishu(text);
-  const chunks = splitMessage(formatted);
+  const all = splitMessage(formatted);
+  const chunks = all.slice(0, FEISHU_MAX_REPLY_CHUNKS);
   for (const chunk of chunks) {
     await sender(chatId, chunk, true); // use --markdown
+  }
+  if (all.length > chunks.length) {
+    await sender(
+      chatId,
+      `… reply truncated after ${FEISHU_MAX_REPLY_CHUNKS} messages …`,
+      true,
+    );
   }
 }
 
@@ -312,6 +316,7 @@ export function parseCardActionLine(
   line: string,
   allowlist: string[],
   userAllowlist?: string[],
+  allowAnySender = false,
 ): {
   chatId: string;
   decision: "allow" | "allow_always" | "deny";
@@ -334,7 +339,7 @@ export function parseCardActionLine(
     );
     return null;
   }
-  if (!isAllowedSender(action.senderId, userAllowlist)) {
+  if (!isAllowedSender(action.senderId, userAllowlist, allowAnySender)) {
     logger.warn(
       `Rejected card action from unallowlisted sender ${action.senderId}`,
     );
@@ -348,6 +353,7 @@ export function parseIncomingEventLine(
   botOpenId: string,
   allowlist: string[],
   userAllowlist?: string[],
+  allowAnySender = false,
 ): FeishuEvent | null {
   let event: FeishuEvent;
   try {
@@ -362,7 +368,7 @@ export function parseIncomingEventLine(
     logger.warn(`Rejected message from unallowlisted chat ${event.chat_id}`);
     return null;
   }
-  if (!isAllowedSender(event.sender_id, userAllowlist)) {
+  if (!isAllowedSender(event.sender_id, userAllowlist, allowAnySender)) {
     logger.warn(
       `Rejected message from unallowlisted sender ${event.sender_id}`,
     );
@@ -837,7 +843,8 @@ async function handleMessage(event: FeishuEvent): Promise<void> {
 
 async function main() {
   const allowedChatIds = loadAllowedChatIds();
-  const allowedUserIds = loadAllowedUserIds();
+  const senderPolicy = loadFeishuSenderPolicy();
+  requireSenderPolicy(senderPolicy);
   if (allowedChatIds.length === 0) {
     throw new Error(
       "Cannot start because no chat allowlist is configured. To fix, set feishu.allowedChatIds in config.json.",
@@ -904,7 +911,12 @@ async function main() {
       crlfDelay: Infinity,
     });
     cardRl.on("line", (line: string) => {
-      const action = parseCardActionLine(line, allowedChatIds, allowedUserIds);
+      const action = parseCardActionLine(
+        line,
+        allowedChatIds,
+        senderPolicy.allowedUserIds,
+        senderPolicy.allowAnySender,
+      );
       if (!action) return;
       logger.info(`Card action: ${action.decision} in chat ${action.chatId}`);
       handleCardAction(action.chatId, action.decision).catch((err) => {
@@ -938,7 +950,8 @@ async function main() {
       line,
       BOT_OPEN_ID,
       allowedChatIds,
-      allowedUserIds,
+      senderPolicy.allowedUserIds,
+      senderPolicy.allowAnySender,
     );
     if (!event) return;
 
@@ -963,15 +976,7 @@ async function main() {
 
   process.on("SIGINT", () => cleanup(0));
   process.on("SIGTERM", () => cleanup(0));
-  process.on("uncaughtException", (err) => {
-    logger.error(`Uncaught exception: ${err.message}`);
-    logger.debug(err.stack || "");
-  });
-  process.on("unhandledRejection", (reason) => {
-    logger.error(
-      `Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`,
-    );
-  });
+  installFeishuErrorHandlers();
 
   // Daemon loss: retry in place with bounded exponential backoff. Each new
   // client gets its own disconnect handler, so a later drop starts a fresh

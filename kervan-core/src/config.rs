@@ -2036,6 +2036,7 @@ const GATEWAY_LEAF_RENAMES: &[(&str, &str)] = &[
     ("media_max_size_mb", "mediaMaxSizeMb"),
     ("escalation_chat_id", "escalationChatId"),
     ("allowed_user_ids", "allowedUserIds"),
+    ("allow_any_sender", "allowAnySender"),
     // Alias-only camelCase spellings whose serialized name stays snake_case:
     // mapping the leaf to itself folds camelCase input back via squash-match (#1182).
     ("thinking_preview_chars", "thinking_preview_chars"),

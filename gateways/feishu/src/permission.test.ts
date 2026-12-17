@@ -200,6 +200,17 @@ test("parseCardAction extracts chat id and decision from event wrappers", () => 
   assert.equal(parseCardAction("garbage"), null);
 });
 
+test("parseCardAction finds a sender in a later envelope layer (#1202 review)", () => {
+  assert.deepEqual(
+    parseCardAction({
+      open_chat_id: "oc_ok",
+      action: { value: { perm_action: "allow" } },
+      event: { operator: { open_id: "ou_ok" } },
+    }),
+    { chatId: "oc_ok", decision: "allow", senderId: "ou_ok" },
+  );
+});
+
 test("resolvePending resolves without keyword parsing and reports delivery", async () => {
   const pm = new PermissionManager();
   const control = fakeControl();

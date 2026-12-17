@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  FEISHU_MAX_REPLY_CHUNKS,
   parseCardActionLine,
   parseIncomingEventLine,
   sendPlainReply,
@@ -34,6 +35,31 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
     }
   });
 
+  test("sendReply splits long formatted replies instead of slicing them (#1202)", async () => {
+    const sent: string[] = [];
+    const longText = Array.from(
+      { length: 1500 },
+      (_, i) => `Line ${i} end`,
+    ).join("\n");
+    await sendReply("oc_chat1", longText, async (_chatId, text) => {
+      sent.push(text);
+    });
+    assert.ok(sent.length >= 2, "expected continuation messages");
+    assert.ok(sent.every((chunk) => chunk.length <= 15000));
+    assert.equal(sent.join(""), longText);
+    assert.match(sent[sent.length - 1], /end$/);
+  });
+
+  test("a pathological reply is capped with an explicit truncation notice (#1202 review)", async () => {
+    const sent: string[] = [];
+    const longText = "x".repeat(15_000 * (FEISHU_MAX_REPLY_CHUNKS + 2));
+    await sendReply("oc_chat1", longText, async (_chatId, text) => {
+      sent.push(text);
+    });
+    assert.equal(sent.length, FEISHU_MAX_REPLY_CHUNKS + 1);
+    assert.match(sent[sent.length - 1], /reply truncated/);
+  });
+
   test("sendPlainReply splits long text and sends each chunk with markdown=false", async () => {
     const sent: Array<{ chatId: string; text: string; markdown?: boolean }> =
       [];
@@ -59,23 +85,31 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
   });
 
   test("parseCardActionLine filters invalid JSON, unrecognized actions, and unallowlisted chats", () => {
-    assert.equal(parseCardActionLine("{bad json", ["oc_ok"]), null);
+    assert.equal(parseCardActionLine("{bad json", ["oc_ok"], []), null);
     assert.equal(
-      parseCardActionLine(JSON.stringify({ foo: "bar" }), ["oc_ok"]),
+      parseCardActionLine(JSON.stringify({ foo: "bar" }), ["oc_ok"], []),
       null,
     );
 
     const cardPayload = (chatId: string) =>
       JSON.stringify({
         open_chat_id: chatId,
+        operator: { open_id: "ou_ok" },
         action: { value: { perm_action: "allow" } },
       });
 
-    assert.equal(parseCardActionLine(cardPayload("oc_evil"), ["oc_ok"]), null);
-    assert.deepEqual(parseCardActionLine(cardPayload("oc_ok"), ["oc_ok"]), {
-      chatId: "oc_ok",
-      decision: "allow",
-    });
+    assert.equal(
+      parseCardActionLine(cardPayload("oc_evil"), ["oc_ok"], ["ou_ok"]),
+      null,
+    );
+    assert.deepEqual(
+      parseCardActionLine(cardPayload("oc_ok"), ["oc_ok"], ["ou_ok"]),
+      {
+        chatId: "oc_ok",
+        decision: "allow",
+        senderId: "ou_ok",
+      },
+    );
 
     const userCardPayload = (userId: string) =>
       JSON.stringify({
@@ -111,6 +145,7 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
         }),
         botId,
         allow,
+        ["ou_user"],
       ),
       null,
     );
@@ -124,6 +159,7 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
         }),
         botId,
         allow,
+        ["ou_user"],
       ),
       null,
     );
@@ -137,6 +173,7 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
         }),
         botId,
         allow,
+        ["ou_user"],
       ),
       null,
     );
@@ -150,6 +187,7 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
         }),
         botId,
         allow,
+        ["ou_user"],
       ),
       null,
     );
@@ -163,6 +201,7 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
       }),
       botId,
       allow,
+      ["ou_user"],
     );
     assert.equal(valid?.content, "hello");
     assert.equal(valid?.chat_id, "oc_ok");
@@ -193,6 +232,31 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
       ["ou_ok"],
     );
     assert.equal(userValid?.content, "hello");
+  });
+
+  test("unconfigured sender allowlist denies until any-sender opt-in (#1202)", () => {
+    const event = JSON.stringify({
+      type: "im.message.receive_v1",
+      sender_id: "ou_anyone",
+      chat_id: "oc_ok",
+      content: "hello",
+    });
+    assert.equal(parseIncomingEventLine(event, "ou_bot", ["oc_ok"]), null);
+    assert.equal(
+      parseIncomingEventLine(event, "ou_bot", ["oc_ok"], [], true)?.content,
+      "hello",
+    );
+
+    const card = JSON.stringify({
+      open_chat_id: "oc_ok",
+      operator: { open_id: "ou_anyone" },
+      action: { value: { perm_action: "allow" } },
+    });
+    assert.equal(parseCardActionLine(card, ["oc_ok"]), null);
+    assert.equal(
+      parseCardActionLine(card, ["oc_ok"], [], true)?.senderId,
+      "ou_anyone",
+    );
   });
 });
 

@@ -22,7 +22,7 @@ import {
   stripHtmlTags,
 } from "kervan-ipc/gateway";
 
-const MAX_MSG_LEN = 15000;
+export const FEISHU_MAX_MSG_LEN = 15000;
 
 /**
  * Main entry: convert LLM output (Markdown + optional HTML) to Feishu-safe Markdown.
@@ -49,7 +49,8 @@ export function formatForFeishu(text: string): string {
   // 5. Clean excessive whitespace
   out = cleanWhitespace(out);
 
-  return out.slice(0, MAX_MSG_LEN);
+  // #1202: never truncate here — sendReply() splits the formatted text.
+  return out;
 }
 
 // ── HTML → Markdown conversions ──
@@ -238,7 +239,7 @@ function cleanWhitespace(text: string): string {
 
 export function splitMessage(
   text: string,
-  maxLength: number = 15000,
+  maxLength: number = FEISHU_MAX_MSG_LEN,
 ): string[] {
   if (text.length <= maxLength) return [text];
 

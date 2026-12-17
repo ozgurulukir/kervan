@@ -388,6 +388,37 @@ fn test_config_set_gateway_snake_leaf_lands_on_renamed_spelling() {
     assert_eq!(camel_cfg.gateways.telegram.escalation_chat_id, Some(777));
 }
 
+/// The daemon owns config.json: a load→mutate→save must not drop the
+/// Feishu any-sender opt-in the gateway reads (#1202 review).
+#[test]
+fn test_allow_any_sender_survives_typed_config_round_trip() {
+    let mut cfg: KervanConfig = serde_json::from_value(json!({
+        "gateways": {
+            "feishu": {
+                "allowedChatIds": ["oc_x"],
+                "allowAnySender": true
+            }
+        }
+    }))
+    .expect("allowAnySender loads");
+    assert!(cfg.gateways.feishu.allow_any_sender);
+
+    let res = apply_config_mutation(
+        &mut cfg,
+        "gateways.feishu.allowAnySender",
+        json!(true),
+        false,
+    );
+    assert!(res.is_ok(), "camel gateway leaf must apply: {res:?}");
+    assert!(cfg.gateways.feishu.allow_any_sender);
+
+    let saved = serde_json::to_string_pretty(&cfg).unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(raw["gateways"]["feishu"]["allowAnySender"], true);
+    let reloaded: KervanConfig = serde_json::from_str(&saved).unwrap();
+    assert!(reloaded.gateways.feishu.allow_any_sender);
+}
+
 #[test]
 fn test_config_set_non_gateway_snake_keys_are_not_rewritten() {
     // The leaf-normalization table applies ONLY under gateways.*: every
