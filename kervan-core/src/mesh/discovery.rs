@@ -671,8 +671,8 @@ impl MeshDiscoveryManager {
         results
     }
 
-    /// Resolves a discovered peer by alias, URN, node_id, or prefix.
-    pub async fn find_discovered(&self, query: &str) -> Option<DiscoveredPeer> {
+    /// Resolves a discovered peer by alias, URN, node_id, or prefix; ambiguous matches error (#1197).
+    pub async fn find_discovered(&self, query: &str) -> Result<Option<DiscoveredPeer>, String> {
         self.pairing_state.find_discovered(query).await
     }
 

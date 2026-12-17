@@ -201,7 +201,10 @@ fn rpc_or_offline_direct(
     }
 }
 
-use kervan_core::mesh::{has_yes_flag, mesh_positionals, parse_projects_flag, parse_tier_flag};
+use kervan_core::mesh::{
+    has_yes_flag, is_endpoint_literal, mesh_positionals, parse_projects_flag, parse_tier_flag,
+    resolve_pair_endpoint, DiscoveredPeer,
+};
 
 /// Displays the first-encounter candidate and its SAS PIN, then requires an
 /// explicit operator confirmation before pinning (issue #412): pairing used
@@ -810,28 +813,23 @@ async fn cmd_pair(
         .first()
         .ok_or("Usage: kervan mesh pair <host:port | alias>")?;
 
-    // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
-    let endpoint = if !target.contains(':') {
+    // #1197: a node URN is an identifier, not a host:port literal; ambiguous
+    // alias/ID matches are errors from the shared resolver, never first-match.
+    let endpoint = if !is_endpoint_literal(target) {
         let scan = call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await;
         // #946: rpc_or_offline fails loud on Rejected; only transport failure falls back.
         match rpc_or_offline_direct(scan, "pair alias resolution") {
             Some(resp) => {
-                let items: Vec<kervan_core::mesh::DiscoveredPeer> =
-                    serde_json::from_value(resp["discovered"].clone())
-                        .or_else(|_| serde_json::from_value(resp))
-                        .unwrap_or_default();
-                if let Some(p) = items.iter().find(|p| {
-                    p.alias.eq_ignore_ascii_case(target)
-                        || p.node_urn == *target
-                        || p.node_id.starts_with(target)
-                }) {
-                    if let Some(ep) = p.endpoints.first() {
-                        ep.clone()
-                    } else {
-                        target.clone()
+                let items: Vec<DiscoveredPeer> = serde_json::from_value(resp["discovered"].clone())
+                    .or_else(|_| serde_json::from_value(resp))
+                    .unwrap_or_default();
+                match resolve_pair_endpoint(&items, target) {
+                    Ok(Some(ep)) => ep,
+                    Ok(None) => target.clone(),
+                    Err(err) => {
+                        eprintln!("Error: {}", sanitize_detail(err));
+                        std::process::exit(1);
                     }
-                } else {
-                    target.clone()
                 }
             }
             None => target.clone(),

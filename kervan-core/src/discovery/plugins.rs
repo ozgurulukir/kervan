@@ -71,7 +71,7 @@ async fn scan_plugins_dir(dir: &Path, source: &str) -> Result<Vec<PluginInfo>, s
 
         // Try to read manifest
         let (name, version, description) =
-            if let Ok(content) = fs::read_to_string(&manifest_path).await {
+            if let Ok(content) = super::read_bounded_text(&manifest_path).await {
                 if let Ok(manifest) = serde_json::from_str::<PluginManifest>(&content) {
                     (
                         manifest
