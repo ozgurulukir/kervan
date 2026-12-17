@@ -71,3 +71,16 @@ fn test_pr_info_deserialization_plain_author() {
     assert_eq!(pr.author, "simpleuser");
     assert_eq!(pr.state, "MERGED");
 }
+
+/// Regression pin for #1195: the argv sent to a real `gh` must use the scalar
+/// `author` field and must never pass `--json` to `pr create`.
+#[test]
+fn gh_pr_argv_matches_real_gh_flags() {
+    const SRC: &str = include_str!("../src/engine/git_integration/pr.rs");
+    assert!(!SRC.contains("author{login}"));
+    assert!(
+        SRC.contains("\"number,title,body,state,baseRefName,headRefName,author,createdAt,url\"")
+    );
+    assert!(SRC.contains("\"pr\", \"create\", \"--title\", title"));
+    assert!(SRC.contains("\"pr\", \"view\", number.as_str(), \"--json\", PR_FIELDS"));
+}

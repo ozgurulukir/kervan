@@ -181,7 +181,19 @@ impl OpenAiClient {
 
         let status = response.status().as_u16();
         if !response.status().is_success() {
-            let message = response.text().await.unwrap_or_default();
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let raw = response.text().await.unwrap_or_default();
+            let message = crate::mesh::wire_scrubber::WireScrubber::default().scrub_text(&raw);
+            if raw != message {
+                crate::log_lifecycle!(warn, "provider error body was scrubbed before IPC");
+            }
+            if let Some(value) = retry_after.as_deref() {
+                crate::log_lifecycle!(info, "provider rate limit Retry-After: {}", value);
+            }
             if status == 400 {
                 // Opt-in diagnostics (`KERVAN_DEBUG=1`): log message shape
                 // only — roles and payload sizes, never content — so the

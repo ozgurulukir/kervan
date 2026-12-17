@@ -886,6 +886,7 @@ kervan
 | `/shutdown`               | 停止守护进程                                                                                                                                        |
 
 CLI/IPC 安全边界（#1192）：`/shutdown` 先经 IPC 请求优雅停止；只有在随后验证到常规、属主正确的 rendezvous meta 且其字段匹配当前 socket，并且 `/proc/<pid>/cmdline` 确认是 Kervan 守护进程时，才考虑 SIGKILL 回退——非 Linux 或无 `/proc` 时只走 RPC。`/telegram start` 默认不在当前目录寻找网关脚本，除非设置 `KERVAN_DEV_WORKSPACE_BIN`；选中的脚本仍须通过 `verifyCoreBinary`（常规文件、当前 uid 属主、不可被组/其他用户写）。`evolution.export { path }` 只允许写入解析后的状态根或会话 cwd；符号链接逃逸、越界、空值/NUL 与不可解析路径会被拒绝并记录 `evolution.export.rejected`。
+Provider-facing hygiene (#1195): `gh pr list` 使用标量 `author` 字段，`gh pr create` 从输出 URL 解析编号后用 `gh pr view` 获取完整字段（`pr create` 不支持 `--json`）；provider 错误体在进入 IPC 事件之前经过 `WireScrubber`，`Retry-After` 会被脱敏并截断后记录，非 PDF 文档附件以可见错误拒绝而非静默替换。
 
 ## 定时任务示例
 

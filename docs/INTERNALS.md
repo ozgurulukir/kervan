@@ -1649,6 +1649,10 @@ are operator-facing command output, not lifecycle telemetry, and must not be
 hidden by `RUST_LOG`. (Session resume restoration was also split into
 `src/ipc/lifecycle_resume.rs` so `src/ipc/lifecycle.rs` stays under 300 lines.)
 
+### Provider-facing hygiene (#1195)
+
+`gh pr list` uses the scalar `author` field (the nested `author{login}` selection is rejected by real `gh`), and `gh pr create` parses the printed URL for the new PR number then fetches full fields with `gh pr view`; `--json` is not a `pr create` flag. Provider error bodies are scrubbed through `WireScrubber` before entering `ApiError` (and therefore IPC events and gateway rendering), `Retry-After` is logged instead of discarded, and unsupported non-PDF document attachments are visibly rejected instead of replaced by a silent stub.
+
 ## See also
 
 - [Mesh mailbox interim-state (PR #129 fold-in)](mesh-mailbox-interim-state.md)
