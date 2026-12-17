@@ -138,6 +138,10 @@ describe("quoted media recovery (#1201)", () => {
       true,
     );
     assert.deepEqual(unsupported.notices, [QUOTED_MEDIA_UNSUPPORTED]);
+    assert.deepEqual(
+      unsupported.entries.map((e) => e.prompt),
+      ["x"],
+    );
 
     const disabled = seam({ enabled: false });
     assert.equal(
@@ -149,6 +153,10 @@ describe("quoted media recovery (#1201)", () => {
       true,
     );
     assert.deepEqual(disabled.notices, [QUOTED_MEDIA_DISABLED]);
+    assert.deepEqual(
+      disabled.entries.map((e) => e.prompt),
+      ["x"],
+    );
 
     const failed = seam({ image: null });
     assert.equal(
@@ -156,6 +164,10 @@ describe("quoted media recovery (#1201)", () => {
       true,
     );
     assert.deepEqual(failed.notices, [QUOTED_MEDIA_FAILED]);
+    assert.deepEqual(
+      failed.entries.map((e) => e.prompt),
+      ["x"],
+    );
 
     const failedDoc = seam({ document: null });
     assert.equal(
@@ -167,6 +179,10 @@ describe("quoted media recovery (#1201)", () => {
       true,
     );
     assert.deepEqual(failedDoc.notices, [QUOTED_MEDIA_FAILED]);
+    assert.deepEqual(
+      failedDoc.entries.map((e) => e.prompt),
+      ["x"],
+    );
   });
 
   test("a full queue cleans the image and notifies instead of losing it silently", async () => {

@@ -1,13 +1,13 @@
 /** #1201: socket replacement disposes old bindings before installing new ones. */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import {
   SocketBindingRegistry,
   notifySocketReplacement,
   removeSocketListener,
   type SocketListener,
 } from "./socketBindings.js";
+import { WhatsAppGateway } from "./gateway.js";
 
 function fakeSocket() {
   const listeners = new Map<string, SocketListener[]>();
@@ -98,27 +98,23 @@ describe("socket replacement bindings (#1201)", () => {
     assert.deepEqual(replacements, [b]);
   });
 
-  test("gateway wires the replacement callback into rebinding", () => {
-    const source = fs.readFileSync(
-      new URL("./gateway.ts", import.meta.url),
-      "utf8",
-    );
-    assert.match(
-      source,
-      /onSocketReplaced\(\(sock\) => this\.rebindSocketHandlers\(sock\)\)/,
-    );
-    assert.match(
-      source,
-      /this\.socketBindings\.bindInbound\(sock, "messages\.upsert", inbound\)/,
-    );
-    assert.match(
-      source,
-      /private rebindSocketHandlers\(sock: any\): void \{[\s\S]{0,240}this\.streamSock = sock/,
-    );
-    assert.match(source, /this\.socketBindings\.bindStream\(/);
-    assert.match(
-      source,
-      /private async reconnectDaemon[\s\S]{0,1600}this\.rebindSocketHandlers\(this\.sock \?\? sock\)/,
-    );
+  test("gateway rebind moves the inbound listener to the replacement socket", () => {
+    const gateway = new WhatsAppGateway() as any;
+    const old = fakeSocket();
+    const next = fakeSocket();
+    const seen: unknown[] = [];
+    gateway.setupInboundHandler(old.sock);
+    gateway.processIncomingMessage = async (_sock: unknown, msg: unknown) => {
+      seen.push(msg);
+    };
+    gateway.rebindSocketHandlers(next.sock);
+
+    assert.equal(old.count("messages.upsert"), 0);
+    assert.equal(next.count("messages.upsert"), 1);
+    assert.equal(gateway.streamSock, next.sock);
+    next.fire("messages.upsert", { messages: [{ key: { id: "new" } }] });
+    assert.deepEqual(seen, [{ key: { id: "new" } }]);
+    old.fire("messages.upsert", { messages: [{ key: { id: "old" } }] });
+    assert.equal(seen.length, 1);
   });
 });

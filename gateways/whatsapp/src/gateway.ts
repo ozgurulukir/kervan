@@ -83,6 +83,27 @@ const NOT_CONNECTED_MESSAGE = "Not connected to the daemon";
 /** One-per-outage notice for messages requeued across a disconnect (#1040). */
 const DISCONNECT_QUEUED_TEXT =
   "⏳ Daemon connection lost — your message is queued and will be sent when it returns.";
+/** Bound a quoted-media I/O seam so one stalled download cannot wedge the batch. */
+const QUOTED_MEDIA_TIMEOUT_MS = 30_000;
+async function boundedQuotedMedia<T>(
+  work: Promise<T>,
+  label: string,
+): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          logger.warn(`${label} timed out after ${QUOTED_MEDIA_TIMEOUT_MS}ms`);
+          resolve(null);
+        }, QUOTED_MEDIA_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export interface GatewayOptions {
   configPath?: string;
@@ -93,6 +114,12 @@ export interface StartSeams extends StateRootSeams {
   attachControl?: typeof attachControlChannel;
   installErrorHandlers?: typeof installGatewayErrorHandlers;
   setupShutdown?: (sock: any) => void;
+}
+
+/** Test seams for the daemon reconnect loop (#1201). */
+export interface ReconnectSeams {
+  sleep?: (ms: number) => Promise<void>;
+  attachControl?: typeof attachControlChannel;
 }
 
 export class WhatsAppGateway {
@@ -224,7 +251,7 @@ export class WhatsAppGateway {
     const { sock, client } = await (seams.connect
       ? seams.connect()
       : this.connect(seams));
-    this.publishRunState(sock, client, logFile, seams);
+    this.publishRunState(this.sock ?? sock, client, logFile, seams);
     logger.info("WhatsApp Gateway is ready.");
   }
 
@@ -282,23 +309,26 @@ export class WhatsAppGateway {
     logger.info(
       `Registered ${COMMAND_REGISTRY ? Object.keys(COMMAND_REGISTRY).length : 0} commands.`,
     );
-    this.setupStreamHandler(sock);
+    // Baileys may have replaced the socket while daemon discovery ran; always
+    // wire the current one, never the value captured by the caller.
+    const current = this.sock ?? sock;
+    this.setupStreamHandler(current);
     client.onDisconnect(() => {
       if (!this.shuttingDown) {
         logger.warn("Daemon connection lost. Attempting reconnect...");
-        void this.reconnectDaemon(sock);
+        void this.reconnectDaemon();
       }
     });
-    this.setupInboundHandler(sock);
+    this.setupInboundHandler(current);
     this.writePidFile();
     (seams.installErrorHandlers ?? installGatewayErrorHandlers)(logger);
-    (seams.setupShutdown ?? ((s) => this.setupShutdownHandlers(s)))(sock);
+    (seams.setupShutdown ?? ((s) => this.setupShutdownHandlers(s)))(current);
   }
 
   /** A fresh Baileys socket replaces the old emitter: dispose the old inbound
    *  binding and point outbound turn sends at the new socket. The daemon
-   *  stream subscription is IPC-side and survives a Baileys reconnect, so it
-   *  is rebound only by reconnectDaemon (which resets the turn session). */
+   *  stream subscription is IPC-side; it is (re)bound when a daemon client
+   *  connects, not when the Baileys emitter is replaced. */
   private rebindSocketHandlers(sock: any): void {
     this.sock = sock;
     this.streamSock = sock;
@@ -450,58 +480,6 @@ export class WhatsAppGateway {
       return;
     }
 
-    // ── Quoted media (reply to an image/file) ──
-    // Keep the common no-quote path synchronous: the inbound event emitter
-    // does not await this listener, and command replies must stay in the same
-    // microtask as the message (existing gateway tests pin this).
-    if (
-      quotedMessage(msg) &&
-      (await handleQuotedMedia(msg, text, {
-        enabled: this.config.mediaEnabled,
-        downloadImage: async (w) => {
-          try {
-            return await this.mediaHandler.handleImage(sock, w);
-          } catch (err: any) {
-            logger.error(`Quoted media download error: ${err?.message ?? err}`);
-            return null;
-          }
-        },
-        uploadDocument: async (w) => {
-          if (!this.ipcClient?.connected) return null;
-          try {
-            return await this.mediaHandler.handleDocument(
-              sock,
-              w,
-              this.ipcClient,
-            );
-          } catch (err: any) {
-            logger.error(`Quoted media upload error: ${err?.message ?? err}`);
-            return null;
-          }
-        },
-        submit: (entry) => {
-          const accepted = this.messageQueue.enqueue(
-            senderPhone,
-            entry.prompt,
-            this.config.maxQueueSize,
-            entry.attachments,
-          );
-          if (accepted && !this.messageQueue.isProcessing(senderPhone)) {
-            this.processQueue(senderPhone, sock);
-          }
-          return accepted;
-        },
-        notify: async (notice) => {
-          try {
-            await sock.sendMessage(replyJid, { text: notice });
-          } catch {}
-        },
-        cleanupImage: (p) => this.mediaHandler.cleanup(p),
-      }))
-    ) {
-      return;
-    }
-
     // ── Text message ──
     if (!text) return;
 
@@ -574,6 +552,60 @@ export class WhatsAppGateway {
         } catch {}
         return;
       }
+    }
+
+    // ── Quoted media (reply to an image/file) ──
+    // Keep the common no-quote path synchronous: the inbound event emitter
+    // does not await this listener, and command replies must stay in the same
+    // microtask as the message (existing gateway tests pin this).
+    if (
+      quotedMessage(msg) &&
+      (await handleQuotedMedia(msg, text, {
+        enabled: this.config.mediaEnabled,
+        downloadImage: async (w) => {
+          try {
+            return await boundedQuotedMedia(
+              this.mediaHandler.handleImage(sock, w),
+              "Quoted image download",
+            );
+          } catch (err: any) {
+            logger.error(`Quoted media download error: ${err?.message ?? err}`);
+            return null;
+          }
+        },
+        uploadDocument: async (w) => {
+          if (!this.ipcClient?.connected) return null;
+          try {
+            return await boundedQuotedMedia(
+              this.mediaHandler.handleDocument(sock, w, this.ipcClient),
+              "Quoted document upload",
+            );
+          } catch (err: any) {
+            logger.error(`Quoted media upload error: ${err?.message ?? err}`);
+            return null;
+          }
+        },
+        submit: (entry) => {
+          const accepted = this.messageQueue.enqueue(
+            senderPhone,
+            entry.prompt,
+            this.config.maxQueueSize,
+            entry.attachments,
+          );
+          if (accepted && !this.messageQueue.isProcessing(senderPhone)) {
+            this.processQueue(senderPhone, sock);
+          }
+          return accepted;
+        },
+        notify: async (notice) => {
+          try {
+            await sock.sendMessage(replyJid, { text: notice });
+          } catch {}
+        },
+        cleanupImage: (p) => this.mediaHandler.cleanup(p),
+      }))
+    ) {
+      return;
     }
 
     const enqueued = this.messageQueue.enqueue(
@@ -1094,15 +1126,16 @@ export class WhatsAppGateway {
     process.on("SIGINT", () => shutdown("SIGINT"));
   }
 
-  /** Reconnect after connection loss, backing off up to `reconnectMaxMs`. */
-  private async reconnectDaemon(sock: any): Promise<void> {
-    this.sock = sock;
+  /** Reconnect after connection loss, backing off up to `reconnectMaxMs`.
+   *  The Baileys socket is owned by `rebindSocketHandlers`; a stale socket
+   *  captured by an older onDisconnect closure must never replace it. */
+  private async reconnectDaemon(seams: ReconnectSeams = {}): Promise<void> {
     const maxMs = this.config.reconnectMaxMs || 300_000;
     await runReconnectLoop({
       baseMs: 5_000,
       maxMs,
       log: logger,
-      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      sleep: seams.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
       onExhausted: () => {
         this.permissionManager.cleanup();
         this.mediaHandler.cleanupAll();
@@ -1126,21 +1159,22 @@ export class WhatsAppGateway {
           cwd: info.cwd,
         });
         await this.control?.close();
-        this.control = await attachControlChannel({
+        this.control = (await (seams.attachControl ?? attachControlChannel)({
           socketPath: info.socket,
           initParams: buildDaemonInitParams(info, this.config.sharedSessionId),
           fallbackClient: client,
-        });
+        })) as typeof this.control;
         setDaemonMetrics({
           reconnectCount: this.daemonConnector.reconnectCount,
           lastConnectAt: this.daemonConnector.lastConnectAt,
         });
-        // A Baileys replacement may already have rebound to a newer socket.
-        this.rebindSocketHandlers(this.sock ?? sock);
+        // Re-subscribe the new IPC client to stream events and drain senders
+        // parked by the outage. Inbound Baileys bindings stay on this.sock.
+        this.setupStreamHandler(this.sock);
         client.onDisconnect(() => {
           if (!this.shuttingDown) {
             logger.warn("Daemon connection lost. Reconnecting...");
-            void this.reconnectDaemon(sock);
+            void this.reconnectDaemon();
           }
         });
         logger.info(`Reconnected to daemon pid=${info.pid}`);

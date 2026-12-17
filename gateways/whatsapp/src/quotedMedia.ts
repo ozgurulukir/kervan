@@ -107,10 +107,22 @@ function promptFor(text: string, fallback: string, detail: string): string {
   return `${body}\n${detail}`;
 }
 
+/** A notice-only outcome still submits the user's own text: an explicit media
+ *  notice must never become a reason to drop the prompt (#1227 review). */
+function submitTextWithNotice(
+  text: string,
+  notice: string,
+  deps: QuotedMediaDeps,
+): Promise<boolean> {
+  deps.submit({ prompt: text, imagePaths: [] });
+  return deps.notify(notice).then(() => true);
+}
+
 /**
- * Attach quoted image/file media to the queued daemon entry. Returns true when
- * the inbound message was fully handled (download, explicit notice, or a
- * silent no-quote is handled by the caller via `quotedMessage`).
+ * Attach quoted image/file media to the queued daemon entry. The caller owns
+ * command/permission precedence; when no media can be attached, the original
+ * text is still submitted with a notice. Returns true only for a quoted
+ * media message; a plain quote is left to the normal text path.
  */
 export async function handleQuotedMedia(
   msg: unknown,
@@ -122,25 +134,21 @@ export async function handleQuotedMedia(
   const kind = quotedMediaKind(quoted);
   if (kind === "none") return false;
   if (!deps.enabled) {
-    await deps.notify(QUOTED_MEDIA_DISABLED);
-    return true;
+    return submitTextWithNotice(text, QUOTED_MEDIA_DISABLED, deps);
   }
   if (kind === "unsupported") {
-    await deps.notify(QUOTED_MEDIA_UNSUPPORTED);
-    return true;
+    return submitTextWithNotice(text, QUOTED_MEDIA_UNSUPPORTED, deps);
   }
 
   const wrapped = wrapQuotedMessage(msg, quoted);
   if (!wrapped) {
-    await deps.notify(QUOTED_MEDIA_FAILED);
-    return true;
+    return submitTextWithNotice(text, QUOTED_MEDIA_FAILED, deps);
   }
 
   if (kind === "image") {
     const path = await deps.downloadImage(wrapped);
     if (!path) {
-      await deps.notify(QUOTED_MEDIA_FAILED);
-      return true;
+      return submitTextWithNotice(text, QUOTED_MEDIA_FAILED, deps);
     }
     const accepted = deps.submit({
       prompt: promptFor(
@@ -159,8 +167,7 @@ export async function handleQuotedMedia(
 
   const doc = await deps.uploadDocument(wrapped);
   if (!doc) {
-    await deps.notify(QUOTED_MEDIA_FAILED);
-    return true;
+    return submitTextWithNotice(text, QUOTED_MEDIA_FAILED, deps);
   }
   const accepted = deps.submit({
     prompt: promptFor(
