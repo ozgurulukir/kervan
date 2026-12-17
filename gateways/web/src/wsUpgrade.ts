@@ -10,6 +10,7 @@ import {
   type CredentialKind,
 } from "./authSession.js";
 import { readSessionCookie } from "./sessionCookie.js";
+import { loggable, type RejectionLog } from "./rejectionLog.js";
 
 const logger = createLogger("web");
 
@@ -18,6 +19,8 @@ export interface UpgradeGateOptions {
   expectedToken: string;
   maxClients?: number;
   authGate?: AuthGate;
+  /** Throttles token-guess refusals like the HTTP auth surface (#1224 review). */
+  rejectionLog?: RejectionLog;
 }
 
 function rejectUpgrade(
@@ -109,9 +112,17 @@ export function createUpgradeHandler(
     const decision = gate.authorize(value, kind, req.socket.remoteAddress);
     if (!decision.ok) {
       const throttled = decision.status === 429;
-      logger.warn(
-        `[web-auth] ${decision.status} WebSocket upgrade refusal from ${req.socket.remoteAddress}${throttled ? " (throttled)" : ""}`,
-      );
+      const address = loggable(req.socket.remoteAddress ?? "unknown", 40);
+      const message =
+        `[web-auth] ${decision.status} WebSocket upgrade refusal from ${address}` +
+        (throttled ? " (throttled)" : "");
+      // A wrong-token guess storm on the handshake must collapse like the
+      // HTTP auth surface, not append one journal line per attempt.
+      if (opts.rejectionLog) {
+        opts.rejectionLog.log(`upgrade@${address}`, message);
+      } else {
+        logger.warn(message);
+      }
       const retryAfterSeconds = throttled
         ? Math.ceil((decision.retryAfterMs ?? 0) / 1000)
         : undefined;

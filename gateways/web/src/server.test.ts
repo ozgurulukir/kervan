@@ -684,7 +684,8 @@ describe("loopback Host-header gate (#468 finding 1)", () => {
     // The HTTP handler applies the same gate to static serving.
     assert.match(
       code,
-      /createHttpHandler\(\s*undefined,\s*\{\s*expectedToken,\s*boundHost: host,\s*authGate,?\s*\}\s*\)/,
+      /createHttpHandler\(\s*serve,\s*\{\s*expectedToken,\s*boundHost: host,\s*authGate,\s*rejectionLog,?\s*\}\s*\)/,
+      "HTTP gate must share the WS rejection log and the throttled static serve",
     );
   });
 

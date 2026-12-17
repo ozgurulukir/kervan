@@ -80,9 +80,19 @@ import { createAuthThrottle } from "./authThrottle.js";
 export { isValidToken } from "./authSession.js";
 import { startupLogLines } from "./startupBanner.js";
 export { startupLogLines } from "./startupBanner.js";
-import { PUBLIC_DIR, serveStatic, type StaticServe } from "./staticServe.js";
+import {
+  PUBLIC_DIR,
+  createStaticServe,
+  serveStatic,
+  type StaticServe,
+} from "./staticServe.js";
 import { hardenSocket, startHeartbeat } from "./wsTransport.js";
-import { createRejectionLog, type RejectionLog } from "./rejectionLog.js";
+import {
+  createRejectionLog,
+  loggable,
+  type RejectionLog,
+} from "./rejectionLog.js";
+import { createHttpRefusal } from "./httpRejection.js";
 import {
   admitCwd,
   refuseDaemonIncompatible,
@@ -165,32 +175,8 @@ export interface HttpGateOptions {
   expectedToken?: string;
   boundHost?: string;
   authGate?: AuthGate;
-}
-
-/** One refusal path for all token-guessed surfaces, including the 429. */
-function refuseAuth(
-  res: http.ServerResponse,
-  decision: AuthDecision,
-  surface: string,
-  remote: string | undefined,
-): void {
-  const throttled = decision.status === 429;
-  logger.warn(
-    `[web-auth] ${decision.status} refusal on ${surface} from ${remote}${throttled ? " (throttled)" : ""}`,
-  );
-  res.writeHead(decision.status ?? 401, {
-    ...securityResponseHeaders(),
-    ...(throttled
-      ? {
-          "Retry-After": String(Math.ceil((decision.retryAfterMs ?? 0) / 1000)),
-        }
-      : {}),
-  });
-  res.end(
-    throttled
-      ? "Too Many Requests: token attempts throttled. Retry later.\n"
-      : "Unauthorized: Missing or invalid authentication token.\n",
-  );
+  /** Shared with the WS refusals so a guess storm is one journal line per key. */
+  rejectionLog?: RejectionLog;
 }
 
 export function createHttpHandler(
@@ -198,6 +184,9 @@ export function createHttpHandler(
   opts: HttpGateOptions = {},
 ): http.RequestListener {
   const gate = opts.authGate ?? createAuthGate(opts.expectedToken ?? "");
+  const refuse = createHttpRefusal(
+    opts.rejectionLog ?? createRejectionLog({ warn: (m) => logger.warn(m) }),
+  );
   return (req, res) => {
     if (req.method !== "GET") {
       res.writeHead(405, securityResponseHeaders());
@@ -251,7 +240,14 @@ export function createHttpHandler(
           )
         : { ok: true };
       if (!decision.ok) {
-        refuseAuth(res, decision, "auth probe", req.socket.remoteAddress);
+        const remote = loggable(req.socket.remoteAddress ?? "unknown", 40);
+        refuse(
+          res,
+          decision,
+          "auth probe",
+          `probe@${remote}`,
+          req.socket.remoteAddress,
+        );
         return;
       }
       res.writeHead(204, securityResponseHeaders());
@@ -280,10 +276,12 @@ export function createHttpHandler(
         req.socket.remoteAddress,
       );
       if (!decision.ok) {
-        refuseAuth(
+        const remote = loggable(req.socket.remoteAddress ?? "unknown", 40);
+        refuse(
           res,
           decision,
           `static request for ${pathname}`,
+          `entry@${loggable(pathname)}@${remote}`,
           req.socket.remoteAddress,
         );
         return;
@@ -1229,6 +1227,15 @@ async function main() {
   // A tab that cannot know retrying is hopeless retries once per second
   // (#779): one line per value per minute, suppressed count folded in.
   const rejectionLog = createRejectionLog({ warn: (m) => logger.warn(m) });
+  // Static 404s are unauthenticated and client-named: keep them in their own
+  // key space so a missing-asset scan cannot evict auth/workspace detail from
+  // the shared refusal log (#1224 review).
+  const staticRejectionLog = createRejectionLog({
+    warn: (m) => logger.warn(m),
+  });
+  const serve = createStaticServe(PUBLIC_DIR, {
+    rejectionLog: staticRejectionLog,
+  });
 
   // ── Crash containment (#421) ──
   // One socket error or one malformed header must not kill the gateway and
@@ -1253,7 +1260,12 @@ async function main() {
 
   // HTTP server — loopback Host check + token-gated entry document (#468).
   const server = http.createServer(
-    createHttpHandler(undefined, { expectedToken, boundHost: host, authGate }),
+    createHttpHandler(serve, {
+      expectedToken,
+      boundHost: host,
+      authGate,
+      rejectionLog,
+    }),
   );
 
   // Surface listen failures (e.g. port already in use) instead of letting the
@@ -1299,6 +1311,7 @@ async function main() {
       expectedToken,
       authGate,
       maxClients: MAX_WS_CLIENTS,
+      rejectionLog,
     }),
   );
 

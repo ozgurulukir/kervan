@@ -32,8 +32,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1381,
-    "reason": "keyed-only ConnectionIpc needs the dynamicIpcRequest helper for the mailbox/rpc casts (#1014)"
+    "max": 1386,
+    "reason": "Keep static 404s in a separate refusal key space and pass the shared throttle to upgrade auth (#1224 review)"
   },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1267,

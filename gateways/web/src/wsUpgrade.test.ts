@@ -6,6 +6,7 @@ import type { Duplex } from "stream";
 import type { WebSocketServer } from "ws";
 import { createUpgradeHandler } from "./wsUpgrade.js";
 import { createSessionCredential } from "./authSession.js";
+import { createRejectionLog } from "./rejectionLog.js";
 
 const EXPECTED = "test-upgrade-token-0123456789abcdef";
 const SESSION = createSessionCredential(EXPECTED);
@@ -263,5 +264,25 @@ describe("createUpgradeHandler cookie & token auth (#733)", () => {
     assert.equal(fakeWss.upgraded, 0);
     assert.equal(fakeSock.destroyed, true);
     assert.match(fakeSock.response, /^HTTP\/1\.1 401 Unauthorized/);
+  });
+
+  test("wrong-token guesses collapse into one throttled journal line (#1224 review)", () => {
+    const fakeWss = makeFakeWss();
+    const lines: string[] = [];
+    const handler = createUpgradeHandler(fakeWss.wss, {
+      host: "127.0.0.1",
+      expectedToken: EXPECTED,
+      rejectionLog: createRejectionLog({ warn: (m) => lines.push(m) }),
+    });
+    for (let i = 0; i < 5; i++) {
+      const fakeSock = makeFakeSocket();
+      handler(makeReq("/?token=wrong"), fakeSock.socket, Buffer.alloc(0));
+      assert.match(
+        fakeSock.response,
+        /^HTTP\/1\.1 (401 Unauthorized|429 Too Many Requests)/,
+      );
+    }
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0], /WebSocket upgrade refusal/);
   });
 });

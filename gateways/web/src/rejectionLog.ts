@@ -77,6 +77,18 @@ export function createRejectionLog(opts: {
         entry.suppressed += 1;
         return;
       }
+      // An expired key is also the moment to retire a stale overflow rollup:
+      // otherwise its accumulated count is never emitted after the map frees
+      // up, contradicting "the volume is never lost" (#1224 review).
+      if (overflow && !stillFresh(at, overflow.at)) {
+        const suppressed = overflow.suppressed;
+        overflow = null;
+        if (suppressed) {
+          opts.warn(
+            `[web-auth] distinct-value rollup (suppressed ${suppressed})`,
+          );
+        }
+      }
       if (!entry) {
         sweepExpired(at);
         if (seen.size >= maxKeys) {
