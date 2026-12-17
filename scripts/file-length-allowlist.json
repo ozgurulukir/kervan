@@ -300,16 +300,16 @@
     "reason": "background task feed lifecycle emits (#1104)"
   },
   "kervan-core/src/engine/team/budget.rs": {
-    "max": 643,
-    "reason": "engine/team/core abort, budget, sandbox, memory, compact, telemetry, and mcp fixes (#763)"
+    "max": 742,
+    "reason": "engine/team core fixes (#763); per-agent in-flight cost reservations with RAII release and abort-generation carrier (#1185)"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
     "max": 1270,
     "reason": "warn on failed incident upserts in the team deliverables path (#954)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4957,
-    "reason": "merge_git_env kit seam + sweep classification comment (#1152); dispatch/absorb seam extraction (#958) shrinks the file, cap lowered to actual"
+    "max": 4981,
+    "reason": "dispatch/absorb seam extraction (#958); generation-fenced abort registration and reservation-aware spend recording (#1185)"
   },
   "kervan-core/src/engine/team/manager.rs": {
     "max": 344,

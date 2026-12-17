@@ -511,6 +511,8 @@ IPC stream surface them as agent progress lines, and a TeamTool run
 collects them into a "Budget Pressure During Run" section of its output
 (and `budget_warnings` in the structured data).
 
+Timeout and in-flight budget enforcement (#1185): when a team hits its wall-clock deadline, the coordinator aborts every still-registered agent engine directly before reporting timeout — dropping the mode future alone would leave detached query loops running. Registrations are keyed by the #1093 run generation, so a fixed-id re-run neither aborts nor unregisters another run's engines. The pre-spawn gate also counts cost reserved by in-flight agents (their per-agent upper bound), so a burst of concurrent spawns cannot overshoot the team cap by the parallelism factor; each agent's recorded spend consumes its own reservation, so the same cost is never counted as both reservation and spend. Later-wave worktrees branch from the pre-merge base; a conflict caused by that stale base is a scheduling condition, not agent failure.
+
 Team-level caps (`max_cost_usd` / `max_tokens` on the team budget) are
 enforced live, not just at close: a shared per-run spend ledger is
 updated from each agent's authoritative usage (and its partials on
