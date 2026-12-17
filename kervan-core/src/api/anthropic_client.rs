@@ -2,6 +2,7 @@
 //! as-is (it is already Anthropic-shaped) and parses Anthropic SSE
 //! streams back into protocol events.
 
+use super::error_scrub::{log_retry_after, scrub_error_body};
 use super::protocol::{ApiClientConfig, ApiError, CreateMessageRequest};
 
 /// The Anthropic API client for streaming message creation.
@@ -220,10 +221,17 @@ impl AnthropicClient {
         let status = response.status().as_u16();
 
         if !response.status().is_success() {
-            let message = response
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let raw = response
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
+            let message = scrub_error_body(&raw);
+            log_retry_after(retry_after.as_deref());
 
             return Err(match status {
                 401 => ApiError::AuthError,

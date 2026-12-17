@@ -97,7 +97,10 @@ impl OpenAiTurn {
                             } else {
                                 parts.push(json!({
                                     "type": "text",
-                                    "text": format!("[Attached document: {}]", media_type)
+                                    "text": format!(
+                                        "[Unsupported attached document: {}; content omitted]",
+                                        media_type
+                                    )
                                 }));
                             }
                         }

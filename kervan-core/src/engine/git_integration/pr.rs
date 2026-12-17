@@ -6,6 +6,9 @@
 use super::types::PrInfo;
 use crate::utils::command::run_command_async;
 
+/// Real `gh` field names: `author` is scalar, not the rejected nested selection.
+const PR_FIELDS: &str = "number,title,body,state,baseRefName,headRefName,author,createdAt,url";
+
 /// Error type for git integration operations.
 #[derive(Debug, thiserror::Error)]
 pub enum GitIntegrationError {
@@ -76,14 +79,8 @@ impl PrManager {
         Self::ensure_gh().await?;
         Self::ensure_git_repo_in(cwd).await?;
 
-        let args = [
-            "pr",
-            "create",
-            "--title",
-            title,
-            "--json",
-            "number,title,body,state,baseRefName,headRefName,author{login},createdAt,url",
-        ];
+        // `gh pr create` has no `--json` flag; it prints the created URL.
+        let args = ["pr", "create", "--title", title];
 
         let mut dynamic_args: Vec<String> = Vec::new();
         if let Some(b) = body {
@@ -121,7 +118,26 @@ impl PrManager {
             return Err(GitIntegrationError::CommandFailed(output.stderr));
         }
 
-        let pr: PrInfo = serde_json::from_str(output.stdout.trim())?;
+        let stdout = output.stdout.trim();
+        let number = stdout
+            .lines()
+            .filter_map(|line| line.trim().rsplit('/').next())
+            .filter_map(|tail| tail.parse::<u32>().ok())
+            .next()
+            .ok_or_else(|| {
+                GitIntegrationError::CommandFailed(format!(
+                    "gh pr create did not print a PR number: {stdout}"
+                ))
+            })?;
+        let number = number.to_string();
+        let view_args = ["pr", "view", number.as_str(), "--json", PR_FIELDS];
+        let view = run_command_async("gh", &view_args, cwd)
+            .await
+            .map_err(GitIntegrationError::IoError)?;
+        if !view.success() {
+            return Err(GitIntegrationError::CommandFailed(view.stderr));
+        }
+        let pr: PrInfo = serde_json::from_str(view.stdout.trim())?;
         Ok(pr)
     }
 
@@ -136,12 +152,7 @@ impl PrManager {
         Self::ensure_gh().await?;
         Self::ensure_git_repo_in(cwd).await?;
 
-        let args = [
-            "pr",
-            "list",
-            "--json",
-            "number,title,body,state,baseRefName,headRefName,author{login},createdAt,url",
-        ];
+        let args = ["pr", "list", "--json", PR_FIELDS];
 
         let mut dynamic_args: Vec<String> = Vec::new();
         if let Some(s) = state {

@@ -60,8 +60,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 421,
-    "reason": "reasoning_details passthrough: delta carry + verbatim OpenRouter replay (#1055)"
+    "max": 429,
+    "reason": "shared provider error-body scrubbing and Retry-After hygiene moved to api/error_scrub; residual cap growth from the call sites (#1195)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,
