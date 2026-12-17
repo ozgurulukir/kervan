@@ -15,9 +15,18 @@ import { skipWithoutShell } from "./posix-shell.mjs";
 const test = skipWithoutShell(nodeTest);
 const REAL_ROOT = path.resolve(import.meta.dirname, "..");
 const SCRIPT = path.join(REAL_ROOT, "scripts/check-workspace-links.sh");
-const REAL_FIND = spawnSync("sh", ["-c", "command -v find"], {
+// The probe runs at module load, before skipWithoutShell can skip anything.
+// A Windows-native host has no `sh`/`find`: probe defensively and skip the
+// shell-dependent cases instead of throwing on `.stdout.trim()`.
+const findProbe = spawnSync("sh", ["-c", "command -v find"], {
   encoding: "utf8",
-}).stdout.trim();
+});
+const REAL_FIND =
+  !findProbe.error && findProbe.status === 0 ? findProbe.stdout.trim() : "";
+const NO_FIND = "no POSIX find on PATH — the workspace-link shim runs in CI";
+const findTest = REAL_FIND
+  ? test
+  : (name, fn) => test(name, { skip: NO_FIND }, fn);
 const dirs = [];
 after(() => {
   for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
@@ -72,41 +81,52 @@ describe("check-workspace-links.sh on BSD-shaped find", () => {
     assert.match(probe.stderr, /unsupported GNU primary/);
   });
 
-  test("a dangling link is reported with its target and a failing exit", () => {
-    const root = fixture();
-    fs.symlinkSync("../missing", path.join(root, "node_modules/kervan-ipc"));
-    const result = run(root, shim(root, BSD_SHIM));
-    assert.equal(result.status, 1);
-    assert.match(result.stdout, /node_modules\/kervan-ipc -> \.\.\/missing/);
-    assert.doesNotMatch(result.stderr, /unsupported GNU primary/);
-  });
+  findTest(
+    "a dangling link is reported with its target and a failing exit",
+    () => {
+      const root = fixture();
+      fs.symlinkSync("../missing", path.join(root, "node_modules/kervan-ipc"));
+      const result = run(root, shim(root, BSD_SHIM));
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /node_modules\/kervan-ipc -> \.\.\/missing/);
+      assert.doesNotMatch(result.stderr, /unsupported GNU primary/);
+    },
+  );
 
-  test("--fix repoints the known workspace link via the shell predicate", () => {
-    const root = fixture();
-    fs.mkdirSync(path.join(root, "ts-ipc"));
-    fs.symlinkSync("../missing", path.join(root, "node_modules/kervan-ipc"));
-    const result = run(root, shim(root, BSD_SHIM), "--fix");
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(
-      result.stdout,
-      /repaired: node_modules\/kervan-ipc -> \.\.\/ts-ipc/,
-    );
-    assert.equal(
-      fs.lstatSync(path.join(root, "node_modules/kervan-ipc")).isSymbolicLink(),
-      true,
-    );
-    assert.equal(
-      fs.existsSync(path.join(root, "node_modules/kervan-ipc")),
-      true,
-    );
-  });
+  findTest(
+    "--fix repoints the known workspace link via the shell predicate",
+    () => {
+      const root = fixture();
+      fs.mkdirSync(path.join(root, "ts-ipc"));
+      fs.symlinkSync("../missing", path.join(root, "node_modules/kervan-ipc"));
+      const result = run(root, shim(root, BSD_SHIM), "--fix");
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(
+        result.stdout,
+        /repaired: node_modules\/kervan-ipc -> \.\.\/ts-ipc/,
+      );
+      assert.equal(
+        fs
+          .lstatSync(path.join(root, "node_modules/kervan-ipc"))
+          .isSymbolicLink(),
+        true,
+      );
+      assert.equal(
+        fs.existsSync(path.join(root, "node_modules/kervan-ipc")),
+        true,
+      );
+    },
+  );
 
-  test("a find failure emits a diagnostic instead of exiting silently", () => {
-    const root = fixture();
-    const bin = shim(root, 'echo "find: simulated BSD failure" >&2; exit 2');
-    const result = run(root, bin);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /simulated BSD failure/);
-    assert.match(result.stderr, /symlink scan failed/);
-  });
+  findTest(
+    "a find failure emits a diagnostic instead of exiting silently",
+    () => {
+      const root = fixture();
+      const bin = shim(root, 'echo "find: simulated BSD failure" >&2; exit 2');
+      const result = run(root, bin);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /simulated BSD failure/);
+      assert.match(result.stderr, /symlink scan failed/);
+    },
+  );
 });

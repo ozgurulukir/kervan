@@ -15,6 +15,7 @@ import { describe, test } from "node:test";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ENTRY_POINTS = [
   ".github/workflows/ci.yml",
+  ".husky/pre-push",
   "package.json",
   "lint-staged.config.js",
   "Makefile",
@@ -24,14 +25,17 @@ const ENTRY_POINTS = [
   "ts-ipc/package.json",
   "deploy/windows/verify-install.ps1",
 ];
+// Hooks call cargo through a `$CARGO` path variable; the guard must see that
+// form too, or the pre-push suite can heal Cargo.lock unnoticed (#1225 review).
 const CARGO_SUBCOMMAND =
-  /\bcargo\s+(build|check|clippy|test|fetch|run|metadata)\b/g;
+  /\b(?:cargo|\$CARGO|\$\{CARGO\})\s+(build|check|clippy|test|fetch|run|metadata)\b/g;
 
 /** Joins backslash continuations and drops comment lines before scanning. */
 export function logicalLines(text) {
   const lines = [];
   let pending = "";
   for (const raw of text.split(/\r?\n/)) {
+    if (/^\s*#/.test(raw)) continue;
     const line = raw.replace(/\s+#.*$/, "").trim();
     if (!line) continue;
     pending = pending ? `${pending} ${line}` : line;

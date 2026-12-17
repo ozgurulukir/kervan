@@ -405,11 +405,24 @@ jobs:
             $zip.Dispose()
           }
 
+      - name: Checksum Windows asset
+        shell: pwsh
+        run: |
+          $zips = @(Get-ChildItem -Path dist -Filter 'kervan-*-x86_64-windows.zip' -File)
+          if ($zips.Count -ne 1) {
+            Write-Error "expected exactly one Windows zip in dist/, found $($zips.Count)"
+            exit 1
+          }
+          $hash = (Get-FileHash -LiteralPath $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($zips[0].Name)" | Set-Content -Path dist/SHA256SUMS-windows -Encoding ascii
+
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kervan-windows-${{ github.ref_name }}-${{ github.sha }}
-          path: dist/kervan-*-x86_64-windows.zip
+          path: |
+            dist/kervan-*-x86_64-windows.zip
+            dist/SHA256SUMS-windows
 
       - name: Attach Windows asset to GitHub Release
         shell: bash
@@ -417,12 +430,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
-          assets=(dist/kervan-*-x86_64-windows.zip)
-          if [ "${#assets[@]}" -ne 1 ]; then
+          assets=(dist/kervan-*-x86_64-windows.zip dist/SHA256SUMS-windows)
+          if [ ! -f dist/SHA256SUMS-windows ]; then
+            echo "error: missing Windows checksum file" >&2
+            exit 1
+          fi
+          if [ "${#assets[@]}" -ne 2 ]; then
             echo "error: expected exactly one Windows zip in dist/" >&2
             exit 1
           fi
-          gh release upload "$GITHUB_REF_NAME" "${assets[0]}" --clobber
+          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
 
   ts-check:
     name: "TypeScript Typecheck + Lint + Test"

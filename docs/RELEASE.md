@@ -55,7 +55,7 @@ release — the tag version-parity gate and the release build — fire only on
 commit carries `[skip ci]`, run the equivalents locally after tagging:
 confirm `git describe --tags --exact-match HEAD` prints the release tag,
 confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
-`cargo build --release` inside `kervan-core/` for the artifact.
+`cargo build --release --locked` inside `kervan-core/` for the artifact.
 
 ## Tag release artifacts
 
@@ -78,8 +78,9 @@ names both binaries.
 The tag-only `release-windows` job runs after `release-build` succeeds on
 `windows-latest`. It builds native `.exe` binaries with `--locked`, bundles the
 CLI, packages them with `scripts/package-windows.ps1`, checks the zip contains
-both binaries plus `kervan.mjs`, `INSTALL.txt` and `skills/`, uploads the zip as
-a workflow artifact and attaches it to the same GitHub Release with
+both binaries plus `kervan.mjs`, `INSTALL.txt` and `skills/`, publishes
+`SHA256SUMS-windows` for the zip (`Get-FileHash`), uploads the zip as a workflow
+artifact and attaches both files to the same GitHub Release with
 `gh release upload --clobber`. Its `contents: write` permission is scoped to the
 job. The offline release-artifacts guard fails if that packager, verification
 or upload wiring is removed; it never needs a tag, token or Windows host.
