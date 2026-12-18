@@ -216,8 +216,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/memory/archive.rs": {
-    "max": 465,
-    "reason": "fail-loud archive rewrites, unique temp files, and degraded refusal (#1189)"
+    "max": 468,
+    "reason": "restrict the archive temp to owner-only perms before rename so the final path is never briefly group/world-readable (#1189)"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
     "max": 419,
