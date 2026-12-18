@@ -22,18 +22,24 @@ OpenSSL 3.x and `OPENSSL_ia32cap` cannot disable the broken path.
 The `patches/` directory contains diffs for `@whiskeysockets/baileys` and
 `libsignal`. They:
 
-1. Add `_aes_cbc_shim.js` to each library directory.
+1. Add the ESM shim to Baileys' `lib/Utils/` and libsignal's `dist/esm/`, and
+   the CJS shim to libsignal's `dist/cjs/` (libsignal 7 ships both builds).
 2. Replace `crypto.createCipheriv`/`createDecipheriv` calls for the affected
-   algorithms with calls into the shim. The shim auto-detects the broken
-   hardware at runtime; on healthy CPUs it transparently delegates to native
-   `crypto`, so the patched code remains correct on any host.
+   algorithms in Baileys' `Utils/crypto.js` and `Utils/messages-media.js`, and
+   in both libsignal `dist/{cjs,esm}/crypto.js`, with calls into the shim. The
+   shim auto-detects the broken hardware at runtime; on healthy CPUs it
+   transparently delegates to native `crypto`, so the patched code remains
+   correct on any host.
 
 ## How to update
 
 If you change the shim source here, also update the relevant patch files by
 running:
 
-    npx patch-package @whiskeysockets/baileys
-    npx patch-package libsignal
+    npx patch-package @whiskeysockets/baileys --patch-dir gateways/whatsapp/patches
+    npx patch-package libsignal --patch-dir gateways/whatsapp/patches
 
-after copying the new shim into `node_modules/.../{Utils,src}/_aes_cbc_shim.js`.
+after copying the new shim into `node_modules/@whiskeysockets/baileys/lib/Utils/`,
+`node_modules/libsignal/dist/esm/` (ESM) and `node_modules/libsignal/dist/cjs/`
+(CJS). Run both commands from the workspace root; on npm 12, patch-package's
+pristine tarball fetch also needs `npm_config_allow_remote=all`.

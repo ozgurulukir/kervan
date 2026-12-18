@@ -76,7 +76,7 @@ Runtime dependencies:
 | Package                 | License      | Used by                     |
 | ----------------------- | ------------ | --------------------------- |
 | @whiskeysockets/baileys | MIT          | kervan-whatsapp             |
-| libsignal (via baileys) | **GPL-3.0**  | kervan-whatsapp             |
+| libsignal (via baileys) | MIT          | kervan-whatsapp             |
 | aes-js                  | MIT          | kervan-whatsapp             |
 | qrcode-terminal         | Apache-2.0   | kervan-whatsapp             |
 | socks-proxy-agent       | MIT          | kervan-whatsapp             |
@@ -90,10 +90,10 @@ Build and development tooling: esbuild, eslint, @typescript-eslint/\*,
 eslint-config-prettier, husky, lint-staged, prettier, tsx (all MIT);
 typescript (Apache-2.0).
 
-### Copyleft notice
+### Patched dependencies
 
-`libsignal` (Signal's protocol library, GPL-3.0) enters through
+`libsignal` (Signal's protocol library, MIT as of 7.0.1) enters through
 `@whiskeysockets/baileys` and carries local modifications applied at install
-time via patch-package (`kervan-whatsapp/patches/`). Running the WhatsApp
-gateway privately is unaffected; **distributing** it would trigger GPL-3.0
-obligations for that component and its modifications.
+time via patch-package (`gateways/whatsapp/patches/`). The patches install an
+AES-CBC shim for hosts with broken native crypto and do not alter the
+library's MIT license.
