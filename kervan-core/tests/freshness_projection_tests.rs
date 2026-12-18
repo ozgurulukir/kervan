@@ -75,10 +75,15 @@ async fn test_criterion_1_warm_projection_zero_io_and_fast_latency() {
             g.update_entry(&urn, &hash, &[]).unwrap();
         }
 
-        // Set warm Green verdicts
+        // Warm Green verdicts for the exact entries sampled below: the cache
+        // is keyed by content hash, so a different hash is a genuine miss.
         for i in 0..count {
             let urn = format!("urn:kervan:artifact:doc:{}", i);
-            let entry = make_entry(&urn, &format!("docs/{}.html", i), "hash");
+            let entry = make_entry(
+                &urn,
+                &format!("docs/{}.html", i),
+                &format!("sha256:hash_{}", i),
+            );
             let policy = FreshnessPolicy::default();
             let _ = projection.get_verdict(&entry, &policy).await.unwrap();
         }

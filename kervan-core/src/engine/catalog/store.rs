@@ -5,8 +5,8 @@ use tokio::sync::{broadcast, RwLock};
 
 use super::entry::{IndexCategory, IndexEntry};
 use super::events::{
-    apply, import_legacy_catalog_if_empty, CatalogEventLog, CatalogState, InputRef, Precondition,
-    UncommittedEvent,
+    apply, import_legacy_catalog_if_empty, CatalogEventLog, CatalogEventRecord, CatalogState,
+    InputRef, Precondition, UncommittedEvent,
 };
 use super::export::{export_snapshot, DebouncedExporter, EntriesFuture};
 use super::freshness::FreshnessEngine;
@@ -139,6 +139,16 @@ pub struct CatalogStore {
     /// Event-log retention window in days; 0 disables pruning (#454).
     /// Enforced on every compaction; see `CatalogEventLog::prune_events_older_than`.
     event_retention_days: Arc<StdRwLock<u32>>,
+}
+
+/// Aborts the fold task when its owning poller task ends, including when the
+/// outer `JoinHandle` is aborted and its body never reaches the end.
+struct FoldTaskGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for FoldTaskGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Helper to reconstruct catalog state from snapshot and event log (#510).
@@ -425,17 +435,22 @@ impl CatalogStore {
 
     /// Re-read and fold event log records from disk to sync with external writers.
     pub async fn refresh(&self) -> Result<(), CatalogError> {
-        let records = self.log.read_all(None, None)?;
-        let export_path = match self.backend {
-            StoreBackend::File {
-                ref export_jsonl_path,
-                ..
-            } => Some(export_jsonl_path.as_path()),
-            StoreBackend::Memory => None,
-        };
-        let new_state = restore_initial_state_with_log(export_path, &records)?;
-        let mut guard = self.state.write().await;
-        *guard = new_state;
+        let records = self.log.read_all_async(None, None).await?;
+        self.fold_records(&records).await
+    }
+
+    /// Apply committed records in place, under a short lock per record.
+    ///
+    /// Rebuilding and swapping the whole state would discard a local write that
+    /// landed between the log read and the swap; folding never replaces state.
+    async fn fold_records(&self, records: &[CatalogEventRecord]) -> Result<(), CatalogError> {
+        for record in records {
+            {
+                let mut guard = self.state.write().await;
+                apply(&mut guard, record)?;
+            }
+            let _ = self.projection.apply_event(record).await;
+        }
         Ok(())
     }
 
@@ -691,7 +706,8 @@ impl CatalogStore {
         self.log.set_checkpoint(consumer, seq)
     }
 
-    /// Spawn a background task to poll `PRAGMA data_version` and wake local watchers on external writes.
+    /// Spawn a background task to poll `PRAGMA data_version`, wake local
+    /// watchers on external writes, and fold those records into this store.
     ///
     /// `None` means "run for the daemon's lifetime" (stop via `JoinHandle::abort`),
     /// not "spin on a dropped-sender channel" (#650): the fallback sender is
@@ -706,8 +722,56 @@ impl CatalogStore {
         let baseline_version = self.log.poll_data_version().unwrap_or(0u32);
         let baseline_seq = self.log.last_seq().unwrap_or(0);
         let log = self.log.clone();
+        // Local writes also broadcast on this bus, so the fold sees them as
+        // well as foreign ones. The state fold is idempotent and the projection
+        // skips records older than the last one applied per URN, so a replayed
+        // local event cannot roll a newer verdict back.
+        let fold_store = self.clone();
+        let mut fold_rx = self.log.subscribe_events();
         tokio::spawn(async move {
             let _keep_alive = owned_tx;
+            let _fold_task = FoldTaskGuard(tokio::spawn(async move {
+                let mut last_folded_seq = baseline_seq;
+                loop {
+                    match fold_rx.recv().await {
+                        Ok(record) => {
+                            let record = (*record).clone();
+                            if record.seq <= last_folded_seq {
+                                continue;
+                            }
+                            match fold_store.fold_records(std::slice::from_ref(&record)).await {
+                                Ok(()) => last_folded_seq = record.seq,
+                                Err(e) => crate::log_lifecycle!(
+                                    warn,
+                                    "[catalog] external event fold failed at seq {}: {}",
+                                    record.seq,
+                                    e
+                                ),
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            // A burst can outrun the bus; the log remains the source of truth.
+                            if let Ok(records) = fold_store
+                                .log
+                                .read_all_async(Some(last_folded_seq), None)
+                                .await
+                            {
+                                if let Err(e) = fold_store.fold_records(&records).await {
+                                    crate::log_lifecycle!(
+                                        warn,
+                                        "[catalog] external catch-up fold failed: {}",
+                                        e
+                                    );
+                                }
+                                if let Some(last) = records.last() {
+                                    last_folded_seq = last.seq.max(last_folded_seq);
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }));
             crate::engine::catalog::events::run_data_version_poller(
                 log,
                 interval,
@@ -2432,3 +2496,71 @@ mod tests {
 #[cfg(test)]
 #[path = "store_export_tests.rs"]
 mod export_tests;
+
+#[cfg(test)]
+mod issue_1188_tests {
+    use super::*;
+    use crate::engine::catalog::entry::Provenance;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn external_writer_entry_becomes_visible_without_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("catalog-events.db");
+        let store = CatalogStore::open(&db_path).await.unwrap();
+        let poller = store.spawn_data_version_poller(Duration::from_millis(10), None);
+
+        // A second connection models a different process committing to the same log.
+        let foreign = CatalogEventLog::open(&db_path).unwrap();
+        let urn = format!("{}artifact:external:1188", brand::URN_NAMESPACE);
+        let entry = IndexEntry {
+            urn: urn.clone(),
+            category: IndexCategory::Artifact,
+            name: "External artifact".to_string(),
+            relative_path: PathBuf::from("external/1188.txt"),
+            content_hash: "external-hash".to_string(),
+            size_bytes: 13,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        foreign
+            .append(
+                &format!("entry/{}", urn),
+                Precondition::Unconditional,
+                vec![UncommittedEvent::entry_recorded(entry, vec![], None, None).unwrap()],
+            )
+            .unwrap();
+
+        let found = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(got) = store.get(&urn).await {
+                    return got;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("external write must be folded into the daemon store without a restart");
+        assert_eq!(found.content_hash, "external-hash");
+
+        // Acceptance also requires the projection to fold the foreign record.
+        let verdict = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(v) = store.projection().get_cached_verdict(&urn).await {
+                    return v;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("external write must be folded into the freshness projection");
+        assert!(
+            verdict.needs_recheck(),
+            "a freshly registered entry must start Yellow in the projection"
+        );
+
+        poller.abort();
+    }
+}

@@ -49,6 +49,10 @@ pub struct FreshnessProjection {
     /// next fresh recheck registers again (issue #454 finding 1, item 2).
     ttl_active: Arc<RwLock<HashSet<String>>>,
     urn_to_path: Arc<RwLock<HashMap<String, PathBuf>>>,
+    /// Highest event seq applied per URN. The event bus also carries local
+    /// writes, so without this an older folded revalidation could overwrite a
+    /// newer verdict for the same entry.
+    applied_seq: Arc<RwLock<HashMap<String, i64>>>,
 
     // Observability metrics (Plan 5 Section 11)
     pub early_cutoff_halts: Arc<AtomicUsize>,
@@ -111,6 +115,7 @@ impl FreshnessProjection {
             ttl_manager,
             ttl_active,
             urn_to_path: Arc::new(RwLock::new(HashMap::new())),
+            applied_seq: Arc::new(RwLock::new(HashMap::new())),
             early_cutoff_halts: Arc::new(AtomicUsize::new(0)),
             single_flight_hits: Arc::new(AtomicUsize::new(0)),
             rechecks: Arc::new(AtomicUsize::new(0)),
@@ -161,11 +166,16 @@ impl FreshnessProjection {
                     .signed_duration_since(v.evaluated_at)
                     .to_std()
                     .unwrap_or(Duration::from_secs(0));
+                // A verdict cached for a different hash/root/policy describes
+                // different bytes or different rules; it must be recomputed.
+                let inputs_match = v.content_hash == entry.content_hash
+                    && v.workspace_root == workspace_root
+                    && v.policy == *policy;
 
-                if v.kind == VerdictKind::Green && age <= self.max_verdict_age {
-                    return Ok(v.clone());
-                }
-                if v.kind == VerdictKind::Red && age <= self.max_verdict_age {
+                if inputs_match
+                    && age <= self.max_verdict_age
+                    && (v.kind == VerdictKind::Green || v.kind == VerdictKind::Red)
+                {
                     return Ok(v.clone());
                 }
             }
@@ -252,10 +262,18 @@ impl FreshnessProjection {
             VerdictKind::Red
         };
 
-        let verdict = Verdict::new(kind, status.clone(), start_gen);
+        let verdict = Verdict::new(kind, status.clone(), start_gen).with_inputs(
+            &entry.content_hash,
+            workspace_root,
+            policy,
+        );
 
         if start_gen != end_gen {
-            return Verdict::new(VerdictKind::Yellow, status, end_gen);
+            return Verdict::new(VerdictKind::Yellow, status, end_gen).with_inputs(
+                &entry.content_hash,
+                workspace_root,
+                policy,
+            );
         }
 
         // Salsa early cutoff evaluation
@@ -264,14 +282,17 @@ impl FreshnessProjection {
             let mut graph = self.graph.write().await;
             if is_fresh {
                 let old_hash = graph.get_content_hash(&entry.urn).map(|s| s.to_string());
-                if let Some(old) = old_hash {
-                    if old == entry.content_hash {
+                match old_hash {
+                    Some(old) if old == entry.content_hash => {
                         self.early_cutoff_halts.fetch_add(1, Ordering::SeqCst);
-                    } else {
+                    }
+                    _ => {
+                        // New bytes are a real change even when the verdict is
+                        // Fresh: dependents verified against the old hash must
+                        // be rechecked, not left Green on stale inputs.
+                        downstream_to_invalidate = graph.downstream_closure(&entry.urn);
                         graph.set_content_hash(&entry.urn, &entry.content_hash);
                     }
-                } else {
-                    graph.set_content_hash(&entry.urn, &entry.content_hash);
                 }
             } else {
                 downstream_to_invalidate = graph.downstream_closure(&entry.urn);
@@ -407,6 +428,26 @@ impl FreshnessProjection {
     }
 
     pub async fn apply_event(&self, event: &CatalogEventRecord) -> Result<(), CatalogError> {
+        // The notification bus carries local writes too. Remembering the last
+        // applied seq per URN keeps a late-folded, older event from overwriting
+        // a newer verdict for that same entry.
+        let urn = serde_json::from_str::<serde_json::Value>(&event.payload)
+            .ok()
+            .and_then(|val| {
+                val.get("entry")
+                    .and_then(|e| e.get("urn"))
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string)
+                    .or_else(|| val.get("urn").and_then(|u| u.as_str()).map(str::to_string))
+            })
+            .or_else(|| event.stream_id.strip_prefix("entry/").map(str::to_string));
+        if let Some(ref urn) = urn {
+            let applied = self.applied_seq.read().await.get(urn).copied().unwrap_or(0);
+            if event.seq <= applied {
+                return Ok(());
+            }
+        }
+
         match event.event_type.as_str() {
             "EntryRecorded" | "catalog.entry_created" => {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&event.payload) {
@@ -417,20 +458,51 @@ impl FreshnessProjection {
                                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                                 .unwrap_or_default();
 
-                            let mut graph = self.graph.write().await;
-                            graph.update_entry(&entry.urn, &entry.content_hash, &inputs)?;
+                            // Capture the hash change and its dependent closure
+                            // under the graph lock, then release it before any
+                            // other lock is taken.
+                            let downstream = {
+                                let mut graph = self.graph.write().await;
+                                let changed = graph
+                                    .get_content_hash(&entry.urn)
+                                    .map(str::to_string)
+                                    .as_deref()
+                                    != Some(entry.content_hash.as_str());
+                                let downstream = if changed {
+                                    graph.downstream_closure(&entry.urn)
+                                } else {
+                                    Vec::new()
+                                };
+                                graph.update_entry(&entry.urn, &entry.content_hash, &inputs)?;
+                                downstream
+                            };
 
-                            self.urn_to_path
-                                .write()
-                                .await
-                                .insert(entry.urn.clone(), entry.relative_path.clone());
+                            {
+                                let mut paths = self.urn_to_path.write().await;
+                                paths.insert(entry.urn.clone(), entry.relative_path.clone());
+                            }
 
-                            let mut verdicts = self.verdicts.write().await;
                             let gen = self.get_generation(&entry.urn).await;
-                            verdicts.insert(
-                                entry.urn.clone(),
-                                Verdict::new(VerdictKind::Yellow, FreshnessStatus::Fresh, gen),
-                            );
+                            {
+                                let mut verdicts = self.verdicts.write().await;
+                                verdicts.insert(
+                                    entry.urn.clone(),
+                                    Verdict::new(VerdictKind::Yellow, FreshnessStatus::Fresh, gen)
+                                        .with_inputs(
+                                            &entry.content_hash,
+                                            &self.workspace_root,
+                                            &FreshnessPolicy::default_for_category(entry.category),
+                                        ),
+                                );
+                                // Dependents were verified against the old hash;
+                                // leave them Green and they would never recheck.
+                                for dep_urn in &downstream {
+                                    if let Some(v) = verdicts.get_mut(dep_urn) {
+                                        v.kind = VerdictKind::Yellow;
+                                    }
+                                }
+                            }
+                            self.increment_generations(&downstream).await;
                         }
                     }
                 }
@@ -443,11 +515,12 @@ impl FreshnessProjection {
                         .or_else(|| event.stream_id.strip_prefix("entry/"))
                         .unwrap_or("");
                     if !urn.is_empty() {
-                        let mut graph = self.graph.write().await;
-                        graph.remove_entry(urn);
+                        {
+                            let mut graph = self.graph.write().await;
+                            graph.remove_entry(urn);
+                        }
                         self.urn_to_path.write().await.remove(urn);
-                        let mut verdicts = self.verdicts.write().await;
-                        verdicts.remove(urn);
+                        self.verdicts.write().await.remove(urn);
                     }
                 }
             }
@@ -493,6 +566,10 @@ impl FreshnessProjection {
                 }
             }
             _ => {}
+        }
+
+        if let Some(urn) = urn {
+            self.applied_seq.write().await.insert(urn, event.seq);
         }
         Ok(())
     }
@@ -571,6 +648,7 @@ impl FreshnessProjection {
             ttl_manager: self.ttl_manager.clone(),
             ttl_active: self.ttl_active.clone(),
             urn_to_path: self.urn_to_path.clone(),
+            applied_seq: self.applied_seq.clone(),
             early_cutoff_halts: self.early_cutoff_halts.clone(),
             single_flight_hits: self.single_flight_hits.clone(),
             rechecks: self.rechecks.clone(),
@@ -629,5 +707,249 @@ mod tests {
         assert!(projection.ttl_active.read().await.contains(&entry.urn));
 
         projection.ttl_manager.stop();
+    }
+
+    #[tokio::test]
+    async fn issue_1188_verdict_cache_keys_inputs_and_hash_change_yellows_dependents() {
+        let temp = tempfile::tempdir().unwrap();
+        let projection = FreshnessProjection::new(
+            temp.path().to_path_buf(),
+            ProjectionMode::OnDemand,
+            Arc::new(MockFreshnessChecker::new()),
+        );
+        let policy = FreshnessPolicy::default();
+        let mut source = test_entry();
+        source.content_hash = "h1".to_string();
+        let mut dependent = test_entry();
+        dependent.urn = "urn:kervan:artifact:ttl:dependent".to_string();
+        dependent.content_hash = "d1".to_string();
+
+        {
+            let mut graph = projection.graph.write().await;
+            graph.update_entry(&source.urn, "h1", &[]).unwrap();
+            graph
+                .update_entry(
+                    &dependent.urn,
+                    "d1",
+                    &[InputRef {
+                        urn: source.urn.clone(),
+                        version: 1,
+                        content_hash: "h1".to_string(),
+                    }],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            projection
+                .execute_recheck(&dependent, temp.path(), &policy)
+                .await
+                .kind,
+            VerdictKind::Green
+        );
+        assert_eq!(
+            projection
+                .execute_recheck(&source, temp.path(), &policy)
+                .await
+                .kind,
+            VerdictKind::Green
+        );
+
+        let before = projection.rechecks.load(Ordering::SeqCst);
+        let mut changed = source.clone();
+        changed.content_hash = "h2".to_string();
+        assert_eq!(
+            projection
+                .get_verdict(&changed, &policy)
+                .await
+                .unwrap()
+                .kind,
+            VerdictKind::Green
+        );
+        assert!(
+            projection.rechecks.load(Ordering::SeqCst) > before,
+            "a different content hash must miss the warm verdict path"
+        );
+
+        let dependent_verdict = projection.get_cached_verdict(&dependent.urn).await.unwrap();
+        assert_eq!(
+            dependent_verdict.kind,
+            VerdictKind::Yellow,
+            "dependents verified against the old hash must be invalidated"
+        );
+    }
+
+    fn event_record(
+        seq: i64,
+        urn: &str,
+        event_type: &str,
+        payload: serde_json::Value,
+    ) -> CatalogEventRecord {
+        CatalogEventRecord {
+            seq,
+            stream_id: format!("entry/{}", urn),
+            version: 1,
+            event_type: event_type.to_string(),
+            schema_ver: 1,
+            payload: payload.to_string(),
+            causation_id: None,
+            correlation_id: None,
+            recorded_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_1188_stale_fold_event_skipped_only_for_its_own_urn() {
+        let temp = tempfile::tempdir().unwrap();
+        let projection = FreshnessProjection::new(
+            temp.path().to_path_buf(),
+            ProjectionMode::OnDemand,
+            Arc::new(MockFreshnessChecker::new()),
+        );
+        let a = test_entry();
+        let mut b = test_entry();
+        b.urn = "urn:kervan:artifact:ttl:b".to_string();
+        let mut c = test_entry();
+        c.urn = "urn:kervan:artifact:ttl:c".to_string();
+
+        for (seq, entry) in [(5, &a), (7, &c), (11, &b)] {
+            projection
+                .apply_event(&event_record(
+                    seq,
+                    &entry.urn,
+                    "EntryRecorded",
+                    serde_json::json!({ "entry": entry, "inputs": [] }),
+                ))
+                .await
+                .unwrap();
+        }
+
+        // seq 6 is older than the log head but newer than A's last event: a
+        // per-URN watermark applies it, a global watermark would drop it.
+        projection
+            .apply_event(&event_record(
+                6,
+                &a.urn,
+                "EntryRevalidated",
+                serde_json::json!({ "urn": a.urn }),
+            ))
+            .await
+            .unwrap();
+        assert!(projection
+            .get_cached_verdict(&a.urn)
+            .await
+            .unwrap()
+            .is_fresh());
+
+        // seq 3 predates C's own registration, so it must not publish a Green.
+        projection
+            .apply_event(&event_record(
+                3,
+                &c.urn,
+                "EntryRevalidated",
+                serde_json::json!({ "urn": c.urn }),
+            ))
+            .await
+            .unwrap();
+        assert!(projection
+            .get_cached_verdict(&c.urn)
+            .await
+            .unwrap()
+            .needs_recheck());
+
+        projection
+            .apply_event(&event_record(
+                12,
+                &b.urn,
+                "EntryRevalidated",
+                serde_json::json!({ "urn": b.urn }),
+            ))
+            .await
+            .unwrap();
+        assert!(projection
+            .get_cached_verdict(&b.urn)
+            .await
+            .unwrap()
+            .is_fresh());
+    }
+
+    #[tokio::test]
+    async fn issue_1188_external_entry_hash_change_yellows_dependents() {
+        let temp = tempfile::tempdir().unwrap();
+        let projection = FreshnessProjection::new(
+            temp.path().to_path_buf(),
+            ProjectionMode::OnDemand,
+            Arc::new(MockFreshnessChecker::new()),
+        );
+        let policy = FreshnessPolicy::default();
+        let mut source = test_entry();
+        source.content_hash = "h1".to_string();
+        let mut dependent = test_entry();
+        dependent.urn = "urn:kervan:artifact:ttl:dependent".to_string();
+        dependent.content_hash = "d1".to_string();
+
+        {
+            let mut graph = projection.graph.write().await;
+            graph.update_entry(&source.urn, "h1", &[]).unwrap();
+            graph
+                .update_entry(
+                    &dependent.urn,
+                    "d1",
+                    &[InputRef {
+                        urn: source.urn.clone(),
+                        version: 1,
+                        content_hash: "h1".to_string(),
+                    }],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            projection
+                .execute_recheck(&source, temp.path(), &policy)
+                .await
+                .kind,
+            VerdictKind::Green
+        );
+        assert_eq!(
+            projection
+                .execute_recheck(&dependent, temp.path(), &policy)
+                .await
+                .kind,
+            VerdictKind::Green
+        );
+
+        // A foreign process registered a new hash for the source; the poller
+        // folds that record through apply_event, not execute_recheck.
+        let mut changed = source.clone();
+        changed.content_hash = "h2".to_string();
+        let record = CatalogEventRecord {
+            seq: 100,
+            stream_id: format!("entry/{}", source.urn),
+            version: 2,
+            event_type: "EntryRecorded".to_string(),
+            schema_ver: 1,
+            payload: serde_json::json!({ "entry": changed, "inputs": [] }).to_string(),
+            causation_id: None,
+            correlation_id: None,
+            recorded_at: Utc::now().to_rfc3339(),
+        };
+        projection.apply_event(&record).await.unwrap();
+
+        assert_eq!(
+            projection
+                .get_cached_verdict(&source.urn)
+                .await
+                .unwrap()
+                .kind,
+            VerdictKind::Yellow
+        );
+        assert_eq!(
+            projection
+                .get_cached_verdict(&dependent.urn)
+                .await
+                .unwrap()
+                .kind,
+            VerdictKind::Yellow,
+            "externally folded hash change must invalidate the dependent's cached verdict"
+        );
     }
 }
