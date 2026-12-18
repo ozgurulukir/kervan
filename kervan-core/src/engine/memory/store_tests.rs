@@ -285,3 +285,39 @@ async fn record_recall_trailing_write_persists_last_boost_in_burst() {
     );
     assert!((persisted[0].importance - 0.7).abs() < 1e-9);
 }
+
+#[test]
+fn decayed_score_does_not_reapply_maintenance_decay() {
+    // #1189: `apply_decay` advances the same anchor `decayed_score` reads, so
+    // prompt ranking must not exponentiate an already-decayed stored value.
+    let config = DecayConfig {
+        decay_rate: 0.9,
+        archive_threshold: 0.0,
+        ..DecayConfig::default()
+    };
+    let mut ranked = entry("mnop3456", "ranked once", MemoryCategory::Fact, 1.0);
+    // A 2020 anchor with a 0.5 rate underflows to 0.0 and makes this test
+    // pass even if maintenance never advances the anchor (#1189).
+    ranked.created_at = (chrono::Utc::now() - chrono::Duration::hours(49)).to_rfc3339();
+    let before = decayed_score(&ranked, &config);
+    assert!(
+        before > 0.0 && before < 1.0,
+        "the pre-decay score must be falsifiable: {before}"
+    );
+
+    apply_decay(std::slice::from_mut(&mut ranked), &config);
+
+    let after = decayed_score(&ranked, &config);
+    assert!(
+        (after - before).abs() < 1e-9,
+        "maintenance already applied this decay: {before} → {after}"
+    );
+    assert!(
+        ranked.last_recalled_at.is_some(),
+        "maintenance must advance the anchor that ranking reads"
+    );
+    assert!(
+        (after - ranked.importance).abs() < 1e-9,
+        "ranking must not decay the stored value a second time"
+    );
+}

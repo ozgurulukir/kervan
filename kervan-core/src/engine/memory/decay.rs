@@ -220,6 +220,8 @@ pub fn decay_score(memory: &MemoryEntry, days: f64, config: &DecayConfig) -> f64
 /// Days since the entry's recency anchor: the last recall if there was one,
 /// else creation. The one rule both maintenance decay and prompt-fragment
 /// ranking must agree on — unparseable or future timestamps count as 0 days.
+/// Maintenance decay advances this anchor after applying the score so the
+/// stored value is not decayed twice (#1189).
 pub fn days_since_anchor(memory: &MemoryEntry) -> f64 {
     let anchor = memory
         .last_recalled_at
@@ -334,8 +336,14 @@ pub fn apply_decay(memories: &mut [MemoryEntry], config: &DecayConfig) -> Vec<St
 
         let days = days_since_anchor(memory);
 
-        // Apply decay
-        memory.importance = decay_score(memory, days, config);
+        // Apply decay, then advance the SAME anchor prompt ranking reads:
+        // `importance` already includes these `days`, so an immediate second
+        // maintenance pass (or `decayed_score`) must not compound it. Entries
+        // with no prior recall get an anchor too (#1189).
+        if days > 0.0 {
+            memory.importance = decay_score(memory, days, config);
+            memory.last_recalled_at = Some(now_iso8601());
+        }
 
         // Check if should be archived
         if should_archive(memory, config) {
@@ -590,5 +598,44 @@ mod tests {
         assert_eq!(config.prompt_char_budget, 6000);
         let config: DecayConfig = serde_json::from_str(r#"{"prompt_char_budget": 12000}"#).unwrap();
         assert_eq!(config.prompt_char_budget, 12000);
+    }
+
+    #[test]
+    fn test_apply_decay_twice_equals_once() {
+        // #1189: the first pass writes the decayed importance AND advances the
+        // shared recency anchor. An immediate second pass must be a no-op,
+        // for both never-recalled and previously-recalled entries.
+        let config = DecayConfig {
+            decay_rate: 0.9,
+            archive_threshold: 0.0,
+            ..DecayConfig::default()
+        };
+        // Keep the decayed value inside f64's range: a 2020 anchor with a
+        // 0.5 rate underflows to 0.0, making "twice == once" pass even when
+        // the anchor is never advanced (#1189).
+        let two_days_ago = (chrono::Utc::now() - chrono::Duration::hours(49)).to_rfc3339();
+        let mut never_recalled = create_test_memory(1.0);
+        never_recalled.created_at = two_days_ago.clone();
+        let mut recalled = never_recalled.clone();
+        recalled.last_recalled_at = Some(two_days_ago);
+        let mut memories = vec![never_recalled, recalled];
+
+        apply_decay(&mut memories, &config);
+        let once: Vec<f64> = memories.iter().map(|m| m.importance).collect();
+        assert!(
+            once.iter().all(|v| *v > 0.0 && *v < 1.0),
+            "the first pass must decay without underflowing: {once:?}"
+        );
+        assert!(
+            memories.iter().all(|m| m.last_recalled_at.is_some()),
+            "every decayed entry must carry an advanced anchor"
+        );
+
+        apply_decay(&mut memories, &config);
+        let twice: Vec<f64> = memories.iter().map(|m| m.importance).collect();
+        assert_eq!(
+            once, twice,
+            "a second maintenance pass must not compound decay"
+        );
     }
 }

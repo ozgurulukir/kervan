@@ -68,12 +68,33 @@ the archive write fails, and `archive_low_importance` restores the exact
 pre-archive snapshot (order included) rather than appending the removed entries at
 the end.
 
+**Archive writes fail loudly (#1189):** `memory_archive.jsonl` reads preserve
+`NotFound` as empty but surface every other read error and every malformed line
+instead of dropping it; such a load degrades the archive and all rewrites refuse
+rather than publishing a partial snapshot. Archive mutations (`archive_memory`,
+`restore_memory`, `delete_archived`, `clear`, `cleanup`) write first and restore
+the exact pre-write state on failure, returning the error. `archive_by_id`
+archives before removing from the active store and undoes both halves if either
+write fails; `upsert_incident` and `restore_from_archive` likewise roll back the
+update/insert/restore on a failed write. Rewrites use a unique sibling temp
+(pid + timestamp + counter), `create_new`, fsync, atomic rename and temp cleanup
+on failure, so concurrent writers cannot collide. When `archive_low_importance`
+finds nothing to archive, it also rolls back the in-place decay rather than
+leaving it only in memory.
+
+**Idempotent maintenance decay (#1189):** `apply_decay` writes the decayed
+importance and advances the same recency anchor (`last_recalled_at`) that
+`days_since_anchor` reads, so an immediate second maintenance pass is a no-op
+(two consecutive applications equal one, including for never-recalled entries).
+Prompt ranking's `decayed_score` shares that anchor and therefore does not decay
+an already-decayed stored value again.
+
 **Single writer & non-blocking I/O:** `MemoryTool` and `MemorySearchTool` share the daemon's
 in-memory `MemoryStore` instance — saves are validated (`validate_memory_content`,
 so credentials/injection text never enter the store), deduplicated (an exact
 re-save is idempotent), and visible to the prompt fragment without a restart.
 All disk writes and rewrites use asynchronous `tokio::fs` with atomic temporary-file
-rename (`.tmp` sibling rename) and owner-only (0600) permissions. In-memory locks
+rename (unique sibling temp name) and owner-only (0600) permissions. In-memory locks
 are released before disk I/O, preventing thread pool stalls and lock contention.
 Hand-editing `memory.jsonl` while the daemon runs requires a restart to be seen.
 

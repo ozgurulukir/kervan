@@ -180,9 +180,10 @@ async fn failed_archive_write_restores_exact_active_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let active_path = dir.path().join("memory.jsonl");
     let archive_path = dir.path().join("memory_archive.jsonl");
-    // The archive writer publishes through `<path>.tmp`: a directory there makes
-    // the archive write fail with EISDIR before anything is moved.
-    std::fs::create_dir_all(archive_path.with_extension("tmp")).unwrap();
+    // Load clean first, then put a DIRECTORY at the archive path: the unique
+    // temp rename fails deterministically (a fixed `.tmp` seam is gone, #1189).
+    let archive = MemoryArchive::load_with_path(archive_path.clone());
+    std::fs::create_dir_all(&archive_path).unwrap();
 
     let store = MemoryStore::load_with_path(active_path);
     // Order matters: the low-importance entry sits FIRST, so appending it back
@@ -210,7 +211,6 @@ async fn failed_archive_write_restores_exact_active_snapshot() {
         .map(|e| serde_json::to_string(e).unwrap())
         .collect();
 
-    let archive = MemoryArchive::load_with_path(archive_path);
     let config = DecayConfig {
         archive_threshold: 0.5,
         ..DecayConfig::default()
