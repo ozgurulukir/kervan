@@ -22,7 +22,7 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// Unique sibling temp path for a whole-file rewrite. Several processes own a
 /// store over the same file, so the name carries the pid and a counter — a
 /// fixed name lets one writer truncate and publish another's partial body.
-fn temp_path_for(path: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn temp_path_for(path: &std::path::Path) -> std::path::PathBuf {
     let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     // A crash can leave a temp behind and the OS can reuse the pid for a later
     // writer. Include the wall clock so the first write after a restart cannot
@@ -796,6 +796,9 @@ impl MemoryStore {
                 });
             }
 
+            // Snapshot the exact pre-upsert entry: a failed rewrite must not
+            // leave the unpersisted update in the in-memory index (#1189).
+            let prev_entry = existing.clone();
             existing.content = content;
             existing.importance = 0.85;
             existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
@@ -807,6 +810,10 @@ impl MemoryStore {
 
             let fp = self.file_path.lock().await.clone();
             if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                let mut entries = self.entries.lock().await;
+                if let Some(slot) = entries.iter_mut().find(|x| x.id == prev_entry.id) {
+                    *slot = prev_entry;
+                }
                 error!("ERROR: memory incident upsert rewrite failed: {}", e);
                 return Err(e);
             }
@@ -855,6 +862,12 @@ impl MemoryStore {
                 created: true,
             }),
             Err(e) => {
+                // No ghost entry: the failed append must not leave an entry
+                // that exists only in memory (#1189).
+                let mut entries = self.entries.lock().await;
+                if let Some(pos) = entries.iter().rposition(|x| x.id == entry.id) {
+                    entries.remove(pos);
+                }
                 error!(
                     "ERROR: memory incident append failed for entry {}: {}",
                     entry.id, e
@@ -1151,8 +1164,9 @@ impl MemoryStore {
     /// * `config` - Decay configuration parameters
     ///
     /// # Returns
-    /// ArchiveResult with IDs of archived memories and cleanup count.
-    /// If the file rewrite fails, logs the error but still archives in-memory.
+    /// ArchiveResult with IDs of archived memories and cleanup count. A failed
+    /// archive OR active-file rewrite rolls back both halves and returns an
+    /// empty result — no unpersisted decay/archival is left behind (#1189).
     pub async fn archive_low_importance(
         &self,
         archive: &MemoryArchive,
@@ -1181,6 +1195,11 @@ impl MemoryStore {
             let to_archive_ids = apply_decay(&mut entries, config);
 
             if to_archive_ids.is_empty() {
+                // Decay already rewrote every `importance` in place. With no
+                // entry to archive nothing is persisted, so restore the exact
+                // pre-decay snapshot instead of leaving decay in memory only
+                // (#1189).
+                *entries = pre_archive;
                 return ArchiveResult::default();
             }
 
@@ -1216,6 +1235,15 @@ impl MemoryStore {
                 "ERROR: memory file rewrite during archive_low_importance failed: {}",
                 e
             );
+            // The archive was already persisted: undo it as well as the active
+            // snapshot so no entry exists in both halves or only in memory.
+            *self.entries.lock().await = pre_archive;
+            for id in &result.archived_ids {
+                if let Err(undo) = archive.delete_archived(id).await {
+                    error!("ERROR: could not undo archived entry {id}: {undo}");
+                }
+            }
+            return ArchiveResult::default();
         }
 
         info!(
@@ -1229,7 +1257,8 @@ impl MemoryStore {
     /// Archive a specific memory by ID.
     ///
     /// Moves the memory to the archive regardless of its importance score.
-    /// If the file rewrite fails, logs the error but still returns the archived entry.
+    /// The archive is written first; if either write fails, both halves are
+    /// rolled back and the error is returned — never a false success (#1189).
     ///
     /// # Arguments
     /// * `id_prefix` - ID prefix of the memory to archive
@@ -1263,8 +1292,8 @@ impl MemoryStore {
         // into the archive while the store is degraded. Checked under the lock: a
         // project switch can degrade the store while this call waits for it (#667).
         self.refuse_degraded_rewrite().await?;
-        let (memory, entries_snapshot) = {
-            let mut entries = self.entries.lock().await;
+        let (pre_write, memory, entries_snapshot) = {
+            let entries = self.entries.lock().await;
             let matching_indices: Vec<usize> = entries
                 .iter()
                 .enumerate()
@@ -1285,21 +1314,43 @@ impl MemoryStore {
                 }
                 return Ok(None);
             }
-            let memory = entries.remove(matching_indices[0]);
-            (memory, entries.clone())
+            // Do NOT remove from active memory yet: persist the archive first
+            // so a failed archive write cannot leave a ghost or a lost entry
+            // (#1189). Snapshots are exact so rollback preserves order.
+            let pos = matching_indices[0];
+            let pre_write = entries.clone();
+            let mut snapshot = entries.clone();
+            let memory = snapshot.remove(pos);
+            (pre_write, memory, snapshot)
         };
 
-        // Write updated memory file
+        // Archive first — the entry stays active until that write succeeds.
+        let archived = match archive.archive_memory(memory.clone()).await {
+            Ok(entry) => entry,
+            Err(e) => {
+                error!("ERROR: archive write during archive_by_id failed: {e}");
+                return Err(MemoryError::Io(e));
+            }
+        };
+
+        // Only now remove from active memory and rewrite its file.
+        {
+            let mut entries = self.entries.lock().await;
+            entries.retain(|e| e.id != memory.id);
+        }
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
             error!(
                 "ERROR: memory file rewrite during archive_by_id failed: {}",
                 e
             );
+            // Restore the active snapshot and undo the archive write.
+            *self.entries.lock().await = pre_write;
+            if let Err(undo) = archive.delete_archived(&memory.id).await {
+                error!("ERROR: could not undo archived entry {}: {undo}", memory.id);
+            }
+            return Err(e);
         }
-
-        // Add to archive
-        let archived = archive.archive_memory(memory).await;
 
         info!("Manually archived memory {}", id_prefix);
         Ok(Some(archived))
@@ -1309,7 +1360,8 @@ impl MemoryStore {
     ///
     /// Removes the memory from the archive and adds it back to active memory.
     /// Resets the importance to default (0.5) to prevent immediate re-archival.
-    /// If the file write fails, logs the error but still returns the restored entry.
+    /// A failed append rolls back both the active push and the archive removal
+    /// and returns the error — never a false success (#1189).
     ///
     /// # Arguments
     /// * `id_prefix` - ID prefix of the memory to restore
@@ -1321,26 +1373,24 @@ impl MemoryStore {
         &self,
         id_prefix: &str,
         archive: &MemoryArchive,
-    ) -> Option<MemoryEntry> {
-        // Restore from archive
-        let mut memory = archive.restore_memory(id_prefix).await?;
+    ) -> Result<Option<MemoryEntry>, MemoryError> {
+        // Restore from archive first; a failed archive rewrite has already
+        // rolled itself back and is surfaced to the caller.
+        let mut memory = match archive.restore_memory(id_prefix).await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Ok(None),
+            Err(e) => return Err(MemoryError::Io(e)),
+        };
+        let archived_importance = memory.importance;
 
         // Reset importance to prevent immediate re-archival
         memory.importance = DEFAULT_IMPORTANCE;
         memory.archived = false;
 
-        let line = match serde_json::to_string(&memory) {
-            Ok(l) => l,
-            Err(e) => {
-                error!(
-                    "ERROR: failed to serialize restored memory {}: {}",
-                    id_prefix, e
-                );
-                return Some(memory);
-            }
-        };
+        let line = serde_json::to_string(&memory)?;
 
         let _persist = self.persist.lock().await;
+        let pre_write = { self.entries.lock().await.clone() };
         // Add back to active memory
         {
             let mut entries = self.entries.lock().await;
@@ -1348,31 +1398,41 @@ impl MemoryStore {
         }
 
         let fp = self.file_path.lock().await.clone();
-        use tokio::io::AsyncWriteExt;
-        match tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&fp)
-            .await
-        {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(format!("{}\n", line).as_bytes()).await {
-                    error!("ERROR: memory restore write failed: {}", e);
-                } else {
-                    let _ = f.flush().await;
-                    ensure_private_perms_async(&fp).await;
-                }
+        let write_res: Result<(), MemoryError> = async {
+            use tokio::io::AsyncWriteExt;
+            let mut f = tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&fp)
+                .await?;
+            f.write_all(format!("{}\n", line).as_bytes()).await?;
+            f.flush().await?;
+            ensure_private_perms_async(&fp).await;
+            Ok(())
+        }
+        .await;
+
+        match write_res {
+            Ok(()) => {
+                info!("Restored memory {} from archive", id_prefix);
+                Ok(Some(memory))
             }
             Err(e) => {
-                error!(
-                    "ERROR: failed to open memory file for restore of {}: {}",
-                    id_prefix, e
-                );
+                // Undo the active push and put the entry back in the archive
+                // so a failed append cannot lose it from either half (#1189).
+                *self.entries.lock().await = pre_write;
+                let mut undo = memory.clone();
+                undo.importance = archived_importance;
+                if let Err(undo_err) = archive.archive_memory(undo).await {
+                    error!(
+                        "ERROR: could not undo archive removal for {}: {undo_err}",
+                        memory.id
+                    );
+                }
+                error!("ERROR: memory restore write failed: {e}");
+                Err(e)
             }
         }
-
-        info!("Restored memory {} from archive", id_prefix);
-        Some(memory)
     }
 
     /// Run periodic memory maintenance.
@@ -1398,8 +1458,15 @@ impl MemoryStore {
         // Archive low-importance memories
         let result = self.archive_low_importance(archive, config).await;
 
-        // Run archive cleanup
-        let cleanup_count = archive.cleanup().await;
+        // Run archive cleanup; a failed rewrite reports zero deletions rather
+        // than claiming entries were permanently removed (#1189).
+        let cleanup_count = match archive.cleanup().await {
+            Ok(count) => count,
+            Err(e) => {
+                error!("ERROR: memory archive cleanup failed: {e}");
+                0
+            }
+        };
 
         info!(
             "Maintenance complete: {} archived, {} cleaned up",
@@ -1479,7 +1546,9 @@ pub fn parse_category(s: &str) -> MemoryCategory {
 
 /// Decayed importance of an entry right now: the ranking signal for the
 /// prompt fragment. Uses the same recency-anchor rule as maintenance decay
-/// ([`days_since_anchor`]) so ranking and archival can't drift apart.
+/// ([`days_since_anchor`]) so ranking and archival can't drift apart. Because
+/// `apply_decay` advances that anchor after writing the decayed importance,
+/// a maintained entry is not decayed a second time here (#1189).
 fn decayed_score(entry: &MemoryEntry, config: &DecayConfig) -> f64 {
     decay_score(entry, days_since_anchor(entry), config)
 }

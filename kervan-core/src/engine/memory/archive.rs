@@ -1,6 +1,7 @@
 //! Memory archive management for low-importance memories (`memory_archive.jsonl`).
 //! Supports archival, restoration, and size-bounded cleanup.
 
+use std::io::{Error as IoError, ErrorKind, Result as IoResult};
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 use tracing::error;
@@ -35,6 +36,10 @@ pub struct MemoryArchive {
     /// against each other so concurrent callers cannot race on `.tmp` /
     /// `rename` or clobber mutations on rollback (#750).
     persist: Mutex<()>,
+    /// Why the last read failed. The in-memory entries are then a failed
+    /// read's emptiness (or a partial read), so every rewrite refuses instead
+    /// of publishing that loss over the operator's archive (#1189).
+    degraded: std::sync::Mutex<Option<String>>,
     /// Maximum number of entries before cleanup.
     max_entries: std::sync::atomic::AtomicUsize,
 }
@@ -72,13 +77,28 @@ impl MemoryArchive {
             entries: Mutex::new(Vec::new()),
             file_path: Mutex::new(PathBuf::new()),
             persist: Mutex::new(()),
+            degraded: std::sync::Mutex::new(Some(
+                "no state root (KERVAN_HOME / HOME) to root memory_archive.jsonl under".into(),
+            )),
             max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
 
     /// Bind an archive to `file_path`, reading whatever is already there.
+    /// A read error or a malformed line degrades the archive: no partial
+    /// snapshot is ever republished (#1189).
     fn bind(file_path: PathBuf, label: &str) -> Self {
-        let entries = Self::read_file(&file_path);
+        let (entries, degraded) = match Self::read_file(&file_path) {
+            Ok(entries) => (entries, None),
+            Err(e) => {
+                error!(
+                    "Failed to read memory archive {}: {} — archive is degraded, rewrites refused",
+                    file_path.display(),
+                    e
+                );
+                (Vec::new(), Some(format!("read failed: {e}")))
+            }
+        };
         crate::log_lifecycle!(
             info,
             "Loaded {} archived {label} from {}",
@@ -89,6 +109,7 @@ impl MemoryArchive {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
             persist: Mutex::new(()),
+            degraded: std::sync::Mutex::new(degraded),
             max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
@@ -120,137 +141,139 @@ impl MemoryArchive {
         Self::bind(file_path, "project memories")
     }
 
-    /// Read archived memories from file.
-    fn read_file(path: &PathBuf) -> Vec<MemoryEntry> {
+    /// Why the last read failed, if it did.
+    pub fn degraded_reason(&self) -> Option<String> {
+        self.degraded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Read archived memories from file. NotFound is a clean empty file;
+    /// every other error and every malformed line is preserved as an error
+    /// so an empty/partial snapshot can never be republished (#1189).
+    fn read_file(path: &Path) -> IoResult<Vec<MemoryEntry>> {
         let _ = crate::platform::perms::secure_file(path);
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
-            Err(_) => return Vec::new(),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
-        content
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
+        let mut entries = Vec::new();
+        for (line_no, line) in content.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry: MemoryEntry = serde_json::from_str(line).map_err(|e| {
+                IoError::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "corrupted archived memory at line {} in {}: {e}",
+                        line_no + 1,
+                        path.display()
+                    ),
+                )
+            })?;
+            entries.push(entry);
+        }
+        Ok(entries)
     }
 
-    /// Write all archived memories to file asynchronously.
-    ///
-    /// An empty path means "no state root" (see [`Self::no_root`]): refuse,
-    /// because `with_extension` on an empty path yields a cwd-relative temp
-    /// name and would seed a stray file (#669).
-    async fn write_all_async(path: &Path, entries: &[MemoryEntry]) -> std::io::Result<()> {
-        if path.as_os_str().is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+    /// Refuse a whole-file rewrite when the archive is degraded or has no
+    /// path: the in-memory snapshot is not the operator's archive (#1189).
+    async fn write_all_async(&self, entries: &[MemoryEntry]) -> IoResult<()> {
+        let fp = self.file_path.lock().await.clone();
+        if fp.as_os_str().is_empty() {
+            return Err(IoError::new(
+                ErrorKind::InvalidInput,
                 "no state root to write memory_archive.jsonl under",
             ));
         }
-        let lines: Vec<String> = entries
+        if let Some(reason) = self.degraded_reason() {
+            return Err(IoError::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "memory archive is degraded ({reason}); refusing to rewrite {}",
+                    fp.display()
+                ),
+            ));
+        }
+        Self::write_all_to_async(&fp, entries).await
+    }
+
+    /// Write all archived memories through a unique sibling temp and rename.
+    /// A fixed temp name lets concurrent writers collide; a crash mid-write
+    /// must never leave a truncated archive (#561, #1189).
+    async fn write_all_to_async(path: &Path, entries: &[MemoryEntry]) -> IoResult<()> {
+        let lines = entries
             .iter()
-            .filter_map(|e| serde_json::to_string(e).ok())
-            .collect();
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| IoError::new(ErrorKind::InvalidData, e))?;
         let body = if lines.is_empty() {
             String::new()
         } else {
             lines.join("\n") + "\n"
         };
-        let tmp = path.with_extension("tmp");
-        tokio::fs::write(&tmp, body.as_bytes()).await?;
-        crate::engine::memory::store::ensure_private_perms_async(&tmp).await;
-        tokio::fs::rename(&tmp, path).await?;
+        let tmp = crate::engine::memory::store::temp_path_for(path);
+        let result = async {
+            use tokio::io::AsyncWriteExt;
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .await?;
+            file.write_all(body.as_bytes()).await?;
+            file.sync_all().await?;
+            drop(file);
+            tokio::fs::rename(&tmp, path).await?;
+            #[cfg(unix)]
+            if let Some(parent) = path.parent() {
+                if let Ok(dir) = tokio::fs::File::open(parent).await {
+                    let _ = dir.sync_all().await;
+                }
+            }
+            Ok::<(), IoError>(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
+        }
+        result?;
         crate::engine::memory::store::ensure_private_perms_async(path).await;
         Ok(())
     }
 
-    /// Archive a single memory entry.
-    ///
-    /// Moves the memory to the archive storage and marks it as archived.
-    /// Returns the archived memory entry with `archived` flag set to true.
-    pub async fn archive_memory(&self, mut memory: MemoryEntry) -> MemoryEntry {
+    /// Archive a single memory entry. Returns the archived entry only after
+    /// the write succeeds; a failure rolls back the in-memory push (#1189).
+    pub async fn archive_memory(&self, mut memory: MemoryEntry) -> IoResult<MemoryEntry> {
         let _persist = self.persist.lock().await;
         memory.archived = true;
-
-        let line = match serde_json::to_string(&memory) {
-            Ok(l) => l,
-            Err(e) => {
-                crate::log_lifecycle!(
-                    warn,
-                    "[memory-archive] WARNING: serialization failed: {}",
-                    e
-                );
-                return memory;
-            }
-        };
-
-        // Add to archive
-        {
-            let mut entries = self.entries.lock().await;
-            entries.push(memory.clone());
+        let mut snapshot = { self.entries.lock().await.clone() };
+        snapshot.push(memory.clone());
+        if let Err(e) = self.write_all_async(&snapshot).await {
+            error!("ERROR: memory archive append failed: {e}");
+            return Err(e);
         }
-
-        // Append to file without holding entries lock
-        let fp = self.file_path.lock().await.clone();
-        use tokio::io::AsyncWriteExt;
-        match tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&fp)
-            .await
-        {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(format!("{}\n", line).as_bytes()).await {
-                    crate::log_lifecycle!(
-                        warn,
-                        "[memory-archive] WARNING: append failed: {} — entry may be lost",
-                        e
-                    );
-                } else {
-                    let _ = f.flush().await;
-                    drop(f);
-                    crate::engine::memory::store::ensure_private_perms_async(&fp).await;
-                }
-            }
-            Err(e) => {
-                crate::log_lifecycle!(
-                    warn,
-                    "[memory-archive] WARNING: open failed for append {}: {}",
-                    fp.display(),
-                    e
-                );
-            }
-        }
-
-        memory
+        *self.entries.lock().await = snapshot;
+        Ok(memory)
     }
 
     /// Archive multiple memories at once.
     ///
     /// This is more efficient than calling `archive_memory` multiple times
     /// as it performs a single file write.
-    ///
-    /// Returns the number of memories archived and deleted.
-    pub async fn archive_memories(&self, memories: Vec<MemoryEntry>) -> ArchiveResult {
-        self.try_archive_memories(memories)
-            .await
-            .unwrap_or_else(|e| {
-                crate::log_lifecycle!(warn, "[memory-archive] WARNING: archive write failed: {e}");
-                ArchiveResult {
-                    archived_ids: Vec::new(),
-                    deleted_count: 0,
-                }
-            })
+    pub async fn archive_memories(&self, memories: Vec<MemoryEntry>) -> IoResult<ArchiveResult> {
+        self.try_archive_memories(memories).await
     }
 
+    /// The fail-loud implementation shared with maintenance paths.
     pub async fn try_archive_memories(
         &self,
         memories: Vec<MemoryEntry>,
-    ) -> std::io::Result<ArchiveResult> {
+    ) -> IoResult<ArchiveResult> {
         if memories.is_empty() {
-            return Ok(ArchiveResult {
-                archived_ids: Vec::new(),
-                deleted_count: 0,
-            });
+            return Ok(ArchiveResult::default());
         }
 
         let _persist = self.persist.lock().await;
@@ -286,9 +309,9 @@ impl MemoryArchive {
             };
             (pre_write, entries.clone(), deleted_count)
         };
-        let fp = self.file_path.lock().await.clone();
-        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+        if let Err(e) = self.write_all_async(&entries_snapshot).await {
             *self.entries.lock().await = pre_write;
+            error!("ERROR: memory archive write failed: {e}");
             return Err(e);
         }
 
@@ -302,31 +325,31 @@ impl MemoryArchive {
     ///
     /// Removes the memory from the archive and returns it with `archived`
     /// flag set to false. The caller is responsible for adding it back
-    /// to the active memory store.
-    ///
-    /// Returns `None` if no memory matches the ID prefix.
-    pub async fn restore_memory(&self, id_prefix: &str) -> Option<MemoryEntry> {
+    /// to the active memory store. The removal is rolled back if the
+    /// rewrite fails (#1189).
+    pub async fn restore_memory(&self, id_prefix: &str) -> IoResult<Option<MemoryEntry>> {
         let _persist = self.persist.lock().await;
-        let (mut memory, entries_snapshot) = {
+        let (mut memory, pre_write, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
-
-            // Find and remove the memory
-            let pos = entries.iter().position(|e| e.id.starts_with(id_prefix))?;
+            let Some(pos) = entries.iter().position(|e| e.id.starts_with(id_prefix)) else {
+                return Ok(None);
+            };
+            let pre_write = entries.clone();
             let memory = entries.remove(pos);
-            (memory, entries.clone())
+            (memory, pre_write, entries.clone())
         };
 
         // Mark as not archived
         memory.archived = false;
 
-        // Update file without holding entries lock
-        let fp = self.file_path.lock().await.clone();
-        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            crate::log_lifecycle!(warn, "[memory-archive] WARNING: {e}");
+        if let Err(e) = self.write_all_async(&entries_snapshot).await {
+            *self.entries.lock().await = pre_write;
+            error!("ERROR: memory archive restore write failed: {e}");
+            return Err(e);
         }
 
         crate::log_lifecycle!(info, "Restored memory {} from archive", memory.id);
-        Some(memory)
+        Ok(Some(memory))
     }
 
     /// List all archived memories.
@@ -345,55 +368,46 @@ impl MemoryArchive {
 
     /// Permanently delete an archived memory by ID prefix.
     ///
-    /// Returns `true` if a memory was deleted.
-    pub async fn delete_archived(&self, id_prefix: &str) -> bool {
+    /// Returns `true` if a memory was deleted; a failed rewrite rolls the
+    /// removal back and returns the error (#1189).
+    pub async fn delete_archived(&self, id_prefix: &str) -> IoResult<bool> {
         let _persist = self.persist.lock().await;
-        let (deleted, entries_snapshot) = {
+        let (pre_write, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
             let before = entries.len();
+            let pre_write = entries.clone();
             entries.retain(|e| !e.id.starts_with(id_prefix));
-
             if entries.len() < before {
-                (true, Some(entries.clone()))
+                (Some(pre_write), Some(entries.clone()))
             } else {
-                (false, None)
+                (None, None)
             }
         };
 
-        if let Some(snapshot) = entries_snapshot {
-            let fp = self.file_path.lock().await.clone();
-            if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
-                crate::log_lifecycle!(warn, "[memory-archive] WARNING: {e}");
-            }
+        let Some(entries_snapshot) = entries_snapshot else {
+            return Ok(false);
+        };
+        if let Err(e) = self.write_all_async(&entries_snapshot).await {
+            *self.entries.lock().await = pre_write.expect("a deletion always has a pre-write");
+            error!("ERROR: memory archive delete write failed: {e}");
+            return Err(e);
         }
-        deleted
+        Ok(true)
     }
 
-    /// Clear all archived memories.
-    ///
-    /// Returns the number of memories cleared.
-    pub async fn clear(&self) -> usize {
+    /// Clear all archived memories. Returns the number cleared on success.
+    pub async fn clear(&self) -> IoResult<usize> {
         let _persist = self.persist.lock().await;
-        let count = {
-            let mut entries = self.entries.lock().await;
-            let count = entries.len();
-            entries.clear();
-            count
+        let (count, pre_write) = {
+            let entries = self.entries.lock().await;
+            (entries.len(), entries.clone())
         };
-
-        let fp = self.file_path.lock().await.clone();
-        if let Err(e) = tokio::fs::write(&fp, b"").await {
-            crate::log_lifecycle!(
-                warn,
-                "[memory-archive] WARNING: could not truncate archive {}: {}",
-                fp.display(),
-                e
-            );
-        } else {
-            crate::engine::memory::store::ensure_private_perms_async(&fp).await;
+        if let Err(e) = self.write_all_async(&[]).await {
+            *self.entries.lock().await = pre_write;
+            return Err(e);
         }
-
-        count
+        *self.entries.lock().await = Vec::new();
+        Ok(count)
     }
 
     /// Get the number of archived memories.
@@ -406,35 +420,32 @@ impl MemoryArchive {
         self.entries.lock().await.len() > self.max_entries()
     }
 
-    /// Perform cleanup on the archive.
-    ///
-    /// Removes oldest entries if the archive exceeds the size limit.
-    /// Returns the number of entries removed.
-    pub async fn cleanup(&self) -> usize {
+    /// Perform cleanup on the archive, removing oldest entries if needed.
+    /// A failed rewrite restores the exact pre-cleanup state (#1189).
+    pub async fn cleanup(&self) -> IoResult<usize> {
         let _persist = self.persist.lock().await;
-        let (delete_count, entries_snapshot) = {
+        let (delete_count, pre_write, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
-
             let max = self.max_entries();
             if entries.len() <= max {
-                return 0;
+                return Ok(0);
             }
-
             let delete_count = entries.len() - max;
+            let pre_write = entries.clone();
             entries.drain(0..delete_count);
-            (delete_count, entries.clone())
+            (delete_count, pre_write, entries.clone())
         };
-        let fp = self.file_path.lock().await.clone();
-        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-            crate::log_lifecycle!(warn, "[memory-archive] WARNING: {e}");
+        if let Err(e) = self.write_all_async(&entries_snapshot).await {
+            *self.entries.lock().await = pre_write;
+            error!("ERROR: memory archive cleanup write failed: {e}");
+            return Err(e);
         }
-
         crate::log_lifecycle!(
             info,
             "Archive cleanup: removed {} old entries",
             delete_count
         );
-        delete_count
+        Ok(delete_count)
     }
 
     /// Search archived memories by content (case-insensitive substring match).

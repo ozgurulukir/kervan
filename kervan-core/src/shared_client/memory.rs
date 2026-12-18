@@ -212,20 +212,37 @@ pub(super) async fn scm_memory_restore(
         .await;
     let mut conn_guard = writer.lock().await;
     match restored {
-        Some(entry) => {
+        Ok(Some(entry)) => {
             super::log_send(
                 conn_guard
                     .send_response(id, serde_json::json!({"restored": entry}))
                     .await,
             );
         }
-        None => {
+        Ok(None) => {
             super::log_send(
                 conn_guard
                     .send_error(
                         Some(id),
                         JSONRPC_APP_ERROR,
                         format!("Archived memory not found: {}", mem_id),
+                    )
+                    .await,
+            );
+        }
+        Err(e) => {
+            kervan_core::log_lifecycle!(
+                error,
+                "ERROR: memory restore failed for {}: {}",
+                mem_id,
+                e
+            );
+            super::log_send(
+                conn_guard
+                    .send_error(
+                        Some(id),
+                        JSONRPC_APP_ERROR,
+                        format!("Memory restore failed: {e}"),
                     )
                     .await,
             );

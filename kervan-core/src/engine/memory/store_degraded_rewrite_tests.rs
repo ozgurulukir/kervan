@@ -239,3 +239,148 @@ async fn degraded_store_allows_plain_append() {
     let last: MemoryEntry = serde_json::from_str(after.lines().last().unwrap()).unwrap();
     assert_eq!(last.content, "appended while degraded");
 }
+
+// --- #1189 write-failure rollback regressions ------------------------------
+//
+// Load clean first, then put a directory at the target path: the unique-temp
+// rename (or a blind append) fails deterministically on Unix and Windows.
+
+fn block_path(path: &std::path::Path) {
+    if path.exists() {
+        std::fs::remove_file(path).expect("replace file with a directory");
+    }
+    std::fs::create_dir_all(path).expect("dir at blocked path");
+}
+
+fn sample_incident() -> EpisodicIncident {
+    EpisodicIncident {
+        id: "inc-write-failure".to_string(),
+        title: "build broke".to_string(),
+        severity: IncidentSeverity::Error,
+        trigger_urn: "urn:kervan:catalog:write-failure".to_string(),
+        affected_urn: None,
+        causal_path: None,
+        symptom: "compile failed on write failure test".to_string(),
+        mitigation: None,
+        timestamp: "2026-01-01T00:00:00+00:00".to_string(),
+        raw_details: None,
+    }
+}
+
+#[tokio::test]
+async fn failed_incident_upsert_update_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = MemoryStore::load_with_path(path.clone());
+    let incident = sample_incident();
+    let mut existing = entry(
+        "bbbb0002",
+        "stale incident text",
+        MemoryCategory::Fact,
+        0.85,
+    );
+    existing.source = format!("incident:{}", incident.dedup_key());
+    store.seed_for_tests(existing).await;
+    block_path(&path);
+
+    let err = store
+        .upsert_incident(&incident)
+        .await
+        .expect_err("a failed rewrite must fail loudly");
+    assert!(matches!(err, MemoryError::Io(_)), "got {err:?}");
+    let after = store.list().await;
+    assert_eq!(after.len(), 1, "no ghost entry may be added");
+    assert_eq!(after[0].content, "stale incident text");
+    assert_eq!(after[0].importance, 0.85);
+}
+
+#[tokio::test]
+async fn failed_incident_upsert_insert_leaves_no_ghost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = MemoryStore::load_with_path(path.clone());
+    block_path(&path);
+
+    let err = store
+        .upsert_incident(&sample_incident())
+        .await
+        .expect_err("a failed append must fail loudly");
+    assert!(matches!(err, MemoryError::Io(_)), "got {err:?}");
+    assert!(store.list().await.is_empty(), "no ghost entry may remain");
+}
+
+#[tokio::test]
+async fn archive_by_id_archive_failure_keeps_entry_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive_path = dir.path().join("memory_archive.jsonl");
+    let archive = MemoryArchive::load_with_path(archive_path.clone());
+    block_path(&archive_path);
+    let store = MemoryStore::load_with_path(dir.path().join("memory.jsonl"));
+    store
+        .seed_for_tests(entry("abcd1234", "still active", MemoryCategory::Fact, 0.5))
+        .await;
+
+    let err = store
+        .archive_by_id("abcd1234", &archive)
+        .await
+        .expect_err("a failed archive write must fail loudly");
+    assert!(matches!(err, MemoryError::Io(_)), "got {err:?}");
+    let active = store.list().await;
+    assert_eq!(active.len(), 1, "the entry must stay active");
+    assert_eq!(active[0].content, "still active");
+    assert!(archive.list_archived().await.is_empty());
+}
+
+#[tokio::test]
+async fn archive_by_id_active_failure_rolls_back_both_halves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.jsonl");
+    let store = MemoryStore::load_with_path(path.clone());
+    let archive = MemoryArchive::load_with_path(dir.path().join("memory_archive.jsonl"));
+    store
+        .seed_for_tests(entry("efgh5678", "still active", MemoryCategory::Fact, 0.5))
+        .await;
+    block_path(&path);
+
+    let err = store
+        .archive_by_id("efgh5678", &archive)
+        .await
+        .expect_err("a failed active rewrite must fail loudly");
+    assert!(matches!(err, MemoryError::Io(_)), "got {err:?}");
+    let active = store.list().await;
+    assert_eq!(active.len(), 1, "the active entry must be restored");
+    assert_eq!(active[0].content, "still active");
+    assert!(
+        archive.list_archived().await.is_empty(),
+        "the already-persisted archive entry must be undone"
+    );
+}
+
+#[tokio::test]
+async fn empty_archive_result_restores_in_memory_decay() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryStore::load_with_path(dir.path().join("memory.jsonl"));
+    let mut old = entry("ijkl9012", "old but kept", MemoryCategory::Fact, 1.0);
+    old.created_at = "2020-01-01T00:00:00Z".to_string();
+    store.seed_for_tests(old).await;
+    let archive = MemoryArchive::load_with_path(dir.path().join("memory_archive.jsonl"));
+    let config = DecayConfig {
+        decay_rate: 0.5,
+        archive_threshold: 0.0, // nothing can fall below this → empty to_archive
+        ..DecayConfig::default()
+    };
+
+    let result = store.archive_low_importance(&archive, &config).await;
+
+    assert!(
+        result.archived_ids.is_empty(),
+        "nothing should be archived (threshold 0)"
+    );
+    let after = store.list().await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(
+        after[0].importance, 1.0,
+        "decay must not survive in memory when nothing was archived"
+    );
+    assert!(after[0].last_recalled_at.is_none());
+}
