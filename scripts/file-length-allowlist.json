@@ -252,8 +252,8 @@
     "reason": "stat-signature cache cell replacing Option<String> instruction cache (#1143)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 1914,
-    "reason": "question-trailer tolerance in trivial-opener check (#1074)"
+    "max": 1917,
+    "reason": "whole-file cap for query_loop.rs, covering #1117 question-trailer tolerance and the #1074 promise-guard evidence module registration; the growth past 1914 lines is a deliberate override (#1074)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 484,

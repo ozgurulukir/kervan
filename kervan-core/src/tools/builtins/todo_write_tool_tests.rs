@@ -579,3 +579,30 @@ async fn open_todo_count_written_since_corrupt_store_is_none() {
         None
     );
 }
+
+/// (#1074 item 3) The freshness check is strictly `mtime < since`: a store
+/// whose mtime equals `since` still counts, one written after it does not.
+/// Pins the operator so a future `<=` swap is caught. The four behavioural
+/// arms (fresh/stale/missing/corrupt) above are the #1117 evidence; this
+/// adds the exact boundary that decision rests on.
+#[tokio::test]
+async fn open_todo_count_written_since_mtime_boundary_is_inclusive() {
+    let tmp = TempDir::new().unwrap();
+    write_todo_store(tmp.path());
+    let mtime = std::fs::metadata(tmp.path().join(".kervan").join("todo.json"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    // Exactly at the write time: still this query's store.
+    assert_eq!(
+        TodoWriteTool::open_todo_count_written_since(tmp.path(), mtime).await,
+        Some(2)
+    );
+    // One full second later (avoids filesystem timestamp granularity):
+    // an earlier query's leftovers.
+    let later = mtime + std::time::Duration::from_secs(1);
+    assert_eq!(
+        TodoWriteTool::open_todo_count_written_since(tmp.path(), later).await,
+        Some(0)
+    );
+}
