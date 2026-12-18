@@ -28,7 +28,7 @@ async fn export_path_rejects_symlink_escape() {
 #[test]
 fn export_path_is_wired_into_both_handlers() {
     let system = include_str!("system.rs");
-    let module = include_str!("mod.rs");
+    let dispatch = include_str!("dispatch_admin.rs");
     assert!(system.contains("contain_export_path("));
-    assert!(module.contains("scm_evolution_export(&shared, &work_cwd, &writer, id, path).await;"));
+    assert!(dispatch.contains("scm_evolution_export(shared, work_cwd, writer, id, path).await;"));
 }
