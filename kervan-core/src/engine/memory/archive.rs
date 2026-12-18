@@ -226,6 +226,9 @@ impl MemoryArchive {
             file.write_all(body.as_bytes()).await?;
             file.sync_all().await?;
             drop(file);
+            // Restrict the temp before rename so the final path is never
+            // briefly visible with default (group/world-readable) perms.
+            crate::engine::memory::store::ensure_private_perms_async(&tmp).await;
             tokio::fs::rename(&tmp, path).await?;
             #[cfg(unix)]
             if let Some(parent) = path.parent() {
