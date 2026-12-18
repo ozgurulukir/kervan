@@ -52,6 +52,27 @@ impl KervanConfig {
         }
         secrets
     }
+
+    /// Config secrets plus an API key resolved outside the config file.
+    ///
+    /// Startup falls back to `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` when the
+    /// active profile has no `api_key`; that value is not a config field, so
+    /// `wire_secret_values()` cannot see it. Without this addition a provider
+    /// echoing the env key in a 4xx body would put it in `ApiError` (#1220).
+    pub fn wire_secret_values_with_api_key(&self, resolved_api_key: &str) -> Vec<String> {
+        let mut secrets = self.wire_secret_values();
+        push_resolved_api_key(&mut secrets, resolved_api_key);
+        secrets
+    }
+}
+
+/// Add the startup-resolved API key once, using the same trim/empty rule as
+/// [`KervanConfig::wire_secret_values`] so it cannot drift from config fields.
+fn push_resolved_api_key(secrets: &mut Vec<String>, key: &str) {
+    let key = key.trim();
+    if !key.is_empty() && !secrets.iter().any(|s| s == key) {
+        secrets.push(key.to_string());
+    }
 }
 
 /// Push a credential-bearing proxy URL and its userinfo password.
@@ -102,6 +123,32 @@ mod tests {
         assert!(
             !secrets.iter().any(|s| s.contains("localhost:3128")),
             "a credential-free proxy URL is not a secret"
+        );
+    }
+
+    /// #1220: a startup-resolved env key enters the scrub set once, trimmed;
+    /// empty values and duplicates do not.
+    #[test]
+    fn resolved_api_key_is_added_once_and_trimmed() {
+        let mut cfg = KervanConfig::default();
+        cfg.search.brave_api_key = Some("config-secret-9876".to_string());
+        let secrets = cfg.wire_secret_values_with_api_key("  env-sourced-key-1234  ");
+        assert!(
+            secrets.iter().any(|s| s == "config-secret-9876"),
+            "config secrets must still be present"
+        );
+        assert_eq!(
+            secrets
+                .iter()
+                .filter(|s| s.as_str() == "env-sourced-key-1234")
+                .count(),
+            1,
+            "the resolved key must not be duplicated"
+        );
+        let secrets = cfg.wire_secret_values_with_api_key("   ");
+        assert!(
+            !secrets.iter().any(|s| s.is_empty()),
+            "empty keys are ignored"
         );
     }
 }

@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 
 use super::error_scrub::{log_retry_after, scrub_error_body};
 use super::protocol::{ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest};
+use crate::mesh::wire_scrubber::WireScrubber;
 
 mod normalize;
 mod turn_builder;
@@ -86,6 +87,10 @@ pub struct OpenAiClient {
     is_openrouter: bool,
     /// Client-stable id used when a request carries no session id.
     session_header_fallback: String,
+    /// Installed by the daemon from `config.wire_secret_values()` so provider
+    /// error bodies cannot carry configured exact secrets into `ApiError`
+    /// (#1220). Default has no exact secrets, only credential patterns.
+    scrubber: WireScrubber,
 }
 
 impl OpenAiClient {
@@ -110,7 +115,14 @@ impl OpenAiClient {
             is_openrouter: super::is_openrouter_endpoint(&base_url),
             session_header_fallback: uuid::Uuid::new_v4().to_string(),
             base_url,
+            scrubber: WireScrubber::default(),
         }
+    }
+
+    /// Install the daemon's configured scrubber before the client is shared.
+    pub fn with_scrubber(mut self, scrubber: WireScrubber) -> Self {
+        self.scrubber = scrubber;
+        self
     }
 
     /// Resolve the chat completions endpoint from the configured base URL.
@@ -188,8 +200,8 @@ impl OpenAiClient {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             let raw = response.text().await.unwrap_or_default();
-            let message = scrub_error_body(&raw);
-            log_retry_after(retry_after.as_deref());
+            let message = scrub_error_body(&self.scrubber, &raw);
+            log_retry_after(&self.scrubber, retry_after.as_deref());
             if status == 400 {
                 // Opt-in diagnostics (`KERVAN_DEBUG=1`): log message shape
                 // only — roles and payload sizes, never content — so the

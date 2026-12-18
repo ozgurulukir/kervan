@@ -60,8 +60,8 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/api/openai_client.rs": {
-    "max": 429,
-    "reason": "shared provider error-body scrubbing and Retry-After hygiene moved to api/error_scrub; residual cap growth from the call sites (#1195)"
+    "max": 441,
+    "reason": "install a configured WireScrubber on the client so provider 4xx error bodies redact exact secrets before ApiError (#1220)"
   },
   "kervan-core/src/bin/kervan-team.rs": {
     "max": 1365,

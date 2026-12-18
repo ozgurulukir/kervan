@@ -7,6 +7,7 @@ use std::task::{Context, Poll};
 use super::anthropic_client::{AnthropicClient, SseStream};
 use super::openai_client::{OpenAiClient, OpenAiSseStream};
 use super::protocol::{ApiClientConfig, ApiError, ApiStreamEvent, CreateMessageRequest};
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// Unified stream that wraps either Anthropic SseStream or OpenAI stream.
 pub enum UnifiedStream {
@@ -41,6 +42,16 @@ impl UnifiedClient {
 
     pub fn new_openai(config: ApiClientConfig) -> Self {
         Self::OpenAi(OpenAiClient::new(config))
+    }
+
+    /// Install the daemon's secret-aware scrubber on the active adapter so a
+    /// configured exact secret echoed in a provider 4xx body cannot reach
+    /// `ApiError`, IPC events or gateway rendering (#1220).
+    pub fn with_scrubber(self, scrubber: WireScrubber) -> Self {
+        match self {
+            Self::Anthropic(c) => Self::Anthropic(c.with_scrubber(scrubber)),
+            Self::OpenAi(c) => Self::OpenAi(c.with_scrubber(scrubber)),
+        }
     }
 
     /// Pre-warm the TLS connection pool for the active backend.

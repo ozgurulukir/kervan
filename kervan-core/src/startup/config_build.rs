@@ -112,6 +112,11 @@ pub(crate) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
     // Get API key and config: use profile's api_type to pick env vars / credentials
     let api_client: Arc<UnifiedClient> = {
         let api_key = resolve_api_key(&primary_profile);
+        // The resolved key may come from OPENAI_API_KEY / ANTHROPIC_API_KEY
+        // rather than a config field, so `wire_secret_values()` alone cannot
+        // see it (#1220). Add it to the exact-secret list before either
+        // scrubber is built, without ever logging the value.
+        let wire_secrets = kervan_config.wire_secret_values_with_api_key(&api_key);
         let base_url = resolve_base_url(&primary_profile);
         // An empty key previously passed silently and only surfaced as a
         // bare provider 401 at query time — fail loud here instead.
@@ -136,7 +141,9 @@ pub(crate) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
                     max_retries: None,
                     api_path: None,
                 };
-                Arc::new(UnifiedClient::new_openai(config))
+                Arc::new(UnifiedClient::new_openai(config).with_scrubber(
+                    kervan_core::mesh::wire_scrubber::WireScrubber::new(&wire_secrets),
+                ))
             }
             _ => {
                 let api_path = std::env::var("ANTHROPIC_API_PATH").ok();
@@ -152,7 +159,9 @@ pub(crate) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
                     max_retries: None,
                     api_path,
                 };
-                Arc::new(UnifiedClient::new_anthropic(config))
+                Arc::new(UnifiedClient::new_anthropic(config).with_scrubber(
+                    kervan_core::mesh::wire_scrubber::WireScrubber::new(&wire_secrets),
+                ))
             }
         }
     };
