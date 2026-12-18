@@ -3,18 +3,24 @@
  *
  * Three versions must move together; any bump can silently break the
  * handshake until the patches are regenerated:
- *   - @whiskeysockets/baileys 7.0.2  (gateways/whatsapp/package.json)
- *   - libsignal 6.0.1                (root package.json `overrides`)
+ *   - @whiskeysockets/baileys 7.2.1  (gateways/whatsapp/package.json)
+ *   - libsignal 7.0.1                (root package.json `overrides`)
  *   - the two patches in gateways/whatsapp/patches/ (baileys + libsignal),
  *     applied by patch-package through this postinstall script.
  *
- * The 7.0.0-rc14 -> 7.0.2 bump regenerated both patches (#977): upstream
- * raises its libsignal range to ^6.0.1, so the override follows — and it
- * stays a pin, because dropping it would float libsignal and recreate the
- * silent patch mismatch this script exists to prevent. The shim copies in
- * patches/_sources/ are the source of truth: copy them into node_modules,
- * then `npx patch-package` both packages. `allowScripts.kervan-whatsapp`
- * in the root package.json is what permits this postinstall under npm 11.
+ * The 7.0.2 -> 7.2.1 bump regenerated both patches (#1179): upstream now
+ * declares libsignal ^7.0.1, and libsignal 7 ships both CJS and ESM crypto
+ * builds, so the patch covers dist/cjs and dist/esm. The override stays an
+ * exact pin instead of upstream's range: a floating libsignal could resolve
+ * a different build layout with no manifest change, and the patches would
+ * silently stop applying — the mismatch this script exists to prevent. Even
+ * if the override is later widened, keep its rationale here and regenerate
+ * both patches in the same commit as any libsignal change.
+ *
+ * The shim copies in patches/_sources/ are the source of truth: copy them
+ * into node_modules, then `npx patch-package` both packages.
+ * `allowScripts.kervan-whatsapp` in the root package.json is what permits
+ * this postinstall under npm 11+.
  */
 const { createCipheriv, createDecipheriv } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
@@ -67,6 +73,7 @@ const patchDir = path.join(path.relative(workspaceRoot, pkgDir), "patches");
 // patch-package is not idempotent: re-applying to an already-patched tree
 // fails and would abort npm install. Both patches are applied by the same
 // invocation, so the Baileys shim is a reliable "already patched" marker.
+// Baileys 7.2.1 still installs at lib/Utils/_aes_cbc_shim.js.
 const baileysShim = path.join(
   workspaceRoot,
   "node_modules",

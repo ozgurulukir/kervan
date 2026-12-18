@@ -487,9 +487,11 @@ jobs:
           if grep -q "already applied" /tmp/crypto-patch.log; then echo "::error::crypto patches were already applied before the force step"; exit 1; fi
           if grep -qE "[1-9][0-9]* (warning|error)" /tmp/crypto-patch.log; then echo "::error::crypto patch step reported warnings or errors"; exit 1; fi
           test -f node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js
-          test -f node_modules/libsignal/src/_aes_cbc_shim.js
+          test -f node_modules/libsignal/dist/cjs/_aes_cbc_shim.js
+          test -f node_modules/libsignal/dist/esm/_aes_cbc_shim.js
           grep -q "_aes_cbc_shim" node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
-          grep -q "_aes_cbc_shim" node_modules/libsignal/src/crypto.js
+          grep -q "_aes_cbc_shim" node_modules/libsignal/dist/cjs/crypto.js
+          grep -q "_aes_cbc_shim" node_modules/libsignal/dist/esm/crypto.js
 
       - name: Crypto patch round-trip on the force-patched tree (#988)
         run: npx tsx gateways/whatsapp/src/cryptoPatchIntegration.test.ts

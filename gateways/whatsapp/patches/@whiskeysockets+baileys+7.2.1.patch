@@ -1,20 +1,28 @@
-diff --git a/node_modules/libsignal/src/_aes_cbc_shim.js b/node_modules/libsignal/src/_aes_cbc_shim.js
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js b/node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js
 new file mode 100644
-index 0000000..4712020
+index 0000000..4adcf04
 --- /dev/null
-+++ b/node_modules/libsignal/src/_aes_cbc_shim.js
-@@ -0,0 +1,191 @@
++++ b/node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js
+@@ -0,0 +1,202 @@
 +/**
-+ * CJS variant of _aes_cbc_shim.js. Identical behaviour, exports via module.exports.
-+ * Used by libsignal which is CJS.
++ * AES shim for hardware with broken AES-256/192/ECB decrypt
++ * (e.g. Zhaoxin KaiXian KX-7000 / VIA-derived CPUs).
 + *
-+ * See _aes_cbc_shim.js for full documentation.
++ * See https://github.com/openssl/openssl/issues/20073
++ *
++ * Exports `createCipheriv` and `createDecipheriv` that route the affected
++ * algorithms through pure-JS `aes-js` when the runtime detects a broken
++ * AES-256-CBC round-trip; otherwise delegates to native `crypto`.
++ *
++ * Intended to be dropped into Baileys / libsignal directories and imported in
++ * place of `crypto`'s cipher factories. ESM consumers can use the named
++ * imports (`import { createCipheriv, createDecipheriv } from './_aes_cbc_shim.js'`);
++ * CJS consumers can `const { createCipheriv } = require('./_aes_cbc_shim.js')`.
 + */
-+"use strict";
++import nativeCrypto from "crypto";
++import aesjsDefault from "aes-js";
 +
-+const nativeCrypto = require("crypto");
-+const aesjsRaw = require("aes-js");
-+const aesjs = aesjsRaw.default ?? aesjsRaw;
++const aesjs = aesjsDefault.default ?? aesjsDefault;
 +
 +const PATCHED = new Set(["aes-256-cbc", "aes-192-cbc", "aes-256-ecb"]);
 +
@@ -108,14 +116,15 @@ index 0000000..4712020
 +        throw err;
 +      }
 +      return Buffer.from(cbc.encrypt(padded));
++    } else {
++      if (input.length % 16 !== 0) {
++        const err = new Error("wrong final block length");
++        err.code = "ERR_OSSL_EVP_WRONG_FINAL_BLOCK_LENGTH";
++        throw err;
++      }
++      const decrypted = Buffer.from(cbc.decrypt(input));
++      return this.autoPadding ? pkcs7Unpad(decrypted) : decrypted;
 +    }
-+    if (input.length % 16 !== 0) {
-+      const err = new Error("wrong final block length");
-+      err.code = "ERR_OSSL_EVP_WRONG_FINAL_BLOCK_LENGTH";
-+      throw err;
-+    }
-+    const decrypted = Buffer.from(cbc.decrypt(input));
-+    return this.autoPadding ? pkcs7Unpad(decrypted) : decrypted;
 +  }
 +}
 +
@@ -154,74 +163,88 @@ index 0000000..4712020
 +        throw err;
 +      }
 +      return Buffer.from(ecb.encrypt(padded));
++    } else {
++      if (input.length % 16 !== 0) {
++        const err = new Error("wrong final block length");
++        err.code = "ERR_OSSL_EVP_WRONG_FINAL_BLOCK_LENGTH";
++        throw err;
++      }
++      const decrypted = Buffer.from(ecb.decrypt(input));
++      return this.autoPadding ? pkcs7Unpad(decrypted) : decrypted;
 +    }
-+    if (input.length % 16 !== 0) {
-+      const err = new Error("wrong final block length");
-+      err.code = "ERR_OSSL_EVP_WRONG_FINAL_BLOCK_LENGTH";
-+      throw err;
-+    }
-+    const decrypted = Buffer.from(ecb.decrypt(input));
-+    return this.autoPadding ? pkcs7Unpad(decrypted) : decrypted;
 +  }
 +}
 +
 +function makeShim(algorithm, key, iv, encrypting) {
 +  const algo = algorithm.toLowerCase();
 +  const keyBytes = toUint8Array(key);
-+  if (algo === "aes-256-ecb") return new EcbShim(keyBytes, encrypting);
++  if (algo === "aes-256-ecb") {
++    return new EcbShim(keyBytes, encrypting);
++  }
 +  const ivBytes = iv == null ? new Uint8Array(16) : toUint8Array(iv);
 +  return new CbcShim(keyBytes, ivBytes, encrypting);
 +}
 +
-+function createCipheriv(algorithm, key, iv, options) {
++export function createCipheriv(algorithm, key, iv, options) {
 +  if (HARDWARE_BROKEN && PATCHED.has(algorithm.toLowerCase())) {
 +    return makeShim(algorithm, key, iv, true);
 +  }
 +  return nativeCrypto.createCipheriv(algorithm, key, iv, options);
 +}
 +
-+function createDecipheriv(algorithm, key, iv, options) {
++export function createDecipheriv(algorithm, key, iv, options) {
 +  if (HARDWARE_BROKEN && PATCHED.has(algorithm.toLowerCase())) {
 +    return makeShim(algorithm, key, iv, false);
 +  }
 +  return nativeCrypto.createDecipheriv(algorithm, key, iv, options);
 +}
 +
-+module.exports = {
-+  createCipheriv,
-+  createDecipheriv,
-+  createHash: nativeCrypto.createHash.bind(nativeCrypto),
-+  createHmac: nativeCrypto.createHmac.bind(nativeCrypto),
-+  randomBytes: nativeCrypto.randomBytes.bind(nativeCrypto),
-+  isPatchActive: () => HARDWARE_BROKEN,
-+};
-diff --git a/node_modules/libsignal/src/crypto.js b/node_modules/libsignal/src/crypto.js
-index 6db46d8..0738926 100644
---- a/node_modules/libsignal/src/crypto.js
-+++ b/node_modules/libsignal/src/crypto.js
-@@ -3,6 +3,7 @@
- 'use strict';
- 
- const nodeCrypto = require('crypto');
-+const aesShim = require('./_aes_cbc_shim.js');
- const assert = require('assert');
- 
- 
-@@ -18,7 +19,7 @@ function encrypt(key, data, iv) {
-     assertBuffer(key);
-     assertBuffer(data);
-     assertBuffer(iv);
--    const cipher = nodeCrypto.createCipheriv('aes-256-cbc', key, iv);
-+    const cipher = aesShim.createCipheriv('aes-256-cbc', key, iv);
-     return Buffer.concat([cipher.update(data), cipher.final()]);
- }
- 
-@@ -27,7 +28,7 @@ function decrypt(key, data, iv) {
-     assertBuffer(key);
-     assertBuffer(data);
-     assertBuffer(iv);
--    const decipher = nodeCrypto.createDecipheriv('aes-256-cbc', key, iv);
-+    const decipher = aesShim.createDecipheriv('aes-256-cbc', key, iv);
-     return Buffer.concat([decipher.update(data), decipher.final()]);
- }
- 
++export const isPatchActive = () => HARDWARE_BROKEN;
++
++// Re-export commonly used crypto primitives so importers can substitute the
++// whole crypto namespace if convenient.
++export const createHash = nativeCrypto.createHash.bind(nativeCrypto);
++export const createHmac = nativeCrypto.createHmac.bind(nativeCrypto);
++export const randomBytes = nativeCrypto.randomBytes.bind(nativeCrypto);
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js b/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
+index e3672b2..1c37490 100644
+--- a/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
++++ b/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
+@@ -1,5 +1,6 @@
+ import { calculateAgreement, calculateSignature, generateKeyPair, verifySignature } from 'baileys-core';
+-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'crypto';
++import { createCipheriv, createDecipheriv } from './_aes_cbc_shim.js';
++import { createHash, createHmac, randomBytes } from 'crypto';
+ import { KEY_BUNDLE_TYPE } from '../Defaults/index.js';
+ export { md5, hkdf } from 'baileys-core';
+ // insure browser & node compatibility
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Utils/messages-media.js b/node_modules/@whiskeysockets/baileys/lib/Utils/messages-media.js
+index 3097bb9..982bb42 100644
+--- a/node_modules/@whiskeysockets/baileys/lib/Utils/messages-media.js
++++ b/node_modules/@whiskeysockets/baileys/lib/Utils/messages-media.js
+@@ -1,6 +1,7 @@
+ import { Boom } from '@hapi/boom';
+ import { execFile } from 'child_process';
+ import * as Crypto from 'crypto';
++import { createCipheriv as _patchedCreateCipheriv, createDecipheriv as _patchedCreateDecipheriv } from './_aes_cbc_shim.js';
+ import { once } from 'events';
+ import { createReadStream, createWriteStream, promises as fs, WriteStream } from 'fs';
+ import { tmpdir } from 'os';
+@@ -473,7 +474,7 @@ export const encryptedStream = async (media, mediaType, { logger, saveOriginalFi
+         originalFileStream = createWriteStream(originalFilePath);
+     }
+     let fileLength = 0;
+-    const aes = Crypto.createCipheriv('aes-256-cbc', cipherKey, iv);
++    const aes = _patchedCreateCipheriv('aes-256-cbc', cipherKey, iv);
+     const hmac = Crypto.createHmac('sha256', macKey).update(iv);
+     const sha256Plain = Crypto.createHash('sha256');
+     const sha256Enc = Crypto.createHash('sha256');
+@@ -713,7 +714,7 @@ export const downloadEncryptedContent = async (downloadUrl, { cipherKey, iv, mac
+                     ivValue = data.slice(0, AES_CHUNK_SIZE);
+                     data = data.slice(AES_CHUNK_SIZE);
+                 }
+-                aes = Crypto.createDecipheriv('aes-256-cbc', cipherKey, ivValue);
++                aes = _patchedCreateDecipheriv('aes-256-cbc', cipherKey, ivValue);
+                 // if an end byte that is not EOF is specified
+                 // stop auto padding (PKCS7) -- otherwise throws an error for decryption
+                 if (endByte) {

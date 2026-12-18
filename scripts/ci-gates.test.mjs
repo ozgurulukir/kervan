@@ -446,10 +446,15 @@ describe("verify-all covers the gates that can run offline", () => {
     // gutting them must fail here. The negative checks are explicit `if`
     // guards — `! grep` under `set -e` never fails (errexit exemption).
     for (const needle of [
+      'grep -q "Applying Baileys/libsignal patches" /tmp/crypto-patch.log',
       'if grep -q "already applied"',
       'if grep -qE "[1-9][0-9]* (warning|error)"',
       "test -f node_modules/@whiskeysockets/baileys/lib/Utils/_aes_cbc_shim.js",
-      "test -f node_modules/libsignal/src/_aes_cbc_shim.js",
+      "test -f node_modules/libsignal/dist/cjs/_aes_cbc_shim.js",
+      "test -f node_modules/libsignal/dist/esm/_aes_cbc_shim.js",
+      'grep -q "_aes_cbc_shim" node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js',
+      'grep -q "_aes_cbc_shim" node_modules/libsignal/dist/cjs/crypto.js',
+      'grep -q "_aes_cbc_shim" node_modules/libsignal/dist/esm/crypto.js',
     ]) {
       assert.ok(
         step.block.includes(needle),

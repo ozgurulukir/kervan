@@ -4,7 +4,9 @@
  *
  * Tests both layers:
  *   1. Baileys' aesEncrypt/aesDecrypt (uses createCipheriv from the shim).
- *   2. libsignal's crypto.encrypt/decrypt (uses aesShim from the shim).
+ *   2. libsignal 7's aesCbcEncrypt/aesCbcDecrypt in both the CJS and ESM
+ *      builds (each routes AES-256-CBC through the shim), plus the
+ *      session-format subpath that Baileys imports at startup.
  */
 
 const RED = "\x1b[31m";
@@ -66,21 +68,49 @@ try {
   assert("Baileys aesEncrypWithIV", false, `(${err.message})`);
 }
 
-// Test 3: libsignal's crypto.encrypt/decrypt
+// Test 3: libsignal 7 crypto (CJS build), routed through the shim
 try {
   const { createRequire } = await import("module");
   const requireCjs = createRequire(import.meta.url);
-  const libsignalCrypto: any = requireCjs("libsignal/src/crypto.js");
+  const libsignalCrypto: any = requireCjs("libsignal/crypto");
   const key = Buffer.alloc(32, 0x66);
   const iv = Buffer.alloc(16, 0x77);
-  const plain = Buffer.from("libsignal round-trip test");
-  const padLen = 16 - (plain.length % 16);
-  const padded = Buffer.concat([plain, Buffer.alloc(padLen, padLen)]);
-  const enc = libsignalCrypto.encrypt(key, padded, iv);
-  const dec = libsignalCrypto.decrypt(key, enc, iv);
-  assert("libsignal encrypt/decrypt round-trip", padded.equals(dec));
+  const plain = Buffer.from("libsignal CJS round-trip test");
+  const enc = libsignalCrypto.aesCbcEncrypt(key, plain, iv);
+  const dec = libsignalCrypto.aesCbcDecrypt(key, enc, iv);
+  assert(
+    "libsignal aesCbcEncrypt/aesCbcDecrypt (CJS) round-trip",
+    plain.equals(Buffer.from(dec)),
+  );
 } catch (err: any) {
-  assert("libsignal crypto loadable", false, `(${err.message})`);
+  assert("libsignal crypto (CJS) loadable", false, `(${err.message})`);
+}
+
+// Test 4: libsignal 7 crypto (ESM build) — the other half of the patch
+try {
+  const libsignalCrypto: any = await import("libsignal/crypto");
+  const key = Buffer.alloc(32, 0x88);
+  const iv = Buffer.alloc(16, 0x99);
+  const plain = Buffer.from("libsignal ESM round-trip test");
+  const enc = libsignalCrypto.aesCbcEncrypt(key, plain, iv);
+  const dec = libsignalCrypto.aesCbcDecrypt(key, enc, iv);
+  assert(
+    "libsignal aesCbcEncrypt/aesCbcDecrypt (ESM) round-trip",
+    plain.equals(Buffer.from(dec)),
+  );
+} catch (err: any) {
+  assert("libsignal crypto (ESM) loadable", false, `(${err.message})`);
+}
+
+// Test 5: the subpath baileys 7.2.1 imports for legacy sessions
+try {
+  const sessionFormat: any = await import("libsignal/session-format");
+  assert(
+    "libsignal/session-format loadable",
+    typeof sessionFormat.toTypedRecord === "function",
+  );
+} catch (err: any) {
+  assert("libsignal/session-format loadable", false, `(${err.message})`);
 }
 
 console.log("");
