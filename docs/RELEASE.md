@@ -4,9 +4,11 @@
 
 Kervan uses one monorepo version, and **`kervan-core/Cargo.toml` is the
 single source of truth**. Every Node workspace manifest (root `package.json`,
-`ts-ipc`, `gateways/*`) is stamped from it by
-`scripts/release-sync-version.sh`; the root `package-lock.json` is the only
-Node lockfile (single npm workspace root), refreshed by the same script.
+`ts-ipc`, `gateways/*`) and the `kervan-web` Cargo manifest are stamped from it
+by `scripts/release-sync-version.sh`; the root `package-lock.json` is the only
+Node lockfile (single npm workspace root), refreshed by the same script. The
+Rust crates share one root `Cargo.lock` and release profile via the root
+`Cargo.toml` workspace (#1229).
 Breaking changes are called out in the `CHANGELOG.md` entry rather than
 encoded in the version number alone.
 
@@ -36,8 +38,8 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 ## Release Flow
 
 1. Set the new version in `kervan-core/Cargo.toml` (`[package] version`).
-2. Run `scripts/release-sync-version.sh` to stamp the root and workspace
-   `package.json` manifests and refresh `package-lock.json`.
+2. Run `scripts/release-sync-version.sh` to stamp `kervan-web/Cargo.toml`, the
+   root and workspace `package.json` manifests, and refresh `package-lock.json`.
 3. Update the matching `CHANGELOG.md` section and the literal version pins
    in the docs (`README.md` title, `docs/USAGE.md`,
    `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
@@ -55,7 +57,7 @@ release — the tag version-parity gate and the release build — fire only on
 commit carries `[skip ci]`, run the equivalents locally after tagging:
 confirm `git describe --tags --exact-match HEAD` prints the release tag,
 confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
-`cargo build --release --locked` inside `kervan-core/` for the artifact.
+`cargo build --release --locked -p kervan-core` from the repo root for the artifact.
 
 ## Tag release artifacts
 
@@ -125,14 +127,15 @@ To rehearse the flow, use a temporary branch and a scratch version:
 git switch -c release-dry-run
 # Edit kervan-core/Cargo.toml [package] version to the scratch value, then:
 scripts/release-sync-version.sh
-git diff -- kervan-core/Cargo.toml package.json ts-ipc/package.json gateways package-lock.json
+git diff -- kervan-core/Cargo.toml kervan-web/Cargo.toml package.json ts-ipc/package.json gateways package-lock.json
 git switch -
 git branch -D release-dry-run
 ```
 
 ## Panic Policy
 
-`kervan-core/Cargo.toml` sets `panic = "abort"` for the release profile, so **any**
+The root `Cargo.toml` workspace sets `panic = "abort"` for every member's
+release profile, so **any**
 panic terminates the process immediately — including a panic inside a spawned
 background task. That is a deliberate trade: a daemon whose exporter, watchdog or
 session writer has silently died is worse than a daemon that stops and is

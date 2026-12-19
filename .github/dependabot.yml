@@ -1,8 +1,8 @@
 version: 2
 updates:
-  # Rust daemon — Cargo.lock lives under kervan-core/
+  # Rust workspace (#1229) — the single Cargo.lock lives at the root
   - package-ecosystem: "cargo"
-    directory: "/kervan-core"
+    directory: "/"
     schedule:
       interval: "weekly"
     groups:

@@ -56,8 +56,8 @@ export default {
       // same rule. Without it a commit carrying a clippy warning passed the
       // hook and then failed `verify-all`, which teaches people to trust
       // neither.
-      "cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked -- -D warnings",
-      "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked",
+      "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+      "cargo check --workspace --all-targets --all-features --locked",
     ],
   ],
 };

@@ -1,0 +1,33 @@
+[package]
+name = "kervan-web"
+version = "2026.12.1"
+edition = "2021"
+rust-version = "1.97"
+description = "Kervan web gateway — Axum HTTP/WebSocket surface for the Rust daemon"
+repository = "https://github.com/ozgurulukir/kervan"
+license = "MIT"
+
+[lib]
+name = "kervan_web"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kervan-web"
+path = "src/main.rs"
+
+[dependencies]
+# brand_home, config, IPC and logging stay single-source-of-truth in core.
+kervan-core = { path = "../kervan-core" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["trace"] }
+tracing = "0.1"
+chrono = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -12,6 +12,11 @@
 #
 # Usage: install-binary.sh <src> <dest>
 #
+# Both Rust binaries come from the same workspace output directory:
+#   install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core
+#   install-binary.sh kervan-core/target/release/kervan-web ~/.kervan/bin/kervan-web
+# .cargo/config.toml pins target-dir there after the workspace move (#1229).
+#
 #   <dest>.new    staging sibling, so a partial copy never appears at <dest>
 #   <dest>.prev   the replaced binary, mode 0755, so `mv <dest>.prev <dest>` is
 #                 a working manual rollback (only when <dest> exists)

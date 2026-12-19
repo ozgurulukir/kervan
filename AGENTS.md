@@ -28,14 +28,16 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 
 Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain.toml`; CI passes the same version to `dtolnay/rust-toolchain` — bumping the compiler is a commit that changes both, so "green locally" and "green in CI" are the same gate), Bun 1.3+, Node 24 / npm 11.
 
-- **Rust format, lint & check**:
-  - `cargo fmt --check` (inside `kervan-core/`)
-  - `cargo clippy --all-targets --all-features -- -D warnings` (inside `kervan-core/`)
-  - `cargo check --all-targets --all-features` (inside `kervan-core/`)
+- **Rust format, lint & check** (from the repo root since #1229):
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  - `cargo check --workspace --all-targets --all-features`
+  - The root workspace owns `Cargo.lock`, `[profile.release]` and shared lints; `.cargo/config.toml` keeps build output in `kervan-core/target/`. A member-only command (`--manifest-path kervan-core/Cargo.toml`) skips `kervan-web` and must not be used as a gate.
 - **Rust tests**:
-  - Library tests: `cargo test --lib` (inside `kervan-core/`)
-  - Bin crate tests: `cargo test --bin kervan-core` (inside `kervan-core/`)
-  - Integration tests: `cargo test --test <test_name>` (inside `kervan-core/`, e.g. `mesh_federated_search_tests`)
+  - Whole workspace: `cargo test --workspace`
+  - Library tests: `cargo test -p kervan-core --lib`
+  - Bin crate tests: `cargo test -p kervan-core --bin kervan-core`
+  - Integration tests: `cargo test -p kervan-core --test <test_name>` (e.g. `mesh_federated_search_tests`)
 - **TypeScript checks & tests**:
   - Typecheck: `npm run typecheck` (from repo root)
   - Tests: `npm run test` (from repo root, runs Node/tsx test suites across all workspaces)
@@ -51,8 +53,8 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
 - **Pre-push gate** (`.husky/pre-push`): the file-length ratchet plus the `scripts/*.test.mjs` tooling self-tests on every push, the `kervan-ipc` suite when the push touches TS/JS, and `cargo test` when it touches Rust.
   - It has to stay passable on a Windows checkout, where a running daemon and no bash are both normal. A case whose seam does not exist on the host reports a **skip with the reason** instead of reading host state: `ts-ipc/socketTestSupport.ts` skips the daemon probe on win32, which dials the machine-global `\\.\pipe\kervan-kervan.sock` that no temp dir relocates, and the `*.sh` self-tests skip as in #826. CI remains the authority, so a local green is evidence, never the gate.
 - **Deploy to live daemon**:
-  - `cargo build --release` (inside `kervan-core/`)
-  - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
+  - `cargo build --release --locked -p kervan-core` (from the repo root; both daemon binaries), then `cargo build --release --locked -p kervan-web` for the gateway
+  - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team` / `kervan-web`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
   - Restart daemon **and gateways** (gateways exit when the daemon socket drops).
 
 ---

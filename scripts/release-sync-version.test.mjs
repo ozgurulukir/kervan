@@ -51,6 +51,11 @@ function makeTree() {
     path.join(root, "kervan-core/Cargo.toml"),
     `[package]\nname = "kervan-core"\nversion = "${VERSION}"\n`,
   );
+  fs.mkdirSync(path.join(root, "kervan-web"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "kervan-web/Cargo.toml"),
+    `[package]\nname = "kervan-web"\nversion = "${VERSION}"\n`,
+  );
   fs.copyFileSync(SCRIPT, path.join(root, "scripts/release-sync-version.sh"));
   for (const manifest of MANIFESTS) {
     const target = path.join(root, manifest);
@@ -93,6 +98,22 @@ function runCheck(root) {
   };
 }
 
+function runStamp(root) {
+  const result = spawnSync(
+    "bash",
+    [path.join(root, "scripts/release-sync-version.sh")],
+    {
+      cwd: root,
+      encoding: "utf8",
+    },
+  );
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
 function assertDrift(root, label) {
   const result = runCheck(root);
   assert.equal(
@@ -102,6 +123,22 @@ function assertDrift(root, label) {
   );
   assert.match(result.stderr, /DRIFT:/);
 }
+
+describe("release-sync-version stamping", () => {
+  test("a Rust manifest without a version line is refused, not silently kept", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, "kervan-web/Cargo.toml"),
+      '[package]\nname = "kervan-web"\nversion.workspace = true\n',
+    );
+    const result = runStamp(root);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(
+      result.stderr,
+      /could not stamp version in kervan-web\/Cargo.toml/,
+    );
+  });
+});
 
 describe("release-sync-version --check", () => {
   test("an in-sync tree passes", () => {
@@ -126,6 +163,16 @@ describe("release-sync-version --check", () => {
       );
     });
   }
+
+  test("a stale kervan-web Cargo.toml version is reported as drift", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, "kervan-web/Cargo.toml"),
+      '[package]\nname = "kervan-web"\nversion = "0.0.1"\n',
+    );
+    assertDrift(root, "stale kervan-web manifest");
+    assert.match(runCheck(root).stderr, /DRIFT: kervan-web\/Cargo.toml/);
+  });
 
   test("a missing root version is reported as drift", () => {
     const root = makeTree();

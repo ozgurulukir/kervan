@@ -1,3 +1,7 @@
+# Local scratch issue dumps are not repo content; they must not decide a
+# formatting gate on a developer checkout.
+.tmp-issues/
+
 # Vendored third-party bundles (#468) — upstream minified builds; prettier
 # must never reformat them.
 gateways/web/public/vendor/

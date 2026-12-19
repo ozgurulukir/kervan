@@ -4,6 +4,26 @@
 
 This section describes the five core mechanisms that make Kervan tick: **Memory**, **Context**, **Evolution**, **System Prompt**, and **Model Fallback**. All are implemented in the Rust core engine (`kervan-core/src/engine/`).
 
+## Rust workspace and the web gateway (#1229)
+
+The root `Cargo.toml` declares the `kervan-core` and `kervan-web` members. It
+owns the single `Cargo.lock`, the release profile (`panic = "abort"`,
+`overflow-checks = true`), and the shared Clippy policy; `.cargo/config.toml`
+keeps build output in `kervan-core/target/` so release artifacts and installers
+keep their paths. `kervan-web` reuses the `kervan-core` library for shared
+logging today; later waves can take `brand_home`, config and IPC types from the
+same source rather than duplicating them.
+
+The Axum skeleton is split by responsibility: `cli.rs` parses `--host` /
+`--port` (default `127.0.0.1:8080`), `banner.rs` renders the startup banner
+with the token always `[REDACTED]` and a plaintext warning on non-loopback
+binds, `identity.rs` logs the build/start identity and watches for source
+modules newer than the running process, and `shutdown.rs` turns SIGINT/SIGTERM
+into a bounded graceful drain. `server.rs` binds a health route as the live
+proof of the bind; HTTP security, static files, IPC and WebSockets arrive in
+later waves of #1241. Lifecycle tests use ephemeral loopback ports and never
+touch the state root.
+
 ---
 
 ### 1. 🧠 Memory Mechanism

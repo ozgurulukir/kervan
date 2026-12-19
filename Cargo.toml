@@ -1,0 +1,32 @@
+# Root Cargo workspace (#1229). Both binaries share one lockfile, toolchain
+# (rust-toolchain.toml), release profile and lint policy; moving the profile
+# here is required — Cargo ignores profile tables in non-root members, which
+# would silently give kervan-web an unwind build with no overflow checks.
+[workspace]
+members = ["kervan-core", "kervan-web"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Release builds abort on panic; a panic in any spawned task takes the whole
+# process down. The trade-off is documented in docs/RELEASE.md.
+panic = "abort"
+strip = "symbols"
+# Keep integer-overflow checks in the shipped binary (#474): the test suite
+# runs under the dev profile where overflow checks are on, so release must not
+# silently diverge from what the tests exercised.
+overflow-checks = true
+
+# Unified lint policy. Clippy runs with `-D warnings` in CI and in
+# `npm run lint`; these entries make the same policy apply to plain
+# `cargo check` / `cargo clippy` in every member.
+# `unsafe` is used legitimately in the sandbox (libc uid/gid, kill), so it is
+# deliberately not forbidden here.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_must_use = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
