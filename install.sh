@@ -183,7 +183,7 @@ if [ -d "$SCRIPT_DIR/.kervan/skills" ]; then
 fi
 if [ -d "$SCRIPT_DIR/kervan-core/tests/fixtures" ]; then
   mkdir -p "$INSTALL_DIR/fixtures"
-  cp -r "$SCRIPT_DIR/kervan-core/tests/fixtures/." "$INSTALL_DIR/fixtures/"
+  cp -R "$SCRIPT_DIR/kervan-core/tests/fixtures/." "$INSTALL_DIR/fixtures/"
   echo "✓ DAG templates & fixtures → $INSTALL_DIR/fixtures/"
 fi
 
