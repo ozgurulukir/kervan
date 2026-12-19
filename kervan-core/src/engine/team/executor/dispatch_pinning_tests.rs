@@ -20,7 +20,6 @@ fn make_api_client() -> Arc<UnifiedClient> {
     Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: None,
-        max_retries: None,
         api_path: None,
     }))
 }
@@ -498,7 +497,6 @@ async fn sequence_merge_chaining_agent_two_sees_agent_one_work() {
     let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
     let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
@@ -844,7 +842,6 @@ async fn capability_merge_failure_stalls_dependent_into_unreachable_sweep() {
     let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some(base_url),
-        max_retries: Some(0),
         api_path: None,
     }));
     let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(ChainWriteTool {
@@ -1176,7 +1173,6 @@ async fn sse_executor(bodies: Vec<String>, sessions: std::path::PathBuf) -> Team
     let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
     let cwd = sessions.parent().unwrap().to_path_buf();

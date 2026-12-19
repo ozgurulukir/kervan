@@ -1197,7 +1197,6 @@ mod tests {
                     // Dummy config for an engine that is never driven here.
                     api_key: String::new(),
                     base_url: None,
-                    max_retries: None,
                     api_path: None,
                 },
             )),

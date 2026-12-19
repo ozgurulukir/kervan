@@ -46,7 +46,6 @@ fn test_engine_with_memory(
         api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: Some(0),
             api_path: None,
         })),
         model: "claude-sonnet-4-20250514".to_string(),

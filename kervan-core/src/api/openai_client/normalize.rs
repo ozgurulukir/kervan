@@ -66,6 +66,11 @@ pub(super) enum NormalizedEvent {
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        /// Cached prompt tokens, a subset of the provider's `prompt_tokens`
+        /// but disjoint from the emitted `input_tokens` (the uncached
+        /// remainder). Carried so ingest can attribute them to the cache-read
+        /// bucket instead of losing the count (#1196).
+        cache_read_input_tokens: u64,
     },
     /// Provider `finish_reason`, unmapped (the emitter owns the
     /// Anthropic `stop_reason` mapping).
@@ -244,10 +249,29 @@ impl Normalizer {
         if input.is_none() && output.is_none() {
             return;
         }
+        // OpenAI's `cached_tokens` is a subset of `prompt_tokens`, while the
+        // engine-facing usage shape (shared with Anthropic) has disjoint input
+        // and cache-read buckets. Report only the uncached remainder as input
+        // so each token is charged once and telemetry does not double-count it.
+        // Both spellings are accepted: no captured provider chunk in the repo
+        // settles the dialect, and the OpenAI-native name wins when both are
+        // present (#1196).
+        let cache_read = usage
+            .get("prompt_tokens_details")
+            .and_then(|details| details.get("cached_tokens"))
+            .or_else(|| {
+                usage
+                    .get("input_tokens_details")
+                    .and_then(|details| details.get("cached_tokens"))
+            })
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        let uncached_input = input.unwrap_or(0).saturating_sub(cache_read);
         self.usage_emitted = true;
         events.push(NormalizedEvent::Usage {
-            input_tokens: input.unwrap_or(0),
+            input_tokens: uncached_input,
             output_tokens: output.unwrap_or(0),
+            cache_read_input_tokens: cache_read,
         });
     }
 

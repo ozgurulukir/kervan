@@ -39,7 +39,6 @@ pub(super) fn make_loop_config() -> QueryLoopConfig {
         api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         })),
         tools: vec![],
@@ -357,7 +356,6 @@ async fn query_loop_stops_when_event_channel_is_closed() {
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test".to_string(),
         base_url: Some(format!("http://{addr}")),
-        max_retries: None,
         api_path: None,
     }));
 
@@ -400,7 +398,6 @@ async fn repeated_context_overflow_400_terminates_within_retry_budget() {
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
 
@@ -448,7 +445,6 @@ async fn no_progress_compact_does_not_retry_forever() {
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
 
@@ -667,7 +663,6 @@ pub(super) fn promise_guard_config(
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
     config.tools = vec![tool];

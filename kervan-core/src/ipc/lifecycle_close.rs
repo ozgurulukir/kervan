@@ -8,7 +8,18 @@ use crate::engine::cross_session_db::{CrossSessionDb, SessionIndex};
 use crate::engine::evolution::EvolutionEngine;
 use crate::engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use crate::engine::telemetry::collector::TelemetryCollector;
-use crate::models::message::{ContentBlock, Message, MessageContent};
+use crate::models::message::{ContentBlock, Message, MessageContent, Usage};
+
+/// Total tokens for session telemetry. Cache buckets are disjoint from
+/// `input_tokens`, so they must be added explicitly or cached tokens vanish
+/// from the recorded session total (#1196).
+fn total_session_tokens(usage: &Usage) -> u64 {
+    usage
+        .input_tokens
+        .saturating_add(usage.output_tokens)
+        .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
+        .saturating_add(usage.cache_read_input_tokens.unwrap_or(0))
+}
 
 /// Dependencies required when cleaning up the last client of a shared session.
 pub struct SessionCloseDeps<'a> {
@@ -171,7 +182,7 @@ pub async fn lc_session_close(
 
                 if let Some(telemetry) = deps.telemetry {
                     let now = chrono::Utc::now().timestamp();
-                    let total_tokens = usage.input_tokens + usage.output_tokens;
+                    let total_tokens = total_session_tokens(&usage);
                     if let Err(e) = telemetry.record_session(
                         session_id,
                         now - duration_secs as i64,
@@ -254,5 +265,21 @@ pub async fn lc_session_close(
                 "[daemon] WARNING: keeping session '{session_id}' in memory because final persistence failed: {error}"
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_total_includes_disjoint_cache_buckets() {
+        let usage = Usage {
+            input_tokens: 40,
+            output_tokens: 30,
+            cache_creation_input_tokens: Some(7),
+            cache_read_input_tokens: Some(80),
+        };
+        assert_eq!(total_session_tokens(&usage), 157);
     }
 }

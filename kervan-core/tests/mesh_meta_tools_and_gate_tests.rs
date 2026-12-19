@@ -598,7 +598,6 @@ fn make_test_api_client() -> Arc<kervan_core::api::unified::UnifiedClient> {
         kervan_core::api::protocol::ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         },
     ))

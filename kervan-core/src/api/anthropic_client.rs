@@ -11,7 +11,6 @@ pub struct AnthropicClient {
     http_client: reqwest::Client,
     api_key: String,
     base_url: String,
-    max_retries: u32,
     api_path: Option<String>,
     /// True when the endpoint requires `x-opencode-session`.
     requires_session_header: bool,
@@ -29,7 +28,6 @@ pub use sse_stream::SseStream;
 // --- Client implementation ---
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
-const DEFAULT_MAX_RETRIES: u32 = 3;
 const API_VERSION: &str = "2023-06-01";
 
 // Long timeouts for streaming — SSE connections can stay open for minutes.
@@ -112,7 +110,6 @@ impl AnthropicClient {
             requires_session_header: super::is_opencode_endpoint(&base_url),
             session_header_fallback: uuid::Uuid::new_v4().to_string(),
             base_url,
-            max_retries: config.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
             api_path: config.api_path,
             scrubber: WireScrubber::default(),
         }
@@ -122,11 +119,6 @@ impl AnthropicClient {
     pub fn with_scrubber(mut self, scrubber: WireScrubber) -> Self {
         self.scrubber = scrubber;
         self
-    }
-
-    /// Returns the configured max retries.
-    pub fn max_retries(&self) -> u32 {
-        self.max_retries
     }
 
     /// Pre-warm the TLS connection pool by sending a lightweight request.

@@ -811,6 +811,19 @@ splitting the event type per provider would fork ingest for no
 wire-visible gain, and the two adapters already own their wire dialects
 internally.)
 
+The Anthropic SSE parser accepts both LF (`\n\n`) and CRLF (`\r\n\r\n`) event
+framing and flushes a complete final event that arrives without a trailing
+separator when the byte stream ends (#1196); a data line cut mid-JSON is
+dropped rather than surfaced as a parse error, and `[DONE]` / event-type lines
+stay swallowed; a complete provider error object at EOF surfaces as a stream
+error instead of ending the turn silently. OpenAI usage chunks forward `prompt_tokens_details.cached_tokens`
+(or the `input_tokens_details` spelling, since no captured chunk settles which
+dialect a gateway uses) as `cache_read_input_tokens` on the emitted
+`message_delta` usage, which ingest passes to the cost tracker. OpenAI's
+`prompt_tokens` already includes cached tokens, so the emitted `input_tokens`
+is the uncached remainder: the two buckets stay disjoint and the cost tracker
+charges each token once instead of charging cached tokens at both rates.
+
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per
 query when the situation says work is pending — the previous tool turn
@@ -2099,10 +2112,13 @@ what makes lexicographic order chronological), **shallow with bounded memory**
 `scan_truncated: true` when exceeded (#818) — the marker keeping at most 64
 names, and the body read capped at 256 KiB with top-level prefix recovery when
 `backtrace` overflows (#823); `symlink_metadata`, so a symlink is skipped rather
-than followed out of the directory), **non-destructive rotation** (reported
-artifacts past the newest 32 `.json` files are folded into `crash/archive.jsonl`,
-which itself rotates to `archive.jsonl.1` at 4 MiB, while unannounced artifacts
-are never removed and failed archive writes leave originals intact; #817), and
+than followed out of the directory), **non-destructive rotation** (only
+artifacts whose names are still in the marker and past the newest 32 `.json`
+files are folded into `crash/archive.jsonl`, which itself rotates to
+`archive.jsonl.1` at 4 MiB; an unreported artifact is never removed even when it
+is older than a reported one, a name that aged out of the capped 64-name marker
+is kept because it can no longer be told apart from an unreported artifact, and
+failed archive writes leave originals intact; #817, #1196), and
 **small and scrubbed** (timestamp, pid, version and a message line, stripping
 Unicode `Cf` bidi/zero-width format controls (#821) before scrubbing through
 `WireScrubber` — the hook scrubbed on the way in, but the journal and the

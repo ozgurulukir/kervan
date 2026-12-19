@@ -47,7 +47,6 @@ fn fast_fail_client() -> Arc<UnifiedClient> {
     Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some(format!("http://127.0.0.1:{port}")),
-        max_retries: Some(0),
         api_path: None,
     }))
 }

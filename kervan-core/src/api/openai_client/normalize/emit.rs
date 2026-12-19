@@ -58,12 +58,25 @@ pub(crate) fn emit_normalized(event: NormalizedEvent) -> Result<ApiStreamEvent, 
         NormalizedEvent::Usage {
             input_tokens,
             output_tokens,
+            cache_read_input_tokens,
         } => ApiStreamEvent::MessageDelta {
             delta: json!({}),
-            usage: json!({
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-            }),
+            // Omit the bucket when the cached count is absent or zero so
+            // streams without the detail field keep their previous usage
+            // shape. Ingest reads this exact key into
+            // `Usage::cache_read_input_tokens` for costing.
+            usage: if cache_read_input_tokens > 0 {
+                json!({
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cache_read_input_tokens": cache_read_input_tokens,
+                })
+            } else {
+                json!({
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                })
+            },
         },
         NormalizedEvent::Finish { reason } => {
             let stop_reason = match reason.as_str() {
