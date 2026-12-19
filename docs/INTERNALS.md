@@ -879,7 +879,7 @@ intact.
 
 ### 7. ⚡ Tool Execution Pipeline & Resolution Performance
 
-The tool execution engine (`kervan-core/src/tools/executor.rs`) routes and runs tool invocations across turns:
+The tool execution engine (`kervan-core/src/tools/executor/`) routes and runs tool invocations across turns:
 
 | Mechanism                  | Implementation                                                          | Benefit                                                                                    |
 | :------------------------- | :---------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |

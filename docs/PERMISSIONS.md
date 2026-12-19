@@ -61,13 +61,13 @@ The Kervan permission system consists of the following components (layered desig
 
 ### File Inventory
 
-| File                                       | Responsibility                                                                     |
-| ------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `kervan-core/src/permissions/manager.rs`   | `PermissionManager` + `PermissionMode` + `PermissionRule` + glob matching          |
-| `kervan-core/src/permissions/gate.rs`      | `PermissionGate` (pending request queue + oneshot channel) + `PermissionDecision`  |
-| `kervan-core/src/tools/executor.rs`        | `ToolExecutor` — tool execution pipeline, calls PermissionManager + PermissionGate |
-| `kervan-core/src/permissions/path_deny.rs` | Built-in write-path deny (`.env`, `.git`, `.ssh`), evaluated by the manager        |
-| `kervan-core/src/engine/security.rs`       | Dangerous command blocking, SSRF protection, content validation                    |
+| File                                           | Responsibility                                                                    |
+| ---------------------------------------------- | --------------------------------------------------------------------------------- |
+| `kervan-core/src/permissions/manager.rs`       | `PermissionManager` + `PermissionMode` + `PermissionRule` + glob matching         |
+| `kervan-core/src/permissions/gate.rs`          | `PermissionGate` (pending request queue + oneshot channel) + `PermissionDecision` |
+| `kervan-core/src/tools/executor/permission.rs` | `execute_tool_with_permission` — calls PermissionManager + PermissionGate         |
+| `kervan-core/src/permissions/path_deny.rs`     | Built-in write-path deny (`.env`, `.git`, `.ssh`), evaluated by the manager       |
+| `kervan-core/src/engine/security.rs`           | Dangerous command blocking, SSRF protection, content validation                   |
 
 ---
 
@@ -307,7 +307,7 @@ a late operator response finds no stale prompt to land on (#636).
 
 ## 5. ToolExecutor — Execution Pipeline
 
-**File**: `kervan-core/src/tools/executor.rs`
+**File**: `kervan-core/src/tools/executor/permission.rs`
 
 ### execute_tool_with_permission()
 

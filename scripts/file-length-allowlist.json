@@ -576,7 +576,7 @@
     "reason": "Shell alias advertised on every platform and matched in policy (#870)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": {
-    "max": 726,
+    "max": 536,
     "reason": "grandfathered cap (#433); raised for the mandatory #633 regression tests: limit clamp at every parse site + end-to-end hybrid-path bound (+76 lines of tests only); CatalogSelector enum replaces CatalogTarget options (#963)"
   },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
@@ -648,7 +648,7 @@
     "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3414,
+    "max": 2531,
     "reason": "headless temp-scratch admission test and actionable boundary denial messages (#1082 #1087)"
   },
   "kervan-core/src/tools/trait_def.rs": {
