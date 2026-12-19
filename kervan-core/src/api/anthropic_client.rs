@@ -4,6 +4,7 @@
 
 use super::error_scrub::{log_retry_after, scrub_error_body};
 use super::protocol::{ApiClientConfig, ApiError, CreateMessageRequest};
+use crate::mesh::wire_scrubber::WireScrubber;
 
 /// The Anthropic API client for streaming message creation.
 pub struct AnthropicClient {
@@ -16,6 +17,10 @@ pub struct AnthropicClient {
     requires_session_header: bool,
     /// Client-stable id used when a request carries no session id.
     session_header_fallback: String,
+    /// Installed by the daemon from `config.wire_secret_values()` so provider
+    /// error bodies cannot carry configured exact secrets into `ApiError`
+    /// (#1220). Default has no exact secrets, only credential patterns.
+    scrubber: WireScrubber,
 }
 
 mod sse_stream;
@@ -109,7 +114,14 @@ impl AnthropicClient {
             base_url,
             max_retries: config.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
             api_path: config.api_path,
+            scrubber: WireScrubber::default(),
         }
+    }
+
+    /// Install the daemon's configured scrubber before the client is shared.
+    pub fn with_scrubber(mut self, scrubber: WireScrubber) -> Self {
+        self.scrubber = scrubber;
+        self
     }
 
     /// Returns the configured max retries.
@@ -230,8 +242,8 @@ impl AnthropicClient {
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
-            let message = scrub_error_body(&raw);
-            log_retry_after(retry_after.as_deref());
+            let message = scrub_error_body(&self.scrubber, &raw);
+            log_retry_after(&self.scrubber, retry_after.as_deref());
 
             return Err(match status {
                 401 => ApiError::AuthError,
