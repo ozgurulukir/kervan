@@ -17,7 +17,7 @@ use crate::engine::catalog::{CatalogStore, IndexEntry};
 use crate::tools::trait_def::{ToolError, ToolResult};
 /// Serialize an entry with the serving project's slug attached, so
 /// cross-project result lists identify where each entry came from.
-pub(super) fn tagged_entry_json(project: &str, entry: &IndexEntry) -> Value {
+fn tagged_entry_json(project: &str, entry: &IndexEntry) -> Value {
     let mut v = serde_json::to_value(entry).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
         obj.insert("project".to_string(), json!(project));

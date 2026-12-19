@@ -9,7 +9,7 @@ use crate::tools::trait_def::*;
 
 mod cross_project;
 
-use cross_project::*;
+use cross_project::run_cross_project_action;
 
 /// Hard ceiling on the caller-supplied `limit` (issue #633).
 ///
