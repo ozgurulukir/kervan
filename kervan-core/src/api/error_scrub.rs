@@ -187,7 +187,11 @@ mod tests {
         }
     }
 
-    /// Serializes tests that mutate process-global API-key env vars.
+    /// Serializes only the env-mutating tests in this module. Env vars are
+    /// process-global, so other test threads in the same binary can still
+    /// briefly observe a temporary API-key value. Env-mutating assertions must
+    /// therefore rely on `EnvKeyGuard`'s drop restore, not assume this lock
+    /// isolates the value process-wide.
     static API_KEY_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Restores the saved env value on drop, including when an assertion panics.
