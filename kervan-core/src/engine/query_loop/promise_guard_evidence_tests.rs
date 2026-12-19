@@ -14,8 +14,8 @@ use super::{is_trivial_opener, reply_ends_with_question};
 /// evidence covers "nudge skipped" vs "nudge fires", not just the helper.
 /// Test prompts contain no question mark, and 40 is below the short-reply
 /// bound, so the only variable is the trivial-opener classification.
-fn first_turn_decision(prompt: &str, reply: Option<&str>) -> Option<PromiseNudgeTrigger> {
-    let trivial = is_trivial_opener(Some(prompt), reply);
+fn first_turn_decision(prompt: Option<&str>, reply: Option<&str>) -> Option<PromiseNudgeTrigger> {
+    let trivial = is_trivial_opener(prompt, reply);
     TurnRetryState::new(None).decide_promise_nudge(
         true,
         true,
@@ -37,9 +37,9 @@ fn first_turn_eight_vs_nine_char_boundary_is_kept() {
     assert_eq!(nine.chars().count(), 9);
     assert!(is_trivial_opener(Some(eight), None));
     assert!(!is_trivial_opener(Some(nine), None));
-    assert_eq!(first_turn_decision(eight, None), None);
+    assert_eq!(first_turn_decision(Some(eight), None), None);
     assert_eq!(
-        first_turn_decision(nine, None),
+        first_turn_decision(Some(nine), None),
         Some(PromiseNudgeTrigger::FirstTurn)
     );
 }
@@ -50,28 +50,32 @@ fn first_turn_eight_vs_nine_char_boundary_is_kept() {
 fn first_turn_boundary_counts_trimmed_chars_not_bytes() {
     // 12 raw chars trimming to 8: still exempt.
     assert!(is_trivial_opener(Some("  abcdefgh  "), None));
-    assert_eq!(first_turn_decision("  abcdefgh  ", None), None);
+    assert_eq!(first_turn_decision(Some("  abcdefgh  "), None), None);
     // Trimming to 9: no longer exempt.
     assert!(!is_trivial_opener(Some("  abcdefghi  "), None));
     assert_eq!(
-        first_turn_decision("  abcdefghi  ", None),
+        first_turn_decision(Some("  abcdefghi  "), None),
         Some(PromiseNudgeTrigger::FirstTurn)
     );
     // 4 CJK chars = 12 UTF-8 bytes; a byte count would wrongly un-exempt.
     let cjk = "你好世界";
     assert_eq!(cjk.len(), 12);
     assert!(is_trivial_opener(Some(cjk), None));
-    assert_eq!(first_turn_decision(cjk, None), None);
+    assert_eq!(first_turn_decision(Some(cjk), None), None);
 }
 
 /// (#1074 item 1) No user text is not treated as a trivial opener.
 #[test]
 fn first_turn_missing_user_text_is_not_trivial() {
     assert!(!is_trivial_opener(None, Some("How can I help?")));
+    assert_eq!(
+        first_turn_decision(None, Some("How can I help?")),
+        Some(PromiseNudgeTrigger::FirstTurn)
+    );
 }
 
 /// (#1074 item 2) KEEP question-trailer tolerance: closers, quotes,
-/// pictographs, `?!` and non-Latin question marks all count, while
+/// pictographs, `?!`/`!?` and non-Latin question marks all count, while
 /// trailing whitespace is ignored. Mutation target: `is_question_trailer`
 /// / `QUESTION_CHARS` in `reply_ends_with_question`.
 #[test]
@@ -81,6 +85,7 @@ fn question_ending_replies_are_tolerated() {
         "How can I help?   ",
         "How can I help? 😊",
         "How can I help?!",
+        "Are you ready!?",
         "How can I help?!”",
         "今天好吗？",
         "Are you ready?‽",
@@ -119,12 +124,12 @@ fn short_prompt_toleration_depends_on_reply_question_ending() {
     assert_eq!(prompt.chars().count(), 21);
     assert!(is_trivial_opener(Some(prompt), Some("How can I help? 😊")));
     assert_eq!(
-        first_turn_decision(prompt, Some("How can I help? 😊")),
+        first_turn_decision(Some(prompt), Some("How can I help? 😊")),
         None
     );
     assert!(!is_trivial_opener(Some(prompt), Some("Done.")));
     assert_eq!(
-        first_turn_decision(prompt, Some("Done.")),
+        first_turn_decision(Some(prompt), Some("Done.")),
         Some(PromiseNudgeTrigger::FirstTurn)
     );
     let long = "a".repeat(33);
