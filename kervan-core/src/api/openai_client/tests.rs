@@ -617,8 +617,9 @@ fn system_multi_block_join_and_empty_join_omission() {
 }
 
 /// Regression (#1196): the provider's cached-token detail must reach the
-/// `message_delta` usage sample the cost tracker reads, without rewriting the
-/// totals (the detail is a breakdown of them).
+/// `message_delta` usage sample the cost tracker reads. OpenAI includes cached
+/// tokens in `prompt_tokens`, so input is the uncached remainder — the two
+/// buckets must stay disjoint or the cost tracker charges cached tokens twice.
 #[test]
 fn cached_prompt_tokens_reach_the_usage_sample() {
     const CHUNK: &str = include_str!("../../../tests/fixtures/openai_usage_cached_tokens.json");
@@ -631,9 +632,18 @@ fn cached_prompt_tokens_reach_the_usage_sample() {
             _ => None,
         })
         .expect("usage event");
-    assert_eq!(usage["input_tokens"], 120, "reported totals stay intact");
+    assert_eq!(
+        usage["input_tokens"], 40,
+        "cached tokens leave the input bucket"
+    );
     assert_eq!(usage["output_tokens"], 30);
     assert_eq!(usage["cache_read_input_tokens"], 80);
+    assert_eq!(
+        usage["input_tokens"].as_u64().unwrap()
+            + usage["cache_read_input_tokens"].as_u64().unwrap(),
+        120,
+        "the disjoint buckets still account for the whole prompt"
+    );
 
     // Dialect fallback: no captured chunk settles which spelling a gateway
     // uses, so the alternate `input_tokens_details` is accepted too.
@@ -647,5 +657,6 @@ fn cached_prompt_tokens_reach_the_usage_sample() {
             _ => None,
         })
         .expect("usage event");
+    assert_eq!(alternate_usage["input_tokens"], 5);
     assert_eq!(alternate_usage["cache_read_input_tokens"], 4);
 }

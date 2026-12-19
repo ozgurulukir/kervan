@@ -345,13 +345,14 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
     // are folded into `crash/archive.jsonl` down to `MAX_RETAINED_CRASH_FILES`
     // without re-announcing on subsequent boots (#807, #817).
     let mut fixture = Fixture::new("history");
-    for minute in 0..70u32 {
+    let announced = kervan_core::engine::crash_report::MAX_REMEMBERED as u32;
+    for minute in 0..announced {
         fixture.plant_crash(&format!("20261130T21{minute:02}00.000Z"), minute);
     }
     // Seed the marker as the earlier announcing boots would have left it:
     // rotation now archives only names it lists, never files merely older than
     // the newest reported one.
-    let reported: Vec<String> = (0..70u32)
+    let reported: Vec<String> = (0..announced)
         .map(|minute| format!("20261130T21{minute:02}00.000Z-{minute}.json"))
         .collect();
     std::fs::write(
@@ -364,7 +365,7 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
     let first = health(&fixture.socket()).await;
     assert_eq!(
         first["last_crash"]["pid"],
-        json!(69),
+        json!(announced - 1),
         "the newest artifact is the one reported: {first}"
     );
     let _ = wait_for_file(
@@ -377,7 +378,7 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
     fixture.stop_daemon();
     fixture.start_daemon().await;
     let second = health(&fixture.socket()).await;
-    assert_eq!(second["last_crash"]["pid"], json!(69));
+    assert_eq!(second["last_crash"]["pid"], json!(announced - 1));
     let retained = kervan_core::engine::crash_report::MAX_RETAINED_CRASH_FILES;
     assert_eq!(
         second["crash_artifacts"],
@@ -386,7 +387,7 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
     );
     let archive = std::fs::read_to_string(fixture.crash_dir().join("archive.jsonl"))
         .expect("archive.jsonl created on rotation");
-    assert_eq!(archive.lines().count(), 70 - retained);
+    assert_eq!(archive.lines().count(), announced as usize - retained);
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     let log = fixture.log_text();

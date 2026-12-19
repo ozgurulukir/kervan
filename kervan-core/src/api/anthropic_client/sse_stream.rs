@@ -212,10 +212,22 @@ fn parse_event_block(event_block: &str) -> Option<Result<ApiStreamEvent, ApiErro
     }
 }
 
-/// Flush the leftover block when the byte stream ends. Emit only a fully
-/// parsed event: a data line cut mid-JSON is a fragment, not a protocol event,
-/// so it is dropped instead of surfacing as a bogus parse error. `[DONE]` and
-/// blocks without a data line are already swallowed by `parse_event_block`.
+/// Flush the leftover block when the byte stream ends. A data line cut
+/// mid-JSON is a fragment and is dropped; complete JSON — including provider
+/// errors — is parsed identically to separator-delimited events. `[DONE]` and
+/// blocks without a data line are swallowed by `parse_event_block`.
 fn flush_trailing_event(leftover: &str) -> Option<Result<ApiStreamEvent, ApiError>> {
-    parse_event_block(leftover)?.ok().map(Ok)
+    // Only a data line cut mid-JSON is a fragment: drop it instead of
+    // surfacing a bogus parse error. Complete JSON — including provider error
+    // objects — goes through the shared parser so EOF errors surface exactly
+    // as they do for separator-delimited events.
+    let data = leftover
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("data:"))
+        .map(str::trim)
+        .next_back()?;
+    if serde_json::from_str::<serde_json::Value>(data).is_err() {
+        return None;
+    }
+    parse_event_block(leftover)
 }

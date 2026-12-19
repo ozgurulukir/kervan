@@ -262,6 +262,51 @@ fn eof_flushes_a_complete_final_event_without_a_separator() {
 }
 
 #[test]
+fn eof_surfaces_a_complete_provider_error_without_a_separator() {
+    use bytes::Bytes;
+    use futures::StreamExt;
+    let items: Vec<Result<Bytes, reqwest::Error>> = vec![Ok(Bytes::from_static(
+        br#"data: {"error":{"code":"overloaded_error","message":"Overloaded"}}"#,
+    ))];
+    let mut stream = SseStream::new(futures::stream::iter(items));
+    let events = futures::executor::block_on(async move {
+        let mut out = Vec::new();
+        while let Some(event) = stream.next().await {
+            out.push(event);
+        }
+        out
+    });
+    assert_eq!(events.len(), 1, "a complete trailing error must surface");
+    match &events[0] {
+        Err(ApiError::BadRequest { message }) => assert!(
+            message.contains("overloaded_error"),
+            "unexpected error: {message}"
+        ),
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+}
+
+#[test]
+fn eof_drops_a_truncated_data_fragment() {
+    use bytes::Bytes;
+    use futures::StreamExt;
+    let items: Vec<Result<Bytes, reqwest::Error>> =
+        vec![Ok(Bytes::from_static(br#"data: {"type":"message_st"#))];
+    let mut stream = SseStream::new(futures::stream::iter(items));
+    let count = futures::executor::block_on(async move {
+        let mut count = 0;
+        while stream.next().await.is_some() {
+            count += 1;
+        }
+        count
+    });
+    assert_eq!(
+        count, 0,
+        "a mid-JSON fragment must not become a parse error"
+    );
+}
+
+#[test]
 fn crlf_framed_events_are_parsed_without_stalling() {
     let mut buffer = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_crlf\"}}\r\n\r\ndata: {\"type\":\"ping\"}\r\n\r\n".to_string();
     let first = parse_next_sse_event(&mut buffer)

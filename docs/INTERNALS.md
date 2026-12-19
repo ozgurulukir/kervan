@@ -815,13 +815,14 @@ The Anthropic SSE parser accepts both LF (`\n\n`) and CRLF (`\r\n\r\n`) event
 framing and flushes a complete final event that arrives without a trailing
 separator when the byte stream ends (#1196); a data line cut mid-JSON is
 dropped rather than surfaced as a parse error, and `[DONE]` / event-type lines
-stay swallowed. OpenAI usage chunks forward `prompt_tokens_details.cached_tokens`
+stay swallowed; a complete provider error object at EOF surfaces as a stream
+error instead of ending the turn silently. OpenAI usage chunks forward `prompt_tokens_details.cached_tokens`
 (or the `input_tokens_details` spelling, since no captured chunk settles which
 dialect a gateway uses) as `cache_read_input_tokens` on the emitted
-`message_delta` usage, which ingest passes to the cost tracker. Reported input
-and output totals stay as-is because those detail fields are a breakdown of
-them: this attributes the cached count to the cache-read bucket without
-rewriting provider usage.
+`message_delta` usage, which ingest passes to the cost tracker. OpenAI's
+`prompt_tokens` already includes cached tokens, so the emitted `input_tokens`
+is the uncached remainder: the two buckets stay disjoint and the cost tracker
+charges each token once instead of charging cached tokens at both rates.
 
 **Promise guard:** a text-only turn that executed nothing used to complete
 the query, stranding the user at "continue". The loop now nudges once per
