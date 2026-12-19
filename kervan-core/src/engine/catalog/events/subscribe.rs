@@ -13,6 +13,33 @@ use crate::engine::catalog::CatalogError;
 
 pub const DEFAULT_MAX_LAG: usize = 10_000;
 
+/// Refuse a resume position that retention has already removed from the log.
+/// Reading from the first *available* sequence would otherwise look like a
+/// clean handoff while silently dropping every pruned event in between.
+fn ensure_no_pruned_gap(log: &CatalogEventLog, resume_from: i64) -> Result<(), CatalogError> {
+    if let Some(first) = log.first_available_seq()? {
+        if resume_from < first {
+            return Err(CatalogError::Storage(format!(
+                "Cannot resume event watch from seq {} because the log was pruned and now starts at seq {}. To fix, re-attach from seq {}.",
+                resume_from,
+                first,
+                first.saturating_sub(1)
+            )));
+        }
+    } else if log.history_pruned()? {
+        let highest = log.highest_allocated_seq()?;
+        if resume_from <= highest {
+            return Err(CatalogError::Storage(format!(
+                "Cannot resume event watch from seq {} because the log was fully pruned through seq {}. To fix, re-attach from seq {}.",
+                resume_from,
+                highest,
+                highest
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A resumable event watch cursor that guarantees gap-free, ordered delivery.
 pub struct EventWatcher {
     log: CatalogEventLog,
@@ -22,6 +49,9 @@ pub struct EventWatcher {
     last_delivered_seq: i64,
     last_processed_seq: i64,
     max_lag: usize,
+    /// The pruned-gap guard enforces the explicit-resume contract only; a fresh
+    /// watch attaches at the head and must not be rejected by retention.
+    enforce_resume_boundary: bool,
 }
 
 impl std::fmt::Debug for EventWatcher {
@@ -32,6 +62,7 @@ impl std::fmt::Debug for EventWatcher {
             .field("last_delivered_seq", &self.last_delivered_seq)
             .field("last_processed_seq", &self.last_processed_seq)
             .field("max_lag", &self.max_lag)
+            .field("enforce_resume_boundary", &self.enforce_resume_boundary)
             .finish()
     }
 }
@@ -58,6 +89,9 @@ impl EventWatcher {
         max_lag: usize,
     ) -> Result<Self, CatalogError> {
         let start_pos = from_seq.unwrap_or(0);
+        // A pruned gap only breaks an explicit resume. A fresh watch attaches at
+        // the head, so retention must never reject it here or on a later catch-up.
+        let enforce_resume_boundary = from_seq.is_some();
 
         // 1. Subscribe to live broadcast bus FIRST (#512: buffer events before reading head)
         let rx = log.subscribe_events();
@@ -70,6 +104,9 @@ impl EventWatcher {
                     requested, last_seq, last_seq
                 )));
             }
+        }
+        if enforce_resume_boundary {
+            ensure_no_pruned_gap(&log, start_pos + 1)?;
         }
 
         // 2. Read historical committed events up to last_seq
@@ -87,6 +124,7 @@ impl EventWatcher {
             last_delivered_seq: start_pos,
             last_processed_seq: last_seq,
             max_lag,
+            enforce_resume_boundary,
         })
     }
 
@@ -125,6 +163,9 @@ impl EventWatcher {
 
                     // Gap detected in live stream (e.g. cross-process commit or missed broadcast)
                     if rec.seq > self.last_processed_seq + 1 {
+                        if self.enforce_resume_boundary {
+                            ensure_no_pruned_gap(&self.log, self.last_processed_seq + 1)?;
+                        }
                         let missing = self
                             .log
                             .read_all_filtered_async(
@@ -167,6 +208,9 @@ impl EventWatcher {
                         )));
                     }
 
+                    if self.enforce_resume_boundary {
+                        ensure_no_pruned_gap(&self.log, self.last_processed_seq + 1)?;
+                    }
                     let missed_records = self
                         .log
                         .read_all_filtered_async(
@@ -191,6 +235,9 @@ impl EventWatcher {
                 }
                 Err(RecvError::Closed) => {
                     // Final check on DB in case events were committed before shutdown
+                    if self.enforce_resume_boundary {
+                        ensure_no_pruned_gap(&self.log, self.last_processed_seq + 1)?;
+                    }
                     let trailing = self
                         .log
                         .read_all_filtered_async(
@@ -291,5 +338,89 @@ pub async fn run_data_version_poller(
             }
             _ = stop_requested(&mut stop_rx) => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod issue_1188_tests {
+    use super::*;
+    use crate::engine::catalog::events::Precondition;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn watch_resume_over_pruned_gap_is_rejected() {
+        let temp = tempdir().unwrap();
+        let log = CatalogEventLog::open(temp.path().join("events.db")).unwrap();
+        for i in 1..=4 {
+            log.append(
+                "deliverable/proj/doc.txt",
+                Precondition::Unconditional,
+                vec![
+                    crate::engine::catalog::events::UncommittedEvent::deliverable_version_recorded(
+                        format!("urn:kervan:artifact:proj:doc:{}", i),
+                        format!("docs/doc-{}.txt", i),
+                        format!("hash-{}", i),
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap();
+        }
+        assert_eq!(log.prune_events_before_seq(3).unwrap(), 2);
+
+        let err = EventWatcher::new(log.clone(), Some(0), WatchFilter::default())
+            .expect_err("resuming before a pruned prefix must not silently skip sequences");
+        assert!(
+            err.to_string().contains("pruned")
+                && err.to_string().contains("seq 3")
+                && err.to_string().contains("re-attach from seq 2"),
+            "unexpected error: {}",
+            err
+        );
+
+        // Resuming at the first retained sequence remains a clean handoff.
+        let watcher = EventWatcher::new(log, Some(2), WatchFilter::default()).unwrap();
+        assert_eq!(watcher.last_delivered_seq(), 2);
+    }
+
+    #[tokio::test]
+    async fn fresh_watch_across_pruned_history_is_accepted() {
+        let temp = tempdir().unwrap();
+        let log = CatalogEventLog::open(temp.path().join("events.db")).unwrap();
+        for i in 1..=4 {
+            log.append(
+                "deliverable/proj/doc.txt",
+                Precondition::Unconditional,
+                vec![
+                    crate::engine::catalog::events::UncommittedEvent::deliverable_version_recorded(
+                        format!("urn:kervan:artifact:proj:doc:{}", i),
+                        format!("docs/doc-{}.txt", i),
+                        format!("hash-{}", i),
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap();
+        }
+        assert_eq!(log.prune_events_before_seq(3).unwrap(), 2);
+
+        // A fresh watch (from_seq = None) attaches at the head even though
+        // retention removed seq 1-2; it must replay the retained events 3 and 4.
+        let mut watcher = EventWatcher::new(log, None, WatchFilter::default()).unwrap();
+        assert_eq!(watcher.last_delivered_seq(), 0);
+
+        for expected_seq in [3, 4] {
+            let event = tokio::time::timeout(Duration::from_secs(2), watcher.next())
+                .await
+                .expect("fresh watch must not hang")
+                .unwrap()
+                .expect("retained history must be delivered");
+            assert_eq!(event.seq, expected_seq);
+        }
+        assert_eq!(watcher.last_delivered_seq(), 4);
     }
 }

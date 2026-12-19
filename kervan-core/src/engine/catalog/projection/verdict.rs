@@ -2,8 +2,9 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-use crate::engine::catalog::policy::FreshnessStatus;
+use crate::engine::catalog::policy::{FreshnessPolicy, FreshnessStatus};
 
 /// Tristate status for a projection verdict (Salsa-inspired Red-Green model).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,12 @@ pub struct Verdict {
     pub status: FreshnessStatus,
     pub evaluated_at: DateTime<Utc>,
     pub generation: u64,
+    /// Inputs the verdict was evaluated against. The warm path is only valid
+    /// for the same content, workspace root and policy; otherwise a Green
+    /// verdict would vouch for bytes that were never checked.
+    pub content_hash: String,
+    pub workspace_root: PathBuf,
+    pub policy: FreshnessPolicy,
 }
 
 impl Verdict {
@@ -32,7 +39,23 @@ impl Verdict {
             status,
             evaluated_at: Utc::now(),
             generation,
+            content_hash: String::new(),
+            workspace_root: PathBuf::new(),
+            policy: FreshnessPolicy::default(),
         }
+    }
+
+    /// Record the input identity this verdict was computed for.
+    pub fn with_inputs(
+        mut self,
+        content_hash: &str,
+        workspace_root: &Path,
+        policy: &FreshnessPolicy,
+    ) -> Self {
+        self.content_hash = content_hash.to_string();
+        self.workspace_root = workspace_root.to_path_buf();
+        self.policy = policy.clone();
+        self
     }
 
     pub fn is_fresh(&self) -> bool {

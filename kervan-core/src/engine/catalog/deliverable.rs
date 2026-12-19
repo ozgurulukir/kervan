@@ -133,17 +133,29 @@ pub fn record_deliverable(
 
     let content_hash = IndexEntry::compute_sha256(params.content);
 
-    // Fast-path: idempotent check if latest event on this stream already has identical content hash
+    // Fast-path: idempotent check if the latest event on this stream already
+    // has identical content. The caller's `versioned_rel` may name a fresh file
+    // that was never written, so only the recorded version may back the pointer.
     let existing_events = log.read_stream(&stream_id)?;
     if let Some(last) = existing_events.last() {
         if let Ok(payload) =
             serde_json::from_str::<DeliverableVersionRecordedPayload>(&last.payload)
         {
-            if payload.content_hash == content_hash {
-                let _ = fs_atomic::replace_symlink_atomic(&full_versioned, &full_pointer);
+            let recorded_rel = PathBuf::from(&payload.versioned_path);
+            let recorded_versioned = params.cwd.join(&recorded_rel);
+            let base_matches =
+                params.base_version.is_none() || params.base_version == Some(last.version);
+            if payload.content_hash == content_hash
+                && base_matches
+                && fs_atomic::validate_in_tree_rel(&recorded_rel).is_ok()
+                && recorded_versioned.is_file()
+            {
+                // A failed swap must surface: returning Unchanged here would
+                // claim success while the pointer still names an old version.
+                fs_atomic::replace_symlink_atomic(&recorded_versioned, &full_pointer)?;
                 return Ok(DeliverableOutcome::Unchanged {
                     version: last.version,
-                    versioned_path: full_versioned,
+                    versioned_path: recorded_versioned,
                     pointer_path: full_pointer,
                     content_hash,
                 });
@@ -566,5 +578,49 @@ mod tests {
 
         assert!(matches!(result, Ok(DeliverableOutcome::Recorded { .. })));
         assert!(dir.path().join("docs/latest.txt").exists());
+    }
+
+    #[test]
+    fn issue_1188_unchanged_fast_path_uses_recorded_version_and_propagates_swap_errors() {
+        let dir = tempdir().unwrap();
+        let log = CatalogEventLog::open(dir.path().join("log.db")).unwrap();
+        let pointer = Path::new("docs/latest.txt");
+        let recorded = Path::new("docs/artifacts/v1.txt");
+        let first = record_deliverable(params(dir.path(), pointer, recorded, b"v1"), &log).unwrap();
+        assert!(matches!(first, DeliverableOutcome::Recorded { .. }));
+
+        // Same bytes, but the caller supplies a versioned path that was never written.
+        let fresh = Path::new("docs/artifacts/v2-never-written.txt");
+        let second = record_deliverable(params(dir.path(), pointer, fresh, b"v1"), &log).unwrap();
+        let (version, versioned_path) = match &second {
+            DeliverableOutcome::Unchanged {
+                version,
+                versioned_path,
+                ..
+            } => (*version, versioned_path.clone()),
+            other => panic!("expected Unchanged, got {:?}", other),
+        };
+        assert_eq!(version, 1);
+        assert_eq!(versioned_path, dir.path().join(recorded));
+        assert!(!dir.path().join(fresh).exists());
+        assert_eq!(std::fs::read(dir.path().join(pointer)).unwrap(), b"v1");
+
+        // A stale base_version must not be swallowed by the fast path.
+        let mut stale = params(dir.path(), pointer, fresh, b"v1");
+        stale.base_version = Some(99);
+        assert!(matches!(
+            record_deliverable(stale, &log),
+            Ok(DeliverableOutcome::Conflict { .. })
+        ));
+
+        // A failed pointer swap must surface rather than report Unchanged.
+        std::fs::remove_file(dir.path().join(pointer)).unwrap();
+        std::fs::create_dir(dir.path().join(pointer)).unwrap();
+        let err = record_deliverable(params(dir.path(), pointer, recorded, b"v1"), &log)
+            .expect_err("pointer swap failure must be propagated");
+        assert!(matches!(
+            err,
+            CatalogError::Io(_) | CatalogError::Storage(_)
+        ));
     }
 }

@@ -18,6 +18,65 @@ impl CatalogEventLog {
         Ok(min)
     }
 
+    /// Lowest sequence number still present in the log, or `None` when empty.
+    pub fn first_available_seq(&self) -> Result<Option<i64>, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+        let seq: Option<i64> = conn
+            .query_row("SELECT MIN(seq) FROM events;", [], |row| row.get(0))
+            .map_err(map_sqlite_err)?;
+        Ok(seq)
+    }
+
+    /// Highest sequence ever allocated, including rows removed by pruning.
+    pub fn highest_allocated_seq(&self) -> Result<i64, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+        let seq: i64 = conn
+            .query_row(
+                "SELECT COALESCE(seq, 0) FROM sqlite_sequence WHERE name = 'events';",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?
+            .unwrap_or(0);
+        Ok(seq)
+    }
+
+    /// Whether retention pruning removed events from the front of the log.
+    ///
+    /// `sqlite_sequence` keeps the AUTOINCREMENT high-water mark after DELETE,
+    /// so a fully pruned log is detectable even when no rows remain.
+    pub fn history_pruned(&self) -> Result<bool, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+        let first: Option<i64> = conn
+            .query_row("SELECT MIN(seq) FROM events;", [], |row| row.get(0))
+            .map_err(map_sqlite_err)?;
+        let allocated: i64 = conn
+            .query_row(
+                "SELECT COALESCE(seq, 0) FROM sqlite_sequence WHERE name = 'events';",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?
+            .unwrap_or(0);
+        let present: i64 = conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events;", [], |row| {
+                row.get(0)
+            })
+            .map_err(map_sqlite_err)?;
+        Ok(first.map_or(allocated > 0, |seq| seq > 1) || allocated > present)
+    }
+
     /// Delete every event with `seq < min_seq_exclusive` that no registered
     /// consumer still needs (#454). Returns the number of deleted rows.
     pub fn prune_events_before_seq(&self, min_seq_exclusive: i64) -> Result<usize, CatalogError> {

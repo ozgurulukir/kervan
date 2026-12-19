@@ -88,8 +88,8 @@
     "reason": "shared instruction_candidate_paths extraction for stat signature (#1143)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
-    "max": 570,
-    "reason": "Migrate daemon eprintln! calls to timestamped log_lifecycle! (#801)"
+    "max": 626,
+    "reason": "Recorded-path and base_version validation on the Unchanged fast path, swap-error propagation, and its regression test (#1188)"
   },
   "kervan-core/src/engine/catalog/event_bus.rs": {
     "max": 307,
@@ -102,6 +102,10 @@
   "kervan-core/src/engine/catalog/events/mod.rs": {
     "max": 845,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/catalog/events/subscribe.rs": {
+    "max": 426,
+    "reason": "Gated the pruned-gap guard to explicit resumes and added the fresh-watch regression test; the corrected hint and assertion from #1188 remain"
   },
   "kervan-core/src/engine/catalog/events/types.rs": {
     "max": 315,
@@ -140,16 +144,16 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/projection/mod.rs": {
-    "max": 633,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 956,
+    "reason": "Per-URN seq-aware event application, downstream invalidation on externally folded hash changes, and three hermetic projection regression tests (#1188)"
   },
   "kervan-core/src/engine/catalog/search/bm25.rs": {
     "max": 336,
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/store.rs": {
-    "max": 2434,
-    "reason": "combined growth: blocking I/O moved to spawn_blocking with surfaced errors, beside the lock-poisoning and error-code sweeps (#969)"
+    "max": 2566,
+    "reason": "Fold-task Drop guard, accurate folded-local-write comment, and projection assertion in the cross-process visibility test (#1188)"
   },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 364,
