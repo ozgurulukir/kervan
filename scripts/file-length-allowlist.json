@@ -104,8 +104,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/catalog/events/subscribe.rs": {
-    "max": 371,
-    "reason": "Corrected last-delivered-seq remediation hint and its assertion in the pruned-gap watcher test (#1188)"
+    "max": 426,
+    "reason": "Gated the pruned-gap guard to explicit resumes and added the fresh-watch regression test; the corrected hint and assertion from #1188 remain"
   },
   "kervan-core/src/engine/catalog/events/types.rs": {
     "max": 315,
