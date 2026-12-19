@@ -73,7 +73,6 @@ fn make_engine(sessions_dir: &std::path::Path) -> QueryEngine {
         api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".into(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         })),
         model: MODEL.into(),

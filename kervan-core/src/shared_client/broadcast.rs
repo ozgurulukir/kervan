@@ -91,7 +91,6 @@ mod tests {
             api_client: Arc::new(Unified::new_anthropic(ApiClientConfig {
                 api_key: "k".into(),
                 base_url: None,
-                max_retries: None,
                 api_path: None,
             })),
             model: "m".into(),

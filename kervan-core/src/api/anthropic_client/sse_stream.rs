@@ -1,5 +1,7 @@
 //! Anthropic SSE stream parser: turns the byte stream into protocol
-//! events, tolerating split UTF-8 sequences and oversized frames.
+//! events, tolerating split UTF-8 sequences and oversized frames. Both LF
+//! and CRLF event framing are accepted, and a complete final event without a
+//! trailing separator is flushed at EOF.
 
 use bytes::Bytes;
 use futures::stream::Stream;
@@ -20,6 +22,8 @@ pub struct SseStream {
     buffer: String,
     /// Holds incomplete UTF-8 bytes from the previous chunk boundary.
     pending_bytes: Vec<u8>,
+    /// Set once the byte stream reached EOF, so the flushed tail is emitted once.
+    eof_reached: bool,
 }
 
 impl SseStream {
@@ -32,6 +36,7 @@ impl SseStream {
             inner: Box::pin(byte_stream),
             buffer: String::new(),
             pending_bytes: Vec::new(),
+            eof_reached: false,
         }
     }
 }
@@ -46,6 +51,10 @@ impl Stream for SseStream {
             // Try to extract a complete SSE event from the buffer
             if let Some(event) = parse_next_sse_event(&mut this.buffer) {
                 return Poll::Ready(Some(event));
+            }
+            if this.eof_reached {
+                // The trailing block was already flushed on the EOF poll.
+                return Poll::Ready(None);
             }
 
             // Need more data from the byte stream
@@ -106,8 +115,12 @@ impl Stream for SseStream {
                     return Poll::Ready(Some(Err(ApiError::NetworkError(msg))));
                 }
                 Poll::Ready(None) => {
-                    // Stream ended
-                    return Poll::Ready(None);
+                    // Stream ended: a final event may be complete but lack its
+                    // trailing separator. Flush it once; the flag above stops
+                    // any later poll from re-reading the byte stream.
+                    this.eof_reached = true;
+                    let leftover = std::mem::take(&mut this.buffer);
+                    return Poll::Ready(flush_trailing_event(&leftover));
                 }
                 Poll::Pending => {
                     return Poll::Pending;
@@ -117,17 +130,35 @@ impl Stream for SseStream {
     }
 }
 
+/// Earliest SSE separator: `(block_len, separator_len)`. Consumers must remove
+/// the exact length found — LF framing is 2 bytes, CRLF framing is 4 — or a
+/// CRLF stream stalls with the stray `\r` stuck at the head of the buffer.
+fn find_event_separator(buffer: &str) -> Option<(usize, usize)> {
+    let lf = buffer.find("\n\n").map(|pos| (pos, 2));
+    let crlf = buffer.find("\r\n\r\n").map(|pos| (pos, 4));
+    match (lf, crlf) {
+        (Some(l), Some(c)) => Some(if l.0 <= c.0 { l } else { c }),
+        (Some(l), None) => Some(l),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
 /// Parse the next complete SSE event from the buffer.
 /// Returns None if no complete event is available yet.
 pub(super) fn parse_next_sse_event(
     buffer: &mut String,
 ) -> Option<Result<ApiStreamEvent, ApiError>> {
-    // SSE events are separated by double newlines
-    let event_end = buffer.find("\n\n")?;
+    let (event_end, separator_len) = find_event_separator(buffer)?;
     let event_block = buffer[..event_end].to_string();
-    // Remove the consumed event + the double newline separator
-    *buffer = buffer[event_end + 2..].to_string();
+    *buffer = buffer[event_end + separator_len..].to_string();
+    parse_event_block(&event_block)
+}
 
+/// Parse one already-delimited event block. Shared by the normal separator
+/// path and the EOF flush so both swallow `[DONE]` and event-type lines and
+/// surface provider error objects identically.
+fn parse_event_block(event_block: &str) -> Option<Result<ApiStreamEvent, ApiError>> {
     let mut data_line: Option<&str> = None;
 
     for line in event_block.lines() {
@@ -179,4 +210,12 @@ pub(super) fn parse_next_sse_event(
             e, data
         )))),
     }
+}
+
+/// Flush the leftover block when the byte stream ends. Emit only a fully
+/// parsed event: a data line cut mid-JSON is a fragment, not a protocol event,
+/// so it is dropped instead of surfacing as a bogus parse error. `[DONE]` and
+/// blocks without a data line are already swallowed by `parse_event_block`.
+fn flush_trailing_event(leftover: &str) -> Option<Result<ApiStreamEvent, ApiError>> {
+    parse_event_block(leftover)?.ok().map(Ok)
 }

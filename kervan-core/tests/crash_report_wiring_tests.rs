@@ -348,6 +348,17 @@ async fn a_full_crash_history_does_not_re_announce_on_every_boot() {
     for minute in 0..70u32 {
         fixture.plant_crash(&format!("20261130T21{minute:02}00.000Z"), minute);
     }
+    // Seed the marker as the earlier announcing boots would have left it:
+    // rotation now archives only names it lists, never files merely older than
+    // the newest reported one.
+    let reported: Vec<String> = (0..70u32)
+        .map(|minute| format!("20261130T21{minute:02}00.000Z-{minute}.json"))
+        .collect();
+    std::fs::write(
+        fixture.crash_dir().join(".reported.json"),
+        serde_json::to_vec(&json!({ "reported": reported })).unwrap(),
+    )
+    .unwrap();
 
     fixture.start_daemon().await;
     let first = health(&fixture.socket()).await;

@@ -6,7 +6,6 @@ fn test_openai_client_new() {
     let config = ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some("https://api.openai.com".to_string()),
-        max_retries: Some(3),
         api_path: None,
     };
     let client = OpenAiClient::new(config);
@@ -19,7 +18,6 @@ fn opencode_endpoint_sends_session_header() {
     let client = OpenAiClient::new(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some("https://opencode.ai/inference/go/openai/v1".to_string()),
-        max_retries: None,
         api_path: None,
     });
     let headers = client.session_headers(Some("conv-42"));
@@ -36,7 +34,6 @@ fn other_endpoints_get_no_session_header() {
     let client = OpenAiClient::new(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some("https://api.z.ai/api/coding/paas/v4".to_string()),
-        max_retries: None,
         api_path: None,
     });
     assert!(client
@@ -245,7 +242,6 @@ fn dialect_client(base_url: &str) -> OpenAiClient {
     OpenAiClient::new(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: Some(base_url.to_string()),
-        max_retries: None,
         api_path: None,
     })
 }
@@ -618,4 +614,38 @@ fn system_multi_block_join_and_empty_join_omission() {
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "empty system join must be omitted");
     assert_eq!(messages[0]["role"], "user");
+}
+
+/// Regression (#1196): the provider's cached-token detail must reach the
+/// `message_delta` usage sample the cost tracker reads, without rewriting the
+/// totals (the detail is a breakdown of them).
+#[test]
+fn cached_prompt_tokens_reach_the_usage_sample() {
+    const CHUNK: &str = include_str!("../../../tests/fixtures/openai_usage_cached_tokens.json");
+    let mut stream = OpenAiSseStream::new(futures::stream::empty());
+    let events = stream.translate_chunk(CHUNK);
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            Ok(ApiStreamEvent::MessageDelta { usage, .. }) => Some(usage),
+            _ => None,
+        })
+        .expect("usage event");
+    assert_eq!(usage["input_tokens"], 120, "reported totals stay intact");
+    assert_eq!(usage["output_tokens"], 30);
+    assert_eq!(usage["cache_read_input_tokens"], 80);
+
+    // Dialect fallback: no captured chunk settles which spelling a gateway
+    // uses, so the alternate `input_tokens_details` is accepted too.
+    let alternate = r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"input_tokens_details":{"cached_tokens":4}}}"#;
+    let mut other = OpenAiSseStream::new(futures::stream::empty());
+    let alternate_events = other.translate_chunk(alternate);
+    let alternate_usage = alternate_events
+        .iter()
+        .find_map(|event| match event {
+            Ok(ApiStreamEvent::MessageDelta { usage, .. }) => Some(usage),
+            _ => None,
+        })
+        .expect("usage event");
+    assert_eq!(alternate_usage["cache_read_input_tokens"], 4);
 }

@@ -386,7 +386,6 @@ async fn test_team_wall_clock_timeout_enforcement() {
     let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test-key".to_string(),
         base_url: None,
-        max_retries: None,
         api_path: None,
     }));
     let kit = kervan_core::engine::kit::HeadlessEngineKit::for_test();

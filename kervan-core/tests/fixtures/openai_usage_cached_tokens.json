@@ -1,0 +1,15 @@
+{
+  "choices": [],
+  "created": 0,
+  "id": "chatcmpl-cache-read",
+  "model": "gpt-4o",
+  "object": "chat.completion.chunk",
+  "usage": {
+    "prompt_tokens": 120,
+    "completion_tokens": 30,
+    "total_tokens": 150,
+    "prompt_tokens_details": {
+      "cached_tokens": 80
+    }
+  }
+}

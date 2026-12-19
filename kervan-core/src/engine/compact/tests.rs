@@ -186,7 +186,6 @@ async fn loop_config_with(base_url: String) -> (QueryLoopConfig, tokio::sync::wa
         api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: Some(base_url),
-            max_retries: Some(0),
             api_path: None,
         })),
         model: "test-model".to_string(),

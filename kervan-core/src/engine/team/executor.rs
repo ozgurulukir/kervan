@@ -3138,7 +3138,6 @@ mod tests {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         }))
     }
@@ -4432,7 +4431,6 @@ mod team_budget_tests {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         }))
     }
@@ -4649,7 +4647,6 @@ mod worktree_preservation_tests {
         Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         }))
     }

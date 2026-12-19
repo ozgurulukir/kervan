@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 pub struct ApiClientConfig {
     pub api_key: String,
     pub base_url: Option<String>,
-    pub max_retries: Option<u32>,
     /// Optional: override the API path after the base URL.
     /// - `None` (default): auto-detect (smart URL construction)
     /// - `Some("")`: use base_url as the full endpoint, no path appended

@@ -22,9 +22,10 @@
 //! * **Bounded, non-destructive retention.** Reporting records the names it
 //!   reported in a `.reported.json` marker next to them (temp + rename, so a
 //!   crash mid-write cannot tear it), and once more than
-//!   [`rotate::MAX_RETAINED_CRASH_FILES`] raw artifacts exist, already-announced
-//!   files beyond the cap are folded into `crash/archive.jsonl`. Unannounced
-//!   artifacts are never removed.
+//!   [`rotate::MAX_RETAINED_CRASH_FILES`] raw artifacts exist, only artifacts
+//!   whose names are still in the marker and beyond the cap are folded into
+//!   `crash/archive.jsonl`. Unannounced artifacts are never removed, and a name
+//!   that aged out of the capped marker is kept as well.
 //! * **Small and scrubbed.** A payload carries timestamp, pid, version and the
 //!   first line of the panic message — each scrubbed through `WireScrubber`
 //!   (the hook scrubs on the way in, but the journal and the pre-handshake

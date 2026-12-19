@@ -1148,7 +1148,6 @@ mod tests {
         let api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         }));
         QueryEngineConfig {
@@ -2385,7 +2384,6 @@ mod tests {
             api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
                 api_key: "test".to_string(),
                 base_url: None,
-                max_retries: None,
                 api_path: None,
             })),
             tools: vec![],
@@ -2656,7 +2654,6 @@ mod cleanup_pass0_tests {
                 crate::api::protocol::ApiClientConfig {
                     api_key: "test-key".to_string(),
                     base_url: None,
-                    max_retries: None,
                     api_path: None,
                 },
             )),

@@ -67,7 +67,6 @@ fn make_test_config() -> QueryLoopConfig {
         api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         })),
         tools: vec![],

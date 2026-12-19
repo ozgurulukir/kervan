@@ -116,7 +116,6 @@ mod tests {
         let client = OpenAiClient::new(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: Some(base_url),
-            max_retries: None,
             api_path: None,
         })
         .with_scrubber(configured_scrubber());
@@ -135,7 +134,6 @@ mod tests {
         let client = AnthropicClient::new(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: Some(base_url),
-            max_retries: None,
             api_path: None,
         })
         .with_scrubber(configured_scrubber());
@@ -161,7 +159,6 @@ mod tests {
                 UnifiedClient::new_openai(ApiClientConfig {
                     api_key: "test-key".to_string(),
                     base_url: Some(openai_url),
-                    max_retries: None,
                     api_path: None,
                 })
                 .with_scrubber(configured_scrubber()),
@@ -171,7 +168,6 @@ mod tests {
                 UnifiedClient::new_anthropic(ApiClientConfig {
                     api_key: "test-key".to_string(),
                     base_url: Some(anthropic_url),
-                    max_retries: None,
                     api_path: None,
                 })
                 .with_scrubber(configured_scrubber()),
@@ -248,7 +244,6 @@ mod tests {
         let client = AnthropicClient::new(ApiClientConfig {
             api_key: ENV_KEY.to_string(),
             base_url: Some(base_url),
-            max_retries: None,
             api_path: None,
         })
         .with_scrubber(WireScrubber::new(&secrets));

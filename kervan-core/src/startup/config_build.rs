@@ -138,7 +138,6 @@ pub(crate) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
                 let config = ApiClientConfig {
                     api_key,
                     base_url,
-                    max_retries: None,
                     api_path: None,
                 };
                 Arc::new(UnifiedClient::new_openai(config).with_scrubber(
@@ -156,7 +155,6 @@ pub(crate) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
                 let config = ApiClientConfig {
                     api_key,
                     base_url,
-                    max_retries: None,
                     api_path,
                 };
                 Arc::new(UnifiedClient::new_anthropic(config).with_scrubber(

@@ -101,7 +101,6 @@ async fn context_overflow_bad_request_forces_over_budget_compaction() {
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
 
@@ -156,7 +155,6 @@ async fn blocking_budget_no_progress_terminates_with_compact_no_progress_error()
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
 
@@ -249,7 +247,6 @@ async fn compact_budget_abort_terminates_with_aborted_status() {
     config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
         api_key: "test".to_string(),
         base_url: Some(base_url),
-        max_retries: None,
         api_path: None,
     }));
     let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);

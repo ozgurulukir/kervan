@@ -66,6 +66,10 @@ pub(super) enum NormalizedEvent {
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        /// Cached prompt tokens, a subset of `input_tokens` under OpenAI
+        /// semantics. Carried so ingest can attribute them to the cache-read
+        /// bucket instead of losing the count (#1196).
+        cache_read_input_tokens: u64,
     },
     /// Provider `finish_reason`, unmapped (the emitter owns the
     /// Anthropic `stop_reason` mapping).
@@ -244,10 +248,26 @@ impl Normalizer {
         if input.is_none() && output.is_none() {
             return;
         }
+        // Detail fields are a breakdown of the totals under OpenAI semantics,
+        // so the totals above stay exactly as reported. Both spellings of the
+        // cached count are accepted: no captured provider chunk in the repo
+        // settles the dialect, and the OpenAI-native name wins when both are
+        // present (#1196).
+        let cache_read = usage
+            .get("prompt_tokens_details")
+            .and_then(|details| details.get("cached_tokens"))
+            .or_else(|| {
+                usage
+                    .get("input_tokens_details")
+                    .and_then(|details| details.get("cached_tokens"))
+            })
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
         self.usage_emitted = true;
         events.push(NormalizedEvent::Usage {
             input_tokens: input.unwrap_or(0),
             output_tokens: output.unwrap_or(0),
+            cache_read_input_tokens: cache_read,
         });
     }
 

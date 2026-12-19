@@ -1,11 +1,13 @@
 //! Bounded rotation for `<state root>/crash/` (#817).
 //!
 //! Keeps the newest [`MAX_RETAINED_CRASH_FILES`] artifacts plus **every**
-//! unannounced artifact untouched on disk. Older reported artifacts are folded
-//! into `crash/archive.jsonl` (itself size-capped with one `.1` backup) before
-//! their individual `.json` files are removed — so nothing is lost if the
-//! archive append fails, and `<state root>/crash/` stays well below
-//! [`super::MAX_SCANNED_ENTRIES`].
+//! artifact whose name is not in the reported marker untouched on disk. Older
+//! reported artifacts are folded into `crash/archive.jsonl` (itself size-capped
+//! with one `.1` backup) before their individual `.json` files are removed — so
+//! nothing is lost if the archive append fails, and `<state root>/crash/` stays
+//! well below [`super::MAX_SCANNED_ENTRIES`]. The marker is capped, so a name
+//! that aged out of it is indistinguishable from an unreported one and is kept;
+//! preservation wins over reclaiming disk.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -37,14 +39,19 @@ struct ArchivedCrash<'a> {
 
 /// Fold older, already-announced crash artifacts into `crash/archive.jsonl`.
 ///
-/// Unannounced artifacts are never touched: if the `.reported.json` marker is
-/// empty (no crash has ever been announced), nothing is archived; any artifact
-/// newer than the newest recorded name in the marker is also left intact.
+/// Only names present in the `.reported.json` marker are eligible. An empty
+/// marker (no crash has ever been announced) archives nothing, and neither does
+/// an artifact that was never announced even when it is older than a reported
+/// one: comparing names against a newest-reported cutoff used to delete files
+/// the operator had never seen reported.
+/// The marker holds at most [`super::MAX_REMEMBERED`] names, so a once-reported
+/// name that has aged out is deliberately kept — it cannot be told apart from
+/// an unreported artifact, and preserving it is the safe direction.
 pub(crate) fn rotate_reported(dir: &Path) {
     let reported = marker::read(&dir.join(marker::MARKER_FILE));
-    let Some(cutoff) = reported.iter().max().cloned() else {
+    if reported.is_empty() {
         return;
-    };
+    }
     let reported_set: HashSet<String> = reported.into_iter().collect();
 
     let Ok(read_dir) = std::fs::read_dir(dir) else {
@@ -70,7 +77,7 @@ pub(crate) fn rotate_reported(dir: &Path) {
     let excess = names.len() - MAX_RETAINED_CRASH_FILES;
     let candidates: Vec<&String> = names[..excess]
         .iter()
-        .filter(|name| reported_set.contains(*name) || name.as_str() <= cutoff.as_str())
+        .filter(|name| reported_set.contains(*name))
         .collect();
     if candidates.is_empty() {
         return;

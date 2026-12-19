@@ -141,8 +141,9 @@ fn rotation_archives_reported_excess_and_keeps_unreported_artifacts() {
     let crash = dir.path().join("crash");
     fs::create_dir_all(&crash).unwrap();
 
-    // Create MAX_RETAINED_CRASH_FILES + 5 older artifacts, mark the newest of
-    // that batch reported, then plant one newer unreported artifact.
+    // Create MAX_RETAINED_CRASH_FILES + 5 older artifacts, mark that whole
+    // batch reported (eligible for rotation), then plant one newer unreported
+    // artifact.
     let mut batch_names = Vec::new();
     for i in 0..(MAX_RETAINED_CRASH_FILES + 5) {
         let p = artifact(
@@ -153,7 +154,7 @@ fn rotation_archives_reported_excess_and_keeps_unreported_artifacts() {
         );
         batch_names.push(file_name(&p));
     }
-    seed_marker(&crash, &[batch_names.last().unwrap().clone()]);
+    seed_marker(&crash, &batch_names);
     let unreported = artifact(&crash, "20261201T000000.000Z", 999, "unreported");
 
     rotate::rotate_reported(&crash);
@@ -191,7 +192,7 @@ fn rotation_keeps_artifacts_when_archive_cannot_be_opened() {
         let p = artifact(&crash, &format!("20261130T03{i:02}00.000Z"), 1, "boom");
         names.push(file_name(&p));
     }
-    seed_marker(&crash, &[names.last().unwrap().clone()]);
+    seed_marker(&crash, &names);
     fs::create_dir_all(crash.join(rotate::ARCHIVE_FILE)).unwrap();
 
     rotate::rotate_reported(&crash);
@@ -213,7 +214,7 @@ fn rotation_refuses_symlink_archive_target() {
         let p = artifact(&crash, &format!("20261130T04{i:02}00.000Z"), 1, "boom");
         names.push(file_name(&p));
     }
-    seed_marker(&crash, &[names.last().unwrap().clone()]);
+    seed_marker(&crash, &names);
     std::os::unix::fs::symlink(&target, crash.join(rotate::ARCHIVE_FILE)).unwrap();
 
     rotate::rotate_reported(&crash);
@@ -292,4 +293,38 @@ fn a_legacy_root_test_artifact_never_becomes_the_last_crash() {
         newer_test.exists(),
         "legacy test artifact stays for forensics"
     );
+}
+
+#[test]
+fn rotation_keeps_an_older_unreported_artifact_but_archives_a_reported_one() {
+    let dir = TempDir::new().unwrap();
+    let crash = dir.path().join("crash");
+    // The oldest artifact was never announced; every newer one was. With 34
+    // artifacts the two oldest sit in the excess window, so only the reported
+    // one of the pair may be archived.
+    let unreported = artifact(&crash, "20261101T000000.000Z", 1, "never announced");
+    let mut reported_names = Vec::new();
+    for minute in 0..(MAX_RETAINED_CRASH_FILES + 1) {
+        let path = artifact(
+            &crash,
+            &format!("20261130T21{minute:02}00.000Z"),
+            minute as u32 + 2,
+            "announced",
+        );
+        reported_names.push(file_name(&path));
+    }
+    seed_marker(&crash, &reported_names);
+
+    rotate::rotate_reported(&crash);
+
+    assert!(
+        unreported.exists(),
+        "unreported artifact must survive rotation"
+    );
+    assert!(
+        !crash.join(&reported_names[0]).exists(),
+        "reported old artifact must be archived and removed"
+    );
+    let archive = fs::read_to_string(crash.join(rotate::ARCHIVE_FILE)).unwrap();
+    assert_eq!(archive.lines().count(), 1);
 }

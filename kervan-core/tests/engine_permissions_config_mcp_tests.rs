@@ -28,7 +28,6 @@ fn make_test_config() -> QueryLoopConfig {
         api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
             api_key: "test-key".to_string(),
             base_url: None,
-            max_retries: None,
             api_path: None,
         })),
         expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
