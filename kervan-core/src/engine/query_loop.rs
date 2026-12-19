@@ -1912,3 +1912,6 @@ mod compaction_policy_tests;
 mod promise_guard_flush_tests;
 #[cfg(test)]
 mod turn_loop_control_tests;
+
+#[cfg(test)]
+mod promise_guard_evidence_tests;
