@@ -80,7 +80,7 @@ done <<<"$SOURCES"
 for sub in public scripts patches; do
   [ -d "$SRC/$sub" ] || continue
   (cd "$SRC" && find "$sub" \( -type f -o -type l \)) >>"$MANIFEST"
-  mkdir -p "$DST/$sub" && cp -r "$SRC/$sub/." "$DST/$sub/"
+  mkdir -p "$DST/$sub" && cp -R "$SRC/$sub/." "$DST/$sub/"
 done
 
 # dist bundle directory — always cleared first, so neither an older build nor a
@@ -90,7 +90,7 @@ done
 rm -rf "$DST/dist" 2>/dev/null ||
   echo "⚠️  could not clear $DST/dist — an old bundle may still run" >&2
 if [ -d "$SRC/dist" ]; then
-  mkdir -p "$DST/dist" && cp -r "$SRC/dist/." "$DST/dist/"
+  mkdir -p "$DST/dist" && cp -R "$SRC/dist/." "$DST/dist/"
 fi
 
 # Package metadata: the mini workspace root resolves workspaces through it.

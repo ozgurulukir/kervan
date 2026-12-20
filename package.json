@@ -20,14 +20,14 @@
   },
   "scripts": {
     "prepare": "husky || exit 0",
-    "format": "prettier --write . && cargo fmt --manifest-path kervan-core/Cargo.toml --all",
-    "lint": "eslint . --ext .ts,.tsx && cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked -- -D warnings",
+    "format": "prettier --write . && cargo fmt --all",
+    "lint": "eslint . --ext .ts,.tsx && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "build:cli": "npm run build -w kervan-ipc",
     "check:web": "npm run check -w kervan-web",
-    "check": "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked",
-    "verify-all": "npx prettier --check . && cargo fmt --manifest-path kervan-core/Cargo.toml --check && node scripts/check-shell.mjs && node --test scripts/*.test.mjs && node scripts/check-file-length.mjs && node scripts/check-function-length.mjs && node scripts/check-lock-poisoning.mjs && node scripts/run-sh.mjs scripts/release-sync-version.sh --check && npm run lint && npm run typecheck && npm run check && npm test && cargo test --manifest-path kervan-core/Cargo.toml --locked"
+    "check": "cargo check --workspace --all-targets --all-features --locked",
+    "verify-all": "npx prettier --check . && cargo fmt --all -- --check && node scripts/check-shell.mjs && node --test scripts/*.test.mjs && node scripts/check-file-length.mjs && node scripts/check-function-length.mjs && node scripts/check-lock-poisoning.mjs && node scripts/run-sh.mjs scripts/release-sync-version.sh --check && npm run lint && npm run typecheck && npm run check && npm test && cargo test --workspace --locked"
   },
   "devDependencies": {
     "husky": "^9.1.0",

@@ -1,0 +1,6 @@
+# Keep the historical build output location after the workspace move (#1229):
+# CI caches, release artifacts and install scripts all expect
+# kervan-core/target/. Cargo resolves this relative path from the directory
+# containing .cargo/, i.e. the repository root.
+[build]
+target-dir = "kervan-core/target"

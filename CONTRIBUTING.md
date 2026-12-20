@@ -26,6 +26,8 @@ packages share one npm workspace root (single root lockfile).
 - **npm** ≥ 11
 - **ShellCheck** (`shellcheck`) — the `*.sh` gate, locally in `verify-all` and
   the pre-commit hook, and in CI
+- **jq** — required by `scripts/release-sync-version.sh` (the version-sync
+  gate in `verify-all` and CI); not shipped by stock macOS
 - Linux, macOS, or Windows (native; WSL2 also works)
 
 ## Building
@@ -43,7 +45,7 @@ For development without the installer:
 
 ```bash
 make install                                     # cargo fetch --locked + npm install
-cargo build --manifest-path kervan-core/Cargo.toml --release --locked
+cargo build --release --locked -p kervan-core
 npm run build:cli                                # bundle the TS CLI
 ```
 
@@ -54,8 +56,8 @@ resolving a new dependency graph.
 ## Running Tests
 
 ```bash
-# Rust test suite (library + integration; CI uses --test-threads=2)
-cargo test --manifest-path kervan-core/Cargo.toml --locked
+# Rust test suite for kervan-core + kervan-web (CI uses --test-threads=2)
+cargo test --workspace --locked
 make test-fast                                   # unit tests only
 
 # TypeScript test suites across all workspaces
@@ -88,7 +90,7 @@ being swallowed into an empty result.
 
 ```bash
 npm run verify-all   # format + shellcheck + self-tests + ratchets + version-sync + lint + typecheck + tests
-cargo fmt --manifest-path kervan-core/Cargo.toml --all
+cargo fmt --all
 ```
 
 The `*.sh` gates — the installer and version-sync self-tests,

@@ -70,6 +70,8 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 ```text
 .
 ├── kervan-core/          # Rust daemon & CLI binaries (kervan-core, kervan-team)
+├── kervan-web/           # Rust Axum web gateway (kervan-web, workspace member)
+├── Cargo.toml            # Root Cargo workspace: shared lockfile, profile, lints
 ├── ts-ipc/                # Shared IPC client library (kervan-ipc) and CLI
 ├── gateways/              # Surface-specific chat gateways
 │   ├── telegram/          # Telegram bot gateway (kervan-telegram)
@@ -114,6 +116,7 @@ existing fleet is a runbook procedure in
   require them; on a host without either, `npm run verify-all` reports the
   `*.sh` steps as skipped with the reason and CI enforces them. On Windows
   native that means Git Bash or WSL.
+- **jq** — used by the release version-sync gate; not shipped by stock macOS
 - An LLM API key (Anthropic, OpenRouter, or any OpenAI-compatible provider)
 
 ### Quick Start (Linux / macOS)
@@ -303,11 +306,11 @@ To set up the repository for development without running `install.sh`:
 # 1. Install all dependencies (Rust dependencies + hoisted npm workspaces)
 make install
 # Or manually:
-cd kervan-core && cargo fetch && cd ..
+cargo fetch --locked
 npm install
 
 # 2. Build Rust binaries & TS CLI bundle
-cargo build --manifest-path kervan-core/Cargo.toml --release
+cargo build --release --locked -p kervan-core
 npm run build:cli
 
 # 3. Configure your LLM provider
@@ -332,8 +335,8 @@ To verify your environment and run tests across workspaces:
 # Steps that need a POSIX shell or shellcheck report a skip if it is missing.
 npm run verify-all
 
-# Run Rust test suite
-cargo test --manifest-path kervan-core/Cargo.toml
+# Run Rust test suite for both workspace crates
+cargo test --workspace
 
 # Run TypeScript test suites across all workspaces
 npm test

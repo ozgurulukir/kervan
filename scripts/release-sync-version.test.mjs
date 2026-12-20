@@ -1,8 +1,8 @@
 // Self-tests for the version-sync check — `node --test scripts/release-sync-version.test.mjs`
 //
-// Each test builds a throwaway monorepo tree (its own Cargo.toml, manifests
-// and lockfile) and runs the real script against it, so the checked-in
-// version files are never read or written.
+// Each test builds a throwaway monorepo tree (its own Cargo manifests, Cargo
+// lockfile, Node manifests and lockfile) and runs the real script against it,
+// so the checked-in version files are never read or written.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -36,6 +36,7 @@ const MANIFESTS = [
   "gateways/feishu/package.json",
   "gateways/whatsapp/package.json",
 ];
+const CARGO_LOCK_CRATES = ["kervan-core", "kervan-web"];
 const tmpDirs = [];
 
 after(() => {
@@ -51,19 +52,45 @@ function makeTree() {
     path.join(root, "kervan-core/Cargo.toml"),
     `[package]\nname = "kervan-core"\nversion = "${VERSION}"\n`,
   );
+  fs.mkdirSync(path.join(root, "kervan-web"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "kervan-web/Cargo.toml"),
+    `[package]\nname = "kervan-web"\nversion = "${VERSION}"\n`,
+  );
+  writeCargoLock(root);
   fs.copyFileSync(SCRIPT, path.join(root, "scripts/release-sync-version.sh"));
-  for (const manifest of MANIFESTS) {
+  for (const [index, manifest] of MANIFESTS.entries()) {
     const target = path.join(root, manifest);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(
-      target,
-      `${JSON.stringify({ version: VERSION }, null, 2)}\n`,
-    );
+    const pkg = {
+      name: index === 0 ? "kervan-monorepo" : `kervan-test-${index}`,
+      version: VERSION,
+    };
+    // The stamp path regenerates package-lock.json with npm; a workspace root
+    // keeps the per-workspace entries that --check verifies.
+    if (index === 0) pkg.workspaces = ["ts-ipc", "gateways/*"];
+    fs.writeFileSync(target, `${JSON.stringify(pkg, null, 2)}\n`);
   }
   writeLock(root, (lock) => {
     for (const key of LOCK_KEYS) lock.packages[key] = { version: VERSION };
   });
   return root;
+}
+
+function writeCargoLock(root, core = VERSION, web = VERSION) {
+  fs.writeFileSync(
+    path.join(root, "Cargo.lock"),
+    `[[package]]\nname = "kervan-core"\nversion = "${core}"\n\n` +
+      `[[package]]\nname = "kervan-web"\nversion = "${web}"\n`,
+  );
+}
+
+function cargoLockVersion(root, crate) {
+  const lock = fs.readFileSync(path.join(root, "Cargo.lock"), "utf8");
+  const block = lock
+    .split("[[package]]")
+    .find((part) => part.includes(`name = "${crate}"`));
+  return block?.match(/version = "([^"]+)"/)?.[1] ?? null;
 }
 
 function writeLock(root, mutate) {
@@ -75,6 +102,19 @@ function writeLock(root, mutate) {
     packages: {},
   };
   mutate(lock);
+  // The real lockfile carries each workspace's package name; mirror that shape.
+  // npm 10/11 still leave existing workspace versions stale when only the
+  // manifests change, so the script has to stamp them itself.
+  for (const [key, entry] of Object.entries(lock.packages)) {
+    if (key === "") {
+      entry.name ??= "kervan-monorepo";
+      continue;
+    }
+    const manifest = path.join(root, `${key}/package.json`);
+    if (!entry.name && fs.existsSync(manifest)) {
+      entry.name = JSON.parse(fs.readFileSync(manifest, "utf8")).name;
+    }
+  }
   fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
 }
 
@@ -84,6 +124,23 @@ function runCheck(root) {
     [path.join(root, "scripts/release-sync-version.sh"), "--check"],
     {
       encoding: "utf8",
+    },
+  );
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function runStamp(root, env = {}) {
+  const result = spawnSync(
+    "bash",
+    [path.join(root, "scripts/release-sync-version.sh")],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, ...env },
     },
   );
   return {
@@ -103,12 +160,110 @@ function assertDrift(root, label) {
   assert.match(result.stderr, /DRIFT:/);
 }
 
+describe("release-sync-version stamping", () => {
+  test("a Rust manifest without a version line is refused, not silently kept", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, "kervan-web/Cargo.toml"),
+      '[package]\nname = "kervan-web"\nversion.workspace = true\n',
+    );
+    const result = runStamp(root);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(
+      result.stderr,
+      /could not stamp version in kervan-web\/Cargo.toml/,
+    );
+  });
+
+  test("stamping a drifted tree rewrites every manifest and both lockfiles", () => {
+    const root = makeTree();
+    writeCargoLock(root, "0.0.1", "0.0.1");
+    fs.writeFileSync(
+      path.join(root, "kervan-web/Cargo.toml"),
+      '[package]\nname = "kervan-web"\nversion = "0.0.1"\n',
+    );
+    writeLock(root, (lock) => {
+      for (const key of LOCK_KEYS) lock.packages[key] = { version: "0.0.1" };
+    });
+    for (const manifest of MANIFESTS) {
+      const target = path.join(root, manifest);
+      const pkg = JSON.parse(fs.readFileSync(target, "utf8"));
+      pkg.version = "0.0.1";
+      fs.writeFileSync(target, `${JSON.stringify(pkg, null, 2)}\n`);
+    }
+
+    const stamp = runStamp(root);
+    assert.equal(stamp.status, 0, stamp.stderr);
+    assert.match(
+      fs.readFileSync(path.join(root, "kervan-web/Cargo.toml"), "utf8"),
+      /version = "1\.2\.3"/,
+    );
+    for (const crate of CARGO_LOCK_CRATES) {
+      assert.equal(cargoLockVersion(root, crate), VERSION);
+    }
+    const nodeLock = JSON.parse(
+      fs.readFileSync(path.join(root, "package-lock.json"), "utf8"),
+    );
+    assert.equal(nodeLock.version, VERSION);
+    for (const manifest of MANIFESTS) {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.join(root, manifest), "utf8"),
+      );
+      assert.equal(pkg.version, VERSION, manifest);
+    }
+    const check = runCheck(root);
+    assert.equal(check.status, 0, check.stderr);
+  });
+
+  test("workspace lock versions are stamped even when npm leaves them stale", () => {
+    const root = makeTree();
+    writeLock(root, (lock) => {
+      for (const key of LOCK_KEYS) lock.packages[key] = { version: "0.0.1" };
+      lock.version = "0.0.1";
+    });
+    // A no-op npm isolates the script's own stamping from npm's version behavior.
+    const bin = path.join(root, "fake-bin");
+    fs.mkdirSync(bin);
+    const fakeNpm = path.join(bin, "npm");
+    fs.writeFileSync(fakeNpm, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(fakeNpm, 0o755);
+
+    const stamp = runStamp(root, {
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    });
+    assert.equal(stamp.status, 0, stamp.stderr);
+    const lock = JSON.parse(
+      fs.readFileSync(path.join(root, "package-lock.json"), "utf8"),
+    );
+    assert.equal(lock.version, VERSION);
+    for (const key of LOCK_KEYS) {
+      assert.equal(lock.packages[key].version, VERSION, key);
+    }
+  });
+});
+
 describe("release-sync-version --check", () => {
   test("an in-sync tree passes", () => {
     const result = runCheck(makeTree());
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /OK:/);
   });
+
+  for (const crate of CARGO_LOCK_CRATES) {
+    test(`a stale Cargo.lock version for ${crate} is reported as drift`, () => {
+      const root = makeTree();
+      writeCargoLock(
+        root,
+        crate === "kervan-core" ? "0.0.1" : VERSION,
+        crate === "kervan-web" ? "0.0.1" : VERSION,
+      );
+      assertDrift(root, `stale Cargo.lock '${crate}'`);
+      assert.match(
+        runCheck(root).stderr,
+        new RegExp(`DRIFT: Cargo.lock '${crate}'`),
+      );
+    });
+  }
 
   for (const key of LOCK_KEYS) {
     test(`a stale lockfile version at '${key}' is reported as drift`, () => {
@@ -126,6 +281,16 @@ describe("release-sync-version --check", () => {
       );
     });
   }
+
+  test("a stale kervan-web Cargo.toml version is reported as drift", () => {
+    const root = makeTree();
+    fs.writeFileSync(
+      path.join(root, "kervan-web/Cargo.toml"),
+      '[package]\nname = "kervan-web"\nversion = "0.0.1"\n',
+    );
+    assertDrift(root, "stale kervan-web manifest");
+    assert.match(runCheck(root).stderr, /DRIFT: kervan-web\/Cargo.toml/);
+  });
 
   test("a missing root version is reported as drift", () => {
     const root = makeTree();

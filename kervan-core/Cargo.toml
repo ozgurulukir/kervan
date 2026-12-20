@@ -69,29 +69,8 @@ proptest = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
-# Keep integer-overflow checks in the shipped binary (#474): the test suite
-# runs under the default dev profile where overflow checks are on, so the
-# release profile must not silently diverge from what the tests exercised.
-# panic = "abort" is deliberate: a panic in any spawned task takes the whole
-# daemon down; the trade-off is documented in docs/RELEASE.md.
-overflow-checks = true
-
-# Unified lint policy. `cargo clippy` (used by `make check-all` / CI) enforces
-# `-D warnings` on the command line; these table entries additionally make the
-# same policy explicit in the crate itself, so the lints apply even when
-# someone runs `cargo check`/`cargo clippy` without the Makefile wrapper.
-#
-# Note: `unsafe` is used legitimately in the sandbox (libc uid/gid, kill) and
-# main.rs, so we deliberately do NOT forbid it here.
-[lints.rust]
-unsafe_op_in_unsafe_fn = "warn"
-unused_must_use = "warn"
-
-[lints.clippy]
-all = "warn"
+# Profile and lints live in the root workspace (#1229): Cargo ignores profile
+# tables in non-root members, so keeping them here would leave kervan-web with
+# a divergent release build. Both crates inherit the same policy.
+[lints]
+workspace = true

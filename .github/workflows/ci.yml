@@ -51,20 +51,22 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: kervan-core
+          # Lockfile moved to the workspace root (#1229); target/ stays in
+          # kervan-core/target via .cargo/config.toml.
+          workspaces: .
           cache-on-failure: true
 
       # --all-targets --all-features matches the package script and the
       # documented commands (AGENTS.md): plain `cargo check`/`clippy` skips
       # tests and feature combinations (#473).
       - name: Cargo check
-        run: cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked
+        run: cargo check --workspace --all-targets --all-features --locked
 
       - name: Cargo fmt
-        run: cargo fmt --manifest-path kervan-core/Cargo.toml -- --check
+        run: cargo fmt --all -- --check
 
       - name: Cargo clippy
-        run: cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   # Version drift gate on every push/PR (#474): previously the only
   # Cargo-vs-manifest-vs-lockfile comparison lived in the tag-only release
@@ -110,11 +112,13 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: kervan-core
+          # Lockfile moved to the workspace root (#1229); target/ stays in
+          # kervan-core/target via .cargo/config.toml.
+          workspaces: .
           cache-on-failure: true
 
       - name: Cargo test
-        run: cargo test --manifest-path kervan-core/Cargo.toml --locked -- --test-threads=2
+        run: cargo test --workspace --locked -- --test-threads=2
 
   platform-smoke:
     name: "Platform smoke (${{ matrix.os }})"
@@ -145,7 +149,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: kervan-core
+          # Lockfile moved to the workspace root (#1229); target/ stays in
+          # kervan-core/target via .cargo/config.toml.
+          workspaces: .
           cache-on-failure: true
 
       - name: Record platform context
@@ -160,10 +166,10 @@ jobs:
           } > artifacts/platform-context.txt
 
       - name: Cargo check
-        run: cargo check --manifest-path kervan-core/Cargo.toml --locked
+        run: cargo check --workspace --locked
 
       - name: Platform-safe tests
-        run: cargo test --manifest-path kervan-core/Cargo.toml --locked --lib -- --test-threads=2
+        run: cargo test --workspace --locked --lib -- --test-threads=2
 
       # Windows IPC coverage (#892): the `--lib` step above never builds
       # `tests/`, so the named-pipe path was invisible on the one OS that
@@ -252,7 +258,7 @@ jobs:
       - name: Verify release version
         shell: bash
         run: |
-          cargo_version=$(cargo metadata --manifest-path kervan-core/Cargo.toml --locked --no-deps --format-version 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).packages[0].version))')
+          cargo_version=$(cargo metadata --locked --no-deps --format-version 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).packages.find(p=>p.name==="kervan-core").version))')
           package_version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')
           tag_version="${GITHUB_REF_NAME#v}"
           test "$cargo_version" = "$package_version"
@@ -339,7 +345,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: kervan-core
+          # Lockfile moved to the workspace root (#1229); target/ stays in
+          # kervan-core/target via .cargo/config.toml.
+          workspaces: .
           cache-on-failure: true
 
       - name: Install Node.js
