@@ -134,8 +134,8 @@ fn normalized_env_dir(value: Option<String>) -> Option<String> {
 /// touches `KERVAN_HOME` / `HOME` / `USERPROFILE` goes through this lock — one
 /// lock for the whole crate, not one per module (two uncoordinated locks do not
 /// serialize anything).
-#[cfg(test)]
-pub(crate) mod test_env {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_env {
     use std::ffi::OsString;
     use std::path::Path;
     use std::sync::{Mutex, MutexGuard};
@@ -164,13 +164,13 @@ pub(crate) mod test_env {
     /// assertion panics. `None` *unsets* the variable (`env -i` semantics) and
     /// `USERPROFILE` is always cleared, so no test can fall through to the
     /// developer's real Windows-style home.
-    pub(crate) struct HomeEnv {
+    pub struct HomeEnv {
         saved: Vec<(String, Option<OsString>)>,
         _guard: MutexGuard<'static, ()>,
     }
 
     impl HomeEnv {
-        pub(crate) fn new(home: Option<&Path>, kervan_home: Option<&Path>) -> Self {
+        pub fn new(home: Option<&Path>, kervan_home: Option<&Path>) -> Self {
             let guard = HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let saved = guarded_keys()
                 .into_iter()

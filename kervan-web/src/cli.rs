@@ -7,12 +7,16 @@ use std::fmt;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8080;
-pub const USAGE: &str = "Usage: kervan-web [--host <addr>] [--port <u16>] [--help]";
+pub const USAGE: &str =
+    "Usage: kervan-web [--host <addr>] [--port <u16>] [--allowed-roots <csv>] [--help]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub host: String,
     pub port: u16,
+    /// Comma-separated workspace roots; parsed by `workspace_roots`, the
+    /// single source of truth for that flag's syntax.
+    pub allowed_roots: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +56,7 @@ pub fn parse(args: &[String]) -> Result<Action, ParseError> {
     let mut options = Options {
         host: DEFAULT_HOST.to_owned(),
         port: DEFAULT_PORT,
+        allowed_roots: crate::workspace_roots::parse_allowed_roots_flag(args),
     };
     let mut index = 0;
     while index < args.len() {
@@ -61,6 +66,13 @@ pub fn parse(args: &[String]) -> Result<Action, ParseError> {
         };
         match flag {
             "--help" | "-h" if inline.is_none() => return Ok(Action::Help),
+            "--allowed-roots" => {
+                if inline.is_none() {
+                    index += 1;
+                    args.get(index)
+                        .ok_or(ParseError::MissingValue("--allowed-roots"))?;
+                }
+            }
             "--host" | "--port" => {
                 let value = match inline {
                     Some(value) => value,

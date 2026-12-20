@@ -30,11 +30,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// Env knob the gateway consults first (`workspaceRoots.ts::ALLOWED_ROOTS_ENV`).
-pub(crate) const WEB_ALLOWED_ROOTS_ENV: &str = "KERVAN_WEB_ALLOWED_ROOTS";
-
-/// Env knob installed launchers set as the last resort (`DEFAULT_ROOTS_ENV`).
-pub(crate) const WEB_DEFAULT_ROOTS_ENV: &str = "KERVAN_WEB_DEFAULT_ROOTS";
+// Containment and the knob names live in the lib crate so the web gateway
+// (`kervan_web::workspace_roots`) enforces the very same model (#1231).
+pub(crate) use kervan_core::web_roots::{
+    path_is_within, WEB_ALLOWED_ROOTS_ENV, WEB_DEFAULT_ROOTS_ENV,
+};
 
 /// The one production entry point: read the real knobs and log the warning.
 /// `config_roots` is the global config's `web.allowed_roots` (already merged
@@ -171,43 +171,6 @@ fn canonicalize_roots(entries: Vec<String>) -> Vec<PathBuf> {
         }
     }
     roots
-}
-
-/// Containment decided the way the gateway decides it
-/// (`workspaceRoots.ts::isWithinRoot`): segment-aware, so `/work-evil` is not
-/// beneath `/work`, and the root itself counts as inside. Windows compares
-/// case-insensitively over `\`-separated paths; POSIX is case-sensitive.
-fn path_is_within(project: &Path, root: &Path, case_insensitive: bool) -> bool {
-    let p = comparable(project, case_insensitive);
-    let r = comparable(root, case_insensitive);
-    if r == "/" {
-        return true;
-    }
-    if !p.starts_with(&r) {
-        return false;
-    }
-    p.len() == r.len() || p[r.len()..].starts_with('/')
-}
-
-/// Unified comparison form: Windows verbatim prefix stripped, `\` → `/`,
-/// trailing slashes trimmed, lowercased only when the platform's filesystem
-/// matches paths without case.
-fn comparable(path: &Path, case_insensitive: bool) -> String {
-    let mut s = path.to_string_lossy().to_string();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        s = format!("//{rest}");
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        s = rest.to_string();
-    }
-    s = s.replace('\\', "/");
-    while s.len() > 1 && s.ends_with('/') {
-        s.pop();
-    }
-    if case_insensitive {
-        s.to_lowercase()
-    } else {
-        s
-    }
 }
 
 #[cfg(test)]

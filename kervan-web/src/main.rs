@@ -31,6 +31,39 @@ async fn main() -> ExitCode {
     }
     tracing::info!("{}", identity.line());
 
+    // The admission boundary is resolved at startup from the same precedence
+    // the daemon mirrors; the WebSocket handshake (next wave) enforces it.
+    let mut root_warnings = Vec::new();
+    let roots = kervan_web::workspace_roots::resolve_gateway_roots(
+        &args,
+        &[], // global config loading belongs to a later wave
+        &cwd,
+        &mut |message| root_warnings.push(message.to_owned()),
+    );
+    for warning in root_warnings {
+        tracing::warn!("[web] {warning}");
+    }
+    let root_list = roots
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let root_list = if root_list.is_empty() {
+        "(none set)".to_owned()
+    } else {
+        root_list
+    };
+    tracing::info!("[web] effective workspace roots: {root_list}");
+
+    let daemons = kervan_web::discovery::discover_daemons();
+    if let Some(daemon) = kervan_web::discovery::newest_daemon(&daemons) {
+        tracing::info!(
+            "[web] daemon socket: {} (pid {})",
+            daemon.socket.display(),
+            daemon.pid
+        );
+    }
+
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut watch = identity::StalenessWatch::new(src_dir, identity.started_at);
     if let Some(warning) = watch.check() {

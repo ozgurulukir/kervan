@@ -72,5 +72,10 @@ tokio = { version = "1", features = ["test-util"] }
 # Profile and lints live in the root workspace (#1229): Cargo ignores profile
 # tables in non-root members, so keeping them here would leave kervan-web with
 # a divergent release build. Both crates inherit the same policy.
+[features]
+# Exposes `brand_home::test_env::HomeEnv` so dependent crates' hermetic tests
+# can relocate the state root without touching the operator's real ~/.kervan.
+test-support = []
+
 [lints]
 workspace = true

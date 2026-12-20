@@ -11,6 +11,7 @@ fn defaults_to_loopback_8080() {
         Action::Run(Options {
             host: DEFAULT_HOST.to_owned(),
             port: DEFAULT_PORT,
+            allowed_roots: None,
         })
     );
 }
@@ -20,6 +21,7 @@ fn accepts_host_and_port_in_both_forms() {
     let expected = Action::Run(Options {
         host: "0.0.0.0".to_owned(),
         port: 9090,
+        allowed_roots: None,
     });
     assert_eq!(
         parse(&args(&["--host", "0.0.0.0", "--port", "9090"])).unwrap(),
@@ -38,7 +40,29 @@ fn accepts_ipv6_loopback_and_ephemeral_port() {
         Action::Run(Options {
             host: "::1".to_owned(),
             port: 0,
+            allowed_roots: None,
         })
+    );
+}
+
+#[test]
+fn accepts_allowed_roots_in_both_forms() {
+    let expected = Action::Run(Options {
+        host: DEFAULT_HOST.to_owned(),
+        port: DEFAULT_PORT,
+        allowed_roots: Some("/srv/a,/srv/b".to_owned()),
+    });
+    assert_eq!(
+        parse(&args(&["--allowed-roots", "/srv/a,/srv/b"])).unwrap(),
+        expected
+    );
+    assert_eq!(
+        parse(&args(&["--allowed-roots=/srv/a,/srv/b"])).unwrap(),
+        expected
+    );
+    assert_eq!(
+        parse(&args(&["--allowed-roots"])).unwrap_err(),
+        ParseError::MissingValue("--allowed-roots")
     );
 }
 

@@ -3,9 +3,10 @@
 //! `~/.kervan`.
 
 use super::{
-    comparable, launcher_default_tier, path_is_within, resolve_web_roots,
-    web_roots_refusal_warning, WEB_ALLOWED_ROOTS_ENV, WEB_DEFAULT_ROOTS_ENV,
+    launcher_default_tier, path_is_within, resolve_web_roots, web_roots_refusal_warning,
+    WEB_ALLOWED_ROOTS_ENV, WEB_DEFAULT_ROOTS_ENV,
 };
+use kervan_core::web_roots::comparable;
 
 use std::path::{Path, PathBuf};
 
