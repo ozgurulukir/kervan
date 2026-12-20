@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "kervan-ipc": "*",
-    "ws": "^8.23.2"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
