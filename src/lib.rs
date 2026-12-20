@@ -1,1 +1,1 @@
-pub fn foo_changed() {}
+pub fn alpha() {}
