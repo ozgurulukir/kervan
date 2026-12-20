@@ -6,13 +6,18 @@ use kervan_core::brand_home::test_env::HomeEnv;
 use std::fs;
 
 fn scratch() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+    // A non-dot prefix keeps the temp root from tripping the dot-segment
+    // sensitivity check; is_sensitive_workspace takes a canonical path.
+    tempfile::Builder::new()
+        .prefix("kervan-web-")
+        .tempdir()
+        .unwrap()
 }
 
 fn mkdir(parent: &Path, name: &str) -> PathBuf {
     let path = parent.join(name);
     fs::create_dir_all(&path).unwrap();
-    path
+    canon(&path)
 }
 
 fn canon(path: &Path) -> PathBuf {
@@ -176,8 +181,7 @@ fn state_root_resolves_only_through_brand_home() {
     // KERVAN_HOME wins; the helper canonicalizes an existing relocated root.
     let _guard = HomeEnv::new(Some(&real_home), Some(&relocated));
     assert_eq!(kervan_state_root_opt(), Some(canon(&relocated)));
-    assert_ne!(
-        kervan_state_root_opt(),
-        Some(canon(&real_home.join(".kervan")))
-    );
+    // The real home's .kervan need not exist: assert on the path, not a
+    // canonicalization that would fail on a deliberately absent directory.
+    assert_ne!(kervan_state_root_opt(), Some(real_home.join(".kervan")));
 }
