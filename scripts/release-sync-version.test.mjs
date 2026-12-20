@@ -102,6 +102,18 @@ function writeLock(root, mutate) {
     packages: {},
   };
   mutate(lock);
+  // The real lockfile carries each workspace's package name; npm only refreshes
+  // versions for entries it can match by name, so the fixture must too.
+  for (const [key, entry] of Object.entries(lock.packages)) {
+    if (key === "") {
+      entry.name ??= "kervan-monorepo";
+      continue;
+    }
+    const manifest = path.join(root, `${key}/package.json`);
+    if (!entry.name && fs.existsSync(manifest)) {
+      entry.name = JSON.parse(fs.readFileSync(manifest, "utf8")).name;
+    }
+  }
   fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
 }
 

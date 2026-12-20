@@ -152,8 +152,19 @@ for manifest in "${MANIFESTS[@]}"; do
     echo "  stamped $manifest"
 done
 
-# Refresh the single Node lockfile so it records the stamped workspace
-# versions (--ignore-scripts: npm 11 lifecycle gating, no build side effects).
+# Refresh the single Node lockfile's shape (--ignore-scripts: npm 11 lifecycle
+# gating, no build side effects). npm 10/11 keep existing workspace versions
+# when only package.json changes, so stamp them explicitly afterwards or
+# --check reports drift immediately after a successful stamp (#1254 review).
 (cd "$ROOT" && npm install --package-lock-only --ignore-scripts >/dev/null)
+for key in "${LOCK_KEYS[@]}"; do
+    jq --arg k "$key" --arg v "$VERSION" '
+        if .packages[$k] then .packages[$k].version = $v else . end
+    ' "$ROOT/package-lock.json" > "$ROOT/package-lock.json.tmp"
+    mv "$ROOT/package-lock.json.tmp" "$ROOT/package-lock.json"
+done
+jq --arg v "$VERSION" '.version = $v' "$ROOT/package-lock.json" > "$ROOT/package-lock.json.tmp"
+mv "$ROOT/package-lock.json.tmp" "$ROOT/package-lock.json"
+echo "  stamped package-lock.json"
 
 echo "Done. Commit Cargo.toml, Cargo.lock, manifests and package-lock.json together."
