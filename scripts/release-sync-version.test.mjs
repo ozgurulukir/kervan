@@ -102,8 +102,9 @@ function writeLock(root, mutate) {
     packages: {},
   };
   mutate(lock);
-  // The real lockfile carries each workspace's package name; npm only refreshes
-  // versions for entries it can match by name, so the fixture must too.
+  // The real lockfile carries each workspace's package name; mirror that shape.
+  // npm 10/11 still leave existing workspace versions stale when only the
+  // manifests change, so the script has to stamp them itself.
   for (const [key, entry] of Object.entries(lock.packages)) {
     if (key === "") {
       entry.name ??= "kervan-monorepo";
@@ -132,13 +133,14 @@ function runCheck(root) {
   };
 }
 
-function runStamp(root) {
+function runStamp(root, env = {}) {
   const result = spawnSync(
     "bash",
     [path.join(root, "scripts/release-sync-version.sh")],
     {
       cwd: root,
       encoding: "utf8",
+      env: { ...process.env, ...env },
     },
   );
   return {
@@ -199,6 +201,10 @@ describe("release-sync-version stamping", () => {
     for (const crate of CARGO_LOCK_CRATES) {
       assert.equal(cargoLockVersion(root, crate), VERSION);
     }
+    const nodeLock = JSON.parse(
+      fs.readFileSync(path.join(root, "package-lock.json"), "utf8"),
+    );
+    assert.equal(nodeLock.version, VERSION);
     for (const manifest of MANIFESTS) {
       const pkg = JSON.parse(
         fs.readFileSync(path.join(root, manifest), "utf8"),
@@ -207,6 +213,32 @@ describe("release-sync-version stamping", () => {
     }
     const check = runCheck(root);
     assert.equal(check.status, 0, check.stderr);
+  });
+
+  test("workspace lock versions are stamped even when npm leaves them stale", () => {
+    const root = makeTree();
+    writeLock(root, (lock) => {
+      for (const key of LOCK_KEYS) lock.packages[key] = { version: "0.0.1" };
+      lock.version = "0.0.1";
+    });
+    // A no-op npm isolates the script's own stamping from npm's version behavior.
+    const bin = path.join(root, "fake-bin");
+    fs.mkdirSync(bin);
+    const fakeNpm = path.join(bin, "npm");
+    fs.writeFileSync(fakeNpm, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(fakeNpm, 0o755);
+
+    const stamp = runStamp(root, {
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    });
+    assert.equal(stamp.status, 0, stamp.stderr);
+    const lock = JSON.parse(
+      fs.readFileSync(path.join(root, "package-lock.json"), "utf8"),
+    );
+    assert.equal(lock.version, VERSION);
+    for (const key of LOCK_KEYS) {
+      assert.equal(lock.packages[key].version, VERSION, key);
+    }
   });
 });
 
