@@ -87,28 +87,35 @@ impl Shutdown {
 
 /// Handlers are installed here, synchronously, before the listener binds: a
 /// signal arriving between `spawn` and the task's first poll must not fall
-/// through to the OS default disposition.
+/// through to the OS default disposition. Both signals stay registered for the
+/// process lifetime, so a second signal during a stuck drain cannot reach the
+/// default disposition either (#1254 review).
 #[cfg(unix)]
 pub struct SignalListener {
+    interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
 impl SignalListener {
     pub fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
         Ok(Self {
-            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
         })
     }
 
     pub async fn listen(self, sender: ShutdownSender) {
-        let mut terminate = self.terminate;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => match result {
-                Ok(()) => dispatch(&sender, Signal::Interrupt),
-                Err(error) => tracing::error!("[web] Ctrl+C handler failed: {error}"),
-            },
-            _ = terminate.recv() => dispatch(&sender, Signal::Terminate),
+        let Self {
+            mut interrupt,
+            mut terminate,
+        } = self;
+        loop {
+            tokio::select! {
+                _ = interrupt.recv() => dispatch(&sender, Signal::Interrupt),
+                _ = terminate.recv() => dispatch(&sender, Signal::Terminate),
+            }
         }
     }
 }
@@ -123,9 +130,14 @@ impl SignalListener {
     }
 
     pub async fn listen(self, sender: ShutdownSender) {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => dispatch(&sender, Signal::Interrupt),
-            Err(error) => tracing::error!("[web] Ctrl+C handler failed: {error}"),
+        loop {
+            match tokio::signal::ctrl_c().await {
+                Ok(()) => dispatch(&sender, Signal::Interrupt),
+                Err(error) => {
+                    tracing::error!("[web] Ctrl+C handler failed: {error}");
+                    return;
+                }
+            }
         }
     }
 }
@@ -150,13 +162,7 @@ where
             }
             Ok(_) => match tokio::time::timeout(cap, &mut server).await {
                 Ok(result) => result.map(|()| false),
-                Err(_) => {
-                    tracing::warn!(
-                        "[web] shutdown timed out after {}ms; forcing exit",
-                        cap.as_millis()
-                    );
-                    Ok(true)
-                }
+                Err(_) => Ok(true),
             },
         },
         result = &mut server => result.map(|()| false),

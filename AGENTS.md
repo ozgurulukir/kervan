@@ -26,7 +26,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 
 ## 2. Commands & Toolchain
 
-Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain.toml`; CI passes the same version to `dtolnay/rust-toolchain` — bumping the compiler is a commit that changes both, so "green locally" and "green in CI" are the same gate), Bun 1.3+, Node 24 / npm 11.
+Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain.toml`; CI passes the same version to `dtolnay/rust-toolchain` — bumping the compiler is a commit that changes both, so "green locally" and "green in CI" are the same gate), Bun 1.3+, Node 24 / npm 11, plus `bash` and `jq` for the `*.sh` gates (not on stock macOS).
 
 - **Rust format, lint & check** (from the repo root since #1229):
   - `cargo fmt --all -- --check`
@@ -53,8 +53,8 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
 - **Pre-push gate** (`.husky/pre-push`): the file-length ratchet plus the `scripts/*.test.mjs` tooling self-tests on every push, the `kervan-ipc` suite when the push touches TS/JS, and `cargo test` when it touches Rust.
   - It has to stay passable on a Windows checkout, where a running daemon and no bash are both normal. A case whose seam does not exist on the host reports a **skip with the reason** instead of reading host state: `ts-ipc/socketTestSupport.ts` skips the daemon probe on win32, which dials the machine-global `\\.\pipe\kervan-kervan.sock` that no temp dir relocates, and the `*.sh` self-tests skip as in #826. CI remains the authority, so a local green is evidence, never the gate.
 - **Deploy to live daemon**:
-  - `cargo build --release --locked -p kervan-core` (from the repo root; both daemon binaries), then `cargo build --release --locked -p kervan-web` for the gateway
-  - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team` / `kervan-web`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
+  - `cargo build --release --locked -p kervan-core` (from the repo root; both shipped daemon binaries). The `kervan-web` crate is a dev-only skeleton, not a release artifact — deploy it only after #1255 establishes a non-colliding command name.
+  - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
   - Restart daemon **and gateways** (gateways exit when the daemon socket drops).
 
 ---

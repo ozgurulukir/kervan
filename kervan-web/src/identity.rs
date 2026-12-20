@@ -121,6 +121,9 @@ impl StalenessWatch {
     pub fn check(&mut self) -> Option<String> {
         let newer = newer_sources(&self.src_dir, self.started_at);
         if newer.is_empty() {
+            // Forget the last set: the same sources can become newer again and
+            // must warn again instead of being debounced forever (#1254 review).
+            self.signature = None;
             return None;
         }
         let signature = newer

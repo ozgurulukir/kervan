@@ -67,7 +67,15 @@ async fn main() -> ExitCode {
     tracing::info!("[web] listening on {bound}");
 
     match server::serve(listener, guard).await {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(force_cap_fired) => {
+            if force_cap_fired {
+                tracing::warn!(
+                    "[web] shutdown timed out after {}ms; forcing exit",
+                    shutdown::FORCE_EXIT_AFTER.as_millis()
+                );
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             tracing::error!("[web] server stopped: {error}");
             ExitCode::FAILURE

@@ -92,3 +92,21 @@ fn watch_warns_once_per_changed_set() {
     fs::remove_file(dir.path().join("two.rs")).unwrap();
     assert!(watch.check().is_none());
 }
+
+#[test]
+fn watch_warns_again_when_the_same_newer_set_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut watch = StalenessWatch::new(dir.path().to_path_buf(), started_at());
+    let newer = dir.path().join("one.rs");
+    stamp(&newer, started_at() + Duration::from_secs(1));
+    assert!(watch.check().is_some());
+
+    fs::remove_file(&newer).unwrap();
+    assert!(watch.check().is_none());
+
+    stamp(&newer, started_at() + Duration::from_secs(2));
+    assert!(
+        watch.check().is_some(),
+        "a set that becomes newer again must warn again"
+    );
+}
