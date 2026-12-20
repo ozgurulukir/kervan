@@ -26,6 +26,8 @@ packages share one npm workspace root (single root lockfile).
 - **npm** ≥ 11
 - **ShellCheck** (`shellcheck`) — the `*.sh` gate, locally in `verify-all` and
   the pre-commit hook, and in CI
+- **jq** — required by `scripts/release-sync-version.sh` (the version-sync
+  gate in `verify-all` and CI); not shipped by stock macOS
 - Linux, macOS, or Windows (native; WSL2 also works)
 
 ## Building

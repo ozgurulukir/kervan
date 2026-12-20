@@ -2,7 +2,7 @@
 
 This file covers four things: provenance, design influences, third-party
 dependencies, and bundled components. The authoritative dependency
-inventories are `kervan-core/Cargo.lock` and `package-lock.json` —
+inventories are the root `Cargo.lock` and `package-lock.json` —
 transitive dependencies inherit their packages' licenses. License data below
 was verified against crates.io and installed package metadata on 2026-09-09.
 

@@ -10,7 +10,7 @@
 # channel.
 #
 # Bumping the compiler is now a deliberate commit: change the channel here and
-# the four `toolchain:` inputs in .github/workflows/ci.yml together.
+# the five `toolchain:` inputs in .github/workflows/ci.yml together.
 [toolchain]
 channel = "1.100.0"
 components = ["clippy", "rustfmt"]

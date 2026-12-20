@@ -116,6 +116,7 @@ existing fleet is a runbook procedure in
   require them; on a host without either, `npm run verify-all` reports the
   `*.sh` steps as skipped with the reason and CI enforces them. On Windows
   native that means Git Bash or WSL.
+- **jq** — used by the release version-sync gate; not shipped by stock macOS
 - An LLM API key (Anthropic, OpenRouter, or any OpenAI-compatible provider)
 
 ### Quick Start (Linux / macOS)

@@ -38,6 +38,10 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ### Repo root
 
+- **Cargo.toml** — virtual workspace root for `kervan-core` and `kervan-web`;
+  owns the shared release profile, lint policy and `--workspace` gate family.
+- **Cargo.lock** — the only Rust lockfile, pins both workspace crates; the
+  version-sync script stamps it so `--locked` gates stay green (#1229, #1254).
 - **package.json** — single npm workspaces root for all TS packages.
 - **package-lock.json** — the only Node lockfile.
 - **tsconfig.base.json** — shared strict TypeScript config.

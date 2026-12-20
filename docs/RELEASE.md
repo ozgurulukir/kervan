@@ -39,7 +39,9 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 
 1. Set the new version in `kervan-core/Cargo.toml` (`[package] version`).
 2. Run `scripts/release-sync-version.sh` to stamp `kervan-web/Cargo.toml`, the
-   root and workspace `package.json` manifests, and refresh `package-lock.json`.
+   root `Cargo.lock`, the root and workspace `package.json` manifests, and
+   refresh `package-lock.json`. A stale `Cargo.lock` breaks every `--locked`
+   gate, so it must be committed with the manifests.
 3. Update the matching `CHANGELOG.md` section and the literal version pins
    in the docs (`README.md` title, `docs/USAGE.md`,
    `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
@@ -111,7 +113,7 @@ release flow. The commands below are for local rehearsal on a Windows host, or
 for repairing a failed tag leg; CI remains the authority:
 
 ```powershell
-# Prerequisites: cargo build --release --locked (kervan-core/) + npm run build:cli (root)
+# Prerequisites: cargo build --release --locked -p kervan-core (repo root) + npm run build:cli (root)
 PowerShell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 # → dist/kervan-<ver>-x86_64-windows.zip (kervan-core.exe, kervan-team.exe,
 #   kervan.mjs, INSTALL.txt)
@@ -127,7 +129,7 @@ To rehearse the flow, use a temporary branch and a scratch version:
 git switch -c release-dry-run
 # Edit kervan-core/Cargo.toml [package] version to the scratch value, then:
 scripts/release-sync-version.sh
-git diff -- kervan-core/Cargo.toml kervan-web/Cargo.toml package.json ts-ipc/package.json gateways package-lock.json
+git diff -- kervan-core/Cargo.toml kervan-web/Cargo.toml Cargo.lock package.json ts-ipc/package.json gateways package-lock.json
 git switch -
 git branch -D release-dry-run
 ```
