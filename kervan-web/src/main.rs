@@ -103,13 +103,9 @@ async fn main() -> ExitCode {
         static_serve::resolve_public_dir(),
     )
     .with_allowed_roots(allowed_roots);
-    match server::serve_with_state(
-        listener,
-        guard.clone(),
-        server::router_with_shutdown(state, guard),
-    )
-    .await
-    {
+    let connections = server::Connections::default();
+    let router = server::router_with_connections(state, guard.clone(), connections.clone());
+    match server::serve_with_state(listener, guard, router, connections).await {
         Ok(force_cap_fired) => {
             if force_cap_fired {
                 tracing::warn!(
