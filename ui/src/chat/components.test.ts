@@ -135,7 +135,7 @@ describe("ChatShell", () => {
       data: {
         type: "assistant_chunk",
         content:
-          "**bold** <img src=x onerror=window.__pwned=2> [bad](javascript:alert(1))",
+          "**bold** <img src=x onerror=window.__pwned=2> [bad](javascript:alert(1)) [bad-data](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==) [bad-vb](vbscript:msgbox(1)) [good](https://example.test/path)",
       },
     });
     expect(
@@ -147,9 +147,19 @@ describe("ChatShell", () => {
     expect(container.textContent).toContain(hostile);
     expect(container.querySelector("strong")?.textContent).toBe("bold");
     const anchors = [...container.querySelectorAll("a")];
+    // Allowlist, not denylist: a javascript:-only check misses data: and
+    // vbscript: hrefs. Only http(s), root-relative, fragment, and empty
+    // (inert) hrefs may survive sanitization.
+    const safeHref = /^(?:https?:\/\/|\/|#)/i;
     expect(
-      anchors.every(
-        (anchor) => !anchor.getAttribute("href")?.startsWith("javascript:"),
+      anchors.every((anchor) => {
+        const href = anchor.getAttribute("href");
+        return href === null || href === "" || safeHref.test(href);
+      }),
+    ).toBe(true);
+    expect(
+      anchors.some((anchor) =>
+        anchor.getAttribute("href")?.startsWith("https://example.test/"),
       ),
     ).toBe(true);
   });
