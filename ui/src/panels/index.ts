@@ -10,7 +10,7 @@ import "./panels.css";
 export { DiffPanel } from "./DiffPanel";
 export { GraphPanel } from "./GraphPanel";
 export { GraphHead } from "./GraphHead";
-export { GraphInspector } from "./GraphInspector";
+export { GraphInspector } from "./GraphInspectorView";
 export { GraphScrubber, type GraphScrubberProps } from "./GraphScrubber";
 export {
   createGraphController,

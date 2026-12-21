@@ -11,7 +11,7 @@ import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import type { Transport } from "../transport/types";
 import { createGraphController } from "./graphController";
 import { GraphHead } from "./GraphHead";
-import { GraphInspector } from "./GraphInspector";
+import { GraphInspector } from "./GraphInspectorView";
 import { GraphScrubber } from "./GraphScrubber";
 import {
   vendorMermaidLoader,

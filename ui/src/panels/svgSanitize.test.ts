@@ -7,9 +7,23 @@ import {
   type SvgSanitizer,
 } from "./svgSanitize";
 
-const identitySanitizer: SvgSanitizer = {
-  sanitize: (svg) => svg.replace(/<script.*?<\/script>/g, ""),
-};
+// Test double for the injected sanitizer. It must not scrub tags with a
+// regex (case-sensitive and incomplete — that is exactly the fake
+// sanitizer shape CodeQL flags, and a regex scrub is never safe for SVG).
+// Real sanitization is DOMPurify's job (injected in prod, or the vendored
+// global); this stub only records what it was handed and returns a fixed
+// safe string, proving renderDiagramSvg returns sanitizer output and
+// never the raw mermaid SVG.
+function recordingSanitizer(output: string) {
+  const seen: string[] = [];
+  const sanitizer: SvgSanitizer = {
+    sanitize: (svg) => {
+      seen.push(svg);
+      return output;
+    },
+  };
+  return { sanitizer, seen };
+}
 
 describe("sanitizeDiagramSvg", () => {
   it("passes svg through the injected sanitizer with svg profiles", () => {
@@ -68,19 +82,18 @@ describe("lazyMermaid", () => {
 });
 
 describe("renderDiagramSvg", () => {
-  it("loads mermaid lazily on first render and sanitizes the svg", async () => {
+  it("loads mermaid lazily on first render and returns sanitizer output, never raw svg", async () => {
+    const rawSvg = "<svg><script>alert(1)</script><text>x</text></svg>";
+    const { sanitizer, seen } = recordingSanitizer("<svg><text>x</text></svg>");
     const loadMermaid = vi.fn(async (): Promise<MermaidLike> => ({
-      render: async () => ({
-        svg: "<svg><script>alert(1)</script><text>x</text></svg>",
-      }),
+      render: async () => ({ svg: rawSvg }),
     }));
-    const svg = await renderDiagramSvg(
-      "graph TD",
-      loadMermaid,
-      identitySanitizer,
-    );
+    const svg = await renderDiagramSvg("graph TD", loadMermaid, sanitizer);
     expect(loadMermaid).toHaveBeenCalledTimes(1);
-    expect(svg).toContain("<text>x</text>");
+    // The sanitizer was handed the raw mermaid output...
+    expect(seen).toEqual([rawSvg]);
+    // ...and only its return value reaches the caller.
+    expect(svg).toBe("<svg><text>x</text></svg>");
     expect(svg).not.toContain("<script>");
   });
 
@@ -99,8 +112,9 @@ describe("renderDiagramSvg", () => {
         throw new Error("parse error");
       },
     });
+    const { sanitizer } = recordingSanitizer("<svg/>");
     await expect(
-      renderDiagramSvg("bad", loadMermaid, identitySanitizer),
+      renderDiagramSvg("bad", loadMermaid, sanitizer),
     ).rejects.toThrow("parse error");
   });
 });
