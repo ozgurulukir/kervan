@@ -1,0 +1,174 @@
+/* Graph & DAG panel styles (#1239). */
+/* Graph & DAG */
+
+.graph-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.graph-panel.full-width {
+  width: 100%;
+}
+
+.graph-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 4px;
+}
+
+.graph-head button {
+  background: var(--bg-secondary);
+  color: var(--text);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.graph-head button.active {
+  border-color: var(--accent);
+}
+
+.graph-head-spacer {
+  flex: 1;
+}
+
+.graph-urn-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.graph-badge {
+  font-size: 12px;
+  color: var(--text-dim);
+  border: 1px solid var(--border-control);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.graph-badge.active {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.graph-time-travel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+}
+
+.graph-scrub-slider {
+  flex: 1;
+}
+
+.graph-canvas-viewport {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  min-height: 320px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--mermaid-bg);
+}
+
+.graph-canvas-viewport.dragging {
+  cursor: grabbing;
+}
+
+.graph-canvas-container {
+  transform-origin: 0 0;
+  padding: 16px;
+}
+
+.graph-zoom-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 5;
+}
+
+.graph-zoom-controls button {
+  width: 30px;
+  height: 30px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.graph-empty-state {
+  color: var(--text-dim);
+  padding: 24px;
+  text-align: center;
+}
+
+.graph-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  padding: 12px;
+}
+
+.graph-inspector-drawer {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  background: var(--bg-secondary);
+}
+
+.inspector-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.inspector-title {
+  font-weight: 600;
+}
+
+.inspector-row {
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.inspector-label {
+  color: var(--text-dim);
+}
+
+.inspector-badge {
+  border: 1px solid var(--border-control);
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.inspector-badge.stale {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.inspector-badge.fresh,
+.inspector-badge.completed {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.inspector-badge.running {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.inspector-badge.failed {
+  color: var(--red);
+  border-color: var(--red);
+}
