@@ -8,6 +8,7 @@ pub mod auth_session;
 pub mod auth_throttle;
 pub mod banner;
 pub mod cli;
+pub mod commands;
 pub mod data_channel;
 pub mod data_path;
 pub mod data_watch;
