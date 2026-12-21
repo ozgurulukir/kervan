@@ -11,8 +11,9 @@ owns the single `Cargo.lock`, the release profile (`panic = "abort"`,
 `overflow-checks = true`), and the shared Clippy policy; `.cargo/config.toml`
 keeps build output in `kervan-core/target/` so release artifacts and installers
 keep their paths. `kervan-web` reuses the `kervan-core` library for shared
-logging today; later waves can take `brand_home`, config and IPC types from the
-same source rather than duplicating them.
+logging and state-root resolution: `brand_home` is the single authority for
+"where kervan keeps its state", and the live data channel refuses every request
+when no root resolves instead of falling back to the gateway cwd (#669).
 
 The Axum skeleton is split by responsibility: `cli.rs` parses `--host` /
 `--port` (default `127.0.0.1:8080`), `banner.rs` renders the startup banner
@@ -23,6 +24,18 @@ into a bounded graceful drain. `server.rs` binds a health route as the live
 proof of the bind; HTTP security, static files, IPC and WebSockets arrive in
 later waves of #1241. Lifecycle tests use ephemeral loopback ports and never
 touch the state root.
+
+The SmartUI channels are ported as standalone modules (#1232): `data_path.rs`
+holds the deny-by-default `DATA_ALLOWED_FILES` allowlist, root containment and
+symlink refusal; `data_channel.rs` parses snapshots (2 MiB cap, `tail` clamped
+1..=1000) and replies over a `MessageSink`; `data_watch.rs` multiplexes
+`notify` + `notify-debouncer-full` directory events onto per-connection bindings
+capped at 64, with a one-shot rotation retry and drop-based teardown; and
+`form_channel.rs` validates correlated form submissions, forwards the
+`[smartui:form]` prompt through an injected submit callback and emits two acks.
+They are not yet attached to a WebSocket route — that wiring lands with the
+upgrade/RPC wave (#1233). Tests inject tempdir roots, sinks and submit
+callbacks, so they never touch the operator's `~/.kervan`.
 
 ---
 
