@@ -1,0 +1,118 @@
+//! Invariant: bidirectional slash-command parity between the Rust web mirror
+//! and the TypeScript `CANONICAL_COMMAND_REGISTRY` (AGENTS.md §3.E).
+//!
+//! Adding a command to either side without the other fails this test, the same
+//! way `kervan-core/tests/ipc_schema_parity.rs` guards the IPC method set.
+//! Sanity bounds catch a parser/format drift without pinning a magic count.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+#[test]
+fn command_registry_matches_typescript_in_both_directions() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rust_path = manifest_dir.join("src/commands/registry.rs");
+    let ts_path = manifest_dir.join("../ts-ipc/gateway/commands/registry.ts");
+
+    assert!(
+        rust_path.exists(),
+        "Rust registry must exist at {}",
+        rust_path.display()
+    );
+    assert!(
+        ts_path.exists(),
+        "TypeScript registry must exist at {}",
+        ts_path.display()
+    );
+
+    let rust_source = fs::read_to_string(&rust_path)
+        .unwrap_or_else(|e| panic!("Failed to read registry.rs: {e}"))
+        .replace("\r\n", "\n");
+    let ts_source = fs::read_to_string(&ts_path)
+        .unwrap_or_else(|e| panic!("Failed to read registry.ts: {e}"))
+        .replace("\r\n", "\n");
+
+    let rust_commands = parse_rust_registry(&rust_source);
+    let ts_commands = parse_ts_registry(&ts_source);
+
+    assert!(
+        rust_commands.len() >= 30,
+        "Suspiciously few Rust commands parsed ({}); registry format drift?",
+        rust_commands.len()
+    );
+    assert!(
+        ts_commands.len() >= 30,
+        "Suspiciously few TypeScript commands parsed ({}); registry format drift?",
+        ts_commands.len()
+    );
+
+    let missing_in_ts: Vec<_> = rust_commands.difference(&ts_commands).collect();
+    let missing_in_rust: Vec<_> = ts_commands.difference(&rust_commands).collect();
+
+    assert!(
+        missing_in_ts.is_empty(),
+        "Commands in Rust registry but missing in CANONICAL_COMMAND_REGISTRY: {missing_in_ts:?}"
+    );
+    assert!(
+        missing_in_rust.is_empty(),
+        "Commands in CANONICAL_COMMAND_REGISTRY but missing in Rust registry: {missing_in_rust:?}"
+    );
+}
+
+/// Read the `/...` strings out of `CANONICAL_COMMANDS`.
+fn parse_rust_registry(source: &str) -> BTreeSet<String> {
+    let declaration = source
+        .find("pub const CANONICAL_COMMANDS")
+        .expect("CANONICAL_COMMANDS declaration not found in registry.rs");
+    let after = &source[declaration..];
+    let open = after.find('[').expect("CANONICAL_COMMANDS opening bracket");
+    let body = &after[open + 1..];
+    let end = body.find("];").expect("CANONICAL_COMMANDS closing bracket");
+    let mut commands = BTreeSet::new();
+    for line in body[..end].lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        let Some(close) = rest.find('"') else {
+            continue;
+        };
+        if rest[..close].starts_with('/') {
+            commands.insert(rest[..close].to_owned());
+        }
+    }
+    commands
+}
+
+/// Read the quoted keys of the `CANONICAL_COMMAND_REGISTRY` object. A quoted
+/// usage continuation such as `"/projects [list|...]",` is not a key: keys are
+/// followed by `:`, which this check requires.
+fn parse_ts_registry(source: &str) -> BTreeSet<String> {
+    let declaration = source
+        .find("export const CANONICAL_COMMAND_REGISTRY")
+        .expect("CANONICAL_COMMAND_REGISTRY declaration not found in registry.ts");
+    let after = &source[declaration..];
+    let open = after
+        .find('{')
+        .expect("CANONICAL_COMMAND_REGISTRY opening brace");
+    let body = &after[open + 1..];
+    let end = body
+        .find("\n};")
+        .expect("CANONICAL_COMMAND_REGISTRY closing brace");
+    let mut commands = BTreeSet::new();
+    for line in body[..end].lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        let Some(close) = rest.find('"') else {
+            continue;
+        };
+        let key = &rest[..close];
+        if key.starts_with('/') && rest[close + 1..].trim_start().starts_with(':') {
+            commands.insert(key.to_owned());
+        }
+    }
+    commands
+}
