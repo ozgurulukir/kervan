@@ -53,9 +53,9 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
 - **Pre-push gate** (`.husky/pre-push`): the file-length ratchet plus the `scripts/*.test.mjs` tooling self-tests on every push, the `kervan-ipc` suite when the push touches TS/JS, and `cargo test` when it touches Rust.
   - It has to stay passable on a Windows checkout, where a running daemon and no bash are both normal. A case whose seam does not exist on the host reports a **skip with the reason** instead of reading host state: `ts-ipc/socketTestSupport.ts` skips the daemon probe on win32, which dials the machine-global `\\.\pipe\kervan-kervan.sock` that no temp dir relocates, and the `*.sh` self-tests skip as in #826. CI remains the authority, so a local green is evidence, never the gate.
 - **Deploy to live daemon**:
-  - `cargo build --release --locked -p kervan-core` (from the repo root; both shipped daemon binaries). The `kervan-web` crate is a dev-only skeleton, not a release artifact — deploy it only after #1255 establishes a non-colliding command name.
-  - `bash scripts/install-binary.sh kervan-core/target/release/kervan-core ~/.kervan/bin/kervan-core` and the same for `kervan-team`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies.
-  - Restart daemon **and gateways** (gateways exit when the daemon socket drops).
+  - `cargo build --release --locked -p kervan-core -p kervan-web` (from the repo root; all three shipped binaries). Since #1235 the Rust `kervan-web` is the web gateway's runtime, replacing the retired Node/TS server; `gateways/web/public/` stays unchanged as the served frontend until #1239.
+  - `bash scripts/install-binary.sh kervan-core/target/release/<bin> ~/.kervan/bin/<bin>` for `kervan-core`, `kervan-team` and `kervan-web`. Never a bare `cp`: under `umask 002` it lands 0775, and `verifyCoreBinary` refuses a group-writable binary, so every `kervan skills` / `kervan trust` call dies. Installing `kervan-web` here also retires the old `~/.local/bin/kervan-web` tsx launcher, so the two surfaces cannot both claim the name (#1255).
+  - Restart daemon **and gateways** (gateways exit when the daemon socket drops). For the web unit, verify SIGTERM drains cleanly with the steps in `deploy/systemd/README.md` (#808).
 
 ---
 

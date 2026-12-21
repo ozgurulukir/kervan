@@ -27,14 +27,6 @@
     "max": 2458,
     "reason": "cycle, depth, node-budget, and null-spec guards in flatToTree plus null-tree guard in renderSpec (#898)"
   },
-  "gateways/web/src/mailboxApi.ts": {
-    "max": 428,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
-  },
-  "gateways/web/src/server.ts": {
-    "max": 1386,
-    "reason": "Keep static 404s in a separate refusal key space and pass the shared throttle to upgrade auth (#1224 review)"
-  },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1267,
     "reason": "Attach quoted media and guard no-caption replies inside the single inbound orchestrator (#1201, #1227 review)"
@@ -48,12 +40,12 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "install.ps1": {
-    "max": 378,
-    "reason": "self-contained destination deploy + abort-safe parity copies + module-free lockfile hash (#930/#931)"
+    "max": 392,
+    "reason": "Build and install the Rust kervan-web binary on Windows (#1235)"
   },
   "install.sh": {
-    "max": 315,
-    "reason": "lowered from 347 by #773, then raised by the #952 running-gateway restart notice (best-effort pgrep + unconditional print)"
+    "max": 319,
+    "reason": "Install the Rust kervan-web binary and retire the tsx launcher (#1235)"
   },
   "kervan-core/src/api/fallback.rs": {
     "max": 370,

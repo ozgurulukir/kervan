@@ -69,6 +69,15 @@ pub fn dispatch(sender: &ShutdownSender, signal: Signal) {
 }
 
 impl Shutdown {
+    /// A shutdown handle that never fires, for routers built outside `main`
+    /// (tests) where no operator signal bridge exists. The sender is kept
+    /// alive for the process lifetime so `wait()` never reports a lost bridge.
+    pub fn never() -> Self {
+        let (guard, sender) = channel();
+        std::mem::forget(sender);
+        guard
+    }
+
     pub async fn wait(&mut self) -> Result<&'static str, SignalBridgeLost> {
         loop {
             if let Some(signal) = *self.signal.borrow() {

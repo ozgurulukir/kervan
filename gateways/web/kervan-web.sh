@@ -1,17 +1,23 @@
 #!/bin/bash
-# Kervan kervan-web — Web browser chat
+# Kervan kervan-web — Web browser chat.
+# The Rust gateway is the runtime since #1235; the Node/TS server is retired.
+set -euo pipefail
 KERVAN_HOME="${KERVAN_HOME:-$HOME/.kervan}"
 export KERVAN_CORE_BIN="$KERVAN_HOME/bin/kervan-core"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SERVER_SCRIPT="$KERVAN_HOME/gateways/web/src/server.ts"
-if [ ! -f "$SERVER_SCRIPT" ] && [ -f "$SCRIPT_DIR/src/server.ts" ]; then
-  SERVER_SCRIPT="$SCRIPT_DIR/src/server.ts"
-fi
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-if [ -f "$KERVAN_HOME/node_modules/.bin/tsx" ]; then
-  exec "$KERVAN_HOME/node_modules/.bin/tsx" "$SERVER_SCRIPT" "$@"
-elif [ -f "$SCRIPT_DIR/../../node_modules/.bin/tsx" ]; then
-  exec "$SCRIPT_DIR/../../node_modules/.bin/tsx" "$SERVER_SCRIPT" "$@"
-else
-  exec npx --prefix "$KERVAN_HOME" tsx "$SERVER_SCRIPT" "$@"
-fi
+# The installed binary wins; a local workspace build is the developer path.
+# .cargo/config.toml keeps Cargo output under kervan-core/target/.
+for candidate in \
+  "$KERVAN_HOME/bin/kervan-web" \
+  "$ROOT_DIR/kervan-core/target/release/kervan-web" \
+  "$ROOT_DIR/kervan-core/target/debug/kervan-web"; do
+  if [ -x "$candidate" ]; then
+    exec "$candidate" "$@"
+  fi
+done
+
+echo "kervan-web: Rust binary not found. Build it with:" >&2
+echo "  cargo build --release --locked -p kervan-web" >&2
+exit 1

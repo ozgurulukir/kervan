@@ -123,9 +123,7 @@ entry was removed.
 | ---------------------------------- | ----------------------------------- | ----: |
 | `main`                             | `ts-ipc/cli.ts`                     |  1651 |
 | `main`                             | `gateways/telegram/src/gateway.ts`  |  1092 |
-| `main`                             | `gateways/web/src/server.ts`        |   822 |
 | `createCommandHandlers`            | `gateways/telegram/src/handlers.ts` |   685 |
-| `<arrow>#12` (inline callback)     | `gateways/web/src/server.ts`        |   543 |
 | `handleLine`                       | `ts-ipc/cli.ts`                     |   459 |
 | `<arrow>#21` (inline callback)     | `ts-ipc/cli.ts`                     |   449 |
 | `<arrow>#5` (inline callback)      | `gateways/telegram/src/gateway.ts`  |   381 |

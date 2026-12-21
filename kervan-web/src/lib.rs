@@ -44,6 +44,7 @@ pub mod turn_init;
 pub mod workspace_roots;
 pub mod ws_dispatch;
 pub mod ws_frames;
+pub mod ws_gateway;
 pub mod ws_reject;
 pub mod ws_transport;
 pub mod ws_upgrade;

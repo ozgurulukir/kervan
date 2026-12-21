@@ -10,7 +10,7 @@ gateway must own a persistent unit to survive its starter script.
 | ---------------------------- | ------------------------------------ | ------------------------------------------- |
 | `kervan.service`             | `~/.kervan/bin/kervan-core --daemon` | IPC daemon (`$XDG_RUNTIME_DIR/kervan.sock`) |
 | `kervan-telegram-gw.service` | `~/.local/bin/kervan-telegram`       | Telegram chat surface                       |
-| `kervan-web-gw.service`      | `~/.local/bin/kervan-web`            | Browser chat surface                        |
+| `kervan-web-gw.service`      | `~/.kervan/bin/kervan-web` (Rust)    | Browser chat surface                        |
 
 The Feishu and WhatsApp gateways are on-demand surfaces — launch them with
 `kervan-feishu` / `kervan-whatsapp` when needed; they have no units by
@@ -21,7 +21,7 @@ default.
 | Gateway  | Unexpected throw / rejection                                                                                 | Daemon connection lost                                                                                                                                                                  |
 | -------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Telegram | log + exit(1) — the supervised unit restarts it                                                              | exit — same restart path (`gateways/telegram/src/gateway.ts`)                                                                                                                           |
-| Web      | log + stay up — documented decision; the browser surface degrades per connection                             | notify the browser and close the socket (`gateways/web/src/server.ts`)                                                                                                                  |
+| Web      | log + stay up — documented decision; the browser surface degrades per connection                             | close each socket with 1012 so the browser reconnects (`kervan-web/src/ws_gateway.rs`)                                                                                                  |
 | WhatsApp | log + stay up (`installGatewayErrorHandlers` in `ts-ipc/gateway`) — reconnect + watchdogs contain the damage | reconnect with exponential backoff (`gateways/whatsapp/src/gateway.ts`)                                                                                                                 |
 | Feishu   | log + stay up (own `uncaughtException`/`unhandledRejection` handlers)                                        | reconnect with bounded exponential backoff (8 attempts, 30s cap); kill lark-cli children, remove PID file, exit(1) only when the budget is exhausted (`gateways/feishu/src/gateway.ts`) |
 
@@ -37,12 +37,18 @@ lark-cli children, remove the PID file, and exit(1) for a human to restart.
 
 ## Install
 
-1. Build the daemon and install the tree (also produces the gateway
-   launchers the units exec):
+1. Build the daemon and install the tree (also produces the Telegram/Feishu/
+   WhatsApp launchers the units exec):
 
    ```bash
+   cargo build --release --locked -p kervan-core -p kervan-web
    ./install.sh
+   bash scripts/install-binary.sh kervan-core/target/release/kervan-web \
+     "$HOME/.kervan/bin/kervan-web"
    ```
+
+   The Rust `kervan-web` binary replaces the retired Node/TS server (#1235);
+   `install-binary.sh` sets mode 0755 so the daemon's binary guard accepts it.
 
 2. Copy the unit files:
 
@@ -95,6 +101,53 @@ systemctl --user restart kervan kervan-telegram-gw kervan-web-gw
 
 Wait for the daemon to go `active` (and the socket to appear) before
 restarting the gateways; they reconnect to `$XDG_RUNTIME_DIR/kervan.sock`.
+
+## Verifying SIGTERM drain on the Rust web gateway (#808)
+
+Run this once after installing the Rust `kervan-web` binary to prove a daemon
+stop drains the browser surface as a clean, transient restart rather than a
+failed unit. `kervan-web-gw.service` is `PartOf=kervan.service`, so stopping the
+daemon unit stops the web unit too.
+
+1. Confirm the unit execs the Rust binary and note the configured token:
+
+   ```bash
+   systemctl --user show kervan-web-gw.service -p ExecStart
+   # expect: ~/.kervan/bin/kervan-web
+   ```
+
+2. In one shell, connect a real WebSocket client that prints its close code
+   (`ws` is installed with the gateway tree; use the same token as the unit's
+   drop-in):
+
+   ```bash
+   KERVAN_WEB_TOKEN=<your-random-hex> node --input-type=module - <<'EOF'
+   import WebSocket from 'ws';
+   const ws = new WebSocket(`ws://127.0.0.1:8080/ws?token=${process.env.KERVAN_WEB_TOKEN}`);
+   ws.on('message', (frame) => console.log('frame', String(frame).slice(0, 120)));
+   ws.on('close', (code) => { console.log('close', code); process.exit(0); });
+   setTimeout(() => {}, 60000);
+   EOF
+   ```
+
+3. In a second shell, stop the daemon unit and record the web unit's result:
+
+   ```bash
+   systemctl --user stop kervan.service
+   systemctl --user show kervan-web-gw.service -p Result -p ExecMainStatus
+   # expect: Result=success  ExecMainStatus=0
+   # NOT:    Result=exit-code
+   ```
+
+4. The client must log `close 1012` and exit without an error - the browser
+   classifier treats 1012 as transient and reconnects. The same contract is
+   asserted without a host daemon by `tests/blackbox_conformance.rs`.
+
+If this host has no systemd user session (`systemctl --user` is unavailable),
+the equivalent direct check is: start `kervan-web --port 8080`, connect the same
+client, send `kill -TERM <pid>`, and confirm the close code is 1012 and the
+process exits 0. Report the missing prerequisite instead of treating it as a
+pass.
 
 ## Watchdog, resource limits & task dumps (#802, #803, #806)
 
