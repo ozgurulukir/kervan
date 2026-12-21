@@ -1,6 +1,9 @@
 //! `kervan-web` entry point: parse flags, log identity, bind, serve, drain.
 
-use kervan_web::{banner, cli, identity, server, shutdown};
+use kervan_web::{
+    auth_session, banner, cli, http_handlers::GatewayState, identity, server, shutdown,
+    static_serve,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -22,11 +25,20 @@ async fn main() -> ExitCode {
         }
     };
 
+    // A weak configured token fails loudly instead of silently weakening the
+    // auth boundary; an unset token gets a fresh 256-bit credential.
+    let expected_token = match auth_session::load_expected_token() {
+        Ok(token) => token,
+        Err(error) => {
+            tracing::error!("[web] {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|error| {
         tracing::warn!("[web] could not resolve cwd: {error}; reporting '.'");
         PathBuf::from(".")
     });
-    for line in banner::startup_log_lines(&options.host, options.port, "", &cwd) {
+    for line in banner::startup_log_lines(&options.host, options.port, &expected_token, &cwd) {
         tracing::info!("{line}");
     }
     tracing::info!("{}", identity.line());
@@ -66,7 +78,12 @@ async fn main() -> ExitCode {
         .unwrap_or_else(|_| format!("{}:{}", options.host, options.port));
     tracing::info!("[web] listening on {bound}");
 
-    match server::serve(listener, guard).await {
+    let state = GatewayState::new(
+        Some(expected_token),
+        Some(options.host.clone()),
+        static_serve::resolve_public_dir(),
+    );
+    match server::serve_with_state(listener, guard, server::router_with(state)).await {
         Ok(force_cap_fired) => {
             if force_cap_fired {
                 tracing::warn!(

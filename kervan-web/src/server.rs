@@ -1,11 +1,16 @@
-//! Minimal Axum server for the gateway skeleton.
-//!
-//! The health route is the live proof that the configured host/port is bound;
-//! security gates, static files, and WebSockets are the next waves of #1241.
+//! Minimal Axum server for the gateway, now with the HTTP security perimeter
+//! from #1230: Host validation, token/session auth, throttled refusals,
+//! security headers and contained static serving. WebSocket bridging stays a
+//! later wave of #1241.
 
+use crate::http_handlers::{auth_probe, entry_or_static, security_headers_layer, GatewayState};
 use crate::shutdown::{self, Shutdown};
-use axum::{routing::get, Router};
+use crate::static_serve::resolve_public_dir;
+use axum::middleware::from_fn;
+use axum::routing::get;
+use axum::Router;
 use std::io;
+use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower_http::trace::TraceLayer;
@@ -14,24 +19,51 @@ async fn healthz() -> &'static str {
     "ok\n"
 }
 
-pub fn router() -> Router {
+/// Router for a configured gateway. Every route passes through the security
+/// header layer; the Host and token gates live in the handlers so they can be
+/// driven by a router test without a daemon.
+pub fn router_with(state: GatewayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
-        .layer(ServiceBuilder::new().layer(TraceLayer::new_for_http()))
+        .route("/api/auth", get(auth_probe))
+        .fallback(get(entry_or_static))
+        .layer(
+            ServiceBuilder::new()
+                .layer(TraceLayer::new_for_http())
+                .layer(from_fn(security_headers_layer)),
+        )
+        .with_state(std::sync::Arc::new(state))
+}
+
+/// Auth-disabled router, used by the lifecycle test and as a safe default.
+pub fn router() -> Router {
+    router_with(GatewayState::new(None, None, resolve_public_dir()))
 }
 
 /// Serves until a signal arrives, then drains with a bounded force-exit cap.
 pub async fn serve(listener: TcpListener, shutdown: Shutdown) -> Result<bool, io::Error> {
+    serve_with_state(listener, shutdown, router()).await
+}
+
+pub async fn serve_with_state(
+    listener: TcpListener,
+    shutdown: Shutdown,
+    router: Router,
+) -> Result<bool, io::Error> {
     let mut axum_shutdown = shutdown.clone();
     let server = async move {
         // axum 0.8's WithGracefulShutdown implements IntoFuture, not Future.
-        axum::serve(listener, router())
-            .with_graceful_shutdown(async move {
-                if let Err(error) = axum_shutdown.wait_and_log().await {
-                    tracing::error!("[web] {error}");
-                }
-            })
-            .await
+        // ConnectInfo supplies the peer IP that keys the shared auth throttle.
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            if let Err(error) = axum_shutdown.wait_and_log().await {
+                tracing::error!("[web] {error}");
+            }
+        })
+        .await
     };
     shutdown::run_with_cap(shutdown, server, shutdown::FORCE_EXIT_AFTER).await
 }

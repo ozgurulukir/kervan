@@ -22,9 +22,9 @@ fn authority(host: &str) -> String {
 }
 
 /// Renders the banner lines. A wildcard bind is shown as `localhost` because
-/// that is the address an operator can actually browse to. Token auth is not
-/// wired in this skeleton, so the URL advertises no credential: telling the
-/// operator to append one would be a false gateway-surface claim.
+/// that is the address an operator can actually browse to. The master token
+/// is deliberately never rendered: it stays out of logs, and the entry URL
+/// itself is obtained from the operator's own launch configuration.
 pub fn startup_log_lines(host: &str, port: u16, token: &str, cwd: &Path) -> Vec<String> {
     let _ = token;
     let display = if host == "0.0.0.0" { "localhost" } else { host };
@@ -32,7 +32,7 @@ pub fn startup_log_lines(host: &str, port: u16, token: &str, cwd: &Path) -> Vec<
     let mut lines = vec![
         format!("\nKervan Web running at http://{authority}:{port}/"),
         format!("   Address: {authority}:{port}"),
-        "   Auth: not wired in this Rust skeleton — keep the bind on loopback".to_owned(),
+        "   Auth: token-gated entry; a signed expiring credential authenticates reloads".to_owned(),
         format!("   Host: {host} (localhost-only default; --host 0.0.0.0 enables UNENCRYPTED LAN access)"),
     ];
     if !is_loopback(host) {

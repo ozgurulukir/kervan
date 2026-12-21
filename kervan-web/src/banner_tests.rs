@@ -17,7 +17,7 @@ fn wildcard_bind_is_advertised_as_localhost_and_warns() {
     let lines = startup_log_lines("0.0.0.0", 8080, "", Path::new("/work"));
     assert!(lines[0].contains("http://localhost:8080/"));
     assert!(lines[1].contains("Address: localhost:8080"));
-    assert!(lines[2].contains("not wired") && lines[2].contains("loopback"));
+    assert!(lines[2].contains("token-gated entry") && lines[2].contains("credential"));
     assert!(lines.iter().any(|line| {
         line.contains("WARNING: plaintext HTTP on a non-loopback bind")
             && line.contains("any future credentials travel unencrypted")
