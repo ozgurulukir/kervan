@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import {
+  STREAM_STICK_THRESHOLD_PX,
+  bottomGap,
+  createRenderScheduler,
+  findSettleIndex,
+  isNearBottom,
+} from "./streamUx";
+
+describe("streamUx", () => {
+  it("computes bottom gap and stick threshold", () => {
+    expect(STREAM_STICK_THRESHOLD_PX).toBe(96);
+    expect(
+      bottomGap({ scrollHeight: 1000, scrollTop: 500, clientHeight: 500 }),
+    ).toBe(0);
+    expect(
+      isNearBottom({ scrollHeight: 1096, scrollTop: 0, clientHeight: 1000 }),
+    ).toBe(true);
+    expect(
+      isNearBottom({ scrollHeight: 1097, scrollTop: 0, clientHeight: 1000 }),
+    ).toBe(false);
+    expect(isNearBottom(null)).toBe(true);
+  });
+
+  it("coalesces renders to one frame and flushes synchronously", () => {
+    const frames: Array<() => void> = [];
+    let runs = 0;
+    const scheduler = createRenderScheduler((cb) => frames.push(cb));
+    scheduler.request(() => runs++);
+    scheduler.request(() => (runs += 10));
+    expect(frames).toHaveLength(1);
+    frames.shift()?.();
+    expect(runs).toBe(10);
+
+    scheduler.request(() => (runs += 100));
+    expect(scheduler.flush()).toBe(true);
+    expect(runs).toBe(110);
+    expect(scheduler.flush()).toBe(false);
+    frames.shift()?.();
+    expect(runs).toBe(110);
+  });
+
+  it("finds a fence-aware markdown settle boundary", () => {
+    expect(findSettleIndex("hello")).toBe(0);
+    expect(findSettleIndex("para1\n\npara2")).toBe("para1\n\n".length);
+    expect(findSettleIndex("done\n\n")).toBe(6);
+    expect(findSettleIndex("done\n")).toBe(0);
+    const fenced = "```js\nx = 1;\n\ny = 2;\n```\n\nafter";
+    expect(findSettleIndex(fenced)).toBe(fenced.indexOf("after"));
+    expect(findSettleIndex("```js\nx\n``` trailing\n\nafter")).toBe(0);
+    expect(findSettleIndex("intro\n\n```python\nprint(1);\n\nmore")).toBe(
+      "intro\n\n".length,
+    );
+  });
+});

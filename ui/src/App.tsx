@@ -1,4 +1,5 @@
 import { For, createSignal } from "solid-js";
+import { ChatShell } from "./chat/components/ChatShell";
 import {
   THEMES,
   applyTheme,
@@ -17,21 +18,23 @@ export default function App() {
   };
 
   return (
-    <main>
-      <h1>Kervan</h1>
-      <label>
-        Theme
-        <select
-          value={theme()}
-          onChange={(event) => chooseTheme(event.currentTarget.value)}
-        >
-          <For each={THEMES}>
-            {(definition) => (
-              <option value={definition.id}>{definition.label}</option>
-            )}
-          </For>
-        </select>
-      </label>
-    </main>
+    <div class="app-root">
+      <header class="app-toolbar">
+        <label>
+          Theme
+          <select
+            value={theme()}
+            onChange={(event) => chooseTheme(event.currentTarget.value)}
+          >
+            <For each={THEMES}>
+              {(definition) => (
+                <option value={definition.id}>{definition.label}</option>
+              )}
+            </For>
+          </select>
+        </label>
+      </header>
+      <ChatShell />
+    </div>
   );
 }
