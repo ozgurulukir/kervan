@@ -1,0 +1,45 @@
+/* migrates from gateways/web/public/style.css (#1236). */
+:root {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #fbbf24;
+  --accent-overlay: rgba(224, 122, 47, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #1a1a2e;
+  --bg-secondary: #16213e;
+  --bg-msg-user: #0f3460;
+  --bg-msg-ai: #1a1a2e;
+  --bg-tool: #12122a;
+  --accent: #e07a2f;
+  --text: #e0e0e0;
+  /* 4.74:1 on --bg-msg-user, the worst surface it is painted on (#719); the
+     previous #888 was 3.53:1 there. */
+  --text-dim: #9aa0a8;
+  --text-bright: #fff;
+  --border: #2a2a4a;
+  /* Border of a control that has no other visual boundary: WCAG 1.4.11 wants
+     3:1 against the surface behind it, and #2a2a4a is 1.24:1 (#719). */
+  --border-control: #70709e;
+  /* Label on a saturated accent/danger surface: white is 3.00:1 on --accent and
+     2.77:1 on --red here, and 4.5:1 needs dark ink instead (#719). */
+  --on-accent: #12122a;
+  --green: #4ade80;
+  --red: #f87171;
+  --cyan: #67e8f9;
+  --yellow: #fbbf24;
+  --blue: #60a5fa;
+  /* derived surfaces */
+  --code-bg: #0d1117;
+  --diff-bg: #0d1117;
+  --scrollbar: #444;
+  --mark-contrast: #000;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+  /* #1083 reading column + composer ceiling. One value owns both surfaces:
+     the transcript column, the pill and the empty state share --column-width,
+     and the textarea cap is --composer-max-height (app.js mirrors the same
+     number as COMPOSER_MAX_HEIGHT_PX — shell1083.test.ts pins the pair). */
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+}

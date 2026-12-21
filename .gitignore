@@ -8,6 +8,7 @@ kervan-core/target/
 node_modules
 ts-ipc/dist/
 kervan-web/dist/
+ui/dist/
 # Release packaging output (scripts/package-windows.ps1)
 /dist/
 

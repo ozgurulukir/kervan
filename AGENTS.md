@@ -2,7 +2,7 @@
 
 Guidance for coding agents working in this repository.
 
-Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`, `kervan-team`) plus TypeScript surfaces sharing one npm workspace root (`ts-ipc` = CLI + shared IPC library; `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`). Upstream lineage and MIT attribution are recorded in the root `LICENSE` and `ATTRIBUTION.md`.
+Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`, `kervan-team`) plus TypeScript surfaces sharing one npm workspace root (`ts-ipc` = CLI + shared IPC library; `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`; `ui` = shared SolidJS frontend). Upstream lineage and MIT attribution are recorded in the root `LICENSE` and `ATTRIBUTION.md`.
 
 ---
 
@@ -18,6 +18,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
   - `src/startup.rs` & `src/shared_client/` — Bin-crate items for daemon initialization, launch flags, and shared client helpers.
 - `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`) and Gateway SDK (`gateway/commandBridge.ts`).
 - `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.
+- `ui/` — Shared frontend package (`kervan-ui`, SolidJS + Vite + strict TypeScript + Vitest): `src/protocol/generated.ts` comes from `kervan-web` via `ts-rs` (regenerate with `cargo run -p kervan-web --example export_ui_types`), `src/transport/` owns the `Transport` seam and `WebSocketTransport`, `src/vendor/` the CSP-safe vendored loader, `src/styles/` the migrated theme tokens/switcher. Drift is caught by `kervan-web/tests/ui_wire_types.rs`; `npm run build:ui` emits and CSP-checks static assets.
 - `docs/` — Canonical technical documentation (`INTERNALS.md`, `CONFIGURATION.md`, `TEAMS.md`, etc.; `README.zh-CN.md` mirrors).
 - Instruction files, in load order: `~/.kervan/AGENTS.md` (user-level global layer, state-root resolved) → `AGENTS.md` (tracked) → `.kervan/KERVAN.md` (tracked, project notes) → `KERVAN.md` (gitignored, machine-local operator notes). All four are inlined for every agent under one shared byte budget (later files win conflicts), so put durable shared rules here, machine-specific paths, schedules, or credentials-adjacent notes in `KERVAN.md`, and cross-project personal defaults in `~/.kervan/AGENTS.md`.
 - `.kervan/skills/` — Domain skills, loaded on demand via `Skill(skill: "<name>")`. `Skill(skill: "__list__")` is the single source of truth for the runtime catalog: check it before improvising a multi-stage workflow. There is no generated human-readable catalog — a script used to write one into `$KERVAN_HOME/workspace/KERVAN.md`, but no loader ever inlined that file (#551), so it was removed.
@@ -40,7 +41,9 @@ Debian 13 (trixie), x86_64, Rust **1.100.0** (pinned by the root `rust-toolchain
   - Integration tests: `cargo test -p kervan-core --test <test_name>` (e.g. `mesh_federated_search_tests`)
 - **TypeScript checks & tests**:
   - Typecheck: `npm run typecheck` (from repo root)
-  - Tests: `npm run test` (from repo root, runs Node/tsx test suites across all workspaces)
+  - Tests: `npm run test` (from repo root, runs Node/tsx test suites across all workspaces; `ui` runs Vitest)
+  - UI build + CSP check: `npm run build:ui` (Vite output must keep `script-src 'self'` with no inline scripts)
+  - Wire-type regeneration: `npm run generate:ui-types` (writes `ui/src/protocol/generated.ts`; the `kervan-web` drift test fails if it is stale)
   - Prettier: `npx prettier --check <paths>` / `npx prettier --write <paths>`
 - **Team DAG runner** (`kervan-team`; `validate`/`dot` are offline, `run` needs the daemon):
   - `kervan-team validate <dag.json>` — cycles, unsatisfied dependencies, schema drift; prints the execution plan.

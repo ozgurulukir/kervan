@@ -524,6 +524,9 @@ jobs:
       - name: Prettier check
         run: npx prettier --check .
 
+      - name: Build UI and check emitted CSP
+        run: npm run build:ui
+
       - name: Workspace tests
         run: npm test
 

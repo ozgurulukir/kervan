@@ -48,6 +48,23 @@ frontend test suites stay active until the SolidJS cutover (#1239). Deploy the
 Rust binary through `scripts/install-binary.sh` (mode 0755, never group-writable)
 and follow the SIGTERM verification steps in `deploy/systemd/README.md` (#808).
 
+The shared frontend package lives in `ui/` (`kervan-ui`, SolidJS + Vite + strict
+TypeScript + Vitest, #1236). Wire types are generated from the `kervan-web`
+structs by `ts-rs`: `cargo run -p kervan-web --example export_ui_types` rewrites
+`ui/src/protocol/generated.ts`, and `kervan-web/tests/ui_wire_types.rs` fails on
+drift inside `cargo test --workspace` (CI and `npm run verify-all`).
+`ui/src/transport/` defines the platform seam (`Transport` + `WebSocketTransport`)
+with jittered reconnect and close-code parking, including `/quit`'s
+`CLOSE_QUIT` (1000 + `Quit requested`) rule; `ui/src/vendor/` loads the same-origin
+vendored bundles (marked/highlight.js/DOMPurify eagerly, mermaid/html2pdf lazily)
+under `script-src 'self'` while its test keeps the SHA-256 manifest pin; and
+`ui/src/styles/` carries the 13 migrated theme token blocks plus the theme
+switcher. `npm run build:ui` emits static assets checked for inline scripts by
+`ui/scripts/check-csp.mjs`; `verify-all` and CI's `ts-check` job run it, and the
+transport tests cover both fake sockets and a real loopback WebSocket server
+while `closeCodes.test.ts` checks the UI table against `public/closeCodes.js`
+and the gateway's Rust constants.
+
 ---
 
 ### 1. 🧠 Memory Mechanism

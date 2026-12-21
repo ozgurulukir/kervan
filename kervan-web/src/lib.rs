@@ -45,6 +45,7 @@ pub mod static_serve;
 pub mod stream_ownership;
 pub mod trust_card;
 pub mod trust_grant;
+pub mod ts_bindings;
 pub mod turn_init;
 pub mod workspace_roots;
 pub mod ws_actions;

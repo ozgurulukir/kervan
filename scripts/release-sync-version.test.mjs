@@ -27,6 +27,7 @@ const LOCK_KEYS = [
   "gateways/web",
   "gateways/feishu",
   "gateways/whatsapp",
+  "ui",
 ];
 const MANIFESTS = [
   "package.json",
@@ -35,6 +36,7 @@ const MANIFESTS = [
   "gateways/web/package.json",
   "gateways/feishu/package.json",
   "gateways/whatsapp/package.json",
+  "ui/package.json",
 ];
 const CARGO_LOCK_CRATES = ["kervan-core", "kervan-web"];
 const tmpDirs = [];
@@ -68,7 +70,7 @@ function makeTree() {
     };
     // The stamp path regenerates package-lock.json with npm; a workspace root
     // keeps the per-workspace entries that --check verifies.
-    if (index === 0) pkg.workspaces = ["ts-ipc", "gateways/*"];
+    if (index === 0) pkg.workspaces = ["ts-ipc", "gateways/*", "ui"];
     fs.writeFileSync(target, `${JSON.stringify(pkg, null, 2)}\n`);
   }
   writeLock(root, (lock) => {

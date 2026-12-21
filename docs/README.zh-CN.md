@@ -17,6 +17,11 @@ Kervan 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久
 > SmartUI 实时数据通道与表单通道已移植为 Rust 模块（#1232）：白名单默认拒绝、符号链接拒绝、2 MiB 上限、`tail`
 > 限制在 1..=1000、每连接最多 64 个监听，并在断开时清理；状态根目录只经 `brand_home` 解析。黑盒 HTTP/WS 一致性测试
 > 直接启动编译后的二进制进行验证；详见 [INTERNALS.md](INTERNALS.md) "Rust workspace and the web gateway"。
+> 共享前端包位于 `ui/`（`kervan-ui`，SolidJS + Vite + 严格 TypeScript + Vitest，#1236）：线协议类型由
+> `kervan-web` 经 `ts-rs` 生成到 `ui/src/protocol/generated.ts`，并由 `kervan-web` 的集成测试在
+> `cargo test --workspace` 中检查漂移；`WebSocketTransport` 处理重连与 `/quit`（`CLOSE_QUIT`）停靠语义；
+> 内置资源加载器保持 `script-src 'self'` CSP 与 SHA-256 清单校验；主题令牌由 `style.css` 迁移并拆分到
+> `ui/src/styles/`，`npm run build:ui` 会校验构建产物不含内联脚本。
 
 ## 核心特性
 

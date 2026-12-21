@@ -1,0 +1,105 @@
+/* migrates from gateways/web/public/style.css (#1236). */
+[data-theme="tokyo-night"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #e0af68;
+  --accent-overlay: rgba(122, 162, 247, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #1a1b26;
+  --bg-secondary: #16161e;
+  --bg-msg-user: #24283b;
+  --bg-msg-ai: #1a1b26;
+  --bg-tool: #16161e;
+  --accent: #7aa2f7;
+  --text: #c0caf5;
+  --text-dim: #565f89;
+  --text-bright: #e0af68;
+  --border: #292e42;
+  --green: #9ece6a;
+  --red: #f7768e;
+  --cyan: #7dcfff;
+  --yellow: #e0af68;
+  --blue: #7aa2f7;
+  --code-bg: #16161e;
+  --diff-bg: #16161e;
+  --scrollbar: #414868;
+  --mark-contrast: #1a1b26;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #656c8a;
+  --on-accent: #000000;
+}
+
+[data-theme="tokyo-night-storm"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #e0af68;
+  --accent-overlay: rgba(125, 207, 255, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #24283b;
+  --bg-secondary: #1f2335;
+  --bg-msg-user: #2f334d;
+  --bg-msg-ai: #24283b;
+  --bg-tool: #1f2335;
+  --accent: #7dcfff;
+  --text: #c0caf5;
+  --text-dim: #545c7e;
+  --text-bright: #e0af68;
+  --border: #2f334d;
+  --green: #9ece6a;
+  --red: #f7768e;
+  --cyan: #7dcfff;
+  --yellow: #e0af68;
+  --blue: #7aa2f7;
+  --code-bg: #1f2335;
+  --diff-bg: #1f2335;
+  --scrollbar: #414868;
+  --mark-contrast: #24283b;
+  --hover-overlay: rgba(0, 0, 0, 0.06);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #707799;
+  --on-accent: #000000;
+}
+
+[data-theme="tokyo-night-day"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
+  --warning: #8c6c3e;
+  --accent-overlay: rgba(46, 125, 233, 0.08);
+  --overlay-strong: rgba(0, 0, 0, 0.08);
+  --overlay-stronger: rgba(0, 0, 0, 0.16);
+  color-scheme: light;
+  --bg: #e1e2e7;
+  --bg-secondary: #d5d6db;
+  --bg-msg-user: #c4c8da;
+  --bg-msg-ai: #e1e2e7;
+  --bg-tool: #d5d6db;
+  --accent: #2e7de9;
+  --text: #3760bf;
+  --text-dim: #8990b3;
+  --text-bright: #b15c00;
+  --border: #c4c8da;
+  --green: #587539;
+  --red: #f52a65;
+  --cyan: #007197;
+  --yellow: #8c6c3e;
+  --blue: #2e7de9;
+  --code-bg: #d5d6db;
+  --diff-bg: #d5d6db;
+  --scrollbar: #a1a6c5;
+  --mark-contrast: #e1e2e7;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #5375c4;
+  --on-accent: #000000;
+}
