@@ -221,6 +221,9 @@ export function createAttachmentStore(deps: AttachmentStoreDeps = {}) {
     documents,
     notice,
     dismissNotice: () => setNotice(null),
+    // Picker-level failures (native dialog/read errors) surface through the
+    // same notice slot as classification refusals.
+    showNotice: (text: string) => setNotice(text),
     addFiles,
     removeImage,
     removeDocument,

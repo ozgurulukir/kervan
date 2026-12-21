@@ -959,6 +959,17 @@ HTTP 401/404/429 拒绝现在与握手后拒绝共用带键的节流日志；静
 逐字段长度上限；客户端历史计数、压缩 token 标签和已暂停标签页的 `panelRpc`
 方法名都会经过 `esc()` 或数值强制转换后再进入 `innerHTML`。
 
+## 桌面外壳（实验性，#1240）
+
+`kervan-desktop` 是 Tauri v2 桌面外壳：加载与 `kervan-web` 相同的 `ui/`
+bundle，通过 UDS/命名管道直接与 `kervan-core` IPC 通信（无本地 HTTP/WS
+跳转、无浏览器 cookie 流）。外壳自动发现最新的存活守护进程，连接状态显示
+在窗口标题、UI 状态行与系统托盘中（禁用状态菜单项 + 显示/退出；点击托盘
+图标显示窗口；关闭窗口仍退出应用）。窗口边界与最大化状态持久化在
+`<state root>/desktop-window.json`。附件使用原生 OS 文件选择器（Rust 侧
+打开、25 MB 读取上限），随后走与 Web 相同的分类与拒绝提示流程。CI 在
+Linux/macOS/Windows 上构建并打包（deb/rpm、app/dmg、msi/nsis）。
+
 ## 许可证
 
 MIT

@@ -18,10 +18,12 @@ path = "src/main.rs"
 [dependencies]
 kervan-core = { path = "../kervan-core" }
 kervan-web = { path = "../kervan-web" }
-# No `tray-icon` feature: the Linux tray needs libappindicator at build time,
-# which the headless gates do not provide; daemon status rides the window
-# title and the UI transport state instead (see docs/USAGE.md).
-tauri = { version = "=2.13.1", features = [] }
+tauri = { version = "=2.13.1", features = ["tray-icon"] }
+# Native OS file picker (#1240 Wave 6), used Rust-side only via DialogExt:
+# the webview gets no `dialog:*` capability, so the picker cannot be reached
+# except through the allowlisted `pick_attachments` command.
+tauri-plugin-dialog = "2"
+base64 = "0.23"
 # No direct tauri-macros pin: tauri 2.13.1 requires macros ~2.8.1 (tilde,
 # so the resolver cannot float past the generation tauri was released
 # with). The previous =2.11.6 + macros =2.6.3 pairing broke on Windows:

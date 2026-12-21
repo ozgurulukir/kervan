@@ -1,5 +1,10 @@
 import { For, Show } from "solid-js";
 import { createAttachmentStore, formatFileSize } from "../attachments";
+import {
+  canUseNativePicker,
+  pickAttachmentsNative,
+  type AttachmentKind,
+} from "../nativeAttachments";
 
 export type AttachmentStore = ReturnType<typeof createAttachmentStore>;
 
@@ -19,6 +24,27 @@ export function AttachmentBar(props: AttachmentBarProps) {
     if (files.length) void props.store.addFiles(files);
     input?.blur();
   };
+  // Desktop (#1240 Wave 6): the native OS picker replaces the in-page
+  // `<input>`; picked files stage through the same store path. Browsers
+  // keep clicking the hidden inputs below.
+  const pickNative = async (kind: AttachmentKind) => {
+    try {
+      const files = await pickAttachmentsNative(kind);
+      if (files.length) await props.store.addFiles(files);
+    } catch (error) {
+      props.store.showNotice(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  };
+  const onAttachImage = () => {
+    if (canUseNativePicker()) void pickNative("image");
+    else imageInput?.click();
+  };
+  const onAttachDocument = () => {
+    if (canUseNativePicker()) void pickNative("document");
+    else docInput?.click();
+  };
   return (
     <div class="attachments-bar">
       <button
@@ -27,7 +53,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
         class="attach-btn"
         aria-label="Attach image"
         title="Attach image"
-        onClick={() => imageInput?.click()}
+        onClick={onAttachImage}
       >
         {"\u{1F4CE}"}
       </button>
@@ -47,7 +73,7 @@ export function AttachmentBar(props: AttachmentBarProps) {
         class="attach-btn"
         aria-label="Attach document"
         title="Attach document"
-        onClick={() => docInput?.click()}
+        onClick={onAttachDocument}
       >
         {"\u{1F4C4}"}
       </button>
