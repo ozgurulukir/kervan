@@ -10,11 +10,14 @@ pub mod cli;
 pub mod data_channel;
 pub mod data_path;
 pub mod data_watch;
+pub mod discovery;
 pub mod form_channel;
 pub mod http_handlers;
 pub mod http_rejection;
 pub mod identity;
+pub mod ipc;
 pub mod origin;
+pub mod permission_gate;
 pub mod rejection_log;
 pub mod security_headers;
 pub mod server;
@@ -23,6 +26,9 @@ pub mod shutdown;
 pub mod sink;
 pub mod static_assets;
 pub mod static_serve;
+pub mod trust_card;
+pub mod trust_grant;
+pub mod workspace_roots;
 
 #[cfg(test)]
 pub(crate) mod test_support;
