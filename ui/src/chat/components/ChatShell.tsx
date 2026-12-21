@@ -14,6 +14,8 @@ import { Transcript } from "./Transcript";
 export interface ChatShellProps {
   controller?: ChatController;
   boot?: boolean;
+  /** Mirrors tool-card diff previews to the host (#1239 Diff panel). */
+  onShowDiff?: (title: string, diff: string) => void;
 }
 
 export function ChatShell(props: ChatShellProps) {
@@ -104,7 +106,10 @@ export function ChatShell(props: ChatShellProps) {
                 focusInput();
               }}
               onShowImage={(src) => setImageSrc(src)}
-              onShowDiff={(title, diff) => setDiffPreview({ title, diff })}
+              onShowDiff={(title, diff) => {
+                setDiffPreview({ title, diff });
+                props.onShowDiff?.(title, diff);
+              }}
             />
           )}
         </Show>

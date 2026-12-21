@@ -19,7 +19,7 @@ entrypoint, which is what the local check command and the PR workflow use.
   Excluded: `*.test.*`, `*_tests.rs`, `tests.rs` cfg-test module files,
   files under a `tests/` subdirectory (#996: one shared `isTestCompanion`
   definition with [FILE-LENGTH.md](FILE-LENGTH.md)),
-  `kervan-core/tests/`, `deploy/`, `gateways/web/public/vendor/`, and functions
+  `kervan-core/tests/`, `deploy/`, `ui/public/vendor/`, and functions
   inside a Rust `mod tests` block.
 - **Extractor:** a lightweight brace counter that masks strings, comments,
   regex literals and Rust lifetimes before counting, so braces in

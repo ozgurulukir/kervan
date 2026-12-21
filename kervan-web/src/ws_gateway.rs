@@ -22,7 +22,7 @@ use crate::shutdown::Shutdown;
 use crate::ws_upgrade::{admit_upgrade, UpgradeRejection, UpgradeRequest, DEFAULT_MAX_CLIENTS};
 
 pub const WS_PATH: &str = "/ws";
-/// The browser treats 1012 as transient and reconnects (see `public/closeCodes.js`).
+/// The browser treats 1012 as transient and reconnects (see `ui/src/transport/closeCodes.ts`).
 pub const RESTART_CLOSE_CODE: u16 = 1012;
 pub const RESTART_REASON: &str = "gateway restarting";
 

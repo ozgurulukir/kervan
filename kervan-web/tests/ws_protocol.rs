@@ -113,11 +113,12 @@ async fn orphan_recovery_synthesizes_a_terminal_for_an_unknown_session() {
 
 #[test]
 fn close_code_contract_matches_the_browser_classifier() {
-    let source = include_str!("../../gateways/web/public/closeCodes.js");
+    // Browser classifier since the #1239 cutover: `ui/src/transport/closeCodes.ts`.
+    let source = include_str!("../../ui/src/transport/closeCodes.ts");
     let log = RejectionLog::with_clock(Arc::new(|_| {}), Arc::new(|| 0), 60_000, 64);
     let (frame, close) = outside_roots_refusal(&log, "/work", &[PathBuf::from("/srv")]);
     assert_eq!(close.code, CLOSE_WORKSPACE_NOT_ALLOWED);
-    assert!(source.contains(&format!("{}:", close.code)));
+    assert!(source.contains(&format!("= {};", close.code)));
     assert!(source.contains(close.reason.as_str()));
     assert_eq!(close.reason, WORKSPACE_OUTSIDE_ROOTS_REASON);
     assert!(frame.contains("allowed roots"));

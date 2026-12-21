@@ -32,13 +32,13 @@ class FakeSocket implements WebSocketLike {
 describe("websocket connection handle", () => {
   it("builds gateway URLs per tab kind", () => {
     const loc = { protocol: "https:", host: "example.test" };
-    expect(websocketUrlFor("__default__", loc)).toBe("wss://example.test/");
+    expect(websocketUrlFor("__default__", loc)).toBe("wss://example.test/ws");
     expect(websocketUrlFor("__home__", loc)).toBe(
-      "wss://example.test/?session=home",
+      "wss://example.test/ws?session=home",
     );
     expect(
       websocketUrlFor("/work dir", { protocol: "http:", host: "h:1" }),
-    ).toBe("ws://h:1/?cwd=%2Fwork+dir");
+    ).toBe("ws://h:1/ws?cwd=%2Fwork+dir");
   });
 
   it("routes frames/state/close through Transport", () => {

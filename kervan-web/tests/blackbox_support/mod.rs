@@ -13,6 +13,14 @@ use tempfile::TempDir;
 
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/// Hermetic stand-ins for the built `ui/dist` bundle (#1239): the suite must
+/// pass on a bare `cargo test` without a prior `npm run build:ui`, so the
+/// gateway is pointed at a fixture directory via `KERVAN_UI_DIST`.
+pub const FIXTURE_INDEX: &str =
+    "<!doctype html><html lang=\"en\"><head><title>Kervan</title></head>\
+     <body><div id=\"root\"></div></body></html>\n";
+pub const FIXTURE_APP_JS: &[u8] = b"console.log('kervan-ui-fixture');\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n// fixture-pad 0123456789abcdef\n";
+
 pub struct Gateway {
     pub child: Child,
     pub addr: String,
@@ -29,6 +37,10 @@ impl Gateway {
             .expect("temp workspace");
         let runtime = workspace.path().join("runtime");
         std::fs::create_dir_all(&runtime).expect("runtime dir");
+        let ui_dist = workspace.path().join("ui-dist");
+        std::fs::create_dir_all(&ui_dist).expect("ui dist dir");
+        std::fs::write(ui_dist.join("index.html"), FIXTURE_INDEX).expect("fixture index");
+        std::fs::write(ui_dist.join("app.js"), FIXTURE_APP_JS).expect("fixture app");
         let port = TcpListener::bind("127.0.0.1:0")
             .expect("ephemeral port")
             .local_addr()
@@ -43,6 +55,7 @@ impl Gateway {
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("KERVAN_SOCKET_DIR", &runtime)
             .env("KERVAN_WEB_TOKEN", TOKEN)
+            .env("KERVAN_UI_DIST", &ui_dist)
             .env("KERVAN_WEB_ALLOWED_ROOTS", workspace.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -100,7 +100,7 @@ async fn main() -> ExitCode {
     let state = GatewayState::new(
         Some(expected_token),
         Some(options.host.clone()),
-        static_serve::resolve_public_dir(),
+        static_serve::resolve_ui_dir(),
     )
     .with_allowed_roots(allowed_roots);
     let connections = server::Connections::default();

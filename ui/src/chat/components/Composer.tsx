@@ -124,6 +124,7 @@ export function Composer(props: ComposerProps) {
         <textarea
           id="input"
           class="composer-input"
+          role="combobox"
           aria-label="Message Kervan"
           aria-autocomplete="list"
           aria-expanded={open()}

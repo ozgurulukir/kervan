@@ -101,7 +101,7 @@ describe("ChatShell", () => {
       "status",
     );
     expect(
-      container.querySelector(".tab-name")?.getAttribute("aria-selected"),
+      container.querySelector(".tab-name")?.getAttribute("aria-current"),
     ).toBe("true");
     const input = container.querySelector("#input") as HTMLTextAreaElement;
     expect(input.getAttribute("aria-controls")).toBe("slash-menu");
@@ -344,7 +344,7 @@ describe("ChatShell", () => {
       data: { type: "assistant_chunk", content: "background reply" },
     });
     expect(container.textContent).not.toContain("background reply");
-    const betaTab = [...container.querySelectorAll('[role="tab"]')].find(
+    const betaTab = [...container.querySelectorAll(".tab-name")].find(
       (button) => button.textContent === "Beta",
     ) as HTMLButtonElement;
     betaTab.click();

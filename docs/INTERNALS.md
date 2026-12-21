@@ -22,7 +22,9 @@ binds, `identity.rs` logs the build/start identity and watches for source
 modules newer than the running process, and `shutdown.rs` turns SIGINT/SIGTERM
 into a bounded graceful drain. `server.rs` wires `/healthz`, `/api/auth`, the
 `/ws` upgrade route (`ws_gateway.rs`) and a static fallback serving the
-unchanged `gateways/web/public/` tree. `http_handlers.rs` owns the Host gate,
+built `ui/dist` SolidJS bundle (`static_serve::resolve_ui_dir`:
+`KERVAN_UI_DIST` override, repo `ui/dist`, state-root `web/ui`, then cwd
+fallbacks; fails closed when none validates). `http_handlers.rs` owns the Host gate,
 token/session auth, throttled refusals and security headers; `ws_gateway.rs`
 runs `admit_upgrade` before the handshake, dispatches `rpc`/`mailbox` through
 the fail-closed allowlists, and closes sockets with 1012 on shutdown so the
@@ -1392,10 +1394,13 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
    > list were the retired Node/TS server. Their behaviour now lives in the
    > Rust `kervan-web` modules of the same concern (`rpc_allowlist.rs`,
    > `rpc_params.rs`, `security_headers.rs`, `static_serve.rs`, `ws_reject.rs`,
-   > `ws_gateway.rs`, `shutdown.rs`, …), and the unchanged `public/` frontend
-   > is the shared oracle. The black-box suite
+   > `ws_gateway.rs`, `shutdown.rs`, …). Since the #1239 cutover the served
+   > frontend is the built `ui/dist` SolidJS bundle and the legacy `public/`
+   > tree (plus `check-static-js.mjs` and its gateway test suite) is deleted;
+   > browser behaviour is covered by the `ui/` Vitest suites and the
+   > Playwright smoke/a11y suite (`ui/e2e/`). The black-box suite
    > (`kervan-web/tests/blackbox_conformance.rs`) pins the browser-visible
-   > contract against the compiled binary.
+   > contract against the compiled binary over a hermetic fixture dir.
    - **RPC passthrough allowlist** (`src/rpcAllowlist.ts`): the WS `rpc` action forwards only the exact method set the frontend sends (panel reads/writes, tab plumbing, catalog/team graph) — `config.set` / `config.reload` / `trust.*` / permission internals are rejected before they reach the daemon, matching the mailbox action's fail-closed whitelist shape.
    - **RPC param schemas** (`src/rpcParams.ts`, #468): every allowlisted method carries a per-method parameter schema; params are REBUILT key-by-key before forwarding — unknown keys are dropped, required strings are enforced, optional numbers are type-checked and clamped, and malformed params are rejected at the gateway rather than reaching the daemon. `cronAdd` deliberately omits the daemon-optional `cwd` so a forged schedule stays pinned to the session's own directory. (Param validation surfaced a latent frontend bug: the Tasks panel used to send `taskStop {id}` where the daemon expects `{task_id}` — the Stop button had never worked.)
    - **Gateway-derived permission rules** (`src/permissionGate.ts`, #468): the browser supplies only `{tool_use_id, decision}` on the `permission` action. `allow_always` is honored only for a tool_use_id the daemon itself asked about (tracked from `permission_request` stream events, capped FIFO per connection) and the durable rule is derived from that pending ask's tool name — strict identifier shape, no wildcard/rule syntax — never from client input; any client-supplied rule is ignored outright.

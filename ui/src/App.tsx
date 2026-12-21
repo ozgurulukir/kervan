@@ -1,5 +1,8 @@
-import { For, createSignal, onCleanup, onMount } from "solid-js";
+import { For, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { ChatShell } from "./chat/components/ChatShell";
+import { createWebSocketConnection } from "./chat/connection";
+import { createChatController } from "./chat/controller";
+import { PanelHost, type PanelDiff } from "./panels/PanelHost";
 import {
   THEMES,
   applyTheme,
@@ -20,7 +23,19 @@ type StatefulTransport = Transport & {
 export default function App(props: { transport?: Transport }) {
   const [theme, setTheme] = createSignal(loadTheme());
   const [daemonState, setDaemonState] = createSignal<TransportState>("idle");
+  const [diff, setDiff] = createSignal<PanelDiff | null>(null);
   applyTheme(theme(), defaultThemeTarget());
+
+  // The controller lives in App (#1239) so the panel host can bridge
+  // project opens and slash commands into the active tab; ChatShell
+  // boots it because App passes `boot`.
+  const controller = createChatController({
+    createConnection: (cwd) => createWebSocketConnection(cwd),
+    storage: typeof localStorage !== "undefined" ? localStorage : null,
+  });
+  const activeTab = createMemo(
+    () => controller.state.tabs[controller.state.activeCwd],
+  );
 
   onMount(() => {
     const transport = props.transport as StatefulTransport | undefined;
@@ -57,7 +72,25 @@ export default function App(props: { transport?: Transport }) {
           </select>
         </label>
       </header>
-      <ChatShell />
+      <div class="app-main">
+        {props.transport ? (
+          <PanelHost
+            transport={props.transport}
+            activeCwd={controller.state.activeCwd || null}
+            activeSessionId={activeTab()?.sessionId ?? null}
+            currentModel={activeTab()?.model || undefined}
+            themeKey={theme()}
+            diff={diff()}
+            onOpenProject={(cwd) => controller.openProject(cwd)}
+            onSubmitPrompt={(command) => controller.submitPrompt(command)}
+          />
+        ) : null}
+        <ChatShell
+          controller={controller}
+          boot
+          onShowDiff={(title, text) => setDiff({ title, diff: text })}
+        />
+      </div>
     </div>
   );
 }

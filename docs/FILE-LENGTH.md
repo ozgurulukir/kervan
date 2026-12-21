@@ -22,7 +22,7 @@ checks both budgets.
   per-function ratchet in [FUNCTION-LENGTH.md](FUNCTION-LENGTH.md);
   #996 shares one `isTestCompanion` definition between both checkers),
   anything under `kervan-core/tests/`, `deploy/` (ops artifacts tracked
-  separately), and `gateways/web/public/vendor/` (vendored third-party
+  separately), and `ui/public/vendor/` (vendored third-party
   bundles). Test fixtures are allowed to be lists; test companions are test
   code by construction and share the `kervan-core/tests/` exemption.
 - **Grandfathered:** files already over 300 lines are pinned in
@@ -210,7 +210,7 @@ entries removed outright (`--update` does this for files back at ≤ 300).
 - The ratchet scans every tracked extension listed above, including `.mjs`
   tooling (the checker itself), `.cjs`, `.sh` and `.ps1`. It skips `*.test.*`,
   `*_tests.rs` / `tests.rs` / `tests/`-subdir companions, `kervan-core/tests/`,
-  `deploy/` and `gateways/web/public/vendor/`. The function-length ratchet
+  `deploy/` and `ui/public/vendor/`. The function-length ratchet
   parses only `.rs`/`.ts`/`.tsx`, so its extension gate is narrower by
   design (#996).
 - Line counts follow `wc -l`: only `\n` characters count, so a

@@ -9,6 +9,8 @@ node_modules
 ts-ipc/dist/
 kervan-web/dist/
 ui/dist/
+ui/test-results/
+ui/playwright-report/
 # Release packaging output (scripts/package-windows.ps1)
 /dist/
 

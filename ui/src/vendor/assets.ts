@@ -1,8 +1,9 @@
 /**
  * Vendored third-party bundles served from the same origin.
  *
- * The hashes stay in `gateways/web/public/vendor/MANIFEST.json` (the single
- * source of truth) and are pinned by `vendor.test.ts`. The loader only ever
+ * The hashes stay in `ui/public/vendor/MANIFEST.json` (the single
+ * source of truth, copied to `dist/vendor/` by Vite) and are pinned by
+ * `vendor.test.ts`. The loader only ever
  * injects same-origin script URLs so the kervan-web CSP `script-src 'self'`
  * remains intact (no CDN, no inline scripts).
  */

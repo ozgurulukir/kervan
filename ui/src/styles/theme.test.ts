@@ -15,10 +15,6 @@ import {
 } from "./theme";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const styleSource = fs.readFileSync(
-  path.resolve(here, "../../../gateways/web/public/style.css"),
-  "utf8",
-);
 
 const tokenFiles = [
   "base.css",
@@ -78,17 +74,13 @@ function byName(blocks: Block[]): Map<string, Map<string, string>> {
 }
 
 describe("CSS theme tokens", () => {
-  it("migrates all 13 theme blocks with identical token declarations", () => {
+  it("defines all 13 theme blocks", () => {
+    // The legacy `style.css` twin was retired in the #1239 cutover; the
+    // completeness invariant below (every referenced token defined in every
+    // block) is now the pin, against the ui token sheets alone.
     const migrated = parseThemeBlocks(tokenCss);
-    const source = parseThemeBlocks(styleSource);
     expect(migrated).toHaveLength(13);
-    expect(source).toHaveLength(13);
-    const migratedMap = byName(migrated);
-    const sourceMap = byName(source);
-    expect([...migratedMap.keys()]).toEqual([...sourceMap.keys()]);
-    for (const [name, tokens] of sourceMap) {
-      expect(migratedMap.get(name), name).toEqual(tokens);
-    }
+    expect([...byName(migrated).keys()]).toHaveLength(13);
   });
 
   it("defines every referenced token in every theme block", () => {

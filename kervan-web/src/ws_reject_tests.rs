@@ -19,7 +19,9 @@ fn log() -> RejectionLog {
 fn close_codes_match_the_browser_classifier() {
     // The client table is the other half of this contract; a drift here parks
     // tabs forever or reconnects ones the operator already refused (#779).
-    let source = include_str!("../../gateways/web/public/closeCodes.js");
+    // Since the #1239 cutover the browser classifier is the SolidJS bundle's
+    // `ui/src/transport/closeCodes.ts` (`CLOSE_* = <code>;` declarations).
+    let source = include_str!("../../ui/src/transport/closeCodes.ts");
     for code in [
         CLOSE_QUIT,
         CLOSE_SESSION_NOT_ALLOWED,
@@ -27,7 +29,7 @@ fn close_codes_match_the_browser_classifier() {
         CLOSE_TRUST_DENIED,
         CLOSE_DAEMON_INCOMPATIBLE,
     ] {
-        assert!(source.contains(&format!("{code}:")), "code {code}");
+        assert!(source.contains(&format!("= {code};")), "code {code}");
     }
     assert!(source.contains(QUIT_REASON));
     for reason in [

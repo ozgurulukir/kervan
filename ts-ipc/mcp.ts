@@ -1,8 +1,8 @@
 /**
  * MCP server status types and plain-text formatting shared by /mcp
  * surfaces (Telegram consumes the formatter; the CLI keeps its ANSI
- * renderer and imports only the types; web/public/app.js is a plain
- * script and mirrors the state grouping by hand). Pure formatting —
+ * renderer and imports only the types; the web UI mirrors the state
+ * grouping in `ui/src/panels`). Pure formatting —
  * the payload comes from the daemon's `listMcpServers` / `mcpRefresh`
  * RPCs; `mcpRefresh` replies with a PRE-refresh snapshot.
  */

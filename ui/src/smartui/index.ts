@@ -2,8 +2,8 @@
  * SmartUI public surface (#1238): the SolidJS renderer plus the pure
  * helpers the vanilla `window.SmartUI` exposed (serializers, feed and
  * telemetry models, form contract, live store), now as typed modules.
- * Cutover to this renderer is tracked in #1239; until then the gateway
- * keeps serving `gateways/web/public/smartui.js`.
+ * Since the #1239 cutover this renderer is what `kervan-web` serves
+ * from `ui/dist`; the vanilla bundle is retired.
  */
 export { SmartUI, SmartUINode, type SmartUIProps } from "./SmartUI";
 export { SmartUIContext, type SmartUIContextValue } from "./context";

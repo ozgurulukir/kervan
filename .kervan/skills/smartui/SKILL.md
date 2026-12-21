@@ -165,21 +165,24 @@ yolu, symlink ve 2 MiB üstü dosya da fail-closed; state root çözülemezse
 
 ## Teknik bağlam (bakım)
 
-- Renderer: `gateways/web/public/smartui.js` (vanilla, no-build; `C.<type>` kayıt
-  tablosu, dataset store, `subst`/`substInline` motoru, retry'li dataRequest).
-  Mount: `gateways/web/public/index.html` + render hook `app.js`
-  (`window.SmartUI.render`).
+- Renderer: `ui/src/smartui/` (SolidJS, tipli modüller; `C.<type>` kayıt
+  tablosu karşılığı bileşenler, dataset store, `subst`/`substInline` motoru,
+  retry'li dataRequest). Mount: `ui/index.html` → `ui/src/main.tsx` +
+  chat/panel bileşenleri; `kervan-web` bu bundle'ı `ui/dist` olarak sunar
+  (#1239 cutover; vanilla `smartui.js` emekli).
 - Server: `kervan-web/src/ws_connection.rs` + `ws_actions.rs` (`/ws` bağlantısı,
   `data` / `form` eylemleri), allowlist `kervan-web/src/data_path.rs`
   (`DATA_ALLOWED_FILES`, `safe_data_path`, symlink reddi; `MAX_DATA_FILE_BYTES`
   = 2 MiB `data_channel.rs` içinde), watcher'lar `kervan-web/src/data_watch.rs`.
-- Köprüler (app.js): `smartui:send` (prompt), `smartui:rpc` (WS taşıma), gelen
-  `data`/`formAck` → `smartui:data`.
+- Köprüler: prompt ve RPC aksiyonları `Transport` seam'i üzerinden
+  (`ui/src/transport/`, `ui/src/chat/panelRpc.ts`); gelen `data`/`formAck`
+  frame'leri doğrudan store'a yazılır (window event köprüsü emekli).
 - Testler: `kervan-web/src/{data_channel,form_channel,smartui_*}_tests.rs` ve
   canlı `/ws` köprüsü `kervan-web/tests/ws_bridge.rs` (data snapshot, form
-  round-trip, slash commands, trust card); demolar
-  `gateways/web/public/smartui-demo.html` ve
-  `gateways/web/public/smartui-live-test.html`.
-- **Değişiklik sonrası ne gerekiyor:** `gateways/web/public/*` (renderer) her
-  istekte diskten okunur → tarayıcı reload'u yeter. `kervan-web/src/*` (server,
-  data/form kanalları) değiştiyse `kervan-web` rebuild + restart gerekir.
+  round-trip, slash commands, trust card); istemci testleri
+  `ui/src/smartui/*.test.ts` (Vitest) ve tarayıcı smoke/a11y
+  `ui/e2e/` (Playwright). Eski demo sayfaları emekli.
+- **Değişiklik sonrası ne gerekiyor:** `ui/src/*` (renderer) değiştiyse
+  `npm run build:ui` gerekir; statik dosyalar her istekte diskten okunur →
+  tarayıcı reload'u yeter. `kervan-web/src/*` (server, data/form kanalları)
+  değiştiyse `kervan-web` rebuild + restart gerekir.

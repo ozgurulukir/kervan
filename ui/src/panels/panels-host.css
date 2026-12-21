@@ -1,0 +1,140 @@
+/* Icon rail + management-panel overlay host (#1239 cutover).
+   Rules mirror the retired `style.css` rail/overlay so the SolidJS
+   shell keeps the same geometry; ids match `chat/a11y.ts`
+   DISMISSABLE (`panel-overlay`/`panel-close`) so Escape and the
+   focus trap keep working unchanged. */
+
+#icon-rail {
+  width: 60px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 6px;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.rail-logo {
+  font-size: 22px;
+  line-height: 1;
+  padding: 2px 0 10px;
+}
+.rail-btn {
+  width: 48px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-family: inherit;
+}
+.rail-btn:hover {
+  background: var(--hover-overlay);
+  color: var(--text);
+}
+.rail-btn.active {
+  background: var(--hover-overlay);
+  color: var(--text);
+  border-color: var(--border);
+}
+.rail-glyph {
+  font-size: 18px;
+  line-height: 1.2;
+}
+.rail-label {
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.2px;
+}
+
+#panel-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#panel-modal {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  width: 500px;
+  max-width: 90vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+#panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+#panel-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+#panel-close {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  min-width: 44px;
+  min-height: 44px;
+}
+#panel-close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+#panel-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  flex: 1;
+  font-size: 13px;
+  line-height: 1.6;
+}
+#panel-body input,
+#panel-body textarea,
+#panel-body select {
+  background: var(--bg);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 7px 10px;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.model-panel .model-current {
+  margin-bottom: 12px;
+}
+.model-panel .model-switch-row {
+  margin: 12px 0 8px;
+}
+.model-panel .model-custom-row {
+  margin-top: 6px;
+}
+.model-panel .model-result {
+  margin-top: 8px;
+  color: var(--text-dim);
+}

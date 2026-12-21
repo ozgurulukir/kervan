@@ -43,3 +43,37 @@
   --column-width: 48rem;
   --composer-max-height: 150px;
 }
+
+/* App shell (#1239): toolbar over the rail + chat row. Chat-internal
+   layout rules are not migrated yet; this only gives the shell a
+   definite height so the transcript column can scroll. */
+.app-root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+.app-toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+.app-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.chat-shell {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+#chat-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}

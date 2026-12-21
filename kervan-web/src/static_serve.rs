@@ -3,7 +3,7 @@
 //! Kept decoupled from the auth/origin gates so serving rules are testable
 //! without booting a server. Both the root and the requested path are
 //! canonicalized (`realpath`) and containment is re-checked after resolution,
-//! so a symlink inside `public/` cannot read a file outside it.
+//! so a symlink inside the UI dir cannot read a file outside it.
 
 use crate::asset_cache::AssetCache;
 use crate::asset_response::respond_with_asset;
@@ -45,11 +45,11 @@ pub fn is_contained(root: &Path, candidate: &Path) -> bool {
     })
 }
 
-/// A public directory is usable only when it is a real directory whose
-/// `index.html` resolves inside it. This validates the cwd fallback, which
-/// otherwise accepted any attacker-influenced `./public` with a symlinked
+/// A UI directory is usable only when it is a real directory whose
+/// `index.html` resolves inside it. This validates the cwd fallbacks, which
+/// otherwise accepted any attacker-influenced `./dist` with a symlinked
 /// entry document (#1200).
-pub fn validate_public_dir(candidate: &Path) -> Option<PathBuf> {
+pub fn validate_ui_dir(candidate: &Path) -> Option<PathBuf> {
     let root = std::fs::canonicalize(candidate).ok()?;
     if !std::fs::metadata(&root).ok()?.is_dir() {
         return None;
@@ -61,21 +61,32 @@ pub fn validate_public_dir(candidate: &Path) -> Option<PathBuf> {
     Some(root)
 }
 
-/// Repo layout, state root and cwd fallback, all through the same validator.
-/// A sentinel with no files is returned when none pass containment, so serving
-/// fails closed instead of falling back to an unvalidated `./public`.
-pub fn resolve_public_dir() -> PathBuf {
-    let mut candidates = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../gateways/web/public")];
-    if let Some(state_root) = kervan_core::brand_home::state_dir("web/public") {
+/// Built SolidJS bundle (`ui/dist`, #1239), resolved in order: the
+/// `KERVAN_UI_DIST` operator override (installed binaries have no repo
+/// checkout), the repo layout, the state root, then cwd fallbacks — all
+/// through the same validator. A sentinel with no files is returned when
+/// none pass containment, so serving fails closed instead of falling back
+/// to an unvalidated `./dist`.
+pub fn resolve_ui_dir() -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(dir) = std::env::var("KERVAN_UI_DIST") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            candidates.push(PathBuf::from(dir));
+        }
+    }
+    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/dist"));
+    if let Some(state_root) = kervan_core::brand_home::state_dir("web/ui") {
         candidates.push(state_root);
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("public"));
+        candidates.push(cwd.join("ui/dist"));
+        candidates.push(cwd.join("dist"));
     }
     candidates
         .into_iter()
-        .find_map(|candidate| validate_public_dir(&candidate))
-        .unwrap_or_else(|| PathBuf::from("__kervan_public_missing__"))
+        .find_map(|candidate| validate_ui_dir(&candidate))
+        .unwrap_or_else(|| PathBuf::from("__kervan_ui_missing__"))
 }
 
 pub struct StaticServe {
@@ -93,8 +104,8 @@ impl StaticServe {
     }
 
     pub fn with_rejection_log(root: PathBuf, rejection_log: Arc<RejectionLog>) -> Self {
-        let root = validate_public_dir(&root)
-            .unwrap_or_else(|| std::fs::canonicalize(&root).unwrap_or(root));
+        let root =
+            validate_ui_dir(&root).unwrap_or_else(|| std::fs::canonicalize(&root).unwrap_or(root));
         Self {
             root,
             cache: AssetCache::default(),
@@ -128,7 +139,7 @@ impl StaticServe {
             return refusal(403, "Forbidden");
         }
         // Reads follow symlinks, so re-check after canonicalization. A link
-        // inside public/ to a file outside is refused before its bytes are read.
+        // inside the UI dir to a file outside is refused before its bytes are read.
         let canonical = tokio::fs::canonicalize(&requested)
             .await
             .unwrap_or_else(|_| requested.clone());

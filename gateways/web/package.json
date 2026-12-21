@@ -9,8 +9,7 @@
   "scripts": {
     "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "check:js": "node scripts/check-static-js.mjs",
-    "check": "npm run typecheck && npm run check:js"
+    "check": "npm run typecheck"
   },
   "dependencies": {
     "kervan-ipc": "*"
