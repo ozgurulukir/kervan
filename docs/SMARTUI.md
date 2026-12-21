@@ -496,8 +496,30 @@ Pure helpers, storage-injected, also exported on `window.SmartUI`:
 - WebSocket access requires the gateway token and a same-origin upgrade, as
   for every other action.
 
+## SolidJS port (`ui/src/smartui`, #1238)
+
+The renderer is being migrated into typed SolidJS modules under
+`ui/src/smartui/` (cutover to it is #1239; until then the gateway keeps
+serving `gateways/web/public/smartui.js`). The port preserves the
+spec normalization (nested tree + flat `{root, elements}`), the
+`http(s)`-only href guard, the defensive tone fallbacks, Level-2 form
+round-trips, and the pure CSV/Markdown serializers (formula-injection
+guard + UTF-8 BOM). Differences from the vanilla page are deliberate
+and small: live bindings and forms talk only to the shared `Transport`
+seam (no `window` events), unmounting a live-bound panel sends
+`unwatch` from SolidJS `onCleanup` instead of waiting for the next
+pushed update, and a `{$ref}` with a sibling `$default` now resolves
+(the vanilla single-key check made that fallback unreachable). Action
+buttons call a host-injected prompt callback rather than dispatching a
+window event, since the composer seam differs per surface.
+
 ## Verification
 
+- SolidJS port: `cd ui && npx vitest run src/smartui` (CSV/Markdown
+  serializers, spec normalization, substitution, feed filter/reactions,
+  telemetry grouping/export, form ack folding, the Transport live
+  store incl. retry/timeout and `unwatch` on dispose, plus a source
+  guard: zero raw-HTML sinks, every href through `safeHref`).
 - Hermetic server tests: `cd gateways/web && npm run test` (path whitelist,
   symlink escape, json/jsonl/text parsing, size cap, live update across an
   atomic rename, unwatch).
