@@ -1,0 +1,214 @@
+/* SmartUI styles (#1238), condensed port of the gateway `sui-*` block.
+   Class names are identical to gateways/web/public/style.css so the
+   SolidJS renderer and the vanilla renderer share one visual language.
+   Colors come from the ui design tokens (ui/src/styles/tokens.css). */
+
+.sui-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0;
+}
+.sui-heading {
+  font-weight: 700;
+  color: var(--text, inherit);
+}
+.sui-h2 {
+  font-size: 1.15em;
+}
+.sui-h3 {
+  font-size: 1.05em;
+  opacity: 0.95;
+}
+.sui-text {
+  margin: 0;
+  line-height: 1.5;
+}
+.sui-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--bg-msg-ai);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sui-card.sui-tone-ok {
+  border-left-color: var(--green);
+}
+.sui-card.sui-tone-warn {
+  border-left-color: var(--yellow, #eab308);
+}
+.sui-card.sui-tone-error {
+  border-left-color: var(--red);
+}
+.sui-card.sui-tone-info {
+  border-left-color: var(--blue);
+}
+.sui-card.sui-tone-accent {
+  border-left-color: var(--accent);
+}
+.sui-card-title {
+  font-weight: 700;
+  font-size: 0.95em;
+}
+.sui-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sui-metric {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-width: 90px;
+}
+.sui-metric-value {
+  font-size: 1.3em;
+  font-weight: 700;
+}
+.sui-metric-label {
+  font-size: 0.8em;
+  opacity: 0.75;
+}
+.sui-metric-delta {
+  font-size: 0.8em;
+}
+.sui-pos {
+  color: var(--green);
+}
+.sui-neg {
+  color: var(--red);
+}
+.sui-table-wrap {
+  overflow-x: auto;
+}
+.sui-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9em;
+}
+.sui-table th {
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+.sui-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+}
+.sui-table tr:last-child td {
+  border-bottom: none;
+}
+.sui-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sui-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sui-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7em;
+  flex-shrink: 0;
+  background: var(--border);
+  color: var(--text, inherit);
+}
+.sui-state-ok {
+  background: var(--green);
+  color: var(--bg, #000);
+}
+.sui-state-warn {
+  background: var(--yellow, #eab308);
+  color: var(--bg, #000);
+}
+.sui-state-error {
+  background: var(--red);
+  color: var(--bg, #000);
+}
+.sui-state-info {
+  background: var(--blue);
+  color: var(--bg, #000);
+}
+.sui-state-running {
+  background: var(--accent);
+  color: var(--bg, #000);
+}
+.sui-status-detail {
+  opacity: 0.7;
+  font-size: 0.85em;
+}
+.sui-alert {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.sui-alert.sui-tone-info {
+  border-color: var(--blue);
+}
+.sui-alert.sui-tone-warn {
+  border-color: var(--yellow, #eab308);
+}
+.sui-alert.sui-tone-error {
+  border-color: var(--red);
+}
+.sui-alert.sui-tone-ok {
+  border-color: var(--green);
+}
+.sui-alert.sui-tone-accent {
+  border-color: var(--accent);
+}
+.sui-alert-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.sui-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sui-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85em;
+}
+.sui-progress-val {
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.sui-progress-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+}
+.sui-progress-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--border-control, var(--accent));
+}
+.sui-progress-fill.sui-tone-ok {
+  background: var(--green);
+}
+.sui-progress-fill.sui-tone-warn {
+  background: var(--yellow, #eab308);
+}
+.sui-progress-fill.sui-tone-error {
+  background: var(--red);
+}
+.sui-progress-fill.sui-tone-info {
+  background: var(--blue);
+}
+.sui-progress-fill.sui-tone-accent {
+  background: var(--accent);
+}

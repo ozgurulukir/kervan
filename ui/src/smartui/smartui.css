@@ -1,0 +1,6 @@
+/* SmartUI styles (#1238): aggregator for the split sui-* sheets.
+   Order matters: base (layout/cards/tables) → feed (toolbar/timeline)
+   → widgets (badges/chart/form/live). */
+@import "./smartui-base.css";
+@import "./smartui-feed.css";
+@import "./smartui-widgets.css";
