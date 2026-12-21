@@ -1,0 +1,48 @@
+name: Desktop shell
+
+on:
+  push:
+    paths:
+      - "kervan-desktop/**"
+      - "ui/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "kervan-desktop/**"
+      - "ui/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/desktop.yml"
+
+jobs:
+  build:
+    name: "Desktop (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Linux webview dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0" # keep in sync with rust-toolchain.toml (#822)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+          cache: "npm"
+      - name: Build the shared UI bundle Tauri embeds
+        run: |
+          npm ci
+          npm run build:ui
+      - name: Test the desktop bridge
+        run: cargo test -p kervan-desktop --locked
+      - name: Build the desktop shell
+        run: cargo build -p kervan-desktop --locked

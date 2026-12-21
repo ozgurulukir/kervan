@@ -1054,3 +1054,32 @@ never freezes a skill behind a false `preserved`.
 Put your version at `<repo>/.kervan/skills/<name>/SKILL.md` (project scope wins
 over the brand-home copy), or run the installer with `--force-bundled` and
 accept that later reinstall is not protected for that entry.
+
+## Desktop shell (experimental, #1240)
+
+`kervan-desktop` is a Tauri v2 window that loads the same `ui/` bundle as
+`kervan-web` and talks to `kervan-core` directly over its UDS/named-pipe IPC —
+no localhost HTTP/WebSocket hop and no browser cookie flow. The daemon must be
+running; the shell auto-discovers the newest live daemon (fixed socket first,
+legacy meta-directory scan as fallback, same seam as the web gateway) and shows
+the connection state in the window title and in the UI status line. Window
+bounds persist across launches in `<state root>/desktop-window.json`.
+
+```bash
+# Linux build prerequisites (Debian/Ubuntu): WebKitGTK 4.1 + GTK 3 dev files
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+
+npm ci
+npm run build:ui                       # the bundle Tauri embeds (ui/dist)
+cargo run -p kervan-desktop            # dev run (needs a display)
+cargo build --release -p kervan-desktop # release binary
+```
+
+For frontend development with the shell, run `npm run dev -w kervan-ui` (Vite
+on port 5173, matching `tauri.conf.json` `devUrl`) and start the shell against
+it. Known limitations of this first shell: icons are generated placeholders, there
+is no native system-tray icon yet (daemon status rides the window title and the
+UI transport state; a tray needs `libayatana-appindicator3-dev` at build time),
+and attachments still use the web flow's in-page picker rather than a native OS
+file dialog. CI builds the shell on Linux, macOS, and Windows
+(`.github/workflows/desktop.yml`).
