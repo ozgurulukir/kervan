@@ -1,0 +1,140 @@
+/* migrates from gateways/web/public/style.css (#1236). */
+[data-theme="catppuccin-latte"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
+  --warning: #df8e1d;
+  --accent-overlay: rgba(136, 57, 239, 0.08);
+  --overlay-strong: rgba(0, 0, 0, 0.08);
+  --overlay-stronger: rgba(0, 0, 0, 0.16);
+  color-scheme: light;
+  --bg: #eff1f5;
+  --bg-secondary: #e6e9ef;
+  --bg-msg-user: #dce0e8;
+  --bg-msg-ai: #eff1f5;
+  --bg-tool: #e6e9ef;
+  --accent: #8839ef;
+  --text: #4c4f69;
+  --text-dim: #8c8fa1;
+  --text-bright: #179299;
+  --border: #ccd0da;
+  --green: #40a02b;
+  --red: #d20f39;
+  --cyan: #179299;
+  --yellow: #df8e1d;
+  --blue: #1e66f5;
+  --code-bg: #e6e9ef;
+  --diff-bg: #e6e9ef;
+  --scrollbar: #bcc0cc;
+  --mark-contrast: #eff1f5;
+  --hover-overlay: rgba(0, 0, 0, 0.06);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #7f8396;
+  --on-accent: #ffffff;
+}
+
+[data-theme="catppuccin-frappe"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #e5c890;
+  --accent-overlay: rgba(202, 158, 230, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #303446;
+  --bg-secondary: #292c3c;
+  --bg-msg-user: #414559;
+  --bg-msg-ai: #303446;
+  --bg-tool: #292c3c;
+  --accent: #ca9ee6;
+  --text: #c6d0f5;
+  --text-dim: #838ba7;
+  --text-bright: #e5c890;
+  --border: #414559;
+  --green: #a6d189;
+  --red: #e78284;
+  --cyan: #81c8be;
+  --yellow: #e5c890;
+  --blue: #8caaee;
+  --code-bg: #292c3c;
+  --diff-bg: #292c3c;
+  --scrollbar: #626880;
+  --mark-contrast: #303446;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #767d97;
+  --on-accent: #000000;
+}
+
+[data-theme="catppuccin-macchiato"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #eed49f;
+  --accent-overlay: rgba(198, 160, 246, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #24273a;
+  --bg-secondary: #1e2030;
+  --bg-msg-user: #363a4f;
+  --bg-msg-ai: #24273a;
+  --bg-tool: #1e2030;
+  --accent: #c6a0f6;
+  --text: #cad3f5;
+  --text-dim: #8087a2;
+  --text-bright: #eed49f;
+  --border: #363a4f;
+  --green: #a6da95;
+  --red: #ed8796;
+  --cyan: #8bd5ca;
+  --yellow: #eed49f;
+  --blue: #8aadf4;
+  --code-bg: #1e2030;
+  --diff-bg: #1e2030;
+  --scrollbar: #5b6078;
+  --mark-contrast: #24273a;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #6a7089;
+  --on-accent: #000000;
+}
+
+[data-theme="catppuccin-mocha"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #f9e2af;
+  --accent-overlay: rgba(203, 166, 247, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #1e1e2e;
+  --bg-secondary: #181825;
+  --bg-msg-user: #313244;
+  --bg-msg-ai: #1e1e2e;
+  --bg-tool: #181825;
+  --accent: #cba6f7;
+  --text: #cdd6f4;
+  --text-dim: #7f849c;
+  --text-bright: #f9e2af;
+  --border: #313244;
+  --green: #a6e3a1;
+  --red: #f38ba8;
+  --cyan: #94e2d5;
+  --yellow: #f9e2af;
+  --blue: #89b4fa;
+  --code-bg: #181825;
+  --diff-bg: #181825;
+  --scrollbar: #585b70;
+  --mark-contrast: #1e1e2e;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #686b82;
+  --on-accent: #000000;
+}

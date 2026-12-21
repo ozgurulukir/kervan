@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { unixSocketTest } from "./socketTestSupport.js";
 import * as assert from "node:assert";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -148,8 +149,10 @@ describe("IPC Protocol Contract & Schema Parity", () => {
   unixSocketTest(
     "IpcClient.call() sends correct JSON-RPC and receives typed result",
     async () => {
+      // Temp dir, not cwd: AF_UNIX paths cap at ~108 bytes and a deep
+      // worktree path turns listen() into EINVAL.
       const socketPath = path.join(
-        process.cwd(),
+        os.tmpdir(),
         `test-protocol-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.sock`,
       );
 
@@ -209,7 +212,7 @@ describe("IPC Protocol Contract & Schema Parity", () => {
     "IpcClient.call() with params sends payload correctly",
     async () => {
       const socketPath = path.join(
-        process.cwd(),
+        os.tmpdir(),
         `test-protocol-params-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.sock`,
       );
 

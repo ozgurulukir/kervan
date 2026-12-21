@@ -1,0 +1,140 @@
+/* migrates from gateways/web/public/style.css (#1236). */
+[data-theme="dracula"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #f1fa8c;
+  --accent-overlay: rgba(189, 147, 249, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #282a36;
+  --bg-secondary: #21222c;
+  --bg-msg-user: #343746;
+  --bg-msg-ai: #282a36;
+  --bg-tool: #21222c;
+  --accent: #bd93f9;
+  --text: #f8f8f2;
+  --text-dim: #6272a4;
+  --text-bright: #ffb86c;
+  --border: #44475a;
+  --green: #50fa7b;
+  --red: #ff5555;
+  --cyan: #8be9fd;
+  --yellow: #f1fa8c;
+  --blue: #6272a4;
+  --code-bg: #21222c;
+  --diff-bg: #21222c;
+  --scrollbar: #44475a;
+  --mark-contrast: #282a36;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #717380;
+  --on-accent: #000000;
+}
+
+[data-theme="nord"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #ebcb8b;
+  --accent-overlay: rgba(136, 192, 208, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #2e3440;
+  --bg-secondary: #292e39;
+  --bg-msg-user: #3b4252;
+  --bg-msg-ai: #2e3440;
+  --bg-tool: #292e39;
+  --accent: #88c0d0;
+  --text: #eceff4;
+  --text-dim: #7b88a1;
+  --text-bright: #ebcb8b;
+  --border: #434c5e;
+  --green: #a3be8c;
+  --red: #bf616a;
+  --cyan: #8fbcbb;
+  --yellow: #ebcb8b;
+  --blue: #81a1c1;
+  --code-bg: #292e39;
+  --diff-bg: #292e39;
+  --scrollbar: #4c566a;
+  --mark-contrast: #2e3440;
+  --hover-overlay: rgba(255, 255, 255, 0.04);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #767d8b;
+  --on-accent: #000000;
+}
+
+[data-theme="gruvbox-dark"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #fabd2f;
+  --accent-overlay: rgba(254, 128, 25, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+  --bg: #282828;
+  --bg-secondary: #1d2021;
+  --bg-msg-user: #3c3836;
+  --bg-msg-ai: #282828;
+  --bg-tool: #1d2021;
+  --accent: #fe8019;
+  --text: #ebdbb2;
+  --text-dim: #928374;
+  --text-bright: #fabd2f;
+  --border: #504945;
+  --green: #b8bb26;
+  --red: #fb4934;
+  --cyan: #8ec07c;
+  --yellow: #fabd2f;
+  --blue: #83a598;
+  --code-bg: #1d2021;
+  --diff-bg: #1d2021;
+  --scrollbar: #665c54;
+  --mark-contrast: #282828;
+  --hover-overlay: rgba(0, 0, 0, 0.06);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #7e7566;
+  --on-accent: #000000;
+}
+
+[data-theme="gruvbox-light"] {
+  --column-width: 48rem;
+  --composer-max-height: 150px;
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
+  --warning: #d79921;
+  --accent-overlay: rgba(214, 93, 14, 0.08);
+  --overlay-strong: rgba(0, 0, 0, 0.08);
+  --overlay-stronger: rgba(0, 0, 0, 0.16);
+  color-scheme: light;
+  --bg: #fbf1c7;
+  --bg-secondary: #f2e5bc;
+  --bg-msg-user: #ebdbb2;
+  --bg-msg-ai: #fbf1c7;
+  --bg-tool: #f2e5bc;
+  --accent: #d65d0e;
+  --text: #3c3836;
+  --text-dim: #928374;
+  --text-bright: #b57614;
+  --border: #d5c4a1;
+  --green: #98971a;
+  --red: #cc241d;
+  --cyan: #689d6a;
+  --yellow: #d79921;
+  --blue: #458588;
+  --code-bg: #f2e5bc;
+  --diff-bg: #f2e5bc;
+  --scrollbar: #a89984;
+  --mark-contrast: #fbf1c7;
+  --hover-overlay: rgba(0, 0, 0, 0.06);
+  --mermaid-bg: var(--bg-secondary);
+
+  --border-control: #887e6c;
+  --on-accent: #ffffff;
+}

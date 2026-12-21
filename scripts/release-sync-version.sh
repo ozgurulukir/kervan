@@ -49,13 +49,13 @@ if [[ ! -f "$CARGO_LOCK" ]]; then
     exit 1
 fi
 
-MANIFESTS=(package.json ts-ipc/package.json gateways/telegram/package.json gateways/web/package.json gateways/feishu/package.json gateways/whatsapp/package.json)
+MANIFESTS=(package.json ts-ipc/package.json gateways/telegram/package.json gateways/web/package.json gateways/feishu/package.json gateways/whatsapp/package.json ui/package.json)
 # The second Rust crate mirrors the core version (#1229); core stays the source.
 RUST_MANIFESTS=(kervan-web/Cargo.toml)
 LOCK_CRATES=(kervan-core kervan-web)
 # Lockfile keys line up with MANIFESTS: "" is the root package, the rest are
 # the workspace directories the stamping path rewrites too.
-LOCK_KEYS=("" ts-ipc gateways/telegram gateways/web gateways/feishu gateways/whatsapp)
+LOCK_KEYS=("" ts-ipc gateways/telegram gateways/web gateways/feishu gateways/whatsapp ui)
 if [[ "${#LOCK_KEYS[@]}" -ne "${#MANIFESTS[@]}" ]]; then
     echo "error: LOCK_KEYS and MANIFESTS must stay the same length" >&2
     exit 1

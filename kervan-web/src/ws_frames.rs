@@ -3,19 +3,21 @@
 //! Ported from the frame shapes built in `gateways/web/src/server.ts`,
 //! `wsDispatch.ts`, `wsReject.ts`, `trustCard.ts` and `orphanTurn.ts`. Field
 //! names and omission rules match `gateways/web/public/app.js` exactly; the
-//! structs carry only serde derives so a later wave can add `ts-rs` export
+//! `TS` derives feed the generated UI bindings in `ui/src/protocol/generated.ts`
 //! without reshaping the wire.
 
 use crate::session_turns::TurnOutcome;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use ts_rs::TS;
 
 /// `init` reply: daemon fields are flattened verbatim, then the authoritative
 /// turn state. `turn_active` is omitted when unknown; `turn_outcome` is always
 /// present (null when there is no carried outcome).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct InitFrame {
     #[serde(rename = "type")]
+    #[ts(type = "\"init\"")]
     pub frame_type: &'static str,
     pub data: InitData,
     pub cwd: String,
@@ -42,16 +44,49 @@ pub struct InitData {
     pub turn_outcome: Option<TurnOutcome>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// `InitData` flattens the daemon map into arbitrary sibling keys; ts-rs cannot
+/// derive that index signature from `serde_json::Map`, so the shape is written
+/// out explicitly to keep the generated frame type exact.
+impl TS for InitData {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+
+    fn name(_: &ts_rs::Config) -> String {
+        "InitData".to_owned()
+    }
+
+    fn inline(cfg: &ts_rs::Config) -> String {
+        format!(
+            "{{ [key: string]: unknown, turn_active?: boolean, turn_outcome: {} | null }}",
+            <TurnOutcome as TS>::name(cfg)
+        )
+    }
+
+    fn decl(cfg: &ts_rs::Config) -> String {
+        format!("type {} = {};", Self::name(cfg), Self::inline(cfg))
+    }
+
+    fn decl_concrete(cfg: &ts_rs::Config) -> String {
+        Self::decl(cfg)
+    }
+
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        visitor.visit::<TurnOutcome>();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct DaemonInfo {
     pub pid: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct RpcResultFrame {
     #[serde(rename = "type")]
+    #[ts(type = "\"rpcResult\"")]
     pub frame_type: &'static str,
     pub method: String,
+    #[ts(type = "unknown")]
     pub data: Value,
 }
 
@@ -65,21 +100,27 @@ impl RpcResultFrame {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct MailboxResultFrame {
     #[serde(rename = "type")]
+    #[ts(type = "\"mailboxResult\"")]
     pub frame_type: &'static str,
+    #[ts(type = "unknown")]
     pub method: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "unknown")]
     pub data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct StreamFrame {
     #[serde(rename = "type")]
+    #[ts(type = "\"stream\"")]
     pub frame_type: &'static str,
+    #[ts(type = "unknown")]
     pub data: Value,
 }
 
@@ -93,9 +134,10 @@ impl StreamFrame {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct ErrorFrame {
     #[serde(rename = "type")]
+    #[ts(type = "\"error\"")]
     pub frame_type: &'static str,
     pub message: String,
 }
@@ -110,15 +152,16 @@ impl ErrorFrame {
 }
 
 /// A daemon `permission_request` arrives inside a `stream` frame as data.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct PermissionRequestData {
     #[serde(rename = "type")]
+    #[ts(type = "\"permission_request\"")]
     pub event_type: &'static str,
     pub tool_use_id: String,
     pub tool_name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct DataFrame<T> {
     #[serde(rename = "type")]
     pub frame_type: &'static str,

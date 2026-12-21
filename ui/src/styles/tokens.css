@@ -1,0 +1,7 @@
+/* Design tokens migrated from gateways/web/public/style.css (#1236).
+   @import order preserves :root then theme overrides then auto-light. */
+@import "./base.css";
+@import "./themes/catppuccin.css";
+@import "./themes/tokyo-night.css";
+@import "./themes/classics.css";
+@import "./themes/auto-light.css";
