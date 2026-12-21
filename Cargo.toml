@@ -3,7 +3,7 @@
 # here is required — Cargo ignores profile tables in non-root members, which
 # would silently give kervan-web an unwind build with no overflow checks.
 [workspace]
-members = ["kervan-core", "kervan-web"]
+members = ["kervan-core", "kervan-web", "kervan-desktop"]
 resolver = "2"
 
 [profile.release]

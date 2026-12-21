@@ -93,3 +93,6 @@ scripts/verify_gaps.py
 # Agent scratch (per-checkout; never repo content)
 .zay/
 .zay-*
+
+# Tauri build artifacts (#1240): acl/schema generation output
+kervan-desktop/gen/

@@ -2230,3 +2230,34 @@ remaining debt: [`docs/FUNCTION-LENGTH.md`](FUNCTION-LENGTH.md).
 ## Fixture schedule and template confinement (issue #1186)
 
 `FixtureEngine::fire` persists `last_run` only when the dispatch outcome reports `ok: true`: gate declines, `ok: false` outcomes and caught dispatcher panics still emit their fixture events, but do not consume a schedule slot. Evolution rating rewrites go through `fs_atomic::write_atomic`, so a crash cannot truncate the trajectory store. `file:` templates are confined by canonicalizing both the fixture base and the target and re-checking containment, so an in-tree symlink cannot read outside the fixture directory.
+
+## Desktop shell bridge (kervan-desktop, #1240)
+
+`kervan-desktop` is a Tauri v2 Cargo workspace member that reuses — never
+reimplements — the two seams the web gateway already owns: daemon discovery
+(`kervan_web::discovery`, fixed socket + legacy meta scan) and the
+`kervan_core::platform::ipc` transport (UDS on unix, named pipe on Windows).
+`DaemonBridge::connect_discovered` splits the connection with
+`IpcConnection::into_split`: one reader task forwards every inbound JSON-RPC
+message (responses, notifications, server requests) into an mpsc channel that
+a Tauri `Channel` forwarder streams to the webview, while outbound frames go
+through the shared `Arc<Mutex<IpcWriter>>`. The bridge is Tauri-free so its
+tests run hermetically against a fake daemon bound in a tempdir.
+
+Least privilege is enforced in two layers: `build.rs` allowlists exactly four
+commands (`daemon_connect`, `daemon_send`, `daemon_close`, `daemon_status`) via
+`AppManifest`, and `capabilities/default.json` grants the main window an empty
+permission set — no core, fs, shell, dialog, or HTTP permissions, and no
+plugins at all. All state paths resolve through `kervan_core::brand_home`
+(window bounds at `state_path("desktop-window.json")`; the empty sentinel reads
+and writes nothing). No Ed25519 material ever enters the webview: the bridge
+carries only JSON-RPC frames.
+
+On the TypeScript side, `ui/src/transport/tauriTransport.ts` implements the
+shared `Transport` interface over those commands and
+`ui/src/transport/createTransport.ts` is the single selection point (Tauri
+webview → `TauriTransport`, browser → `WebSocketTransport`); `@tauri-apps/api`
+is imported lazily so the web bundle and node tests never touch Tauri internals
+at load time. Outbound `type`-addressed frames map to JSON-RPC `method`, and
+inbound notifications borrow their `method` as the frame `type`, keeping one
+frame contract above the seam.
