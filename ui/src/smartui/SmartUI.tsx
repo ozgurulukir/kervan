@@ -21,12 +21,12 @@ import {
 import { Card, Metrics } from "./cards";
 import { SmartUIContext, type SmartUIContextValue } from "./context";
 import { Actions, Chart, Links, List, Status } from "./data";
-import { Feed } from "./Feed";
-import { Form } from "./Form";
+import { Feed } from "./FeedView";
+import { Form } from "./FormView";
 import { childNodes } from "./primitives";
 import { Alert, Heading, Kv, Progress, Text, Timeline } from "./primitives";
 import { Table } from "./table";
-import { Telemetry } from "./Telemetry";
+import { Telemetry } from "./TelemetryView";
 import { DatasetStore } from "./live";
 import { cloneSpec, specRootNodes } from "./normalize";
 import { subst } from "./subst";
