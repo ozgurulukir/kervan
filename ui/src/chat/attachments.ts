@@ -1,0 +1,230 @@
+/** Attachments queue migrated from `attachments.js` (#726, #1083, #1089). */
+import { createSignal } from "solid-js";
+
+export const MAX_DOC_SIZE = 10 * 1024 * 1024;
+
+export interface ChatFile {
+  name: string;
+  type: string;
+  size: number;
+}
+
+export const ALLOWED_DOC_TYPES: Readonly<Record<string, string>> = {
+  "application/pdf": "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+
+export interface PendingImage {
+  file: ChatFile;
+  dataUrl: string;
+  mediaType: string;
+  base64: string;
+}
+
+export interface PendingDocument {
+  file: ChatFile;
+  mediaType: string;
+  base64: string;
+}
+
+export interface StagedAttachment {
+  type: "image" | "document";
+  source: { type: "base64"; media_type: string; data: string };
+}
+
+export interface RefusedFile {
+  name: string;
+  size: number;
+  reason: "type" | "size";
+}
+
+export function getDocMediaType(
+  file: Pick<ChatFile, "type" | "name">,
+): string | null {
+  if (file.type && ALLOWED_DOC_TYPES[file.type])
+    return ALLOWED_DOC_TYPES[file.type] ?? null;
+  const ext =
+    String(file.name || "")
+      .split(".")
+      .pop()
+      ?.toLowerCase() ?? "";
+  if (ext === "pdf") return "application/pdf";
+  if (ext === "docx")
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  return null;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+export function classifyFile(
+  file: ChatFile,
+):
+  | { ok: true; kind: "image" | "document"; mediaType: string }
+  | { ok: false; reason: "type" | "size" } {
+  if (String(file.type || "").startsWith("image/"))
+    return { ok: true, kind: "image", mediaType: file.type };
+  const mediaType = getDocMediaType(file);
+  if (!mediaType) return { ok: false, reason: "type" };
+  if (file.size > MAX_DOC_SIZE) return { ok: false, reason: "size" };
+  return { ok: true, kind: "document", mediaType };
+}
+
+export function buildAttachments(
+  images: readonly PendingImage[],
+  documents: readonly PendingDocument[],
+): StagedAttachment[] | undefined {
+  const attachments: StagedAttachment[] = [];
+  for (const img of images) {
+    attachments.push({
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: img.mediaType,
+        data: img.base64,
+      },
+    });
+  }
+  for (const doc of documents) {
+    attachments.push({
+      type: "document",
+      source: {
+        type: "base64",
+        media_type: doc.mediaType,
+        data: doc.base64,
+      },
+    });
+  }
+  return attachments.length ? attachments : undefined;
+}
+
+export function refusalNoticeText(refused: readonly RefusedFile[]): string {
+  const lines = refused.map((entry) =>
+    entry.reason === "size"
+      ? entry.name +
+        " is too large (" +
+        formatFileSize(entry.size) +
+        ") \u2014 the limit is 10 MB"
+      : entry.name + " has an unsupported type",
+  );
+  return (
+    "Some files were not attached:\n" +
+    lines.join("\n") +
+    "\nOnly images, PDF and DOCX up to 10 MB are accepted."
+  );
+}
+
+export function readFileAsDataUrl(file: ChatFile): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (event) =>
+      resolve(String((event.target as { result?: unknown })?.result ?? ""));
+    reader.onerror = () => reject(new Error("Cannot read file " + file.name));
+    reader.readAsDataURL(file as unknown as Blob);
+  });
+}
+
+export function readFileAsBase64(file: ChatFile): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const bytes = new Uint8Array(
+        (event.target as { result?: ArrayBuffer }).result ?? new ArrayBuffer(0),
+      );
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++)
+        binary += String.fromCharCode(bytes[i] ?? 0);
+      resolve(btoa(binary));
+    };
+    reader.onerror = () => reject(new Error("Cannot read file " + file.name));
+    reader.readAsArrayBuffer(file as unknown as Blob);
+  });
+}
+
+export interface AttachmentStoreDeps {
+  readImage?: (file: ChatFile) => Promise<string>;
+  readBase64?: (file: ChatFile) => Promise<string>;
+  onPendingChange?: (hasPending: boolean) => void;
+}
+
+export function createAttachmentStore(deps: AttachmentStoreDeps = {}) {
+  const [images, setImages] = createSignal<PendingImage[]>([]);
+  const [documents, setDocuments] = createSignal<PendingDocument[]>([]);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  const readImage = deps.readImage ?? readFileAsDataUrl;
+  const readBase64 = deps.readBase64 ?? readFileAsBase64;
+  const notify = () => {
+    deps.onPendingChange?.(images().length > 0 || documents().length > 0);
+  };
+
+  const addFiles = async (
+    files: Iterable<ChatFile>,
+  ): Promise<{ staged: boolean; refused: RefusedFile[] }> => {
+    const refused: RefusedFile[] = [];
+    let staged = false;
+    for (const file of Array.from(files)) {
+      const classified = classifyFile(file);
+      if (!classified.ok) {
+        refused.push({
+          name: file.name,
+          size: file.size,
+          reason: classified.reason,
+        });
+        continue;
+      }
+      staged = true;
+      try {
+        if (classified.kind === "image") {
+          const dataUrl = await readImage(file);
+          const base64 = dataUrl.split(",")[1] ?? "";
+          setImages((list) => [
+            ...list,
+            { file, dataUrl, mediaType: classified.mediaType, base64 },
+          ]);
+        } else {
+          const base64 = await readBase64(file);
+          setDocuments((list) => [
+            ...list,
+            { file, mediaType: classified.mediaType, base64 },
+          ]);
+        }
+        notify();
+      } catch {
+        refused.push({ name: file.name, size: file.size, reason: "type" });
+      }
+    }
+    setNotice(refused.length ? refusalNoticeText(refused) : null);
+    return { staged, refused };
+  };
+
+  const removeImage = (index: number) => {
+    setImages((list) => list.filter((_, i) => i !== index));
+    notify();
+  };
+  const removeDocument = (index: number) => {
+    setDocuments((list) => list.filter((_, i) => i !== index));
+    notify();
+  };
+  const clear = () => {
+    setImages([]);
+    setDocuments([]);
+    setNotice(null);
+    notify();
+  };
+
+  return {
+    images,
+    documents,
+    notice,
+    dismissNotice: () => setNotice(null),
+    addFiles,
+    removeImage,
+    removeDocument,
+    clear,
+    buildAttachments: () => buildAttachments(images(), documents()),
+  };
+}
