@@ -10,7 +10,12 @@ Kervan 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久
 
 和那些关掉窗口就失忆的 Agent 不同，Kervan 会随着使用不断积累对你和你项目的了解。用得越多，越好用。
 
-> Rust 工作区（#1229）：根目录 `Cargo.toml` 统一管理 `kervan-core` 与 `kervan-web` 两个成员，共享 `Cargo.lock`、发布配置与 lint 策略。`kervan-web` 是基于 Axum 的新 Web 网关骨架，支持 `--host` / `--port`（默认 `127.0.0.1:8080`）、启动时输出横幅与构建标识，并在 SIGINT/SIGTERM 时有限时优雅停机；详见 [INTERNALS.md](INTERNALS.md) "Rust workspace and the web gateway"。
+> Rust 工作区（#1229）：根目录 `Cargo.toml` 统一管理 `kervan-core` 与 `kervan-web` 两个成员，共享 `Cargo.lock`、发布配置与
+> lint 策略。`kervan-web` 是基于 Axum 的新 Web 网关骨架，支持 `--host` / `--port`（默认 `127.0.0.1:8080`）、启动时输出
+> 横幅与构建标识，并在 SIGINT/SIGTERM 时有限时优雅停机。SmartUI 实时数据通道与表单通道已移植为 Rust 模块（#1232）：
+> 白名单默认拒绝、符号链接拒绝、2 MiB 上限、`tail` 限制在 1..=1000、每连接最多 64 个监听，并在断开时清理；状态根目录
+> 只经 `brand_home` 解析。通道尚未接入 WebSocket 路由（#1233）；详见 [INTERNALS.md](INTERNALS.md) "Rust workspace
+> and the web gateway"。
 
 ## 核心特性
 
