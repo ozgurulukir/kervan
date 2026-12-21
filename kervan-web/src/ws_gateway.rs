@@ -1,19 +1,17 @@
-//! Live WebSocket route for the web gateway: authenticated upgrade,
-//! allowlisted dispatch over the ported gates, and a 1012 drain on shutdown.
+//! Live WebSocket route for the web gateway: authenticated upgrade, the live
+//! daemon bridge owned by `ws_connection`, and a 1012 drain on shutdown.
 //!
-//! The daemon data plane (IPC, trust, stream ownership, session turns) lives in
-//! its own modules and is exercised in-process by `ws_protocol.rs`; this route
-//! owns the browser-facing handshake and the frames the browser classifies.
-//! No lock guard is held across an await.
+//! `ws_connection` wires the daemon IPC session, session-turn registry,
+//! SmartUI data/form channels, slash commands and trust card. No lock guard
+//! is held across an await here.
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN, SEC_WEBSOCKET_PROTOCOL};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use serde_json::{Map, Value};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,8 +19,6 @@ use std::sync::Arc;
 use crate::http_handlers::GatewayState;
 use crate::session_cookie::percent_decode;
 use crate::shutdown::Shutdown;
-use crate::ws_dispatch::{handle_mailbox_action, handle_rpc_action};
-use crate::ws_frames::{to_string, ErrorFrame, InitData, InitFrame};
 use crate::ws_upgrade::{admit_upgrade, UpgradeRejection, UpgradeRequest, DEFAULT_MAX_CLIENTS};
 
 pub const WS_PATH: &str = "/ws";
@@ -73,13 +69,14 @@ async fn upgrade_handler(
 ) -> Response {
     let remote = peer.ip().to_string();
     let query = query_token(&uri);
-    // One admission decision over the raw handshake inputs: Host/Origin first,
-    // then the shared credential precedence and throttled gate in `admit_upgrade`.
+    // Origin-form target validation: an absolute-form URI bypassing the route
+    // grammar reaches MALFORMED instead of being treated as `/ws`.
+    let url_valid = uri.scheme().is_none() && uri.authority().is_none() && uri.path() == WS_PATH;
     let request = UpgradeRequest {
         host: header(&headers, HOST),
         origin: header(&headers, ORIGIN),
         bound_host: state.bound_host.as_deref(),
-        url_valid: true,
+        url_valid,
         query_token: query.as_deref(),
         authorization: header(&headers, AUTHORIZATION),
         x_kervan_token: header(&headers, "x-kervan-token"),
@@ -96,39 +93,29 @@ async fn upgrade_handler(
     ) {
         Err(rejection) => refusal(rejection),
         Ok(()) => {
-            connections.fetch_add(1, Ordering::Relaxed);
+            // Reserve the admission slot atomically so concurrent upgrades
+            // cannot both pass the loaded-count check and overshoot the cap.
+            let mut current = connections.load(Ordering::Acquire);
+            loop {
+                if current >= DEFAULT_MAX_CLIENTS {
+                    return refusal(UpgradeRejection::LIMIT);
+                }
+                match connections.compare_exchange_weak(
+                    current,
+                    current + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => current = actual,
+                }
+            }
             let slot = ConnectionSlot(connections);
-            upgrade.on_upgrade(move |socket| serve_socket(socket, state, shutdown, slot))
+            upgrade.on_upgrade(move |socket| async move {
+                let _slot = slot;
+                crate::ws_connection::serve(socket, state, shutdown, uri).await;
+            })
         }
-    }
-}
-
-/// Dispatch one text frame. Disallowed methods fail closed before any daemon
-/// call; with no daemon connected, allowed methods get a contained error frame.
-async fn dispatch_text(text: &str) -> String {
-    // A Sync closure reference keeps the dispatch future Send for `on_upgrade`.
-    let warn: &(dyn Fn(&str) + Sync) = &|message: &str| tracing::warn!("{message}");
-    let value: Value = match serde_json::from_str(text) {
-        Ok(value) => value,
-        Err(_) => return to_string(&ErrorFrame::new("malformed frame")),
-    };
-    let offline =
-        |_name: &str, _params: Option<Value>| async { Err("daemon not connected".to_owned()) };
-    match value
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-    {
-        "rpc" => {
-            let method = value.get("method").cloned().unwrap_or(Value::Null);
-            let params = value.get("params").cloned().unwrap_or(Value::Null);
-            handle_rpc_action(&method, &params, offline, &warn).await
-        }
-        "mailbox" => {
-            let method = value.get("method").cloned().unwrap_or(Value::Null);
-            handle_mailbox_action(&method, value.get("params"), offline, &warn).await
-        }
-        _ => to_string(&ErrorFrame::new("unsupported action")),
     }
 }
 
@@ -138,60 +125,6 @@ struct ConnectionSlot(Arc<AtomicUsize>);
 impl Drop for ConnectionSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-async fn serve_socket(
-    mut socket: WebSocket,
-    _state: Arc<GatewayState>,
-    mut shutdown: Shutdown,
-    _slot: ConnectionSlot,
-) {
-    let cwd = std::env::current_dir()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let init = InitFrame::new(
-        InitData {
-            daemon_fields: Map::new(),
-            turn_active: None,
-            turn_outcome: None,
-        },
-        cwd,
-        0,
-    );
-    if socket
-        .send(Message::Text(to_string(&init).into()))
-        .await
-        .is_err()
-    {
-        return;
-    }
-    loop {
-        tokio::select! {
-            _ = shutdown.wait() => {
-                let _ = socket.send(Message::Close(Some(CloseFrame {
-                    code: RESTART_CLOSE_CODE,
-                    reason: RESTART_REASON.into(),
-                }))).await;
-                break;
-            }
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    let frame = dispatch_text(text.as_ref()).await;
-                    if socket.send(Message::Text(frame.into())).await.is_err() {
-                        break;
-                    }
-                }
-                Some(Ok(Message::Ping(data))) => {
-                    if socket.send(Message::Pong(data)).await.is_err() {
-                        break;
-                    }
-                }
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Err(_)) => break,
-                _ => {}
-            },
-        }
     }
 }
 

@@ -35,12 +35,13 @@ echo "║            Kervan Installer           ║"
 echo "╚═══════════════════════════════════════╝"
 echo ""
 
-# 1. Build Rust core
-echo "🔨 Building Rust core (release)..."
-cd "$SCRIPT_DIR/kervan-core"
-cargo build --release --locked --quiet
-cd "$SCRIPT_DIR"
-echo "✓ Rust core built"
+# 1. Build Rust core and web gateway
+echo "🔨 Building Rust core and web gateway (release)..."
+(cd "$SCRIPT_DIR" && cargo build --release --locked --quiet -p kervan-core -p kervan-web) || {
+  echo "error: cargo build --release --locked -p kervan-core -p kervan-web failed" >&2
+  exit 1
+}
+echo "✓ Rust core and web gateway built"
 
 # 2. Install workspace dependencies and build the CLI bundle.
 # The repo is a single npm workspace root: one lockfile, one hoisted
@@ -90,6 +91,11 @@ if [ -f "$SCRIPT_DIR/kervan-core/target/release/kervan-team" ]; then
   ln -sf "$INSTALL_DIR/bin/kervan-team" "$BIN_DIR/kervan-team"
   echo "✓ Rust binary kervan-team → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-team"
 fi
+WEB_BIN="$SCRIPT_DIR/kervan-core/target/release/kervan-web"
+[ -x "$WEB_BIN" ] || { echo "error: kervan-web binary missing; run: cargo build --release --locked -p kervan-web" >&2; exit 1; }
+bash "$BIN_INSTALLER" "$WEB_BIN" "$INSTALL_DIR/bin/kervan-web"
+rm -f "$BIN_DIR/kervan-web" && ln -sf "$INSTALL_DIR/bin/kervan-web" "$BIN_DIR/kervan-web"
+echo "✓ Rust binary kervan-web → $INSTALL_DIR/bin/ & $BIN_DIR/kervan-web"
 
 # 5. Copy workspace packages (ts-ipc and gateways). The copy rules and the
 # prune that keeps the destination from accumulating files the repo no longer
@@ -261,13 +267,6 @@ if command -v pgrep >/dev/null 2>&1 && pgrep -f "bin/kervan-web" >/dev/null 2>&1
   echo "⚠️  Detected a running kervan-web gateway — restart it to pick up this update."
 else
   echo "ℹ️  If a kervan-web gateway was running during this update, restart it to pick up this update."
-fi
-if [ -x "$SCRIPT_DIR/kervan-core/target/release/kervan-web" ]; then
-  bash "$SCRIPT_DIR/scripts/install-binary.sh" \
-    "$SCRIPT_DIR/kervan-core/target/release/kervan-web" "$INSTALL_DIR/bin/kervan-web"
-  # Retire the old tsx launcher so the two surfaces cannot both claim the name.
-  rm -f "$BIN_DIR/kervan-web"
-  ln -sf "$INSTALL_DIR/bin/kervan-web" "$BIN_DIR/kervan-web"
 fi
 
 echo ""

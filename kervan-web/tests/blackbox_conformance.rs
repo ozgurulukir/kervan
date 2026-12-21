@@ -8,7 +8,7 @@
 
 mod blackbox_support;
 
-use blackbox_support::{header, read_frame, request, send_text, ws_handshake, Gateway, TOKEN};
+use blackbox_support::{header, read_frame, request, ws_handshake, Gateway, TOKEN};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -96,7 +96,7 @@ fn security_headers_and_static_assets_are_served_unchanged() {
 }
 
 #[test]
-fn ws_upgrade_rpc_allowlist_and_restart_close_match_the_contract() {
+fn ws_upgrade_auth_and_no_daemon_refusal_match_the_contract() {
     let mut gateway = Gateway::start();
     let (status, _, _) = request(
         &gateway.addr,
@@ -114,25 +114,22 @@ fn ws_upgrade_rpc_allowlist_and_restart_close_match_the_contract() {
     let mut stream = ws_handshake(&gateway.addr, &format!("Authorization: Bearer {TOKEN}"));
     let (opcode, payload) = read_frame(&mut stream);
     assert_eq!(opcode, 1);
-    let init: serde_json::Value = serde_json::from_slice(&payload).expect("init JSON");
-    assert_eq!(init["type"], "init");
-
-    send_text(
-        &mut stream,
-        r#"{"action":"rpc","method":"setConfig","params":{}}"#,
+    let message = String::from_utf8(payload).expect("utf8 error frame");
+    assert!(
+        message.contains("\"type\":\"error\""),
+        "expected an error frame, got {message}"
     );
-    let (_, payload) = read_frame(&mut stream);
-    let frame: serde_json::Value = serde_json::from_slice(&payload).expect("rpcResult JSON");
-    assert_eq!(frame["type"], "rpcResult");
-    assert_eq!(frame["data"]["error"], "Unsupported rpc method");
+    assert!(
+        message.contains("No Kervan daemon found"),
+        "expected the no-daemon failure, got {message}"
+    );
+    let (opcode, payload) = read_frame(&mut stream);
+    assert_eq!(opcode, 8, "refusal closes the socket");
+    assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), 1000);
 
     unsafe {
         libc::kill(gateway.child.id() as i32, libc::SIGTERM);
     }
-    let (opcode, payload) = read_frame(&mut stream);
-    assert_eq!(opcode, 8, "close frame");
-    assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), 1012);
-
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         match gateway.child.try_wait().expect("wait") {

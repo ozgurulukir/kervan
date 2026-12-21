@@ -90,10 +90,11 @@ function makeFixture({ unitExecStart = null } = {}) {
       path.join(repo, "scripts", helper),
     );
   }
-  for (const bin of ["kervan-core", "kervan-team"]) {
+  for (const bin of ["kervan-core", "kervan-team", "kervan-web"]) {
     fs.writeFileSync(
       path.join(repo, `kervan-core/target/release/${bin}`),
       `fake ${bin}\n`,
+      { mode: 0o755 },
     );
   }
   fs.writeFileSync(
@@ -232,12 +233,16 @@ describe("install.sh launchers and systemd guard", () => {
         `${name} still hardcodes $HOME/.kervan`,
       );
     }
-    // Since #1235 the web gateway is the Rust binary, not a tsx launcher: the
-    // installer must not create a second surface that claims kervan-web.
+    // Since #1235 the web gateway is the Rust binary installed in the
+    // destination, and the only `kervan-web` surface is its symlink.
+    const webBinary = path.join(fixture.installDir, "bin", "kervan-web");
+    const webLink = path.join(fixture.binDir, "kervan-web");
+    assert.ok(fs.existsSync(webBinary), "kervan-web binary was not installed");
     assert.ok(
-      !fs.existsSync(path.join(fixture.binDir, "kervan-web")),
-      "a legacy kervan-web tsx launcher was generated",
+      fs.lstatSync(webLink).isSymbolicLink(),
+      "kervan-web symlink missing",
     );
+    assert.equal(fs.realpathSync(webLink), fs.realpathSync(webBinary));
 
     assert.deepEqual(
       snapshot(fixture.home),
@@ -365,11 +370,11 @@ test("refreshes destination node_modules when package-lock.json changes (#743)",
   );
 });
 
-test("installs both Rust binaries 0755 even under umask 002 (#712)", () => {
+test("installs the Rust binaries 0755 even under umask 002 (#712)", () => {
   const fixture = makeFixture();
   runInstaller(fixture, { umask: "002" });
 
-  for (const bin of ["kervan-core", "kervan-team"]) {
+  for (const bin of ["kervan-core", "kervan-team", "kervan-web"]) {
     const installed = path.join(fixture.installDir, "bin", bin);
     const mode = fs.statSync(installed).mode & 0o777;
     // verifyCoreBinary refuses group/other-writable binaries, so a 0775

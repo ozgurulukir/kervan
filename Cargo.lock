@@ -1613,6 +1613,7 @@ dependencies = [
  "chrono",
  "constant_time_eq",
  "flate2",
+ "futures-util",
  "hmac",
  "kervan-core",
  "libc",

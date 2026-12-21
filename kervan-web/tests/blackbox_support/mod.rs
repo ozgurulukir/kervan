@@ -17,11 +17,18 @@ pub struct Gateway {
     pub child: Child,
     pub addr: String,
     _home: TempDir,
+    _workspace: TempDir,
 }
 
 impl Gateway {
     pub fn start() -> Self {
         let home = tempfile::tempdir().expect("temp home");
+        let workspace = tempfile::Builder::new()
+            .prefix("kervan-web-test-")
+            .tempdir()
+            .expect("temp workspace");
+        let runtime = workspace.path().join("runtime");
+        std::fs::create_dir_all(&runtime).expect("runtime dir");
         let port = TcpListener::bind("127.0.0.1:0")
             .expect("ephemeral port")
             .local_addr()
@@ -30,9 +37,13 @@ impl Gateway {
         let addr = format!("127.0.0.1:{port}");
         let child = Command::new(env!("CARGO_BIN_EXE_kervan-web"))
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .current_dir(workspace.path())
             .env("KERVAN_HOME", home.path())
             .env("HOME", home.path())
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("KERVAN_SOCKET_DIR", &runtime)
             .env("KERVAN_WEB_TOKEN", TOKEN)
+            .env("KERVAN_WEB_ALLOWED_ROOTS", workspace.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -41,6 +52,7 @@ impl Gateway {
             child,
             addr,
             _home: home,
+            _workspace: workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -123,20 +135,6 @@ pub fn ws_handshake(addr: &str, auth: &str) -> TcpStream {
         "unexpected handshake: {head}"
     );
     stream
-}
-
-pub fn send_text(stream: &mut TcpStream, text: &str) {
-    let payload = text.as_bytes();
-    let mut frame = vec![0x81];
-    if payload.len() < 126 {
-        frame.push(0x80 | payload.len() as u8);
-    } else {
-        frame.push(0x80 | 126);
-        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-    }
-    frame.extend_from_slice(&[0, 0, 0, 0]); // zero mask key leaves payload unchanged
-    frame.extend_from_slice(payload);
-    stream.write_all(&frame).expect("send frame");
 }
 
 pub fn read_frame(stream: &mut TcpStream) -> (u8, Vec<u8>) {

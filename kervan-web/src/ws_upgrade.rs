@@ -79,7 +79,7 @@ impl UpgradeRejection {
         body: "Too Many Requests: token attempts throttled. Retry later.",
         retry_after_seconds: Some(1),
     };
-    const LIMIT: Self = Self {
+    pub const LIMIT: Self = Self {
         status: 429,
         body: "Too Many Requests: WebSocket connection limit reached.",
         retry_after_seconds: None,

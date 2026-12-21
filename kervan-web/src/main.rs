@@ -78,11 +78,31 @@ async fn main() -> ExitCode {
         .unwrap_or_else(|_| format!("{}:{}", options.host, options.port));
     tracing::info!("[web] listening on {bound}");
 
+    let config_roots = kervan_core::config::load_global_config()
+        .web
+        .map(|web| web.allowed_roots)
+        .unwrap_or_default();
+    let declared_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let allowed_roots = kervan_web::workspace_roots::resolve_gateway_roots(
+        &args,
+        &config_roots,
+        &declared_cwd,
+        &|message| tracing::warn!("[web] {message}"),
+    );
+    tracing::info!(
+        "[web] Allowed workspace roots: {}",
+        allowed_roots
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let state = GatewayState::new(
         Some(expected_token),
         Some(options.host.clone()),
         static_serve::resolve_public_dir(),
-    );
+    )
+    .with_allowed_roots(allowed_roots);
     match server::serve_with_state(
         listener,
         guard.clone(),
