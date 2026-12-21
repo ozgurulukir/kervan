@@ -1,0 +1,233 @@
+/* Side-panel styles (#1239). Class names mirror the legacy
+   gateways/web/public/style.css panel rules they replace at the
+   Wave 6 cutover; values reuse the migrated theme tokens. */
+
+.panel-list,
+.live-panel,
+.mcp-panel,
+.projects-panel,
+.mailbox-panel,
+.diff-panel,
+.graph-panel {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.panel-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-item-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel-item-id {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.panel-item-prompt {
+  margin-top: 2px;
+}
+
+.panel-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.panel-item-dim {
+  color: var(--text-dim);
+}
+
+.panel-empty,
+.empty-msg {
+  color: var(--text-dim);
+  padding: 12px 4px;
+}
+
+.panel-error {
+  color: var(--red);
+  padding: 8px 4px;
+}
+
+.btn-secondary {
+  background: var(--bg-secondary);
+  color: var(--text);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.btn-danger {
+  background: transparent;
+  color: var(--red);
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.mcp-refresh-all {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.history-controls {
+  margin-top: 12px;
+}
+
+.live-summary {
+  font-size: 12px;
+  opacity: 0.85;
+  margin-bottom: 10px;
+}
+
+.live-stalled {
+  color: #e5534b;
+  font-weight: 600;
+}
+
+.live-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+
+.live-kind {
+  opacity: 0.7;
+}
+
+.live-state {
+  font-weight: 600;
+}
+
+.live-row-meta {
+  font-size: 12px;
+  opacity: 0.85;
+  margin-top: 4px;
+}
+
+.live-truncated {
+  font-size: 12px;
+  opacity: 0.7;
+  margin-top: 8px;
+}
+
+/* Projects sidebar */
+
+.project-item {
+  position: relative;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.project-item.active {
+  background: var(--hover-overlay);
+}
+
+.project-item.is-unopenable {
+  cursor: default;
+}
+
+.project-item.is-collapsed {
+  display: none;
+}
+
+.proj-name {
+  font-weight: 600;
+}
+
+.proj-path {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.proj-unopenable {
+  color: var(--red);
+  font-size: 11px;
+  margin-left: 6px;
+}
+
+.proj-trust {
+  font-size: 11px;
+  border: 1px solid var(--border-control);
+  border-radius: 999px;
+  padding: 0 6px;
+  margin-left: 6px;
+}
+
+.proj-trust.is-untrusted {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.project-gate-off {
+  color: var(--warning);
+  font-size: 12px;
+  padding: 6px 10px;
+}
+
+.project-remove {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 15px;
+}
+
+.project-remove:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.project-dead-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 10px;
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.project-prune {
+  background: transparent;
+  color: var(--red);
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.project-new {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.project-new-error {
+  color: var(--red);
+  font-size: 12px;
+  min-height: 1em;
+}

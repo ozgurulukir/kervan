@@ -1,0 +1,5 @@
+/* Side-panel styles entry (#1239): base lists, mailbox, graph. */
+@import "./panels-base.css";
+@import "./panels-diff.css";
+@import "./panels-mailbox.css";
+@import "./panels-graph.css";
