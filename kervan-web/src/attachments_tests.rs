@@ -1,0 +1,106 @@
+//! Tests for the attachment sanitizer (#535).
+
+use super::{
+    sanitize_attachments, MAX_ATTACHMENTS, MAX_ATTACHMENT_DATA_CHARS,
+    MAX_TOTAL_ATTACHMENT_DATA_CHARS,
+};
+use serde_json::{json, Value};
+
+fn image(media_type: &str, data: &str) -> Value {
+    json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } })
+}
+
+#[test]
+fn empty_and_non_array_inputs_return_none() {
+    for raw in [Value::Null, json!("x"), json!({}), json!([])] {
+        assert!(sanitize_attachments(&raw).is_none());
+    }
+}
+
+#[test]
+fn valid_attachments_are_rebuilt_without_extra_keys() {
+    let raw = json!([
+        { "type": "image", "evil": 1, "source": { "type": "base64", "media_type": "image/png", "data": "abc", "extra": 2 } },
+        { "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQKJ..." } },
+    ]);
+    let out = sanitize_attachments(&raw).expect("two attachments");
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].kind, "image");
+    assert_eq!(out[0].source.media_type, "image/png");
+    assert_eq!(out[0].source.data, "abc");
+    assert_eq!(out[1].kind, "document");
+    assert_eq!(
+        serde_json::to_value(&out[0]).unwrap(),
+        json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "abc" } })
+    );
+}
+
+#[test]
+fn invalid_types_sources_and_mimes_are_dropped() {
+    let raw = json!([
+        { "type": "audio", "source": { "type": "base64", "media_type": "audio/mp3", "data": "abc" } },
+        { "type": "image", "source": { "type": "url", "url": "https://evil/x.png" } },
+        image("invalid mime", "abc"),
+        image("image/png", ""),
+        { "type": "image" },
+        Value::Null,
+        json!(123),
+    ]);
+    assert!(sanitize_attachments(&raw).is_none());
+}
+
+#[test]
+fn mime_allowlist_is_per_type_and_rejects_scriptable_svg() {
+    for (kind, mime, data) in [
+        ("image", "image/svg+xml", "abc"),
+        ("document", "application/zip", "abc"),
+        ("image", "application/pdf", "abc"),
+        ("document", "image/png", "abc"),
+    ] {
+        let raw = json!([{ "type": kind, "source": { "type": "base64", "media_type": mime, "data": data } }]);
+        assert!(sanitize_attachments(&raw).is_none(), "{kind}/{mime}");
+    }
+    assert!(sanitize_attachments(&json!([image("image/webp", "abc")])).is_some());
+}
+
+#[test]
+fn non_base64_payloads_are_rejected() {
+    for data in [
+        "data:image/png;base64,abc",
+        "abc def",
+        "====",
+        "a=b",
+        "abc....x",
+    ] {
+        assert!(
+            sanitize_attachments(&json!([image("image/png", data)])).is_none(),
+            "{data}"
+        );
+    }
+    assert!(sanitize_attachments(&json!([image("image/png", "abc...")])).is_some());
+}
+
+#[test]
+fn per_attachment_and_aggregate_caps_are_enforced() {
+    let huge = "a".repeat(MAX_ATTACHMENT_DATA_CHARS + 1);
+    assert!(sanitize_attachments(&json!([image("image/png", &huge)])).is_none());
+
+    let items: Vec<Value> = (0..15)
+        .map(|i| image("image/png", &format!("img-{i}")))
+        .collect();
+    assert_eq!(
+        sanitize_attachments(&Value::Array(items)).unwrap().len(),
+        MAX_ATTACHMENTS
+    );
+
+    let big: Vec<Value> = ["a", "b", "c"]
+        .iter()
+        .map(|c| {
+            json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": c.repeat(MAX_ATTACHMENT_DATA_CHARS) } })
+        })
+        .collect();
+    assert_eq!(
+        sanitize_attachments(&Value::Array(big)).unwrap().len(),
+        MAX_TOTAL_ATTACHMENT_DATA_CHARS / MAX_ATTACHMENT_DATA_CHARS
+    );
+}
